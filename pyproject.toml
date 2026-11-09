@@ -1,0 +1,39 @@
+[project]
+name = "aodev-workspace"
+version = "0.0.0"
+description = "Workspace root: one dev environment for all Python members"
+requires-python = ">=3.12"
+dependencies = [
+    "aodev-core",
+    "aodev-inference",
+    "aodev-store",
+    "aodev-server",
+    "aodev-tools",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.8", "httpx>=0.27"]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["py/packages/*", "tools", "api/conformance"]
+
+[tool.uv.sources]
+aodev-core = { workspace = true }
+aodev-inference = { workspace = true }
+aodev-store = { workspace = true }
+aodev-server = { workspace = true }
+aodev-tools = { workspace = true }
+
+[tool.pytest.ini_options]
+testpaths = ["py", "tools"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["rs", "web"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]

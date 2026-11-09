@@ -1,0 +1,16 @@
+[project]
+name = "aodev-tools"
+version = "0.1.0"
+description = "Add your description here"
+authors = [
+    { name = "bormotov", email = "bormotov@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+aodev-tools = "aodev_tools:main"
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12.0"]
+build-backend = "uv_build"

@@ -1,0 +1,25 @@
+default:
+    @just --list
+
+sync:
+    uv sync
+
+py-test:
+    uv run pytest
+
+py-lint:
+    uv run ruff check .
+    uv run ruff format --check .
+
+# Black-box contract tests against a running server:
+#   CONFORMANCE_BASE_URL=http://127.0.0.1:8000 just conformance
+conformance:
+    uv run --package aodev-conformance pytest api/conformance
+
+rs-test:
+    cargo test --workspace
+
+rs-lint:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+

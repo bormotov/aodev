@@ -1,0 +1,3 @@
+[toolchain]
+channel = "stable"   # pin to a concrete version once chosen
+components = ["rustfmt", "clippy"]
