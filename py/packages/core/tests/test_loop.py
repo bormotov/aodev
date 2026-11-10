@@ -1,0 +1,314 @@
+import asyncio
+
+import pytest
+from aodev_core.domain import AgentConfig, Completion, MemoryRecord, ToolCall
+from aodev_core.events import (
+    MemoryRecalled,
+    ModelRequested,
+    ModelResponded,
+    ToolCalled,
+    ToolReturned,
+    TurnFailed,
+    TurnFailureReason,
+    TurnFinished,
+    TurnStarted,
+)
+from aodev_core.logging import setup_logging
+from aodev_core.loop import MEMORY_RECALL_LIMIT, AgentLoop
+from helpers import (
+    BlockingBackend,
+    FakeClock,
+    FakeMemory,
+    FakeStore,
+    FakeToolRegistry,
+    RecordingTool,
+    ScriptedBackend,
+    SequentialIds,
+)
+
+
+def build_loop(
+    backend: ScriptedBackend,
+    *,
+    store: FakeStore | None = None,
+    memory: FakeMemory | None = None,
+    tools: FakeToolRegistry | None = None,
+    clock: FakeClock | None = None,
+    ids: SequentialIds | None = None,
+) -> AgentLoop:
+    return AgentLoop(
+        backend=backend,
+        sessions=store or FakeStore(),
+        memory=memory or FakeMemory(),
+        tools=tools or FakeToolRegistry(),
+        clock=clock or FakeClock(),
+        ids=ids or SequentialIds(),
+    )
+
+
+async def test_successful_turn_emits_events_and_composes_the_prompt() -> None:
+    backend = ScriptedBackend(Completion(content="hello back"))
+    store = FakeStore()
+    memory = FakeMemory(records=(MemoryRecord(id="memory-1", text="likes tea"),))
+    loop = build_loop(backend, store=store, memory=memory)
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev", system_prompt="Be nice.")
+
+    events = [event async for event in loop.run(agent, "session-1", "hello")]
+
+    assert [type(event) for event in events] == [
+        TurnStarted,
+        MemoryRecalled,
+        ModelRequested,
+        ModelResponded,
+        TurnFinished,
+    ]
+    assert memory.recalls == [("hello", MEMORY_RECALL_LIMIT)]
+    assert memory.recalls[0][1] == 3
+
+    request = backend.requests[0]
+    assert [message.role for message in request.messages] == ["system", "system", "user"]
+    assert request.messages[0].content == "Be nice."
+    assert request.messages[1].content == "likes tea"
+    assert request.messages[2].content == "hello"
+
+    session = await store.get("session-1")
+    assert [message.role for message in session.messages] == ["user", "assistant"]
+    assert session.messages[-1].content == "hello back"
+
+
+async def test_second_turn_prompt_contains_the_first_exchange() -> None:
+    backend = ScriptedBackend(
+        Completion(content="first reply"),
+        Completion(content="second reply"),
+    )
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    async for _ in loop.run(agent, "session-1", "first input"):
+        pass
+    async for _ in loop.run(agent, "session-1", "second input"):
+        pass
+
+    second_request = backend.requests[1]
+    assert [(message.role, message.content) for message in second_request.messages] == [
+        ("user", "first input"),
+        ("assistant", "first reply"),
+        ("user", "second input"),
+    ]
+
+
+async def test_tool_step_executes_calls_sequentially_and_requests_again() -> None:
+    first_call = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
+    second_call = ToolCall(id="call-2", name="echo", arguments={"raw": "b"})
+    backend = ScriptedBackend(
+        Completion(tool_calls=(first_call, second_call)),
+        Completion(content="done"),
+    )
+    tool = RecordingTool("echo")
+    store = FakeStore()
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(tool))
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    events = [event async for event in loop.run(agent, "session-1", "go")]
+
+    assert [type(event) for event in events] == [
+        TurnStarted,
+        MemoryRecalled,
+        ModelRequested,
+        ModelResponded,
+        ToolCalled,
+        ToolReturned,
+        ToolCalled,
+        ToolReturned,
+        ModelRequested,
+        ModelResponded,
+        TurnFinished,
+    ]
+    assert [call.id for call in tool.calls] == ["call-1", "call-2"]
+
+    second_request = backend.requests[1]
+    assert [message.role for message in second_request.messages[-3:]] == [
+        "assistant",
+        "tool",
+        "tool",
+    ]
+
+    session = await store.get("session-1")
+    assert [message.role for message in session.messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "tool",
+        "assistant",
+    ]
+
+
+async def test_max_steps_exceeded_ends_the_turn() -> None:
+    call = ToolCall(id="call-1", name="echo")
+    backend = ScriptedBackend(
+        Completion(tool_calls=(call,)),
+        Completion(tool_calls=(call,)),
+    )
+    store = FakeStore()
+    loop = build_loop(
+        backend,
+        store=store,
+        tools=FakeToolRegistry(RecordingTool("echo")),
+    )
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev", max_steps=1)
+
+    events = [event async for event in loop.run(agent, "session-1", "go")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.MAX_STEPS_EXCEEDED
+    assert [type(event) for event in events].count(TurnFailed) == 1
+    assert len(backend.requests) == 1
+
+
+async def test_unknown_session_fails_without_calling_the_backend() -> None:
+    backend = ScriptedBackend(Completion(content="unused"))
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    events = [event async for event in loop.run(agent, "missing", "hello")]
+
+    assert [type(event) for event in events] == [TurnStarted, TurnFailed]
+    assert events[-1].reason == TurnFailureReason.SESSION_NOT_FOUND
+    assert backend.requests == []
+
+
+async def test_backend_error_keeps_the_appended_user_message() -> None:
+    backend = ScriptedBackend(error=RuntimeError("boom"))
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    events = [event async for event in loop.run(agent, "session-1", "hello")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
+    assert "boom" in events[-1].detail
+
+    session = await store.get("session-1")
+    assert [message.role for message in session.messages] == ["user"]
+    assert session.messages[0].content == "hello"
+
+
+async def test_tool_error_ends_the_turn() -> None:
+    call = ToolCall(id="call-1", name="broken")
+    backend = ScriptedBackend(Completion(tool_calls=(call,)))
+    tool = RecordingTool("broken", error=RuntimeError("tool boom"))
+    store = FakeStore()
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(tool))
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    events = [event async for event in loop.run(agent, "session-1", "go")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.TOOL_ERROR
+    assert "tool boom" in events[-1].detail
+
+    session = await store.get("session-1")
+    assert [message.role for message in session.messages] == ["user", "assistant"]
+
+
+async def test_cancellation_propagates_instead_of_becoming_an_event() -> None:
+    backend = BlockingBackend()
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    async def consume() -> None:
+        async for _ in loop.run(agent, "session-1", "hello"):
+            pass
+
+    task = asyncio.create_task(consume())
+    await backend.started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_successful_turn_never_writes_to_memory() -> None:
+    backend = ScriptedBackend(Completion(content="reply"))
+    memory = FakeMemory()
+    store = FakeStore()
+    loop = build_loop(backend, store=store, memory=memory)
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    async for _ in loop.run(agent, "session-1", "hello"):
+        pass
+
+    assert len(memory.recalls) == 1
+    assert memory.remembered == []
+
+
+async def test_tool_turn_logs_steps_without_prompt_or_tool_content(tmp_path) -> None:
+    log_path = tmp_path / "aodev.log"
+    setup_logging(log_path, level="INFO")
+
+    call = ToolCall(id="call-1", name="echo", arguments={"raw": "SECRET_ARGUMENT"})
+    backend = ScriptedBackend(
+        Completion(tool_calls=(call,)),
+        Completion(content="done"),
+    )
+    store = FakeStore()
+    loop = build_loop(
+        backend,
+        store=store,
+        tools=FakeToolRegistry(RecordingTool("echo")),
+    )
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    async for _ in loop.run(agent, "session-1", "SECRET_PROMPT"):
+        pass
+
+    content = log_path.read_text(encoding="utf-8")
+    assert "session-1" in content
+    assert "step=1" in content
+    assert "step=2" in content
+    assert "duration_ms=" in content
+    assert "echo" in content
+    assert "turn finished" in content
+    assert "SECRET_PROMPT" not in content
+    assert "SECRET_ARGUMENT" not in content
+
+
+async def test_fixed_clock_and_ids_produce_identical_runs() -> None:
+    async def run_once():
+        backend = ScriptedBackend(Completion(content="reply"))
+        store = FakeStore()
+        memory = FakeMemory(records=(MemoryRecord(id="memory-1", text="fact"),))
+        loop = build_loop(
+            backend,
+            store=store,
+            memory=memory,
+            clock=FakeClock(),
+            ids=SequentialIds(),
+        )
+        await store.create("session-1")
+        agent = AgentConfig(id="agent-1", name="aodev", system_prompt="Be nice.")
+        events = [event async for event in loop.run(agent, "session-1", "hello")]
+        session = await store.get("session-1")
+        return events, session
+
+    first_events, first_session = await run_once()
+    second_events, second_session = await run_once()
+
+    assert first_events == second_events
+    assert first_session == second_session
+    assert [message.id for message in first_session.messages] == [
+        message.id for message in second_session.messages
+    ]

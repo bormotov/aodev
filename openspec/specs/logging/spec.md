@@ -1,0 +1,120 @@
+# logging Specification
+
+## Purpose
+
+Defines a single logging convention for every Python component: one owner of sink configuration,
+append-only file output, predictable option and environment precedence, console color versus plain
+file output, and log content that never leaks prompts at normal levels.
+
+## Requirements
+
+### Requirement: One shared operation configures logging
+
+Logging configuration MUST live in one shared operation provided by the core package and called
+exactly once by each entry point at startup. Calling it again MUST replace the previous configuration
+rather than add to it, so records are not duplicated.
+
+#### Scenario: Repeated configuration replaces
+
+- **WHEN** the shared operation is called twice with different log files
+- **THEN** later records are written to the second file
+- **AND** each record appears once, not twice
+
+### Requirement: Library modules never configure logging
+
+Library modules MUST only obtain the shared logger and MUST NOT add, remove or configure sinks, and
+MUST NOT configure logging as a side effect of being imported.
+
+#### Scenario: Import has no side effects
+
+- **WHEN** a library module is imported without any entry point running
+- **THEN** the import writes nothing to stderr
+- **AND** no log file is created
+
+### Requirement: Log records are appended to a file
+
+The configured file sink MUST open the log file in append mode, so records from successive runs
+accumulate instead of being truncated, and MUST create the parent directory when it is missing.
+
+#### Scenario: Successive runs accumulate
+
+- **WHEN** two runs write to the same log file
+- **THEN** the file contains records from both runs
+
+#### Scenario: Missing directory is created
+
+- **WHEN** the configured log file is inside a directory that does not exist
+- **THEN** the directory is created and the file is written
+
+### Requirement: Defaults, environment and options have a fixed precedence
+
+The log file MUST default to `logs/aodev.log` and the level to `INFO`. The environment variables
+`AODEV_LOG_FILE` and `AODEV_LOG_LEVEL` MUST override the defaults, and command-line options MUST
+override the environment variables.
+
+#### Scenario: Option beats environment
+
+- **WHEN** `AODEV_LOG_FILE` names one file and `--log-file` names another
+- **THEN** records are written to the file named by the option
+
+#### Scenario: Environment beats default
+
+- **WHEN** `AODEV_LOG_LEVEL` is set and no level option is supplied
+- **THEN** the environment level is used
+
+### Requirement: Logs never go to stdout
+
+Log records MUST NOT be written to stdout. A console sink writing to stderr MUST exist only when
+verbose output is requested.
+
+#### Scenario: Quiet by default
+
+- **WHEN** a command runs without verbose output
+- **THEN** nothing is written to stdout by logging
+- **AND** nothing is written to stderr by logging
+
+#### Scenario: Verbose output
+
+- **WHEN** verbose output is requested
+- **THEN** records are also written to stderr
+- **AND** stdout remains free of log records
+
+### Requirement: Console color follows the CLI convention and files stay plain
+
+When the stderr console sink is enabled, records MUST be colored by level: `DEBUG` and `INFO` cyan,
+`WARNING` yellow, and `ERROR`/`CRITICAL` red. Color MUST be applied only when stderr is an interactive
+terminal and `NO_COLOR` is unset. The file sink MUST never contain ANSI escape sequences.
+
+#### Scenario: Verbose console levels use the palette
+
+- **WHEN** verbose output is enabled and records are written to stderr
+- **THEN** `INFO` records are cyan, `WARNING` records are yellow and `ERROR` records are red
+
+#### Scenario: Log file is plain
+
+- **WHEN** records are written to the log file
+- **THEN** the file contains no ANSI escape sequences
+
+### Requirement: Normal log levels never contain prompt or tool content
+
+Records at `INFO` and above MUST carry only identifiers, counts, step numbers, durations and
+outcomes. Message content, prompts and tool arguments MUST appear only at `DEBUG` level.
+
+#### Scenario: Prompt text stays out of info records
+
+- **WHEN** a turn runs with a distinctive prompt at `INFO` level
+- **THEN** the log file does not contain that prompt text
+- **AND** it contains the session identifier and turn outcome instead
+
+### Requirement: The loop records each step of a turn
+
+The loop MUST log, with the session identifier bound as context, the start and end of each turn, every
+backend request and response with its step number and duration, every tool call and result, and every
+failure reason.
+
+#### Scenario: Tool turn is traceable
+
+- **WHEN** a turn performs a tool step and finishes
+- **THEN** the log contains the session identifier, the backend step numbers and durations, the tool
+  name, and the turn outcome
+- **AND** no prompt or tool-argument text appears at `INFO` level

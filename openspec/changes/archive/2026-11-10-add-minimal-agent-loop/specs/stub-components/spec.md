@@ -1,0 +1,100 @@
+# Spec Delta
+
+## Purpose
+
+Provides deterministic stand-in implementations of every external dependency so the agent loop can be
+exercised and verified without a model, a database or real tools.
+
+## ADDED Requirements
+
+### Requirement: The stub inference backend reports the prompt it received
+
+The stub backend MUST accept a backend name and, for every completion request, return text that names
+the backend, states how many messages the prompt contained, and reproduces every prompt message
+verbatim as a `role: content` line. The reply MUST state that no real inference was performed.
+
+#### Scenario: Prompt echo
+
+- **WHEN** the stub backend receives a request with a named backend and three prompt messages
+- **THEN** the reply names the backend and states that three messages were received
+- **AND** the reply contains each message's role and content verbatim
+- **AND** the reply states that no real inference was performed
+
+#### Scenario: Deterministic replies
+
+- **WHEN** the same request is sent twice
+- **THEN** both replies are identical
+
+### Requirement: The stub backend can produce a tool call on demand
+
+When the last prompt message is a user message beginning with `/tool <name> <rest>`, the stub backend
+MUST return a completion containing one tool call with that name and arguments `{"raw": "<rest>"}`
+instead of text. When the last prompt message has role `tool`, it MUST return the normal text reply.
+
+#### Scenario: Tool directive
+
+- **WHEN** the last prompt message is the user message `/tool echo hello world`
+- **THEN** the completion contains one tool call named `echo` with arguments `{"raw": "hello world"}`
+
+#### Scenario: Reply after a tool result
+
+- **WHEN** the last prompt message has role `tool`
+- **THEN** the completion contains the normal text reply quoting the prompt
+
+### Requirement: The in-memory session store keeps sessions for the process lifetime
+
+The stub session store MUST create and retrieve sessions in memory for the lifetime of the process,
+append messages in order, and report an unknown session identifier through the dedicated
+session-not-found error.
+
+#### Scenario: Round trip
+
+- **WHEN** a session is created and a message is appended
+- **THEN** retrieving the session returns the same identifier and the appended message
+
+#### Scenario: Unknown session
+
+- **WHEN** an unknown identifier is retrieved
+- **THEN** the store raises the session-not-found error
+
+### Requirement: The stub memory reports the recall arguments it received
+
+The stub memory MUST return exactly one record whose text states the query and the limit it received,
+and MUST NOT return different results for the same arguments.
+
+#### Scenario: Recall echo
+
+- **WHEN** memory is queried with a query and a limit
+- **THEN** exactly one record is returned
+- **AND** its text contains both the query and the limit
+
+### Requirement: The stub tool reports its name and arguments
+
+The stub tool MUST accept a name, return result text that states the tool name and the arguments it
+received, and preserve its name for registry lookup.
+
+#### Scenario: Tool invocation
+
+- **WHEN** the stub tool named `echo` is invoked with arguments `{"raw": "hello"}`
+- **THEN** the result text contains `echo` and `hello`
+
+### Requirement: The stub tool registry resolves tools by name
+
+The tool registry MUST return a registered tool by its name and MUST report an unknown name through
+the tool-not-found error.
+
+#### Scenario: Known and unknown tools
+
+- **WHEN** a tool named `echo` is registered and looked up by that name
+- **THEN** the same tool is returned
+- **AND** looking up any other name reports the tool-not-found error
+
+### Requirement: Stub components perform no external I/O
+
+Stub implementations MUST NOT contact a network service, read or write files, or require
+configuration, so that running a turn with them succeeds on any machine.
+
+#### Scenario: Offline turn
+
+- **WHEN** a turn runs entirely with stub components
+- **THEN** it completes without network or filesystem access

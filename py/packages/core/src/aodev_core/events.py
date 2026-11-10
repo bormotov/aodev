@@ -1,0 +1,75 @@
+"""Typed events emitted by an agent turn."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+from aodev_core.domain import Completion, MemoryRecord, Message, ToolCall, ToolResult
+
+
+class TurnFailureReason(StrEnum):
+    """The reasons a turn can end without a reply."""
+
+    BACKEND_ERROR = "backend_error"
+    TOOL_ERROR = "tool_error"
+    SESSION_NOT_FOUND = "session_not_found"
+    MAX_STEPS_EXCEEDED = "max_steps_exceeded"
+
+
+@dataclass(frozen=True, slots=True)
+class TurnStarted:
+    turn_id: str
+    session_id: str
+    agent_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryRecalled:
+    records: tuple[MemoryRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ModelRequested:
+    step: int
+    message_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class ModelResponded:
+    step: int
+    completion: Completion
+    duration_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCalled:
+    call: ToolCall
+
+
+@dataclass(frozen=True, slots=True)
+class ToolReturned:
+    result: ToolResult
+
+
+@dataclass(frozen=True, slots=True)
+class TurnFinished:
+    message: Message
+
+
+@dataclass(frozen=True, slots=True)
+class TurnFailed:
+    reason: TurnFailureReason
+    detail: str
+
+
+AgentEvent = (
+    TurnStarted
+    | MemoryRecalled
+    | ModelRequested
+    | ModelResponded
+    | ToolCalled
+    | ToolReturned
+    | TurnFinished
+    | TurnFailed
+)
