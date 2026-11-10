@@ -28,6 +28,8 @@ from aodev_inference.ollama.mapping import (
 class OllamaBackend:
     """Streams completions from Ollama's ``/api/chat`` endpoint."""
 
+    supports_tools = True
+
     def __init__(
         self,
         *,
@@ -193,7 +195,7 @@ class OllamaBackend:
             detail,
         )
 
-    async def check(self) -> BackendStatus:
+    async def check(self, load: bool = False) -> BackendStatus:
         try:
             async with httpx.AsyncClient(
                 transport=self._transport,
@@ -292,3 +294,5 @@ class OllamaBackend:
                 request=response.request,
                 response=response,
             )
+
+    async def aclose(self) -> None: ...

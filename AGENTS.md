@@ -152,9 +152,11 @@ schema in `api/` before implementing it.
   `AODEV_LOG_LEVEL` are the environment fallbacks.
 - Backend configuration: backends are named resources defined in a TOML file (default `./aodev.toml`,
   overridable via `--config` or `AODEV_CONFIG`). Each `[[backends]]` entry carries an opaque `id`,
-  a `kind` (`stub` or `ollama`), and kind-specific parameters. Secrets are referenced by environment
-  variable name (`api_key_env`) and never stored in the config or logs. With no config file, a
-  built-in `stub` backend is used. Example: `docs/aodev.example.toml`.
+  a `kind` (`stub`, `ollama` or `llamacpp`), and kind-specific parameters. Secrets are referenced by
+  environment variable name (`api_key_env`) and never stored in the config or logs. With no config
+  file, a built-in `stub` backend is used. Example: `docs/aodev.example.toml`.
+- `llama-cpp-python` is a required dependency of `aodev-inference`, installed by default with
+  `uv sync`. It is imported lazily, only when a `llamacpp` backend is created.
 - Keep the MVP minimal. Do not build abstractions for cluster concerns in Python.
 
 ## 6. Rust (`cargo`)
@@ -212,7 +214,9 @@ uv run aodev run "hello"           # one turn against the default stub backend
 uv run aodev chat                  # one turn per stdin line
 uv run aodev backends list         # list configured backends (id<TAB>kind) to stderr
 uv run aodev backends check stub   # check a backend's readiness
+uv run aodev backends check llamacpp --load  # load model and report GPU offload
 uv run aodev run "hello" --backend stub --config ./aodev.toml  # explicit backend and config
+uv run pytest -m integration -m llamacpp  # llama.cpp integration test (requires AODEV_LLAMACPP_MODEL)
 ```
 
 Add a `dev` recipe (start the Python server) once the server exists, and `web-*` recipes when `web/` is initialised.

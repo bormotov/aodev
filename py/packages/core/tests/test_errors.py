@@ -8,6 +8,8 @@ KINDS = [
     BackendErrorKind.REJECTED,
     BackendErrorKind.SERVER_ERROR,
     BackendErrorKind.BAD_RESPONSE,
+    BackendErrorKind.LOAD_FAILED,
+    BackendErrorKind.CONTEXT_LENGTH_EXCEEDED,
 ]
 
 

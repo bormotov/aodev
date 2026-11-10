@@ -399,3 +399,144 @@ def test_backends_check_unknown_id_exits_two(tmp_path, monkeypatch):
 
     assert result.exit_code == 2
     assert result.stdout == ""
+
+
+class LoadableBackend:
+    """A mock backend that simulates loading a model."""
+
+    def __init__(self, load_called: bool = False) -> None:
+        self.load_called = load_called
+
+    async def check(self, load: bool = False):
+        self.load_called = load
+        from aodev_core.domain import BackendStatus
+
+        if load:
+            return BackendStatus(
+                ok=True,
+                detail="model /models/llama.gguf is available "
+                "(loaded in 123ms, GPU offload: n_gpu_layers=-1)",
+            )
+        return BackendStatus(ok=True, detail="model /models/llama.gguf is available (100 bytes)")
+
+
+def test_backends_check_load_llamacpp(tmp_path, monkeypatch):
+    backend = LoadableBackend(load_called=False)
+    loaded = LoadedBackends(
+        configs=(BackendConfig(id="llamacpp", kind="llamacpp"),),
+        backends={"llamacpp": backend},
+    )
+
+    def fake_load(config=None):
+        return loaded
+
+    monkeypatch.setattr(cli, "load_backends", fake_load)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=[
+            "backends",
+            "check",
+            "llamacpp",
+            "--load",
+            "--log-file",
+            str(tmp_path / "aodev.log"),
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    assert backend.load_called is True
+    assert "loaded in 123ms" in result.stderr
+
+
+def test_backends_check_without_load_does_not_load(tmp_path, monkeypatch):
+    backend = LoadableBackend(load_called=False)
+    loaded = LoadedBackends(
+        configs=(BackendConfig(id="llamacpp", kind="llamacpp"),),
+        backends={"llamacpp": backend},
+    )
+
+    def fake_load(config=None):
+        return loaded
+
+    monkeypatch.setattr(cli, "load_backends", fake_load)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=["backends", "check", "llamacpp", "--log-file", str(tmp_path / "aodev.log")],
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    assert backend.load_called is False
+
+
+def test_backends_check_stub_load_is_noop(tmp_path, monkeypatch):
+    loaded = make_loaded_backends()
+
+    def fake_load(config=None):
+        return loaded
+
+    monkeypatch.setattr(cli, "load_backends", fake_load)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=[
+            "backends",
+            "check",
+            "stub",
+            "--load",
+            "--log-file",
+            str(tmp_path / "aodev.log"),
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == ""
+
+
+def test_hf_cache_list_empty(tmp_path, monkeypatch):
+    """Empty HF cache lists with informational message."""
+    monkeypatch.setattr(cli.hf_cache, "list_cache", lambda cache_dir=None: [])
+
+    result = runner.invoke(
+        app=cli.app,
+        args=["hf", "cache", "list", "--log-file", str(tmp_path / "aodev.log")],
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    assert "Models:" in result.stderr
+    assert "(empty)" in result.stderr
+
+
+def test_hf_cache_list_with_models(tmp_path, monkeypatch):
+    """List cached models with model ID, path, and size."""
+    from aodev_server.hf_cache import CachedModel
+
+    models = [
+        CachedModel(
+            model_id="meta-llama/Llama-2-7b-chat-hf",
+            path="/cache/models--meta-llama--Llama-2-7b-chat-hf",
+            size_bytes=1024,
+        ),
+        CachedModel(
+            model_id="mistralai/Mistral-7B-v0.1",
+            path="/cache/models--mistralai--Mistral-7B-v0.1",
+            size_bytes=2048,
+        ),
+    ]
+    monkeypatch.setattr(cli.hf_cache, "list_cache", lambda cache_dir=None: models)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=["hf", "cache", "list", "--log-file", str(tmp_path / "aodev.log")],
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    assert "meta-llama/Llama-2-7b-chat-hf" in result.stderr
+    assert "mistralai/Mistral-7B-v0.1" in result.stderr
+    assert "1.0 KB" in result.stderr
+    assert "2.0 KB" in result.stderr

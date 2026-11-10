@@ -9,3 +9,5 @@ logs/
 .env
 .DS_Store
 aodev.toml
+*.gguf
+models/

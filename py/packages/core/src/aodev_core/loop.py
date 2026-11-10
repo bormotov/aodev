@@ -76,121 +76,123 @@ class AgentLoop:
         """Run one turn and emit its events, ending with exactly one terminal event."""
 
         turn_id = self._ids.new_id()
-        yield TurnStarted(turn_id=turn_id, session_id=session_id, agent_id=agent.id)
-
-        with logger.contextualize(
+        log = logger.bind(
             session_id=session_id,
             turn_id=turn_id,
             backend_id=agent.backend_id,
-        ):
-            logger.info("turn started agent_id={}", agent.id)
+        )
+        yield TurnStarted(turn_id=turn_id, session_id=session_id, agent_id=agent.id)
 
-            try:
-                session = await self._sessions.get(session_id)
-            except SessionNotFound as exc:
-                yield self._failure(TurnFailureReason.SESSION_NOT_FOUND, _failure_detail(exc))
+        log.info("turn started agent_id={}", agent.id)
+
+        try:
+            session = await self._sessions.get(session_id)
+        except SessionNotFound as exc:
+            yield self._failure(log, TurnFailureReason.SESSION_NOT_FOUND, _failure_detail(exc))
+            return
+
+        user_message = Message(
+            id=self._ids.new_id(),
+            role="user",
+            content=user_input,
+        )
+        session = await self._sessions.append(session_id, [user_message])
+
+        records = tuple(await self._memory.recall(user_input, MEMORY_RECALL_LIMIT))
+        yield MemoryRecalled(records=records)
+        log.info("memory recalled records={}", len(records))
+
+        steps = 0
+        while True:
+            if steps >= agent.max_steps:
+                yield self._failure(
+                    log,
+                    TurnFailureReason.MAX_STEPS_EXCEEDED,
+                    f"reached max_steps={agent.max_steps}",
+                )
                 return
 
-            user_message = Message(
-                id=self._ids.new_id(),
-                role="user",
-                content=user_input,
-            )
-            session = await self._sessions.append(session_id, [user_message])
+            steps += 1
+            prompt = self._build_prompt(agent, records, session.messages)
+            yield ModelRequested(step=steps, message_count=len(prompt))
+            log.info("model requested step={} message_count={}", steps, len(prompt))
 
-            records = tuple(await self._memory.recall(user_input, MEMORY_RECALL_LIMIT))
-            yield MemoryRecalled(records=records)
-            logger.info("memory recalled records={}", len(records))
-
-            steps = 0
-            while True:
-                if steps >= agent.max_steps:
-                    yield self._failure(
-                        TurnFailureReason.MAX_STEPS_EXCEEDED,
-                        f"reached max_steps={agent.max_steps}",
-                    )
-                    return
-
-                steps += 1
-                prompt = self._build_prompt(agent, records, session.messages)
-                yield ModelRequested(step=steps, message_count=len(prompt))
-                logger.info("model requested step={} message_count={}", steps, len(prompt))
-
-                started = self._clock.now()
-                accumulator = CompletionAccumulator()
-                try:
-                    async with aclosing(
-                        self._backend.stream(
-                            CompletionRequest(
-                                messages=prompt,
-                                tools=tuple(self._tools.specs()),
-                            )
+            started = self._clock.now()
+            accumulator = CompletionAccumulator()
+            try:
+                async with aclosing(
+                    self._backend.stream(
+                        CompletionRequest(
+                            messages=prompt,
+                            tools=tuple(self._tools.specs()),
                         )
-                    ) as chunks:
-                        async for chunk in chunks:
-                            if isinstance(chunk, TextDelta):
-                                yield ModelDelta(step=steps, text=chunk.text)
-                            accumulator.add(chunk)
-                    completion = accumulator.completion()
-                except BackendError as exc:
-                    yield self._failure(
-                        TurnFailureReason.BACKEND_ERROR,
-                        _failure_detail(exc),
-                        error_kind=exc.kind,
                     )
-                    return
+                ) as chunks:
+                    async for chunk in chunks:
+                        if isinstance(chunk, TextDelta):
+                            yield ModelDelta(step=steps, text=chunk.text)
+                        accumulator.add(chunk)
+                completion = accumulator.completion()
+            except BackendError as exc:
+                yield self._failure(
+                    log,
+                    TurnFailureReason.BACKEND_ERROR,
+                    _failure_detail(exc),
+                    error_kind=exc.kind,
+                )
+                return
+            except Exception as exc:
+                yield self._failure(log, TurnFailureReason.BACKEND_ERROR, _failure_detail(exc))
+                return
+
+            duration_ms = self._elapsed_ms(started)
+            yield ModelResponded(step=steps, completion=completion, duration_ms=duration_ms)
+            usage = completion.usage
+            log.info(
+                "model responded step={} duration_ms={} finish_reason={} tool_calls={} "
+                "prompt_tokens={} completion_tokens={}",
+                steps,
+                duration_ms,
+                completion.finish_reason,
+                len(completion.tool_calls),
+                usage.prompt_tokens if usage else None,
+                usage.completion_tokens if usage else None,
+            )
+
+            assistant_message = Message(
+                id=self._ids.new_id(),
+                role="assistant",
+                content=completion.content or "",
+                tool_calls=completion.tool_calls,
+            )
+            session = await self._sessions.append(session_id, [assistant_message])
+
+            if not completion.tool_calls:
+                yield TurnFinished(message=assistant_message)
+                log.info("turn finished steps={}", steps)
+                return
+
+            for call in completion.tool_calls:
+                yield ToolCalled(call=call)
+                log.info("tool called name={} call_id={}", call.name, call.id)
+
+                try:
+                    tool = self._tools.get(call.name)
+                    result = await tool.invoke(call)
                 except Exception as exc:
-                    yield self._failure(TurnFailureReason.BACKEND_ERROR, _failure_detail(exc))
+                    yield self._failure(log, TurnFailureReason.TOOL_ERROR, _failure_detail(exc))
                     return
 
-                duration_ms = self._elapsed_ms(started)
-                yield ModelResponded(step=steps, completion=completion, duration_ms=duration_ms)
-                usage = completion.usage
-                logger.info(
-                    "model responded step={} duration_ms={} finish_reason={} tool_calls={} "
-                    "prompt_tokens={} completion_tokens={}",
-                    steps,
-                    duration_ms,
-                    completion.finish_reason,
-                    len(completion.tool_calls),
-                    usage.prompt_tokens if usage else None,
-                    usage.completion_tokens if usage else None,
-                )
+                yield ToolReturned(result=result)
+                log.info("tool returned name={} call_id={}", call.name, call.id)
 
-                assistant_message = Message(
+                tool_message = Message(
                     id=self._ids.new_id(),
-                    role="assistant",
-                    content=completion.content or "",
-                    tool_calls=completion.tool_calls,
+                    role="tool",
+                    content=result.content,
+                    tool_call_id=result.tool_call_id,
                 )
-                session = await self._sessions.append(session_id, [assistant_message])
-
-                if not completion.tool_calls:
-                    yield TurnFinished(message=assistant_message)
-                    logger.info("turn finished steps={}", steps)
-                    return
-
-                for call in completion.tool_calls:
-                    yield ToolCalled(call=call)
-                    logger.info("tool called name={} call_id={}", call.name, call.id)
-
-                    try:
-                        tool = self._tools.get(call.name)
-                        result = await tool.invoke(call)
-                    except Exception as exc:
-                        yield self._failure(TurnFailureReason.TOOL_ERROR, _failure_detail(exc))
-                        return
-
-                    yield ToolReturned(result=result)
-                    logger.info("tool returned name={} call_id={}", call.name, call.id)
-
-                    tool_message = Message(
-                        id=self._ids.new_id(),
-                        role="tool",
-                        content=result.content,
-                        tool_call_id=result.tool_call_id,
-                    )
-                    session = await self._sessions.append(session_id, [tool_message])
+                session = await self._sessions.append(session_id, [tool_message])
 
     def _build_prompt(
         self,
@@ -224,12 +226,13 @@ class AgentLoop:
 
     def _failure(
         self,
+        log,
         reason: TurnFailureReason,
         detail: str,
         error_kind: BackendErrorKind | None = None,
     ) -> TurnFailed:
-        logger.debug("turn failure detail={}", detail)
-        logger.info(
+        log.debug("turn failure detail={}", detail)
+        log.info(
             "turn failed reason={} error_kind={}",
             reason.value,
             error_kind.value if error_kind else None,

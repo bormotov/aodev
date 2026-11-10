@@ -14,6 +14,8 @@ class BackendErrorKind(StrEnum):
     REJECTED = "rejected"
     SERVER_ERROR = "server_error"
     BAD_RESPONSE = "bad_response"
+    LOAD_FAILED = "load_failed"
+    CONTEXT_LENGTH_EXCEEDED = "context_length_exceeded"
 
 
 class BackendError(RuntimeError):

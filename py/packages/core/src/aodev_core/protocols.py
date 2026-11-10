@@ -29,12 +29,14 @@ class InferenceBackend(Protocol):
 
     def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]: ...
 
+    async def aclose(self) -> None: ...
+
 
 @runtime_checkable
 class BackendHealth(Protocol):
     """Reports whether a backend is ready to serve requests."""
 
-    async def check(self) -> BackendStatus: ...
+    async def check(self, load: bool = False) -> BackendStatus: ...
 
 
 @runtime_checkable

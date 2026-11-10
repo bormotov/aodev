@@ -7,6 +7,8 @@ Every implementation must pass these tests. Add a factory to
 
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 import pytest
 from aodev_core.domain import (
@@ -20,7 +22,19 @@ from aodev_core.domain import (
 from aodev_core.inference import collect_completion
 from aodev_core.protocols import InferenceBackend
 from aodev_inference import StubInferenceBackend
+from aodev_inference.llamacpp.backend import LlamaCppBackend
 from aodev_inference.ollama import OllamaBackend
+
+
+class FakeModel:
+    """A fake llama.cpp model that streams canned chunks."""
+
+    def __init__(self, chunks: list[dict[str, Any]]) -> None:
+        self._chunks = chunks
+
+    def create_chat_completion(self, **kwargs: Any):
+        return iter(self._chunks)
+
 
 IMPLEMENTATIONS = [
     pytest.param(lambda: StubInferenceBackend("contract"), id="stub"),
@@ -41,6 +55,20 @@ IMPLEMENTATIONS = [
             ),
         ),
         id="ollama",
+    ),
+    pytest.param(
+        lambda: LlamaCppBackend(
+            backend_id="contract-llamacpp",
+            model_path="/models/llama.gguf",
+            supports_tools=True,
+            model_factory=lambda: FakeModel(
+                [
+                    {"choices": [{"delta": {"content": "contract reply"}, "finish_reason": None}]},
+                    {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+                ]
+            ),
+        ),
+        id="llamacpp",
     ),
 ]
 

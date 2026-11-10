@@ -8,6 +8,8 @@ from collections.abc import Callable
 from aodev_core.domain import BackendConfig
 from aodev_core.protocols import InferenceBackend
 from aodev_inference import StubInferenceBackend
+from aodev_inference.llamacpp import LlamaCppBackend
+from aodev_inference.llamacpp.config import LlamaCppParams
 from aodev_inference.ollama import OllamaBackend
 from aodev_inference.ollama.config import OllamaParams
 
@@ -18,6 +20,20 @@ BackendFactory = Callable[[BackendConfig], InferenceBackend]
 _STUB_KEYS = frozenset({"name"})
 _OLLAMA_KEYS = frozenset(
     {"base_url", "model", "connect_timeout", "read_timeout", "keep_alive", "options", "api_key_env"}
+)
+_LLAMACPP_KEYS = frozenset(
+    {
+        "model_path",
+        "model",
+        "n_ctx",
+        "n_gpu_layers",
+        "n_batch",
+        "n_threads",
+        "seed",
+        "chat_format",
+        "supports_tools",
+        "verbose",
+    }
 )
 
 
@@ -96,10 +112,42 @@ def ollama_factory(config: BackendConfig) -> InferenceBackend:
     )
 
 
+def llamacpp_factory(config: BackendConfig) -> InferenceBackend:
+    """Build an llama.cpp backend from its configuration."""
+
+    _reject_unknown_keys(config, _LLAMACPP_KEYS)
+
+    params = dict(config.params)
+    model_path = params.get("model_path")
+    model = params.get("model")
+    if not model_path and not model:
+        raise ConfigError(f"backend {config.id!r}: 'model_path' or 'model' must be specified")
+
+    try:
+        llamacpp_params = LlamaCppParams.from_mapping(params)
+    except ValueError as exc:
+        raise ConfigError(f"backend {config.id!r}: {exc}") from None
+
+    return LlamaCppBackend(
+        backend_id=config.id,
+        model_path=model_path,
+        model=model,
+        n_ctx=llamacpp_params.n_ctx,
+        n_gpu_layers=llamacpp_params.n_gpu_layers,
+        n_batch=llamacpp_params.n_batch,
+        n_threads=llamacpp_params.n_threads,
+        seed=llamacpp_params.seed,
+        chat_format=llamacpp_params.chat_format,
+        supports_tools=llamacpp_params.supports_tools,
+        verbose=llamacpp_params.verbose,
+    )
+
+
 def default_registry() -> BackendRegistry:
     """Return a registry with every built-in backend kind."""
 
     registry = BackendRegistry()
     registry.register("stub", stub_factory)
     registry.register("ollama", ollama_factory)
+    registry.register("llamacpp", llamacpp_factory)
     return registry

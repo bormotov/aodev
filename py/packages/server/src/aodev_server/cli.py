@@ -7,6 +7,7 @@ import dataclasses
 import os
 import sys
 from pathlib import Path
+from time import monotonic
 from typing import Annotated
 
 import typer
@@ -24,6 +25,7 @@ from aodev_core.logging import (
 from aodev_core.protocols import BackendHealth
 from loguru import logger
 
+from aodev_server import hf_cache
 from aodev_server.config import (
     DEFAULT_BACKEND_ID,
     ConfigError,
@@ -42,6 +44,37 @@ backends_app = typer.Typer(
     help="List and check configured inference backends.",
 )
 app.add_typer(backends_app, name="backends")
+
+hf_cache_app = typer.Typer(
+    add_completion=False,
+    help="List and manage Hugging Face Hub cache models.",
+)
+cache_app = typer.Typer(
+    add_completion=False,
+    help="List cached Hugging Face Hub models.",
+)
+hf_cache_app.add_typer(cache_app, name="cache")
+app.add_typer(hf_cache_app, name="hf")
+
+
+@cache_app.command()
+def list(
+    log_file: LogFile = DEFAULT_LOG_FILE,
+    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    verbose: Verbose = False,
+) -> None:
+    """List models in the Hugging Face Hub cache."""
+    _setup(log_file, log_level, verbose)
+
+    cache_dir = Path.home() / ".cache" / "huggingface" / "hub"
+    try:
+        models = hf_cache.list_cache(cache_dir)
+    except Exception as exc:
+        _echo_error(f"error listing HF cache: {exc}")
+        raise typer.Exit(1) from None
+
+    _echo_service(hf_cache.format_cache_list(models, cache_dir))
+    raise typer.Exit(0)
 
 
 def _validate_log_level(value: str) -> str:
@@ -95,6 +128,10 @@ Verbose = Annotated[
 ShowEvents = Annotated[
     bool,
     typer.Option("--show-events", help="Write one line per turn event to stderr."),
+]
+LoadModel = Annotated[
+    bool,
+    typer.Option("--load", help="Load the model and report load time (llamacpp only)."),
 ]
 
 
@@ -237,8 +274,8 @@ def chat(
     raise typer.Exit(asyncio.run(_main()))
 
 
-@backends_app.command()
-def list(
+@backends_app.command(name="list")
+def list_backends(
     config: ConfigPath = None,
     log_file: LogFile = DEFAULT_LOG_FILE,
     log_level: LogLevel = DEFAULT_LOG_LEVEL,
@@ -266,6 +303,7 @@ def check(
     log_file: LogFile = DEFAULT_LOG_FILE,
     log_level: LogLevel = DEFAULT_LOG_LEVEL,
     verbose: Verbose = False,
+    load: LoadModel = False,
 ) -> None:
     """Check whether a backend is ready to serve requests."""
 
@@ -279,9 +317,14 @@ def check(
         raise typer.Exit(2) from None
 
     if isinstance(backend, BackendHealth):
-        status = asyncio.run(backend.check())
+        start = monotonic()
+        status = asyncio.run(backend.check(load=load))
         if status.ok:
-            _echo_service(f"{backend_id}: {status.detail}")
+            detail = status.detail
+            if load:
+                duration_ms = int((monotonic() - start) * 1000)
+                detail = f"{detail} (loaded in {duration_ms}ms)"
+            _echo_service(f"{backend_id}: {detail}")
             raise typer.Exit(0)
         _echo_error(f"{backend_id}: {status.detail}")
         raise typer.Exit(1)

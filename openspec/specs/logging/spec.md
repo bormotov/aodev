@@ -168,3 +168,24 @@ secret variable MUST be reported by name only.
 - **WHEN** no configuration file exists and the built-in default is used
 - **THEN** the log says the built-in default was used
 - **AND** it names the stub backend
+
+### Requirement: Backend records identify the backend, model and GPU offload
+
+Backend-related records at `INFO` MUST carry the backend identifier, model file name, load time,
+`n_ctx`, `n_gpu_layers`, GPU offload support, generation duration and tokens per second when the
+backend reports them. Prompt text, response text and tool arguments MUST remain `DEBUG`-only. A
+resolved secret MUST never appear in a record at any level. Native library output MUST NOT reach
+stdout; it is suppressed by default and redirected to the log at `DEBUG` where the library allows.
+
+#### Scenario: Streamed turn logs metadata
+
+- **WHEN** a streamed turn completes at `INFO` level
+- **THEN** the records contain the backend identifier, model file name, load time, `n_ctx`,
+  `n_gpu_layers`, GPU offload support, duration and token counts
+- **AND** they contain no prompt or response text
+
+#### Scenario: Native library output is suppressed
+
+- **WHEN** a native inference backend runs with `verbose` false
+- **THEN** no native library output appears on stdout
+- **AND** where the library allows, native output is redirected to the log at `DEBUG`

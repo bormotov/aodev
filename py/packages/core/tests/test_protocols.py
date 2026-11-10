@@ -34,6 +34,8 @@ class FakeBackend:
         yield TextDelta("ok")
         yield Done()
 
+    async def aclose(self) -> None: ...
+
 
 class FakeHealth:
     async def check(self) -> BackendStatus:

@@ -40,11 +40,18 @@ async def build_graph(
     sessions = InMemorySessionStore()
     await sessions.create(session_id)
     backend = backends.select(backend_id)
+    # Only advertise tools to backends that can use them. Backends that do not
+    # support tool calling reject any request carrying tool specs.
+    tools = (
+        ToolRegistry([StubTool(DEFAULT_TOOL_NAME)])
+        if getattr(backend, "supports_tools", True)
+        else ToolRegistry()
+    )
     loop = AgentLoop(
         backend=backend,
         sessions=sessions,
         memory=StubMemory(),
-        tools=ToolRegistry([StubTool(DEFAULT_TOOL_NAME)]),
+        tools=tools,
     )
     agent = AgentConfig(
         id=DEFAULT_AGENT_ID,

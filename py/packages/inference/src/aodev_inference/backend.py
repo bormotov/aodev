@@ -21,6 +21,8 @@ _TOOL_PREFIX = "/tool "
 class StubInferenceBackend:
     """A backend that echoes the prompt instead of performing inference."""
 
+    supports_tools = True
+
     def __init__(self, name: str = "stub") -> None:
         self.name = name
 
@@ -36,8 +38,10 @@ class StubInferenceBackend:
             yield TextDelta(line)
         yield Done()
 
-    async def check(self) -> BackendStatus:
+    async def check(self, load: bool = False) -> BackendStatus:
         return BackendStatus(ok=True, detail=f"stub backend {self.name!r} is ready")
+
+    async def aclose(self) -> None: ...
 
     def _reply(self, messages: tuple[Message, ...]) -> str:
         lines = [

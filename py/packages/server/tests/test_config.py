@@ -3,8 +3,14 @@ from pathlib import Path
 import pytest
 from aodev_core.domain import BackendConfig
 from aodev_inference import StubInferenceBackend
+from aodev_inference.llamacpp import LlamaCppBackend
 from aodev_inference.ollama import OllamaBackend
-from aodev_server.backends import BackendRegistry, default_registry, ollama_factory
+from aodev_server.backends import (
+    BackendRegistry,
+    default_registry,
+    llamacpp_factory,
+    ollama_factory,
+)
 from aodev_server.config import (
     ConfigError,
     load_backends,
@@ -199,9 +205,10 @@ def test_select_unknown_id_is_an_error(tmp_path, monkeypatch) -> None:
 def test_loads_example_config_file() -> None:
     loaded = load_backends("docs/aodev.example.toml")
 
-    assert [b.id for b in loaded.list()] == ["stub", "ollama"]
+    assert [b.id for b in loaded.list()] == ["stub", "ollama", "llamacpp"]
     assert isinstance(loaded.select("stub"), StubInferenceBackend)
     assert isinstance(loaded.select("ollama"), OllamaBackend)
+    assert isinstance(loaded.select("llamacpp"), LlamaCppBackend)
 
 
 def test_config_logging_records_source_and_ids(tmp_path, monkeypatch) -> None:
@@ -340,3 +347,60 @@ def test_ollama_factory_unknown_kind_is_an_error() -> None:
     assert "no-such-kind" in str(excinfo.value)
     assert "ollama" in str(excinfo.value)
     assert "stub" in str(excinfo.value)
+
+
+def test_default_registry_knows_llamacpp() -> None:
+    kinds = default_registry().kinds()
+    assert "llamacpp" in kinds
+
+
+def test_llamacpp_factory_builds_backend() -> None:
+    registry = BackendRegistry()
+    registry.register("llamacpp", llamacpp_factory)
+    config = BackendConfig(
+        id="my-llamacpp",
+        kind="llamacpp",
+        params={"model_path": "/models/llama.gguf"},
+    )
+    backend = registry.build(config)
+    assert isinstance(backend, LlamaCppBackend)
+
+
+def test_llamacpp_factory_unknown_key_is_an_error() -> None:
+    config = BackendConfig(
+        id="bad",
+        kind="llamacpp",
+        params={"model_path": "/models/llama.gguf", "modle_path": "x"},
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        llamacpp_factory(config)
+
+    assert "modle_path" in str(excinfo.value)
+    assert "bad" in str(excinfo.value)
+
+
+def test_llamacpp_factory_missing_model_path_is_an_error() -> None:
+    config = BackendConfig(
+        id="bad",
+        kind="llamacpp",
+        params={},
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        llamacpp_factory(config)
+
+    assert "model_path" in str(excinfo.value)
+
+
+def test_llamacpp_factory_invalid_n_ctx_is_an_error() -> None:
+    config = BackendConfig(
+        id="bad",
+        kind="llamacpp",
+        params={
+            "model_path": "/models/llama.gguf",
+            "n_ctx": -1,
+        },
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        llamacpp_factory(config)
+
+    assert "n_ctx" in str(excinfo.value)
