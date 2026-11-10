@@ -1,0 +1,294 @@
+"""Ollama HTTP inference backend: streaming NDJSON over httpx."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator, Mapping
+from time import monotonic
+
+import httpx
+from aodev_core.domain import (
+    BackendStatus,
+    CompletionChunk,
+    CompletionRequest,
+)
+from aodev_core.errors import BackendError, BackendErrorKind
+from aodev_core.protocols import IdGenerator
+from aodev_core.runtime import Uuid4IdGenerator
+from loguru import logger
+
+from aodev_inference.ollama.mapping import (
+    chunks_from_message,
+    done_from_response,
+    messages_to_ollama,
+    tools_to_ollama,
+)
+
+
+class OllamaBackend:
+    """Streams completions from Ollama's ``/api/chat`` endpoint."""
+
+    def __init__(
+        self,
+        *,
+        backend_id: str,
+        base_url: str,
+        model: str,
+        connect_timeout: float = 5.0,
+        read_timeout: float = 300.0,
+        keep_alive: str | None = None,
+        options: Mapping[str, object] | None = None,
+        api_key: str | None = None,
+        ids: IdGenerator | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._backend_id = backend_id
+        self._base_url = base_url.rstrip("/")
+        self._model = model
+        self._connect_timeout = connect_timeout
+        self._read_timeout = read_timeout
+        self._keep_alive = keep_alive
+        self._options = dict(options or {})
+        self._api_key = api_key
+        self._ids = ids or Uuid4IdGenerator()
+        self._transport = transport
+
+    def _headers(self) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        if self._api_key is not None:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        return headers
+
+    def _build_request(self, request: CompletionRequest) -> dict[str, object]:
+        messages = messages_to_ollama(request.messages)
+        tools = tools_to_ollama(request.tools)
+        options = dict(self._options)
+        if request.temperature is not None:
+            options["temperature"] = request.temperature
+        if request.max_tokens is not None:
+            options["num_predict"] = request.max_tokens
+        body: dict[str, object] = {
+            "model": self._model,
+            "messages": messages,
+            "stream": True,
+        }
+        if tools:
+            body["tools"] = tools
+        if self._keep_alive is not None:
+            body["keep_alive"] = self._keep_alive
+        if options:
+            body["options"] = options
+        return body
+
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        body = self._build_request(request)
+        logger.info(
+            "ollama stream start backend={} model={} messages={} tools={}",
+            self._backend_id,
+            self._model,
+            len(request.messages),
+            len(request.tools),
+        )
+        logger.debug(
+            "ollama request backend={} body={}",
+            self._backend_id,
+            body,
+        )
+        started = monotonic()
+        try:
+            async with httpx.AsyncClient(
+                transport=self._transport,
+                timeout=httpx.Timeout(
+                    connect=self._connect_timeout,
+                    read=self._read_timeout,
+                    write=self._connect_timeout,
+                    pool=self._connect_timeout,
+                ),
+            ) as client:
+                async with client.stream(
+                    "POST",
+                    f"{self._base_url}/api/chat",
+                    json=body,
+                    headers=self._headers(),
+                ) as response:
+                    await self._raise_for_status(response)
+                    seen_done = False
+                    async for line in response.aiter_lines():
+                        if not line.strip():
+                            continue
+                        try:
+                            data = json.loads(line)
+                        except json.JSONDecodeError as exc:
+                            raise BackendError(
+                                BackendErrorKind.BAD_RESPONSE,
+                                f"malformed JSON line: {exc}",
+                            ) from None
+                        if not isinstance(data, Mapping):
+                            raise BackendError(
+                                BackendErrorKind.BAD_RESPONSE,
+                                "response line is not a JSON object",
+                            )
+                        if data.get("done"):
+                            seen_done = True
+                            done = done_from_response(data)
+                        message = data.get("message")
+                        if isinstance(message, Mapping):
+                            for chunk in chunks_from_message(message, self._ids):
+                                yield chunk
+                        if seen_done:
+                            usage = done.usage
+                            logger.info(
+                                "ollama stream done backend={} duration_ms={} finish_reason={} "
+                                "prompt_tokens={} completion_tokens={}",
+                                self._backend_id,
+                                self._elapsed_ms(started),
+                                done.finish_reason,
+                                usage.prompt_tokens if usage else None,
+                                usage.completion_tokens if usage else None,
+                            )
+                            yield done
+                            return
+                    if not seen_done:
+                        raise BackendError(
+                            BackendErrorKind.BAD_RESPONSE,
+                            "stream ended without a final done message",
+                        )
+        except BackendError:
+            raise
+        except httpx.ConnectTimeout as exc:
+            await self._log_failure(started, BackendErrorKind.TIMEOUT, "connect timeout")
+            raise BackendError(
+                BackendErrorKind.TIMEOUT,
+                f"connect timeout to {self._base_url} after {self._connect_timeout}s",
+            ) from exc
+        except httpx.ReadTimeout as exc:
+            await self._log_failure(started, BackendErrorKind.TIMEOUT, "read timeout")
+            raise BackendError(
+                BackendErrorKind.TIMEOUT,
+                f"read timeout from {self._base_url} after {self._read_timeout}s",
+            ) from exc
+        except httpx.ConnectError as exc:
+            await self._log_failure(started, BackendErrorKind.UNAVAILABLE, "connection refused")
+            raise BackendError(
+                BackendErrorKind.UNAVAILABLE,
+                f"cannot connect to {self._base_url}",
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            kind, detail = self._classify_status(exc.response)
+            await self._log_failure(started, kind, detail)
+            raise BackendError(kind, detail, status_code=exc.response.status_code) from exc
+        except httpx.HTTPError as exc:
+            await self._log_failure(started, BackendErrorKind.UNAVAILABLE, str(exc))
+            raise BackendError(
+                BackendErrorKind.UNAVAILABLE,
+                f"transport error: {exc}",
+            ) from exc
+
+    async def _log_failure(self, started: float, kind: BackendErrorKind, detail: str) -> None:
+        logger.warning(
+            "ollama stream failure backend={} kind={} duration_ms={} detail={}",
+            self._backend_id,
+            kind.value,
+            self._elapsed_ms(started),
+            detail,
+        )
+
+    async def check(self) -> BackendStatus:
+        try:
+            async with httpx.AsyncClient(
+                transport=self._transport,
+                timeout=httpx.Timeout(
+                    connect=self._connect_timeout,
+                    read=self._read_timeout,
+                    write=self._connect_timeout,
+                    pool=self._connect_timeout,
+                ),
+            ) as client:
+                response = await client.get(
+                    f"{self._base_url}/api/tags",
+                    headers=self._headers(),
+                )
+                if response.status_code >= 400:
+                    return BackendStatus(
+                        ok=False,
+                        detail=f"server returned {response.status_code}",
+                    )
+                data = response.json()
+        except httpx.ConnectError as exc:
+            return BackendStatus(
+                ok=False,
+                detail=f"cannot connect to {self._base_url}: {exc}",
+            )
+        except httpx.HTTPError as exc:
+            return BackendStatus(
+                ok=False,
+                detail=f"transport error: {exc}",
+            )
+        except (ValueError, json.JSONDecodeError) as exc:
+            return BackendStatus(
+                ok=False,
+                detail=f"invalid /api/tags response: {exc}",
+            )
+
+        models = data.get("models", [])
+        if not isinstance(models, list):
+            return BackendStatus(
+                ok=False,
+                detail="/api/tags returned a non-list models field",
+            )
+        model_names: list[str] = []
+        for entry in models:
+            if isinstance(entry, Mapping):
+                name = entry.get("name")
+                if isinstance(name, str):
+                    model_names.append(name)
+        if self._model in model_names or f"{self._model}:latest" in model_names:
+            return BackendStatus(ok=True, detail=f"model {self._model} is available")
+        return BackendStatus(
+            ok=False,
+            detail=f"model {self._model} not found (available: {', '.join(model_names) or 'none'})",
+        )
+
+    def _elapsed_ms(self, started: float) -> int:
+        return int((monotonic() - started) * 1000)
+
+    def _classify_status(self, response: httpx.Response) -> tuple[BackendErrorKind, str]:
+        detail = self._error_detail_from_read(response)
+        if "not found" in detail.lower() or response.status_code == 404:
+            return BackendErrorKind.MODEL_NOT_FOUND, detail
+        if 400 <= response.status_code < 500:
+            return BackendErrorKind.REJECTED, detail
+        return BackendErrorKind.SERVER_ERROR, detail
+
+    def _error_detail_from_read(self, response: httpx.Response) -> str:
+        """Extract error detail from an already-read response body."""
+
+        try:
+            data = response.json()
+        except (ValueError, json.JSONDecodeError):
+            return response.text[:500]
+        error = data.get("error") if isinstance(data, Mapping) else None
+        if isinstance(error, str):
+            return error[:500]
+        return response.text[:500]
+
+    async def _error_detail(self, response: httpx.Response) -> str:
+        """Read a streaming response body and extract its error detail."""
+
+        try:
+            return self._error_detail_from_read(response)
+        except httpx.ResponseNotRead:
+            body = b""
+            async for chunk in response.aiter_bytes():
+                body += chunk
+            response._content = body
+            return self._error_detail_from_read(response)
+
+    async def _raise_for_status(self, response: httpx.Response) -> None:
+        if response.status_code >= 400:
+            detail = await self._error_detail(response)
+            raise httpx.HTTPStatusError(
+                detail,
+                request=response.request,
+                response=response,
+            )

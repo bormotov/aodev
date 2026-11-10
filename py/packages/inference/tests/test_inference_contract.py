@@ -7,13 +7,41 @@ Every implementation must pass these tests. Add a factory to
 
 from __future__ import annotations
 
+import httpx
 import pytest
-from aodev_core.domain import Completion, CompletionRequest, Message
+from aodev_core.domain import (
+    CompletionChunk,
+    CompletionRequest,
+    Done,
+    Message,
+    TextDelta,
+    ToolCallChunk,
+)
+from aodev_core.inference import collect_completion
 from aodev_core.protocols import InferenceBackend
 from aodev_inference import StubInferenceBackend
+from aodev_inference.ollama import OllamaBackend
 
 IMPLEMENTATIONS = [
     pytest.param(lambda: StubInferenceBackend("contract"), id="stub"),
+    pytest.param(
+        lambda: OllamaBackend(
+            backend_id="contract-ollama",
+            base_url="http://localhost:11434",
+            model="contract-model",
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(
+                    200,
+                    content=(
+                        b'{"message":{"role":"assistant","content":"contract reply"},"done":true,'
+                        b'"done_reason":"stop"}\n'
+                    ),
+                    request=request,
+                )
+            ),
+        ),
+        id="ollama",
+    ),
 ]
 
 
@@ -30,21 +58,42 @@ async def test_backend_satisfies_the_protocol(backend: InferenceBackend) -> None
     assert isinstance(backend, InferenceBackend)
 
 
-async def test_complete_returns_a_completion_for_a_text_prompt(
+async def test_stream_ends_with_exactly_one_done(backend: InferenceBackend) -> None:
+    chunks = [chunk async for chunk in backend.stream(text_request())]
+
+    assert chunks
+    assert isinstance(chunks[-1], Done)
+    assert sum(isinstance(chunk, Done) for chunk in chunks) == 1
+
+
+async def test_concatenated_text_deltas_equal_the_collected_content(
     backend: InferenceBackend,
 ) -> None:
-    completion = await backend.complete(text_request())
+    chunks = [chunk async for chunk in backend.stream(text_request())]
+    completion = await collect_completion(backend.stream(text_request()))
 
-    assert isinstance(completion, Completion)
-    assert completion.content is not None or completion.tool_calls
+    text = "".join(chunk.text for chunk in chunks if isinstance(chunk, TextDelta))
+    assert completion.content == text
 
 
-async def test_complete_is_deterministic_for_the_same_request(
+async def test_collection_is_deterministic_for_the_same_request(
     backend: InferenceBackend,
 ) -> None:
     request = text_request()
 
-    first = await backend.complete(request)
-    second = await backend.complete(request)
+    first = await collect_completion(backend.stream(request))
+    second = await collect_completion(backend.stream(request))
 
     assert first == second
+
+
+async def test_closing_the_stream_stops_it(backend: InferenceBackend) -> None:
+    stream = backend.stream(text_request())
+
+    first: CompletionChunk = await anext(stream)
+    assert isinstance(first, (TextDelta, ToolCallChunk, Done))
+
+    await stream.aclose()
+
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)

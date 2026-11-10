@@ -142,13 +142,19 @@ schema in `api/` before implementing it.
   not been selected yet; choose one via an ADR before adding it to the dev group.
 - CLI: Python entry points use **Typer**. `aodev-server` exposes the `aodev` console script
   (`aodev = "aodev_server.cli:app"`). Commands: `aodev run PROMPT` for one turn and `aodev chat` for
-  one turn per stdin line. Shared options: `--system-prompt`, `--max-steps`, `--backend-name`,
-  `--log-file`, `--log-level`, `--verbose`, `--show-events`. Replies go to stdout; logs, event display
-  and failure details go to stderr. Replies and echoed input keep the terminal's default color; service
-  lines such as event display are cyan and failure details are red. Color is applied only to
-  interactive streams and is disabled by `NO_COLOR`, so piped or redirected output stays plain. There
-  is no `--color`/`--no-color` option. `AODEV_LOG_FILE` and `AODEV_LOG_LEVEL` are the environment
-  fallbacks.
+  one turn per stdin line. A nested `aodev backends` group provides `backends list` and
+  `backends check ID`. Shared options: `--system-prompt`, `--max-steps`, `--backend ID`,
+  `--config PATH`, `--log-file`, `--log-level`, `--verbose`, `--show-events`. Replies go to
+  stdout; logs, event display and failure details go to stderr. Replies and echoed input keep the
+  terminal's default color; service lines such as event display are cyan and failure details are
+  red. Color is applied only to interactive streams and is disabled by `NO_COLOR`, so piped or
+  redirected output stays plain. There is no `--color`/`--no-color` option. `AODEV_LOG_FILE` and
+  `AODEV_LOG_LEVEL` are the environment fallbacks.
+- Backend configuration: backends are named resources defined in a TOML file (default `./aodev.toml`,
+  overridable via `--config` or `AODEV_CONFIG`). Each `[[backends]]` entry carries an opaque `id`,
+  a `kind` (`stub` or `ollama`), and kind-specific parameters. Secrets are referenced by environment
+  variable name (`api_key_env`) and never stored in the config or logs. With no config file, a
+  built-in `stub` backend is used. Example: `docs/aodev.example.toml`.
 - Keep the MVP minimal. Do not build abstractions for cluster concerns in Python.
 
 ## 6. Rust (`cargo`)
@@ -197,12 +203,16 @@ Run from the repository root. Keep this list current.
 ```
 just sync          # uv sync
 just py-test       # uv run pytest
+just py-test-integration  # uv run pytest -m integration
 just py-lint       # uv run ruff check . && uv run ruff format --check .
 just rs-test       # cargo test --workspace
 just rs-lint       # cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 just conformance   # CONFORMANCE_BASE_URL=http://127.0.0.1:8000 just conformance
-uv run aodev run "hello"   # one turn against the stub composition
-uv run aodev chat          # one turn per stdin line
+uv run aodev run "hello"           # one turn against the default stub backend
+uv run aodev chat                  # one turn per stdin line
+uv run aodev backends list         # list configured backends (id<TAB>kind) to stderr
+uv run aodev backends check stub   # check a backend's readiness
+uv run aodev run "hello" --backend stub --config ./aodev.toml  # explicit backend and config
 ```
 
 Add a `dev` recipe (start the Python server) once the server exists, and `web-*` recipes when `web/` is initialised.

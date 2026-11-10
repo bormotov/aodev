@@ -2,6 +2,38 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
+
+
+class BackendErrorKind(StrEnum):
+    """The machine-readable reason an inference backend call failed."""
+
+    UNAVAILABLE = "unavailable"
+    TIMEOUT = "timeout"
+    MODEL_NOT_FOUND = "model_not_found"
+    REJECTED = "rejected"
+    SERVER_ERROR = "server_error"
+    BAD_RESPONSE = "bad_response"
+
+
+class BackendError(RuntimeError):
+    """A classified inference backend failure.
+
+    ``str(error)`` is the human-readable detail; the kind is never parsed from
+    that text.
+    """
+
+    def __init__(
+        self,
+        kind: BackendErrorKind,
+        detail: str,
+        status_code: int | None = None,
+    ) -> None:
+        self.kind = kind
+        self.detail = detail
+        self.status_code = status_code
+        super().__init__(detail)
+
 
 class SessionNotFound(LookupError):
     """Raised when a session store does not know the requested session."""

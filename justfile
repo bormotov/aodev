@@ -7,6 +7,9 @@ sync:
 py-test:
     uv run pytest
 
+py-test-integration:
+    uv run pytest -m integration
+
 py-lint:
     uv run ruff check .
     uv run ruff format --check .

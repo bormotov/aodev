@@ -1,0 +1,105 @@
+"""Registry of backend kinds and the factories that build them."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+
+from aodev_core.domain import BackendConfig
+from aodev_core.protocols import InferenceBackend
+from aodev_inference import StubInferenceBackend
+from aodev_inference.ollama import OllamaBackend
+from aodev_inference.ollama.config import OllamaParams
+
+from aodev_server.errors import ConfigError
+
+BackendFactory = Callable[[BackendConfig], InferenceBackend]
+
+_STUB_KEYS = frozenset({"name"})
+_OLLAMA_KEYS = frozenset(
+    {"base_url", "model", "connect_timeout", "read_timeout", "keep_alive", "options", "api_key_env"}
+)
+
+
+class BackendRegistry:
+    """Maps a backend kind to the factory that builds it."""
+
+    def __init__(self) -> None:
+        self._factories: dict[str, BackendFactory] = {}
+
+    def register(self, kind: str, factory: BackendFactory) -> None:
+        self._factories[kind] = factory
+
+    def kinds(self) -> tuple[str, ...]:
+        return tuple(sorted(self._factories))
+
+    def build(self, config: BackendConfig) -> InferenceBackend:
+        try:
+            factory = self._factories[config.kind]
+        except KeyError:
+            known = ", ".join(self.kinds()) or "none"
+            raise ConfigError(
+                f"backend {config.id!r} has unknown kind {config.kind!r}; known kinds: {known}"
+            ) from None
+        return factory(config)
+
+
+def _reject_unknown_keys(config: BackendConfig, allowed: frozenset[str]) -> None:
+    unknown = sorted(set(config.params) - allowed)
+    if unknown:
+        raise ConfigError(
+            f"backend {config.id!r} of kind {config.kind!r} has unknown keys: {', '.join(unknown)}"
+        )
+
+
+def stub_factory(config: BackendConfig) -> InferenceBackend:
+    """Build the deterministic stub backend."""
+
+    _reject_unknown_keys(config, _STUB_KEYS)
+    name = config.params.get("name", config.id)
+    if not isinstance(name, str) or not name:
+        raise ConfigError(f"backend {config.id!r}: 'name' must be a non-empty string")
+    return StubInferenceBackend(name)
+
+
+def ollama_factory(config: BackendConfig) -> InferenceBackend:
+    """Build an Ollama HTTP backend from its configuration."""
+
+    _reject_unknown_keys(config, _OLLAMA_KEYS)
+
+    params = dict(config.params)
+    api_key_env = params.pop("api_key_env", None)
+    api_key = None
+    if api_key_env is not None:
+        if not isinstance(api_key_env, str) or not api_key_env:
+            raise ConfigError(f"backend {config.id!r}: 'api_key_env' must be a non-empty string")
+        api_key = os.environ.get(api_key_env)
+        if api_key is None:
+            raise ConfigError(
+                f"backend {config.id!r}: environment variable {api_key_env!r} is not set"
+            )
+
+    try:
+        ollama_params = OllamaParams.from_mapping(params)
+    except ValueError as exc:
+        raise ConfigError(f"backend {config.id!r}: {exc}") from None
+
+    return OllamaBackend(
+        backend_id=config.id,
+        base_url=ollama_params.base_url,
+        model=ollama_params.model,
+        connect_timeout=ollama_params.connect_timeout,
+        read_timeout=ollama_params.read_timeout,
+        keep_alive=ollama_params.keep_alive,
+        options=ollama_params.options,
+        api_key=api_key,
+    )
+
+
+def default_registry() -> BackendRegistry:
+    """Return a registry with every built-in backend kind."""
+
+    registry = BackendRegistry()
+    registry.register("stub", stub_factory)
+    registry.register("ollama", ollama_factory)
+    return registry

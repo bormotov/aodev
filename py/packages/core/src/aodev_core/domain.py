@@ -55,11 +55,21 @@ class ToolResult:
 
 
 @dataclass(frozen=True, slots=True)
+class Usage:
+    """Token counts reported by an inference backend."""
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class Completion:
     """A backend response: either text, tool calls, or both."""
 
     content: str | None = None
     tool_calls: tuple[ToolCall, ...] = ()
+    finish_reason: str = "stop"
+    usage: Usage | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +78,50 @@ class CompletionRequest:
 
     messages: tuple[Message, ...] = ()
     tools: tuple[ToolSpec, ...] = ()
+    temperature: float | None = None
+    max_tokens: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TextDelta:
+    """A fragment of assistant text produced by a backend."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallChunk:
+    """A complete tool call produced by a backend."""
+
+    call: ToolCall
+
+
+@dataclass(frozen=True, slots=True)
+class Done:
+    """The final chunk of a completion stream."""
+
+    finish_reason: str = "stop"
+    usage: Usage | None = None
+
+
+CompletionChunk = TextDelta | ToolCallChunk | Done
+
+
+@dataclass(frozen=True, slots=True)
+class BackendStatus:
+    """The result of a backend readiness check."""
+
+    ok: bool
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class BackendConfig:
+    """A named inference backend resource."""
+
+    id: str
+    kind: str
+    params: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +132,7 @@ class AgentConfig:
     name: str
     system_prompt: str = ""
     max_steps: int = 8
+    backend_id: str = "stub"
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,0 +1,21 @@
+# Example aodev configuration file.
+#
+# Copy to aodev.toml and edit as needed. Each [[backends]] entry defines a named
+# inference backend resource with an opaque id and a kind.
+
+[[backends]]
+id = "stub"
+kind = "stub"
+name = "stub"
+
+[[backends]]
+id = "ollama"
+kind = "ollama"
+base_url = "http://localhost:11434"
+model = "llama3"
+connect_timeout = 5
+read_timeout = 300
+keep_alive = "5m"
+options = { temperature = 0.7, num_predict = 128 }
+# api_key_env = "OLLAMA_API_KEY"
+

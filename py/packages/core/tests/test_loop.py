@@ -1,9 +1,22 @@
 import asyncio
+from collections.abc import AsyncIterator
 
 import pytest
-from aodev_core.domain import AgentConfig, Completion, MemoryRecord, ToolCall
+from aodev_core.domain import (
+    AgentConfig,
+    Completion,
+    CompletionChunk,
+    CompletionRequest,
+    Done,
+    MemoryRecord,
+    TextDelta,
+    ToolCall,
+    Usage,
+)
+from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.events import (
     MemoryRecalled,
+    ModelDelta,
     ModelRequested,
     ModelResponded,
     ToolCalled,
@@ -15,6 +28,7 @@ from aodev_core.events import (
 )
 from aodev_core.logging import setup_logging
 from aodev_core.loop import MEMORY_RECALL_LIMIT, AgentLoop
+from aodev_core.protocols import InferenceBackend
 from helpers import (
     BlockingBackend,
     FakeClock,
@@ -28,7 +42,7 @@ from helpers import (
 
 
 def build_loop(
-    backend: ScriptedBackend,
+    backend: InferenceBackend,
     *,
     store: FakeStore | None = None,
     memory: FakeMemory | None = None,
@@ -46,6 +60,35 @@ def build_loop(
     )
 
 
+class ChunkBackend:
+    """Streams an explicit chunk sequence and records requests."""
+
+    def __init__(self, *chunks: CompletionChunk) -> None:
+        self._chunks = chunks
+        self.requests: list[CompletionRequest] = []
+
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        self.requests.append(request)
+        for chunk in self._chunks:
+            yield chunk
+
+
+class SlowBackend:
+    """Emits one delta, then blocks until its stream is closed."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.closed = False
+
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        try:
+            yield TextDelta("partial")
+            self.started.set()
+            await asyncio.Event().wait()
+        finally:
+            self.closed = True
+
+
 async def test_successful_turn_emits_events_and_composes_the_prompt() -> None:
     backend = ScriptedBackend(Completion(content="hello back"))
     store = FakeStore()
@@ -60,6 +103,7 @@ async def test_successful_turn_emits_events_and_composes_the_prompt() -> None:
         TurnStarted,
         MemoryRecalled,
         ModelRequested,
+        ModelDelta,
         ModelResponded,
         TurnFinished,
     ]
@@ -125,6 +169,7 @@ async def test_tool_step_executes_calls_sequentially_and_requests_again() -> Non
         ToolCalled,
         ToolReturned,
         ModelRequested,
+        ModelDelta,
         ModelResponded,
         TurnFinished,
     ]
@@ -286,6 +331,35 @@ async def test_tool_turn_logs_steps_without_prompt_or_tool_content(tmp_path) -> 
     assert "SECRET_ARGUMENT" not in content
 
 
+async def test_streamed_step_logs_finish_reason_and_usage_without_delta_records(tmp_path) -> None:
+    log_path = tmp_path / "aodev.log"
+    setup_logging(log_path, level="INFO")
+
+    usage = Usage(prompt_tokens=4, completion_tokens=7)
+    backend = ChunkBackend(
+        TextDelta("SECRET_"),
+        TextDelta("RESPONSE"),
+        Done(finish_reason="length", usage=usage),
+    )
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    async for _ in loop.run(agent, "session-1", "SECRET_PROMPT"):
+        pass
+
+    content = log_path.read_text(encoding="utf-8")
+    assert "finish_reason=length" in content
+    assert "prompt_tokens=4" in content
+    assert "completion_tokens=7" in content
+    assert content.count("model requested") == 1
+    assert content.count("model responded") == 1
+    assert "SECRET_PROMPT" not in content
+    assert "SECRET_" not in content
+    assert "RESPONSE" not in content
+
+
 async def test_fixed_clock_and_ids_produce_identical_runs() -> None:
     async def run_once():
         backend = ScriptedBackend(Completion(content="reply"))
@@ -312,3 +386,95 @@ async def test_fixed_clock_and_ids_produce_identical_runs() -> None:
     assert [message.id for message in first_session.messages] == [
         message.id for message in second_session.messages
     ]
+
+
+async def test_deltas_are_emitted_in_order_between_request_and_response() -> None:
+    backend = ChunkBackend(
+        TextDelta("a"),
+        TextDelta("b"),
+        TextDelta("c"),
+        Done(),
+    )
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    events = [event async for event in loop.run(agent, "session-1", "hello")]
+
+    assert [type(event) for event in events] == [
+        TurnStarted,
+        MemoryRecalled,
+        ModelRequested,
+        ModelDelta,
+        ModelDelta,
+        ModelDelta,
+        ModelResponded,
+        TurnFinished,
+    ]
+    assert [event.text for event in events if isinstance(event, ModelDelta)] == [
+        "a",
+        "b",
+        "c",
+    ]
+    assert events[-2].completion.content == "abc"
+
+
+async def test_backend_error_carries_its_kind_on_turn_failed() -> None:
+    backend = ScriptedBackend(error=BackendError(BackendErrorKind.TIMEOUT, "read timeout"))
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    events = [event async for event in loop.run(agent, "session-1", "hello")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
+    assert events[-1].error_kind is BackendErrorKind.TIMEOUT
+
+
+async def test_stream_without_done_fails_as_bad_response() -> None:
+    backend = ChunkBackend(TextDelta("partial"))
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    events = [event async for event in loop.run(agent, "session-1", "hello")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
+    assert events[-1].error_kind is BackendErrorKind.BAD_RESPONSE
+
+    session = await store.get("session-1")
+    assert [message.role for message in session.messages] == ["user"]
+
+
+async def test_closing_the_event_iterator_cancels_the_backend_without_partial_history() -> None:
+    backend = SlowBackend()
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    await store.create("session-1")
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    events = loop.run(agent, "session-1", "hello")
+    seen = []
+    async for event in events:
+        seen.append(event)
+        if isinstance(event, ModelDelta):
+            break
+
+    await events.aclose()
+
+    assert [type(event) for event in seen] == [
+        TurnStarted,
+        MemoryRecalled,
+        ModelRequested,
+        ModelDelta,
+    ]
+    assert backend.closed is True
+
+    session = await store.get("session-1")
+    assert [message.role for message in session.messages] == ["user"]
+    assert session.messages[0].content == "hello"

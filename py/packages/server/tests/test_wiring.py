@@ -1,14 +1,46 @@
+"""Tests for the composition root wiring."""
+
+import pytest
+from aodev_core.domain import BackendConfig
 from aodev_core.events import TurnFinished
-from aodev_server.wiring import build_stub_graph
+from aodev_inference import StubInferenceBackend
+from aodev_server.config import LoadedBackends
+from aodev_server.wiring import DEFAULT_BACKEND_ID, build_graph
 
 
-async def test_wiring_runs_one_turn_and_returns_a_stub_reply() -> None:
-    graph = await build_stub_graph(session_id="session-1")
+def make_loaded_backends():
+    stub = StubInferenceBackend("stub")
+    other = StubInferenceBackend("other")
+    return LoadedBackends(
+        configs=(
+            BackendConfig(id="stub", kind="stub"),
+            BackendConfig(id="other", kind="stub"),
+        ),
+        backends={"stub": stub, "other": other},
+    )
 
-    events = [event async for event in graph.loop.run(graph.agent, graph.session_id, "hello")]
 
+@pytest.mark.asyncio
+async def test_build_graph_runs_stub_turn():
+    loaded = make_loaded_backends()
+    graph = await build_graph(
+        loaded, DEFAULT_BACKEND_ID, system_prompt="Be nice.", session_id="session-1"
+    )
+
+    assert graph.session_id == "session-1"
+    assert graph.agent.backend_id == DEFAULT_BACKEND_ID
+    assert graph.agent.system_prompt == "Be nice."
+
+    events = [event async for event in graph.loop.run(graph.agent, "session-1", "hello")]
     assert isinstance(events[-1], TurnFinished)
-    reply = events[-1].message.content
-    assert "[stub-inference backend=stub]" in reply
-    assert "user: hello" in reply
-    assert "No real inference was performed." in reply
+    assert events[-1].message.content is not None
+
+
+@pytest.mark.asyncio
+async def test_build_graph_selects_non_default_backend():
+    loaded = make_loaded_backends()
+    graph = await build_graph(loaded, "other", session_id="session-2")
+
+    assert graph.agent.backend_id == "other"
+    assert isinstance(graph.loop._backend, StubInferenceBackend)
+    assert graph.loop._backend.name == "other"

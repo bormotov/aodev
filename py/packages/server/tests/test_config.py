@@ -1,0 +1,342 @@
+from pathlib import Path
+
+import pytest
+from aodev_core.domain import BackendConfig
+from aodev_inference import StubInferenceBackend
+from aodev_inference.ollama import OllamaBackend
+from aodev_server.backends import BackendRegistry, default_registry, ollama_factory
+from aodev_server.config import (
+    ConfigError,
+    load_backends,
+    resolve_config_path,
+)
+
+
+def write_config(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "aodev.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_option_beats_environment_and_default(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AODEV_CONFIG", str(tmp_path / "env.toml"))
+    option = tmp_path / "option.toml"
+
+    assert resolve_config_path(option) == option
+
+
+def test_environment_beats_default(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AODEV_CONFIG", str(tmp_path / "env.toml"))
+    monkeypatch.chdir(tmp_path)
+    write_config(tmp_path, "")
+
+    assert resolve_config_path(None) == tmp_path / "env.toml"
+
+
+def test_default_path_is_used_when_present(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    write_config(tmp_path, "")
+
+    assert resolve_config_path(None) == Path("aodev.toml")
+
+
+def test_missing_default_path_returns_none(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    assert resolve_config_path(None) is None
+
+
+def test_missing_default_file_falls_back_to_the_builtin_stub(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    loaded = load_backends()
+
+    assert loaded.list() == (BackendConfig(id="stub", kind="stub"),)
+    assert isinstance(loaded.select("stub"), StubInferenceBackend)
+
+
+def test_explicit_missing_path_is_an_error(tmp_path) -> None:
+    missing = tmp_path / "missing.toml"
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_backends(missing)
+
+    assert str(missing) in str(excinfo.value)
+
+
+def test_missing_environment_path_is_an_error(tmp_path, monkeypatch) -> None:
+    missing = tmp_path / "missing.toml"
+    monkeypatch.setenv("AODEV_CONFIG", str(missing))
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_backends()
+
+    assert str(missing) in str(excinfo.value)
+
+
+def test_malformed_toml_names_the_file(tmp_path) -> None:
+    path = write_config(tmp_path, "backends = [\n")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_backends(path)
+
+    assert str(path) in str(excinfo.value)
+
+
+def test_missing_backends_is_an_error(tmp_path) -> None:
+    path = write_config(tmp_path, "")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_backends(path)
+
+    assert "backends" in str(excinfo.value)
+
+
+def test_empty_backends_is_an_error(tmp_path) -> None:
+    path = write_config(tmp_path, "backends = []\n")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_backends(path)
+
+    assert "no backends" in str(excinfo.value)
+
+
+def test_backends_must_be_a_list(tmp_path) -> None:
+    path = write_config(tmp_path, "[backends]\n")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_backends(path)
+
+    assert "array of tables" in str(excinfo.value)
+
+
+def test_backend_entry_must_be_a_table(tmp_path) -> None:
+    path = write_config(tmp_path, "backends = [1]\n")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_backends(path)
+
+    assert "must be a table" in str(excinfo.value)
+
+
+def test_missing_id_is_an_error(tmp_path) -> None:
+    path = write_config(tmp_path, '[[backends]]\nkind = "stub"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_backends(path)
+
+    assert "id" in str(excinfo.value)
+
+
+def test_empty_id_is_an_error(tmp_path) -> None:
+    path = write_config(tmp_path, '[[backends]]\nid = ""\nkind = "stub"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_backends(path)
+
+    assert "id" in str(excinfo.value)
+
+
+def test_missing_kind_is_an_error(tmp_path) -> None:
+    path = write_config(tmp_path, '[[backends]]\nid = "stub"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_backends(path)
+
+    assert "kind" in str(excinfo.value)
+
+
+def test_empty_kind_is_an_error(tmp_path) -> None:
+    path = write_config(tmp_path, '[[backends]]\nid = "stub"\nkind = ""\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_backends(path)
+
+    assert "kind" in str(excinfo.value)
+
+
+def test_duplicate_ids_are_an_error(tmp_path) -> None:
+    path = write_config(
+        tmp_path,
+        '[[backends]]\nid = "one"\nkind = "stub"\n\n[[backends]]\nid = "one"\nkind = "stub"\n',
+    )
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_backends(path)
+
+    assert "duplicate" in str(excinfo.value)
+    assert "one" in str(excinfo.value)
+
+
+def test_loads_backends_and_passes_kind_params(tmp_path) -> None:
+    path = write_config(
+        tmp_path,
+        '[[backends]]\nid = "custom"\nkind = "stub"\nname = "named"\n',
+    )
+
+    loaded = load_backends(path)
+
+    assert loaded.list() == (BackendConfig(id="custom", kind="stub", params={"name": "named"}),)
+    backend = loaded.select("custom")
+    assert isinstance(backend, StubInferenceBackend)
+    assert backend.name == "named"
+
+
+def test_select_unknown_id_is_an_error(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    loaded = load_backends()
+
+    with pytest.raises(ConfigError) as excinfo:
+        loaded.select("missing")
+
+    assert "missing" in str(excinfo.value)
+
+
+def test_loads_example_config_file() -> None:
+    loaded = load_backends("docs/aodev.example.toml")
+
+    assert [b.id for b in loaded.list()] == ["stub", "ollama"]
+    assert isinstance(loaded.select("stub"), StubInferenceBackend)
+    assert isinstance(loaded.select("ollama"), OllamaBackend)
+
+
+def test_config_logging_records_source_and_ids(tmp_path, monkeypatch) -> None:
+    from loguru import logger
+
+    log_lines: list[str] = []
+
+    def sink(message):
+        log_lines.append(message.record["message"])
+
+    logger.remove()
+    logger.add(sink, level="INFO", colorize=False)
+
+    try:
+        load_backends("docs/aodev.example.toml")
+    finally:
+        logger.remove()
+
+    text = "\n".join(log_lines)
+    assert "docs/aodev.example.toml" in text
+    assert "id=stub kind=stub" in text
+    assert "id=ollama kind=ollama" in text
+
+
+def test_config_logging_never_records_secret(tmp_path, monkeypatch) -> None:
+    from loguru import logger
+
+    monkeypatch.setenv("OLLAMA_API_KEY", "super-secret-value")
+
+    log_lines: list[str] = []
+
+    def sink(message):
+        log_lines.append(message.record["message"])
+
+    logger.remove()
+    logger.add(sink, level="INFO", colorize=False)
+
+    try:
+        path = write_config(
+            tmp_path,
+            '[[backends]]\nid = "s"\nkind = "ollama"\n'
+            'base_url = "http://localhost:11434"\nmodel = "llama3"\n'
+            'api_key_env = "OLLAMA_API_KEY"\n',
+        )
+        load_backends(path)
+    finally:
+        logger.remove()
+        monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
+
+    text = "\n".join(log_lines)
+    assert "super-secret-value" not in text
+
+
+def test_default_registry_knows_stub_and_ollama() -> None:
+    kinds = default_registry().kinds()
+    assert "ollama" in kinds
+    assert "stub" in kinds
+
+
+def test_ollama_factory_builds_backend() -> None:
+    registry = BackendRegistry()
+    registry.register("ollama", ollama_factory)
+    config = BackendConfig(
+        id="my-ollama",
+        kind="ollama",
+        params={"base_url": "http://localhost:11434", "model": "llama3"},
+    )
+    backend = registry.build(config)
+    assert isinstance(backend, OllamaBackend)
+
+
+def test_ollama_factory_unknown_key_is_an_error() -> None:
+    config = BackendConfig(
+        id="bad",
+        kind="ollama",
+        params={"base_url": "http://localhost:11434", "model": "llama3", "modle": "x"},
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        ollama_factory(config)
+
+    assert "modle" in str(excinfo.value)
+    assert "bad" in str(excinfo.value)
+
+
+def test_ollama_factory_missing_model_is_an_error() -> None:
+    config = BackendConfig(
+        id="bad",
+        kind="ollama",
+        params={"base_url": "http://localhost:11434"},
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        ollama_factory(config)
+
+    assert "model" in str(excinfo.value)
+
+
+def test_ollama_factory_invalid_timeout_is_an_error() -> None:
+    config = BackendConfig(
+        id="bad",
+        kind="ollama",
+        params={
+            "base_url": "http://localhost:11434",
+            "model": "llama3",
+            "read_timeout": -5,
+        },
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        ollama_factory(config)
+
+    assert "read_timeout" in str(excinfo.value)
+
+
+def test_ollama_factory_missing_secret_variable_is_an_error(monkeypatch) -> None:
+    monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
+    config = BackendConfig(
+        id="secret",
+        kind="ollama",
+        params={
+            "base_url": "http://localhost:11434",
+            "model": "llama3",
+            "api_key_env": "OLLAMA_API_KEY",
+        },
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        ollama_factory(config)
+
+    assert "OLLAMA_API_KEY" in str(excinfo.value)
+    assert "secret" in str(excinfo.value)
+
+
+def test_ollama_factory_unknown_kind_is_an_error() -> None:
+    config = BackendConfig(id="x", kind="no-such-kind", params={})
+    with pytest.raises(ConfigError) as excinfo:
+        default_registry().build(config)
+
+    assert "no-such-kind" in str(excinfo.value)
+    assert "ollama" in str(excinfo.value)
+    assert "stub" in str(excinfo.value)

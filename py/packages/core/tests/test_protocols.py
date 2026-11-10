@@ -1,19 +1,23 @@
 import re
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, timedelta
 
 from aodev_core.domain import (
-    Completion,
+    BackendStatus,
+    CompletionChunk,
     CompletionRequest,
+    Done,
     MemoryRecord,
     Message,
     Session,
+    TextDelta,
     ToolCall,
     ToolResult,
     ToolSpec,
 )
 from aodev_core.errors import SessionNotFound, ToolNotFound
 from aodev_core.protocols import (
+    BackendHealth,
     Clock,
     IdGenerator,
     InferenceBackend,
@@ -26,8 +30,14 @@ from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 
 
 class FakeBackend:
-    async def complete(self, request: CompletionRequest) -> Completion:
-        return Completion(content="ok")
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        yield TextDelta("ok")
+        yield Done()
+
+
+class FakeHealth:
+    async def check(self) -> BackendStatus:
+        return BackendStatus(ok=True, detail="ready")
 
 
 class FakeStore:
@@ -79,6 +89,7 @@ def test_system_clock_is_timezone_aware_utc() -> None:
 
 def test_fakes_satisfy_protocols() -> None:
     assert isinstance(FakeBackend(), InferenceBackend)
+    assert isinstance(FakeHealth(), BackendHealth)
     assert isinstance(FakeStore(), SessionStore)
     assert isinstance(FakeMemory(), Memory)
     assert isinstance(FakeTool(), Tool)

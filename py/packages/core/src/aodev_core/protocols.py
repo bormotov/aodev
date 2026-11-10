@@ -6,12 +6,13 @@ inheriting from anything in this package.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
 from aodev_core.domain import (
-    Completion,
+    BackendStatus,
+    CompletionChunk,
     CompletionRequest,
     MemoryRecord,
     Message,
@@ -24,9 +25,16 @@ from aodev_core.domain import (
 
 @runtime_checkable
 class InferenceBackend(Protocol):
-    """Produces completions for a prompt."""
+    """Streams completion chunks for a prompt."""
 
-    async def complete(self, request: CompletionRequest) -> Completion: ...
+    def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]: ...
+
+
+@runtime_checkable
+class BackendHealth(Protocol):
+    """Reports whether a backend is ready to serve requests."""
+
+    async def check(self) -> BackendStatus: ...
 
 
 @runtime_checkable

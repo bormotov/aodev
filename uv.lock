@@ -76,10 +76,14 @@ version = "0.1.0"
 source = { editable = "py/packages/inference" }
 dependencies = [
     { name = "aodev-core" },
+    { name = "httpx" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "aodev-core", editable = "py/packages/core" }]
+requires-dist = [
+    { name = "aodev-core", editable = "py/packages/core" },
+    { name = "httpx", specifier = ">=0.28.1" },
+]
 
 [[package]]
 name = "aodev-server"

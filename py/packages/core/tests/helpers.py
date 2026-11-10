@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 
 from aodev_core.domain import (
     Completion,
+    CompletionChunk,
     CompletionRequest,
+    Done,
     MemoryRecord,
     Message,
     Session,
+    TextDelta,
     ToolCall,
+    ToolCallChunk,
     ToolResult,
     ToolSpec,
 )
@@ -47,32 +51,37 @@ class SequentialIds:
 
 
 class ScriptedBackend:
-    """Returns scripted completions in order and records every request."""
+    """Streams chunks derived from scripted completions in order and records requests."""
 
     def __init__(self, *completions: Completion, error: BaseException | None = None) -> None:
         self._completions = list(completions)
         self._error = error
         self.requests: list[CompletionRequest] = []
 
-    async def complete(self, request: CompletionRequest) -> Completion:
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
         self.requests.append(request)
         if self._error is not None:
             raise self._error
         if not self._completions:
             raise AssertionError("scripted backend ran out of completions")
-        return self._completions.pop(0)
+        completion = self._completions.pop(0)
+        if completion.content is not None:
+            yield TextDelta(completion.content)
+        for call in completion.tool_calls:
+            yield ToolCallChunk(call)
+        yield Done(finish_reason=completion.finish_reason, usage=completion.usage)
 
 
 class BlockingBackend:
-    """Blocks inside ``complete`` until the surrounding task is cancelled."""
+    """Blocks inside ``stream`` until the surrounding task is cancelled."""
 
     def __init__(self) -> None:
         self.started = asyncio.Event()
 
-    async def complete(self, request: CompletionRequest) -> Completion:
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
         self.started.set()
         await asyncio.Event().wait()
-        raise AssertionError("unreachable")
+        yield Done()
 
 
 class FakeStore:

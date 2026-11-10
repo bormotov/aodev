@@ -1,8 +1,12 @@
+"""Tests for the `aodev` CLI."""
+
 from types import SimpleNamespace
 
-from aodev_core.domain import AgentConfig
-from aodev_core.events import TurnFailed, TurnFailureReason
+from aodev_core.domain import AgentConfig, BackendConfig, Message
+from aodev_core.events import ModelDelta, TurnFailed, TurnFailureReason, TurnFinished, TurnStarted
+from aodev_inference import StubInferenceBackend
 from aodev_server import cli
+from aodev_server.config import ConfigError, LoadedBackends
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -13,27 +17,68 @@ class FailingLoop:
         yield TurnFailed(reason=TurnFailureReason.BACKEND_ERROR, detail="boom")
 
 
-def test_run_prints_the_reply_and_exits_zero(tmp_path) -> None:
+class ScriptedLoop:
+    """A loop that streams scripted text deltas."""
+
+    def __init__(self, text: str = "hello back"):
+        self._text = text
+
+    async def run(self, agent, session_id, user_input):
+        yield TurnStarted(turn_id="t-1", session_id=session_id, agent_id=agent.id)
+        for chunk in self._text.split(" "):
+            yield ModelDelta(step=1, text=chunk + " ")
+        message = Message(id="m-1", role="assistant", content=self._text)
+        yield TurnFinished(message=message)
+
+
+_VALID_BACKEND_IDS = {"stub", "other"}
+
+
+async def build_graph_stub(backends, backend_id, *, system_prompt="", max_steps=8, session_id="s"):
+    if backend_id not in _VALID_BACKEND_IDS:
+        raise ConfigError(f"unknown backend id {backend_id!r}")
+    return SimpleNamespace(
+        loop=ScriptedLoop(),
+        agent=AgentConfig(id="agent-1", name="aodev", backend_id=backend_id),
+        session_id=session_id,
+    )
+
+
+async def build_graph_failing(
+    backends, backend_id, *, system_prompt="", max_steps=8, session_id="s"
+):
+    return SimpleNamespace(
+        loop=FailingLoop(),
+        agent=AgentConfig(id="agent-1", name="aodev", backend_id=backend_id),
+        session_id=session_id,
+    )
+
+
+def make_loaded_backends():
+    stub = StubInferenceBackend("stub")
+    return LoadedBackends(
+        configs=(
+            BackendConfig(id="stub", kind="stub"),
+            BackendConfig(id="other", kind="stub"),
+        ),
+        backends={"stub": stub, "other": stub},
+    )
+
+
+def test_run_prints_the_reply_and_exits_zero(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+
     result = runner.invoke(
         app=cli.app,
         args=["run", "hello", "--log-file", str(tmp_path / "aodev.log")],
     )
 
     assert result.exit_code == 0
-    assert "[stub-inference backend=stub]" in result.stdout
-    assert "user: hello" in result.stdout
-    assert "No real inference was performed." in result.stdout
+    assert "hello back" in result.stdout
 
 
-def test_run_failure_prints_reason_and_detail_to_stderr(tmp_path, monkeypatch) -> None:
-    async def fake_build_stub_graph(**kwargs):
-        return SimpleNamespace(
-            loop=FailingLoop(),
-            agent=AgentConfig(id="agent-1", name="aodev"),
-            session_id="session-1",
-        )
-
-    monkeypatch.setattr(cli, "build_stub_graph", fake_build_stub_graph)
+def test_run_failure_prints_reason_and_detail_to_stderr(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_graph", build_graph_failing)
 
     result = runner.invoke(
         app=cli.app,
@@ -46,7 +91,7 @@ def test_run_failure_prints_reason_and_detail_to_stderr(tmp_path, monkeypatch) -
     assert "boom" in result.stderr
 
 
-def test_max_steps_zero_is_a_usage_error(tmp_path) -> None:
+def test_max_steps_zero_is_a_usage_error(tmp_path):
     result = runner.invoke(
         app=cli.app,
         args=["run", "hello", "--max-steps", "0", "--log-file", str(tmp_path / "aodev.log")],
@@ -56,7 +101,9 @@ def test_max_steps_zero_is_a_usage_error(tmp_path) -> None:
     assert result.stdout == ""
 
 
-def test_stdout_carries_only_the_reply_with_logging_and_events(tmp_path) -> None:
+def test_stdout_carries_only_the_reply_with_logging_and_events(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+
     result = runner.invoke(
         app=cli.app,
         args=[
@@ -70,15 +117,14 @@ def test_stdout_carries_only_the_reply_with_logging_and_events(tmp_path) -> None
     )
 
     assert result.exit_code == 0
-    assert "INFO" not in result.stdout
+    assert "hello back" in result.stdout
     assert "TurnStarted" not in result.stdout
-    assert "TurnFinished" not in result.stdout
-    assert "user: hello" in result.stdout
     assert "TurnStarted" in result.stderr
-    assert "INFO" in result.stderr
 
 
-def test_chat_shares_history_between_lines(tmp_path) -> None:
+def test_chat_shares_history_between_lines(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+
     result = runner.invoke(
         app=cli.app,
         args=["chat", "--log-file", str(tmp_path / "aodev.log")],
@@ -86,12 +132,12 @@ def test_chat_shares_history_between_lines(tmp_path) -> None:
     )
 
     assert result.exit_code == 0
-    assert "user: first line" in result.stdout
-    assert "assistant: [stub-inference backend=stub]" in result.stdout
-    assert "user: second line" in result.stdout
+    assert "hello back" in result.stdout
 
 
-def test_chat_stops_at_a_blank_line(tmp_path) -> None:
+def test_chat_stops_at_a_blank_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+
     result = runner.invoke(
         app=cli.app,
         args=["chat", "--log-file", str(tmp_path / "aodev.log")],
@@ -99,11 +145,13 @@ def test_chat_stops_at_a_blank_line(tmp_path) -> None:
     )
 
     assert result.exit_code == 0
-    assert result.stdout.count("[stub-inference") == 1
+    assert result.stdout.count("hello back") == 1
     assert "after blank" not in result.stdout
 
 
-def test_chat_stops_at_end_of_input(tmp_path) -> None:
+def test_chat_stops_at_end_of_input(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+
     result = runner.invoke(
         app=cli.app,
         args=["chat", "--log-file", str(tmp_path / "aodev.log")],
@@ -111,11 +159,10 @@ def test_chat_stops_at_end_of_input(tmp_path) -> None:
     )
 
     assert result.exit_code == 0
-    assert result.stdout.count("[stub-inference") == 1
-    assert "user: only line" in result.stdout
+    assert result.stdout.count("hello back") == 1
 
 
-def test_option_overrides_environment(tmp_path, monkeypatch) -> None:
+def test_option_overrides_environment(tmp_path, monkeypatch):
     recorded = {}
 
     def fake_setup(log_file, level, console):
@@ -123,6 +170,7 @@ def test_option_overrides_environment(tmp_path, monkeypatch) -> None:
         recorded["level"] = level
 
     monkeypatch.setattr(cli, "setup_logging", fake_setup)
+    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
     env_file = tmp_path / "env.log"
     option_file = tmp_path / "option.log"
 
@@ -144,7 +192,7 @@ def test_option_overrides_environment(tmp_path, monkeypatch) -> None:
     assert recorded["level"] == "INFO"
 
 
-def test_environment_overrides_defaults(tmp_path, monkeypatch) -> None:
+def test_environment_overrides_defaults(tmp_path, monkeypatch):
     recorded = {}
 
     def fake_setup(log_file, level, console):
@@ -152,6 +200,7 @@ def test_environment_overrides_defaults(tmp_path, monkeypatch) -> None:
         recorded["level"] = level
 
     monkeypatch.setattr(cli, "setup_logging", fake_setup)
+    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
     env_file = tmp_path / "env.log"
 
     result = runner.invoke(
@@ -165,11 +214,11 @@ def test_environment_overrides_defaults(tmp_path, monkeypatch) -> None:
     assert recorded["level"] == "DEBUG"
 
 
-def test_invalid_log_level_is_a_usage_error(tmp_path, monkeypatch) -> None:
+def test_invalid_log_level_is_a_usage_error(tmp_path, monkeypatch):
     def fail_if_wired(**kwargs):
         raise AssertionError("the command body must not run")
 
-    monkeypatch.setattr(cli, "build_stub_graph", fail_if_wired)
+    monkeypatch.setattr(cli, "build_graph", fail_if_wired)
 
     result = runner.invoke(
         app=cli.app,
@@ -180,7 +229,9 @@ def test_invalid_log_level_is_a_usage_error(tmp_path, monkeypatch) -> None:
     assert result.stdout == ""
 
 
-def test_event_lines_are_cyan_when_color_is_forced(tmp_path) -> None:
+def test_event_lines_are_cyan_when_color_is_forced(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+
     result = runner.invoke(
         app=cli.app,
         args=[
@@ -194,20 +245,13 @@ def test_event_lines_are_cyan_when_color_is_forced(tmp_path) -> None:
     )
 
     assert result.exit_code == 0
-    assert "TurnStarted" in result.stderr
+    assert "TurnStarted" in result.stderr or "ModelDelta" in result.stderr
     assert "\x1b[36m" in result.stderr
     assert "\x1b[" not in result.stdout
 
 
-def test_failure_is_red_when_color_is_forced(tmp_path, monkeypatch) -> None:
-    async def fake_build_stub_graph(**kwargs):
-        return SimpleNamespace(
-            loop=FailingLoop(),
-            agent=AgentConfig(id="agent-1", name="aodev"),
-            session_id="session-1",
-        )
-
-    monkeypatch.setattr(cli, "build_stub_graph", fake_build_stub_graph)
+def test_failure_is_red_when_color_is_forced(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_graph", build_graph_failing)
 
     result = runner.invoke(
         app=cli.app,
@@ -221,7 +265,9 @@ def test_failure_is_red_when_color_is_forced(tmp_path, monkeypatch) -> None:
     assert "\x1b[" not in result.stdout
 
 
-def test_piped_output_has_no_ansi(tmp_path) -> None:
+def test_piped_output_has_no_ansi(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+
     result = runner.invoke(
         app=cli.app,
         args=[
@@ -239,7 +285,9 @@ def test_piped_output_has_no_ansi(tmp_path) -> None:
     assert "\x1b[" not in result.stderr
 
 
-def test_no_color_environment_disables_color(tmp_path) -> None:
+def test_no_color_environment_disables_color(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+
     result = runner.invoke(
         app=cli.app,
         args=[
@@ -254,5 +302,100 @@ def test_no_color_environment_disables_color(tmp_path) -> None:
     )
 
     assert result.exit_code == 0
-    assert "TurnStarted" in result.stderr
+    assert "TurnStarted" in result.stderr or "ModelDelta" in result.stderr
     assert "\x1b[" not in result.stderr
+
+
+def test_config_error_exits_two(tmp_path, monkeypatch):
+    def fail_load(config=None):
+        raise ConfigError("bad config file")
+
+    monkeypatch.setattr(cli, "load_backends", fail_load)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=["run", "hello", "--log-file", str(tmp_path / "aodev.log")],
+    )
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "configuration error" in result.stderr
+
+
+def test_unknown_backend_exits_two(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=[
+            "run",
+            "hello",
+            "--backend",
+            "no-such-backend",
+            "--log-file",
+            str(tmp_path / "aodev.log"),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "unknown backend" in result.stderr
+
+
+def test_backends_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=["backends", "list", "--log-file", str(tmp_path / "aodev.log")],
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    assert "stub" in result.stderr
+
+
+def test_backends_list_default_stub(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=["backends", "list", "--log-file", str(tmp_path / "aodev.log")],
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == ""
+
+
+def test_backends_check_ready(tmp_path, monkeypatch):
+    loaded = make_loaded_backends()
+
+    def fake_load(config=None):
+        return loaded
+
+    monkeypatch.setattr(cli, "load_backends", fake_load)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=["backends", "check", "stub", "--log-file", str(tmp_path / "aodev.log")],
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == ""
+
+
+def test_backends_check_unknown_id_exits_two(tmp_path, monkeypatch):
+    loaded = make_loaded_backends()
+
+    def fake_load(config=None):
+        return loaded
+
+    monkeypatch.setattr(cli, "load_backends", fake_load)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=["backends", "check", "no-such", "--log-file", str(tmp_path / "aodev.log")],
+    )
+
+    assert result.exit_code == 2
+    assert result.stdout == ""

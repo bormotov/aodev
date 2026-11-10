@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from aodev_core.domain import Completion, MemoryRecord, Message, ToolCall, ToolResult
+from aodev_core.errors import BackendErrorKind
 
 
 class TurnFailureReason(StrEnum):
@@ -36,6 +37,12 @@ class ModelRequested:
 
 
 @dataclass(frozen=True, slots=True)
+class ModelDelta:
+    step: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class ModelResponded:
     step: int
     completion: Completion
@@ -61,12 +68,14 @@ class TurnFinished:
 class TurnFailed:
     reason: TurnFailureReason
     detail: str
+    error_kind: BackendErrorKind | None = None
 
 
 AgentEvent = (
     TurnStarted
     | MemoryRecalled
     | ModelRequested
+    | ModelDelta
     | ModelResponded
     | ToolCalled
     | ToolReturned

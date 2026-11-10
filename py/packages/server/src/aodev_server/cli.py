@@ -10,25 +10,38 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from aodev_core.events import AgentEvent, TurnFailed, TurnFinished
+from aodev_core.events import (
+    AgentEvent,
+    ModelDelta,
+    TurnFailed,
+    TurnFinished,
+)
 from aodev_core.logging import (
     DEFAULT_LOG_FILE,
     DEFAULT_LOG_LEVEL,
     setup_logging,
 )
+from aodev_core.protocols import BackendHealth
 from loguru import logger
 
-from aodev_server.wiring import (
-    DEFAULT_BACKEND_NAME,
-    StubGraph,
-    build_stub_graph,
+from aodev_server.config import (
+    DEFAULT_BACKEND_ID,
+    ConfigError,
+    load_backends,
 )
+from aodev_server.wiring import build_graph
 
 app = typer.Typer(
     add_completion=False,
     no_args_is_help=True,
-    help="Run agent turns against the stub composition.",
+    help="Run agent turns against the configured backend composition.",
 )
+
+backends_app = typer.Typer(
+    add_completion=False,
+    help="List and check configured inference backends.",
+)
+app.add_typer(backends_app, name="backends")
 
 
 def _validate_log_level(value: str) -> str:
@@ -50,9 +63,13 @@ MaxSteps = Annotated[
     int,
     typer.Option("--max-steps", min=1, help="Maximum number of backend calls per turn."),
 ]
-BackendName = Annotated[
+BackendId = Annotated[
     str,
-    typer.Option("--backend-name", help="Name the stub backend reports."),
+    typer.Option("--backend", help="Backend id to use for the turn."),
+]
+ConfigPath = Annotated[
+    str | None,
+    typer.Option("--config", help="Path to the TOML configuration file."),
 ]
 LogFile = Annotated[
     Path,
@@ -106,34 +123,58 @@ def _echo_error(message: str) -> None:
     typer.secho(message, fg=typer.colors.RED, err=True, color=_color_mode())
 
 
-def _setup(
-    log_file: Path,
-    log_level: str,
-    verbose: bool,
-) -> None:
+def _setup(log_file: Path, log_level: str, verbose: bool) -> None:
     setup_logging(log_file, level=log_level, console=verbose)
 
 
+async def _load_graph(
+    backend_id: str,
+    config_path: str | None,
+    system_prompt: str,
+    max_steps: int,
+    session_id: str,
+):
+    """Load backends and build the graph, raising ConfigError on failure."""
+
+    loaded = load_backends(config_path)
+    return await build_graph(
+        loaded,
+        backend_id,
+        system_prompt=system_prompt,
+        max_steps=max_steps,
+        session_id=session_id,
+    )
+
+
 async def _run_turn(
-    graph: StubGraph,
+    graph,
     user_input: str,
     *,
     show_events: bool,
 ) -> str | None:
-    """Consume one turn, print its reply, and return it (or None on failure)."""
+    """Consume one turn, stream the reply to stdout, and return it (or None on failure)."""
 
-    reply: str | None = None
+    reply_written = False
     async for event in graph.loop.run(graph.agent, graph.session_id, user_input):
         if show_events:
             _echo_service(_format_event(event))
-        if isinstance(event, TurnFinished):
-            reply = event.message.content
+        if isinstance(event, ModelDelta):
+            if not reply_written:
+                reply_written = True
+            typer.echo(event.text, nl=False, color=_color_mode())
+        elif isinstance(event, TurnFinished):
+            if not reply_written:
+                typer.echo(event.message.content)
+            reply_written = True
         elif isinstance(event, TurnFailed):
-            _echo_error(f"{event.reason.value}: {event.detail}")
-            reply = None
-    if reply is not None:
-        typer.echo(reply)
-    return reply
+            _echo_error(
+                f"{event.reason.value}: {event.detail}"
+                + (f" (kind={event.error_kind.value})" if event.error_kind is not None else "")
+            )
+            return None
+    if reply_written:
+        typer.echo("")
+    return "" if reply_written else None
 
 
 @app.command()
@@ -141,7 +182,8 @@ def run(
     prompt: Annotated[str, typer.Argument(help="The user prompt for a single turn.")],
     system_prompt: SystemPrompt = "",
     max_steps: MaxSteps = 8,
-    backend_name: BackendName = DEFAULT_BACKEND_NAME,
+    backend: BackendId = DEFAULT_BACKEND_ID,
+    config: ConfigPath = None,
     log_file: LogFile = DEFAULT_LOG_FILE,
     log_level: LogLevel = DEFAULT_LOG_LEVEL,
     verbose: Verbose = False,
@@ -151,24 +193,22 @@ def run(
 
     _setup(log_file, log_level, verbose)
 
-    async def _main() -> int:
-        graph = await build_stub_graph(
-            system_prompt=system_prompt,
-            max_steps=max_steps,
-            backend_name=backend_name,
-            session_id="run-session",
-        )
-        reply = await _run_turn(graph, prompt, show_events=show_events)
-        return 0 if reply is not None else 1
+    try:
+        graph = asyncio.run(_load_graph(backend, config, system_prompt, max_steps, "run-session"))
+    except ConfigError as exc:
+        _echo_error(f"configuration error: {exc}")
+        raise typer.Exit(2) from None
 
-    raise typer.Exit(asyncio.run(_main()))
+    reply = asyncio.run(_run_turn(graph, prompt, show_events=show_events))
+    raise typer.Exit(0 if reply is not None else 1)
 
 
 @app.command()
 def chat(
     system_prompt: SystemPrompt = "",
     max_steps: MaxSteps = 8,
-    backend_name: BackendName = DEFAULT_BACKEND_NAME,
+    backend: BackendId = DEFAULT_BACKEND_ID,
+    config: ConfigPath = None,
     log_file: LogFile = DEFAULT_LOG_FILE,
     log_level: LogLevel = DEFAULT_LOG_LEVEL,
     verbose: Verbose = False,
@@ -178,13 +218,13 @@ def chat(
 
     _setup(log_file, log_level, verbose)
 
+    try:
+        graph = asyncio.run(_load_graph(backend, config, system_prompt, max_steps, "chat-session"))
+    except ConfigError as exc:
+        _echo_error(f"configuration error: {exc}")
+        raise typer.Exit(2) from None
+
     async def _main() -> int:
-        graph = await build_stub_graph(
-            system_prompt=system_prompt,
-            max_steps=max_steps,
-            backend_name=backend_name,
-            session_id="chat-session",
-        )
         for line in sys.stdin:
             text = line.rstrip("\n")
             if not text.strip():
@@ -195,3 +235,55 @@ def chat(
         return 0
 
     raise typer.Exit(asyncio.run(_main()))
+
+
+@backends_app.command()
+def list(
+    config: ConfigPath = None,
+    log_file: LogFile = DEFAULT_LOG_FILE,
+    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    verbose: Verbose = False,
+) -> None:
+    """List configured backends (id<TAB>kind) to stderr."""
+
+    _setup(log_file, log_level, verbose)
+
+    try:
+        loaded = load_backends(config)
+    except ConfigError as exc:
+        _echo_error(f"configuration error: {exc}")
+        raise typer.Exit(2) from None
+
+    for backend_config in loaded.list():
+        _echo_service(f"{backend_config.id}\t{backend_config.kind}")
+    raise typer.Exit(0)
+
+
+@backends_app.command()
+def check(
+    backend_id: str,
+    config: ConfigPath = None,
+    log_file: LogFile = DEFAULT_LOG_FILE,
+    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    verbose: Verbose = False,
+) -> None:
+    """Check whether a backend is ready to serve requests."""
+
+    _setup(log_file, log_level, verbose)
+
+    try:
+        loaded = load_backends(config)
+        backend = loaded.select(backend_id)
+    except ConfigError as exc:
+        _echo_error(f"configuration error: {exc}")
+        raise typer.Exit(2) from None
+
+    if isinstance(backend, BackendHealth):
+        status = asyncio.run(backend.check())
+        if status.ok:
+            _echo_service(f"{backend_id}: {status.detail}")
+            raise typer.Exit(0)
+        _echo_error(f"{backend_id}: {status.detail}")
+        raise typer.Exit(1)
+    _echo_service(f"{backend_id}: no health check available")
+    raise typer.Exit(0)

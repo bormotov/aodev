@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
-from aodev_core.domain import Completion, CompletionRequest, Message, ToolCall
+from collections.abc import AsyncIterator
+
+from aodev_core.domain import (
+    BackendStatus,
+    CompletionChunk,
+    CompletionRequest,
+    Done,
+    Message,
+    TextDelta,
+    ToolCall,
+    ToolCallChunk,
+)
 
 _TOOL_PREFIX = "/tool "
 
@@ -13,13 +24,20 @@ class StubInferenceBackend:
     def __init__(self, name: str = "stub") -> None:
         self.name = name
 
-    async def complete(self, request: CompletionRequest) -> Completion:
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
         last = request.messages[-1] if request.messages else None
         if last is not None and last.role == "user" and last.content.startswith(_TOOL_PREFIX):
             tool_call = _parse_tool_directive(last)
             if tool_call is not None:
-                return Completion(tool_calls=(tool_call,))
-        return Completion(content=self._reply(request.messages))
+                yield ToolCallChunk(tool_call)
+                yield Done()
+                return
+        for line in self._reply(request.messages).splitlines(keepends=True):
+            yield TextDelta(line)
+        yield Done()
+
+    async def check(self) -> BackendStatus:
+        return BackendStatus(ok=True, detail=f"stub backend {self.name!r} is ready")
 
     def _reply(self, messages: tuple[Message, ...]) -> str:
         lines = [

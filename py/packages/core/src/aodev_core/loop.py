@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
+from contextlib import aclosing
 from datetime import datetime
 
 from loguru import logger
@@ -12,11 +13,13 @@ from aodev_core.domain import (
     CompletionRequest,
     MemoryRecord,
     Message,
+    TextDelta,
 )
-from aodev_core.errors import SessionNotFound
+from aodev_core.errors import BackendError, BackendErrorKind, SessionNotFound
 from aodev_core.events import (
     AgentEvent,
     MemoryRecalled,
+    ModelDelta,
     ModelRequested,
     ModelResponded,
     ToolCalled,
@@ -26,6 +29,7 @@ from aodev_core.events import (
     TurnFinished,
     TurnStarted,
 )
+from aodev_core.inference import CompletionAccumulator
 from aodev_core.protocols import (
     Clock,
     IdGenerator,
@@ -74,7 +78,11 @@ class AgentLoop:
         turn_id = self._ids.new_id()
         yield TurnStarted(turn_id=turn_id, session_id=session_id, agent_id=agent.id)
 
-        with logger.contextualize(session_id=session_id, turn_id=turn_id):
+        with logger.contextualize(
+            session_id=session_id,
+            turn_id=turn_id,
+            backend_id=agent.backend_id,
+        ):
             logger.info("turn started agent_id={}", agent.id)
 
             try:
@@ -109,24 +117,44 @@ class AgentLoop:
                 logger.info("model requested step={} message_count={}", steps, len(prompt))
 
                 started = self._clock.now()
+                accumulator = CompletionAccumulator()
                 try:
-                    completion = await self._backend.complete(
-                        CompletionRequest(
-                            messages=prompt,
-                            tools=tuple(self._tools.specs()),
+                    async with aclosing(
+                        self._backend.stream(
+                            CompletionRequest(
+                                messages=prompt,
+                                tools=tuple(self._tools.specs()),
+                            )
                         )
+                    ) as chunks:
+                        async for chunk in chunks:
+                            if isinstance(chunk, TextDelta):
+                                yield ModelDelta(step=steps, text=chunk.text)
+                            accumulator.add(chunk)
+                    completion = accumulator.completion()
+                except BackendError as exc:
+                    yield self._failure(
+                        TurnFailureReason.BACKEND_ERROR,
+                        _failure_detail(exc),
+                        error_kind=exc.kind,
                     )
+                    return
                 except Exception as exc:
                     yield self._failure(TurnFailureReason.BACKEND_ERROR, _failure_detail(exc))
                     return
 
                 duration_ms = self._elapsed_ms(started)
                 yield ModelResponded(step=steps, completion=completion, duration_ms=duration_ms)
+                usage = completion.usage
                 logger.info(
-                    "model responded step={} duration_ms={} tool_calls={}",
+                    "model responded step={} duration_ms={} finish_reason={} tool_calls={} "
+                    "prompt_tokens={} completion_tokens={}",
                     steps,
                     duration_ms,
+                    completion.finish_reason,
                     len(completion.tool_calls),
+                    usage.prompt_tokens if usage else None,
+                    usage.completion_tokens if usage else None,
                 )
 
                 assistant_message = Message(
@@ -194,7 +222,16 @@ class AgentLoop:
         finished = self._clock.now()
         return int((finished - started).total_seconds() * 1000)
 
-    def _failure(self, reason: TurnFailureReason, detail: str) -> TurnFailed:
+    def _failure(
+        self,
+        reason: TurnFailureReason,
+        detail: str,
+        error_kind: BackendErrorKind | None = None,
+    ) -> TurnFailed:
         logger.debug("turn failure detail={}", detail)
-        logger.info("turn failed reason={}", reason.value)
-        return TurnFailed(reason=reason, detail=detail)
+        logger.info(
+            "turn failed reason={} error_kind={}",
+            reason.value,
+            error_kind.value if error_kind else None,
+        )
+        return TurnFailed(reason=reason, detail=detail, error_kind=error_kind)

@@ -1,4 +1,4 @@
-"""Composition root: builds the stub graph the CLI runs against."""
+"""Composition root: builds the agent loop from a resolved backend configuration."""
 
 from __future__ import annotations
 
@@ -7,17 +7,16 @@ from dataclasses import dataclass
 from aodev_core.domain import AgentConfig
 from aodev_core.loop import AgentLoop
 from aodev_core.tools import StubTool, ToolRegistry
-from aodev_inference import StubInferenceBackend
 from aodev_store import InMemorySessionStore, StubMemory
 
 DEFAULT_AGENT_ID = "agent-1"
 DEFAULT_AGENT_NAME = "aodev"
-DEFAULT_BACKEND_NAME = "stub"
+DEFAULT_BACKEND_ID = "stub"
 DEFAULT_TOOL_NAME = "echo"
 
 
 @dataclass(frozen=True, slots=True)
-class StubGraph:
+class Graph:
     """The wired loop, its agent configuration and the created session id."""
 
     loop: AgentLoop
@@ -25,19 +24,24 @@ class StubGraph:
     session_id: str
 
 
-async def build_stub_graph(
+async def build_graph(
+    backends,
+    backend_id: str = DEFAULT_BACKEND_ID,
     *,
     system_prompt: str = "",
     max_steps: int = 8,
-    backend_name: str = DEFAULT_BACKEND_NAME,
     session_id: str,
-) -> StubGraph:
-    """Build the default stub graph and create its session."""
+) -> Graph:
+    """Build the agent graph from a resolved backend configuration.
+
+    Creates the session and wires the loop with the selected backend.
+    """
 
     sessions = InMemorySessionStore()
     await sessions.create(session_id)
+    backend = backends.select(backend_id)
     loop = AgentLoop(
-        backend=StubInferenceBackend(backend_name),
+        backend=backend,
         sessions=sessions,
         memory=StubMemory(),
         tools=ToolRegistry([StubTool(DEFAULT_TOOL_NAME)]),
@@ -47,5 +51,6 @@ async def build_stub_graph(
         name=DEFAULT_AGENT_NAME,
         system_prompt=system_prompt,
         max_steps=max_steps,
+        backend_id=backend_id,
     )
-    return StubGraph(loop=loop, agent=agent, session_id=session_id)
+    return Graph(loop=loop, agent=agent, session_id=session_id)

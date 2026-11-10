@@ -30,6 +30,9 @@ aodev-tools = { workspace = true }
 [tool.pytest.ini_options]
 testpaths = ["py", "tools"]
 asyncio_mode = "auto"
+markers = [
+    "integration: integration tests requiring a live backend (skipped by default)",
+]
 
 [tool.ruff]
 line-length = 100
