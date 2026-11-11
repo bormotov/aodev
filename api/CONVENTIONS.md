@@ -1,0 +1,124 @@
+# API Conventions
+
+These conventions apply to the language-neutral HTTP API contract defined in
+`api/openapi.yaml` and shared by every implementation (Python MVP, Rust
+cluster, WebUI, and any third-party client). All implementations MUST follow
+them; all clients MAY rely on them.
+
+## Base Path
+
+All API paths are rooted at `/v1`. No path, request field or required
+response field refers to a node or host (the contract is node-agnostic).
+
+## Content Types
+
+Request and response bodies are JSON encoded in UTF-8, **except** the turn
+event stream (`streamTurnEvents`), which uses `text/event-stream` (server-sent
+events).
+
+## Identifiers
+
+All resource identifiers (session id, turn id, backend id, cursor, etc.) are
+opaque strings matching `^[A-Za-z0-9_-]{1,128}$`. Clients MUST NOT parse
+identifier structure or rely on any particular format.
+
+## Timestamps
+
+All timestamps are RFC 3339 in UTC, with a trailing `Z` (for example,
+`2026-11-11T15:30:00Z`).
+
+## Pagination
+
+List endpoints support two query parameters:
+
+- `limit` — an integer from 1 to 200, default 50.
+- `cursor` — an opaque token returned by a previous page.
+
+Responses have the shape `{ items, next_cursor }` where `next_cursor` is `null`
+on the last page.
+
+## Evolution
+
+Changes inside `v1` are additive only:
+
+- New response fields, event types and content part types MAY be added.
+- Clients MUST ignore unknown response fields, unknown event types and unknown
+  content part types.
+- Request bodies are strict (`additionalProperties: false`); unknown request
+  fields are rejected rather than silently ignored.
+- A breaking change requires a new API version (for example `/v2`).
+
+## Errors
+
+Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
+`code` field:
+
+| code | HTTP status | Meaning |
+|------|-------------|---------|
+| `validation_error` | 400 | Invalid request body or parameters |
+| `unauthorized` | 401 | Missing or invalid bearer token |
+| `session_not_found` | 404 | Session does not exist |
+| `turn_not_found` | 404 | Turn does not exist |
+| `backend_not_found` | 404 | Backend does not exist |
+| `session_busy` | 409 | A turn is already running on the session |
+| `session_conflict` | 409 | Concurrent write conflict on the session |
+| `events_expired` | 410 | Requested event stream events are no longer retained |
+| `internal_error` | 500 | Unexpected server failure |
+
+Failures of a turn that is already running are not HTTP errors; they are part
+of the turn (carried by `turn.failed`).
+
+## Security
+
+The contract declares an HTTP bearer scheme. Whether a deployment requires a
+token is a deployment matter; the contract does not describe cross-origin rules
+or bind addresses.
+
+## Session and Turn Lifecycle
+
+- `createSession` returns `201` with the session; the body carries the inline
+  agent configuration, stored with the session as a snapshot.
+- `createTurn` returns `202` immediately with a `Turn` (status `running`) and
+  the id of the appended user message. Progress is observed through
+  `streamTurnEvents`. Closing or losing that connection does NOT cancel the
+  turn; a client may reconnect any number of times.
+- Cancellation is explicit via `cancelTurn` (idempotent; returns the turn).
+- At most one turn is active per session; `createTurn` on a busy session fails
+  with `409 session_busy`.
+- A turn ends in exactly one terminal status: `finished`, `failed` or
+  `cancelled`. A failed turn carries `reason`, `error_kind` and `detail`.
+
+## Agents and Memory
+
+Agents and memory are not resources in this version. A session is created with
+an inline agent configuration `{system_prompt, backend_id, max_steps}` stored
+with the session as a snapshot. The `agent` property is designed so a reference
+to a future agent resource can be added alongside it without breaking existing
+clients.
+
+## Event Stream
+
+`streamTurnEvents` uses standard server-sent events: `event:` is the event
+type, `id:` is a sequence number unique and increasing within the turn, and
+`data:` is a JSON object. The server sends a comment line as a heartbeat at
+least every 15 seconds and closes the stream after the terminal event. A client
+reconnects with `Last-Event-ID`; the server replays everything after it. Events
+of a running turn are retained and SHOULD be retained for at least 5 minutes
+after the turn ends; a request for events no longer retained fails with
+`410 events_expired`. Events are not persisted by this version; only messages
+and the turn record are durable.
+
+## Conformance Backend Profile
+
+To test turns deterministically without a model, an implementation started in
+conformance mode exposes a backend with id `conformance`:
+
+- The reply contains the text of the last user message, delivered in at least
+  two `model.delta` events.
+- A user message starting with `/tool <name> <rest>` causes one tool call,
+  its result and a final reply.
+- A user message `/fail` makes the backend fail.
+- A user message `/slow` keeps the turn running until it is cancelled.
+
+This profile is documented so that conformance suites can test turn behavior
+without a real model and with deterministic results.

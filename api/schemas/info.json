@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/info.json",
+  "title": "Info",
+  "description": "API version, implementation and capabilities reported by getInfo.",
+  "type": "object",
+  "required": ["version", "implementation", "capabilities"],
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "API version string."
+    },
+    "implementation": {
+      "type": "string",
+      "description": "Implementation name (e.g. python-mvp, rust-cluster)."
+    },
+    "capabilities": {
+      "type": "array",
+      "description": "Set of supported capability names.",
+      "items": {
+        "type": "string",
+        "enum": ["sessions", "turns", "turn-events-resume", "backends"]
+      },
+      "uniqueItems": true
+    }
+  },
+  "additionalProperties": false
+}

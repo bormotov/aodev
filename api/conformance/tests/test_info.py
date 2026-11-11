@@ -1,0 +1,64 @@
+"""Conformance tests for `getInfo` and capabilities."""
+
+from __future__ import annotations
+
+import jsonschema
+import pytest
+
+CORE_CAPABILITIES = {"sessions", "turns", "backends"}
+
+
+def _get_info(base_url: str) -> dict:
+    import httpx
+
+    response = httpx.get(f"{base_url}/info", timeout=10.0)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_info_returns_version_implementation_capabilities(base_url: str) -> None:
+    """GET /v1/info returns version, implementation and capabilities."""
+    body = _get_info(base_url)
+
+    assert "version" in body
+    assert isinstance(body["version"], str)
+    assert body["version"]
+
+    assert "implementation" in body
+    assert isinstance(body["implementation"], str)
+    assert body["implementation"]
+
+    assert "capabilities" in body
+    assert isinstance(body["capabilities"], list)
+
+
+def test_info_capabilities_are_valid(base_url: str) -> None:
+    """Capabilities are drawn from the known set."""
+    body = _get_info(base_url)
+
+    known = {"sessions", "turns", "turn-events-resume", "backends"}
+    for cap in body["capabilities"]:
+        assert cap in known, f"unknown capability {cap!r}"
+
+
+def test_core_capabilities_are_mandatory(base_url: str) -> None:
+    """Core capabilities are mandatory per the contract."""
+    body = _get_info(base_url)
+
+    missing = CORE_CAPABILITIES - set(body["capabilities"])
+    assert not missing, f"missing core capabilities: {sorted(missing)}"
+
+
+def test_info_response_validates_against_schema(base_url: str) -> None:
+    """The info response validates against the info schema."""
+    import json
+    import pathlib
+
+    body = _get_info(base_url)
+
+    schema_path = pathlib.Path(__file__).parent.parent.parent / "schemas" / "info.json"
+    if not schema_path.exists():
+        pytest.skip("info schema not yet defined under api/schemas/")
+    with open(schema_path) as fh:
+        schema = json.load(fh)
+    jsonschema.validate(body, schema)

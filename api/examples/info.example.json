@@ -1,0 +1,5 @@
+{
+  "version": "1.0.0",
+  "implementation": "python-mvp",
+  "capabilities": ["sessions", "turns", "turn-events-resume", "backends"]
+}

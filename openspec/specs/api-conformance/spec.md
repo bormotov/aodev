@@ -1,0 +1,149 @@
+# api-conformance Specification
+
+## Purpose
+
+Defines the black-box conformance test suite over HTTP for the API contract: configuration by base URL and optional token, schema validation of every response body, server-sent event reading, capability-gated tests from `getInfo`, and a deterministic conformance backend profile for testing turns without a model.
+
+## Requirements
+
+### Requirement: Conformance suite is black-box over HTTP
+The conformance suite SHALL be black-box tests over HTTP, configured by `CONFORMANCE_BASE_URL` and optional `CONFORMANCE_TOKEN`.
+
+#### Scenario: Base URL and token configuration
+- **WHEN** the conformance suite runs
+- **THEN** it reads `CONFORMANCE_BASE_URL` and optional `CONFORMANCE_TOKEN`
+
+### Requirement: Response body schema validation
+The harness SHALL validate every response body against the schemas of the contract.
+
+#### Scenario: Response bodies validated
+- **WHEN** a response is received
+- **THEN** its body is validated against the corresponding contract schema
+
+### Requirement: Server-sent event reading
+The harness SHALL read server-sent events from `streamTurnEvents`.
+
+#### Scenario: SSE events are read
+- **WHEN** `streamTurnEvents` is invoked
+- **THEN** the harness reads the SSE event stream
+
+### Requirement: Capability gating
+The suite SHALL gate tests on the capabilities reported by `getInfo` (`sessions`, `turns`, `turn-events-resume`, `backends`). Core capabilities SHALL be mandatory.
+
+#### Scenario: Tests gated on capabilities
+- **WHEN** `getInfo` reports capabilities
+- **THEN** tests are gated accordingly, and core capabilities are mandatory
+
+### Requirement: Covered behaviour - info and capabilities
+The suite SHALL cover info and capabilities.
+
+#### Scenario: Info and capabilities tested
+- **WHEN** `getInfo` is invoked
+- **THEN** the suite validates API version, implementation and capabilities
+
+### Requirement: Covered behaviour - session CRUD with pagination
+The suite SHALL cover session create, list with pagination, get, patch and delete.
+
+#### Scenario: Session CRUD tested
+- **WHEN** session operations are invoked
+- **THEN** create returns 201, list is paginated and newest-updated first, get returns the session, patch updates title only, delete returns 204
+
+### Requirement: Covered behaviour - messages listing and order
+The suite SHALL cover messages listing and order.
+
+#### Scenario: Messages listed ascending
+- **WHEN** `listMessages` is invoked
+- **THEN** messages are returned in ascending order
+
+### Requirement: Covered behaviour - full turn
+The suite SHALL cover a full turn with event order and persisted messages.
+
+#### Scenario: Full turn with event order
+- **WHEN** `createTurn` is invoked and events are streamed
+- **THEN** events arrive in order and messages are persisted
+
+### Requirement: Covered behaviour - tool turn
+The suite SHALL cover a tool turn.
+
+#### Scenario: Tool turn tested
+- **WHEN** a turn requests a tool call
+- **THEN** the tool call, its result and a final reply are observed
+
+### Requirement: Covered behaviour - failed turn
+The suite SHALL cover a failed turn.
+
+#### Scenario: Failed turn tested
+- **WHEN** a turn fails
+- **THEN** the turn ends with `turn.failed` carrying reason, error_kind and detail
+
+### Requirement: Covered behaviour - cancellation
+The suite SHALL cover cancellation.
+
+#### Scenario: Cancellation tested
+- **WHEN** `cancelTurn` is invoked
+- **THEN** the turn ends with `turn.cancelled`
+
+### Requirement: Covered behaviour - busy session
+The suite SHALL cover a busy session.
+
+#### Scenario: Busy session tested
+- **WHEN** `createTurn` is invoked on a session with an active turn
+- **THEN** the response is `409 session_busy`
+
+### Requirement: Covered behaviour - reconnection and events_expired
+The suite SHALL cover reconnecting with `Last-Event-ID` and `events_expired`.
+
+#### Scenario: Reconnection with Last-Event-ID
+- **WHEN** a client reconnects with `Last-Event-ID`
+- **THEN** events after that id are replayed
+
+#### Scenario: events_expired tested
+- **WHEN** events are no longer retained
+- **THEN** the response is `410 events_expired`
+
+### Requirement: Covered behaviour - problem documents
+The suite SHALL cover problem documents for each error code.
+
+#### Scenario: Problem documents for each error code
+- **WHEN** each error condition is triggered
+- **THEN** a Problem+JSON document with the corresponding `code` is returned
+
+### Requirement: Covered behaviour - strict request validation
+The suite SHALL cover strict request validation.
+
+#### Scenario: Strict request validation tested
+- **WHEN** a request body contains an unknown field
+- **THEN** the request is rejected
+
+### Requirement: Covered behaviour - unknown ids
+The suite SHALL cover unknown ids.
+
+#### Scenario: Unknown ids tested
+- **WHEN** an unknown session or turn id is used
+- **THEN** the response is `404` with the appropriate code
+
+### Requirement: Covered behaviour - bearer token handling
+The suite SHALL cover bearer token handling when a token is configured.
+
+#### Scenario: Bearer token handling
+- **WHEN** a token is configured and a request is made without it
+- **THEN** the response is `401 unauthorized`
+
+### Requirement: Conformance backend profile
+To test turns deterministically without a model, an implementation started in conformance mode SHALL expose a backend with id `conformance`. The reply SHALL contain the text of the last user message delivered in at least two `model.delta` events. A user message starting with `/tool <name> <rest>` SHALL cause one tool call, its result and a final reply. `/fail` SHALL make the backend fail. `/slow` SHALL keep the turn running until cancelled.
+
+#### Scenario: Conformance backend echoes last user message
+- **WHEN** the `conformance` backend receives a turn
+- **THEN** the reply contains the last user message text in at least two `model.delta` events
+
+#### Scenario: Conformance backend handles /tool
+- **WHEN** a user message starts with `/tool <name> <rest>`
+- **THEN** one tool call, its result and a final reply are produced
+
+#### Scenario: Conformance backend /fail
+- **WHEN** a user message is `/fail`
+- **THEN** the backend fails
+
+#### Scenario: Conformance backend /slow
+- **WHEN** a user message is `/slow`
+- **THEN** the turn keeps running until cancelled

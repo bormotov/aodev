@@ -1,0 +1,15 @@
+{
+  "id": "turn-3d8e",
+  "session_id": "sess-9f2c",
+  "status": "running",
+  "reason": null,
+  "error_kind": null,
+  "detail": null,
+  "started_at": "2026-11-11T15:35:00Z",
+  "finished_at": null,
+  "user_message_id": "msg-7a1b",
+  "overrides": {
+    "backend_id": null,
+    "max_steps": null
+  }
+}

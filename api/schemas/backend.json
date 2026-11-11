@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/backend.json",
+  "title": "Backend",
+  "description": "A named inference backend resource.",
+  "type": "object",
+  "required": ["id", "kind"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Opaque backend identifier."
+    },
+    "kind": {
+      "type": "string",
+      "description": "Backend kind (e.g. stub, ollama, llamacpp)."
+    },
+    "model": {
+      "type": ["string", "null"],
+      "description": "The model id the backend serves, if any."
+    },
+    "node": {
+      "type": ["string", "null"],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Optional node hosting the backend; omitted when not applicable."
+    }
+  },
+  "additionalProperties": false
+}

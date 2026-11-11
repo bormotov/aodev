@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/session.json",
+  "title": "Session",
+  "description": "A conversation context and its ordered history. The agent configuration is stored with the session as an immutable snapshot.",
+  "type": "object",
+  "required": ["id", "title", "created_at", "updated_at", "message_count"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Opaque session identifier."
+    },
+    "agent": {
+      "type": "object",
+      "description": "Immutable agent configuration snapshot used to create the session.",
+      "required": ["system_prompt", "backend_id", "max_steps"],
+      "properties": {
+        "system_prompt": {
+          "type": "string",
+          "description": "System prompt prepended to every turn."
+        },
+        "backend_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Backend id used for turns in this session."
+        },
+        "max_steps": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum number of backend calls per turn."
+        }
+      },
+      "additionalProperties": false
+    },
+    "title": {
+      "type": "string",
+      "description": "User-facing session title."
+    },
+    "active_turn_id": {
+      "type": ["string", "null"],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Id of the currently active turn, if any."
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Session creation time, RFC 3339 UTC."
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Last update time, RFC 3339 UTC."
+    },
+    "message_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Number of messages in the session history."
+    }
+  },
+  "additionalProperties": false
+}

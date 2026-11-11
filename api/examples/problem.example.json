@@ -1,0 +1,8 @@
+{
+  "type": "https://aodev.dev/problems/session-not-found",
+  "title": "Session not found",
+  "status": 404,
+  "detail": "No session exists with id abc-123.",
+  "instance": "/v1/sessions/abc-123",
+  "code": "session_not_found"
+}

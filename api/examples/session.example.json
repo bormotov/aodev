@@ -1,0 +1,13 @@
+{
+  "id": "sess-9f2c",
+  "agent": {
+    "system_prompt": "You are a helpful assistant.",
+    "backend_id": "stub",
+    "max_steps": 8
+  },
+  "title": "My conversation",
+  "active_turn_id": null,
+  "created_at": "2026-11-11T15:30:00Z",
+  "updated_at": "2026-11-11T15:35:00Z",
+  "message_count": 4
+}

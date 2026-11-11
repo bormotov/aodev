@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/turn.json",
+  "title": "Turn",
+  "description": "A turn resource, decoupled from any client connection.",
+  "type": "object",
+  "required": ["id", "session_id", "status", "started_at"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Opaque turn identifier."
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Id of the session this turn belongs to."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["running", "finished", "failed", "cancelled"],
+      "description": "Turn status. Exactly one terminal status when not running."
+    },
+    "reason": {
+      "type": ["string", "null"],
+      "description": "Machine-readable failure reason (failed turns only)."
+    },
+    "error_kind": {
+      "type": ["string", "null"],
+      "description": "Machine-readable backend error kind (failed turns only)."
+    },
+    "detail": {
+      "type": ["string", "null"],
+      "description": "Human-readable failure detail (failed turns only)."
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Turn start time, RFC 3339 UTC."
+    },
+    "finished_at": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "Turn finish time, RFC 3339 UTC."
+    },
+    "user_message_id": {
+      "type": ["string", "null"],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Id of the user message appended for this turn."
+    },
+    "overrides": {
+      "type": ["object", "null"],
+      "description": "Per-turn overrides applied to this turn only.",
+      "properties": {
+        "backend_id": {
+          "type": ["string", "null"],
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Backend id for this turn only."
+        },
+        "max_steps": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "description": "Maximum number of backend calls for this turn only."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

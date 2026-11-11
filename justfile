@@ -19,6 +19,10 @@ py-lint:
 conformance:
     uv run --package aodev-conformance pytest api/conformance
 
+# Lint the API contract (openapi.yaml, schemas, examples).
+api-lint:
+    uv run --package aodev-tools aodev-tools api lint
+
 rs-test:
     cargo test --workspace
 

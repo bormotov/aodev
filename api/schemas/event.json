@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/event.json",
+  "title": "Turn Event",
+  "description": "A server-sent event emitted during a turn.",
+  "type": "object",
+  "required": ["type"],
+  "properties": {
+    "type": {
+      "type": "string",
+      "enum": [
+        "turn.started",
+        "memory.recalled",
+        "model.requested",
+        "model.delta",
+        "model.responded",
+        "tool.called",
+        "tool.returned",
+        "turn.finished",
+        "turn.failed",
+        "turn.cancelled"
+      ],
+      "description": "Event type."
+    },
+    "turn_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Id of the turn this event belongs to."
+    },
+    "step": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Backend step number (model.requested, model.delta, model.responded)."
+    },
+    "part": {
+      "type": "string",
+      "enum": ["text", "reasoning"],
+      "description": "Content part type (model.delta only)."
+    },
+    "text": {
+      "type": "string",
+      "description": "Text delta (model.delta only)."
+    },
+    "message": {
+      "$ref": "message.json",
+      "description": "The full assistant message (model.responded only)."
+    },
+    "tool_call": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Opaque tool call identifier."
+        },
+        "name": {
+          "type": "string",
+          "description": "Tool name."
+        },
+        "arguments": {
+          "type": "object",
+          "description": "Tool arguments as a JSON object."
+        }
+      },
+      "additionalProperties": false,
+      "description": "The tool call (tool.called only)."
+    },
+    "tool_call_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Id of the tool call being returned (tool.returned only)."
+    },
+    "tool_result": {
+      "type": "string",
+      "description": "Tool result text (tool.returned only)."
+    },
+    "turn": {
+      "$ref": "turn.json",
+      "description": "The Turn resource (terminal events only)."
+    }
+  },
+  "additionalProperties": false
+}

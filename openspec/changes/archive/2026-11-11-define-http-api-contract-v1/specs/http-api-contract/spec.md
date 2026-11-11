@@ -1,0 +1,219 @@
+# Spec Delta
+
+## Purpose
+
+Defines the language-neutral HTTP API contract (OpenAPI 3.1, JSON Schemas, examples and conventions) for sessions, turns, backends, messages and the server-sent event stream, plus the turn lifecycle and error format, so all implementations and clients meet at a single reviewed contract before any server code is written.
+
+## ADDED Requirements
+
+### Requirement: Contract files live under api/
+The HTTP API contract SHALL be specified in language-neutral files under `api/`: `openapi.yaml` (OpenAPI 3.1), shared JSON Schemas (2020-12) under `api/schemas/`, one validated example per schema under `api/examples/`, and conventions under `api/CONVENTIONS.md`. Every operation SHALL have an `operationId`.
+
+#### Scenario: Contract directory contains required files
+- **WHEN** a reviewer inspects `api/`
+- **THEN** `openapi.yaml`, `schemas/`, `examples/` and `CONVENTIONS.md` exist
+
+#### Scenario: Every operation has an operationId
+- **WHEN** `openapi.yaml` is parsed
+- **THEN** every `operation` object carries an `operationId`
+
+### Requirement: Base path and content conventions
+The API base path SHALL be `/v1`. Request and response bodies SHALL be JSON in UTF-8, except the event stream which uses `text/event-stream`.
+
+#### Scenario: Base path is /v1
+- **WHEN** `openapi.yaml` is parsed
+- **THEN** all server paths begin with `/v1`
+
+#### Scenario: Event stream uses text/event-stream
+- **WHEN** the `streamTurnEvents` operation is inspected
+- **THEN** its response content type is `text/event-stream`
+
+### Requirement: Identifiers are opaque strings
+Identifiers SHALL be opaque strings matching `^[A-Za-z0-9_-]{1,128}$`. Clients MUST NOT parse identifier structure.
+
+#### Scenario: Identifier pattern is enforced
+- **WHEN** `openapi.yaml` defines identifier schemas
+- **THEN** identifier strings match `^[A-Za-z0-9_-]{1,128}$`
+
+### Requirement: Timestamps are RFC 3339 UTC
+Timestamps SHALL be RFC 3339, UTC, with a trailing `Z`.
+
+#### Scenario: Timestamp format is RFC 3339 UTC
+- **WHEN** a response carries a timestamp field
+- **THEN** the timestamp matches RFC 3339 with `Z` suffix
+
+### Requirement: Pagination uses limit and cursor
+List endpoints SHALL support `limit` (1 to 200, default 50) and an opaque `cursor`. Responses SHALL be `{items, next_cursor}` with `next_cursor` null at the end.
+
+#### Scenario: Pagination response shape
+- **WHEN** a list endpoint returns a page
+- **THEN** the body has `items` and `next_cursor`, and `next_cursor` is null on the last page
+
+#### Scenario: Limit bounds
+- **WHEN** `limit` is outside 1 to 200
+- **THEN** the request is rejected
+
+### Requirement: Evolution inside v1 is additive only
+Changes inside `v1` SHALL be additive only. Clients MUST ignore unknown response fields, unknown event types and unknown content part types. Request bodies SHALL be strict (`additionalProperties: false`).
+
+#### Scenario: Clients ignore unknown fields
+- **WHEN** a response contains a field the client does not know
+- **THEN** the client ignores it without error
+
+#### Scenario: Request bodies are strict
+- **WHEN** a request body contains an unknown field
+- **THEN** the request is rejected
+
+### Requirement: Errors use RFC 9457 problem+json
+Errors SHALL use `application/problem+json` (RFC 9457) with an extra machine-readable `code`. Error codes: `validation_error` (400), `unauthorized` (401), `session_not_found`, `turn_not_found`, `backend_not_found` (404), `session_busy`, `session_conflict` (409), `events_expired` (410), `internal_error` (500).
+
+#### Scenario: Problem document carries a code
+- **WHEN** an error response is returned
+- **THEN** the body is a Problem+JSON document with a `code` field
+
+### Requirement: The contract is node-agnostic
+No path, request field or required response field SHALL refer to a node or host. A backend resource MAY carry an optional `node`; an implementation without that notion omits it.
+
+#### Scenario: No required node field
+- **WHEN** `openapi.yaml` is inspected
+- **THEN** no required path, request or response field refers to a node or host
+
+### Requirement: Backend operations
+The API SHALL expose `getInfo`, `listBackends`, `getBackend` and `checkBackend`. `listBackends` is read-only in this version. `getBackend` returns id, kind, model and optional `node`. `checkBackend` is a readiness probe returning `{ok, detail}`.
+
+#### Scenario: listBackends is read-only
+- **WHEN** `listBackends` is invoked
+- **THEN** no server state is modified
+
+#### Scenario: checkBackend returns ok and detail
+- **WHEN** `checkBackend` is invoked
+- **THEN** the response carries `ok` and `detail`
+
+### Requirement: Session operations
+The API SHALL expose `createSession` (201, body carries inline agent configuration), `listSessions` (newest-updated first, filter `agent_id`), `getSession` (summary incl. `active_turn_id` or null), `updateSession` (JSON merge patch; only `title` mutable) and `deleteSession` (204; `409 session_busy` while a turn runs).
+
+#### Scenario: createSession returns 201 with inline agent config
+- **WHEN** `createSession` is invoked with an inline agent configuration
+- **THEN** the response is `201` and carries the session
+
+#### Scenario: listSessions is newest-updated first
+- **WHEN** `listSessions` is invoked
+- **THEN** sessions are ordered newest-updated first
+
+#### Scenario: deleteSession rejects busy session
+- **WHEN** `deleteSession` is invoked while a turn runs
+- **THEN** the response is `409 session_busy`
+
+### Requirement: Message listing
+The API SHALL expose `listMessages` for a session: ascending order, cursor-paginated.
+
+#### Scenario: listMessages is ascending
+- **WHEN** `listMessages` is invoked
+- **THEN** messages are returned in ascending order
+
+### Requirement: Turn operations
+The API SHALL expose `createTurn` (202 with the turn and a `Location` header), `getTurn` (status and outcome) and `cancelTurn` (idempotent; returns the turn).
+
+#### Scenario: createTurn returns 202 with Location header
+- **WHEN** `createTurn` is invoked
+- **THEN** the response is `202`, carries a `Turn`, and includes a `Location` header
+
+#### Scenario: cancelTurn is idempotent
+- **WHEN** `cancelTurn` is invoked twice for the same turn
+- **THEN** both return the turn without error
+
+### Requirement: Turn lifecycle - create returns immediately
+`createTurn` SHALL validate the request, append the user message to the session, start the turn and return `202` immediately with the `Turn` (status `running`) and the id of the appended user message. The body carries exactly one of `text` (shorthand) or `content` (typed parts), and optional `overrides` (`backend_id`, `max_steps`) that apply to this turn only.
+
+#### Scenario: createTurn returns 202 immediately
+- **WHEN** `createTurn` is invoked
+- **THEN** the response is `202` without waiting for turn completion
+
+### Requirement: Turn lifecycle - event stream for progress
+Clients SHALL follow turn progress through `streamTurnEvents`. Closing or losing that connection does NOT cancel the turn. A client MAY reconnect any number of times, and several clients MAY watch one turn.
+
+#### Scenario: Disconnect does not cancel the turn
+- **WHEN** the event stream connection is closed
+- **THEN** the turn continues running
+
+#### Scenario: Multiple clients watch one turn
+- **WHEN** two clients open `streamTurnEvents` for the same turn
+- **THEN** both receive events
+
+### Requirement: Turn lifecycle - explicit cancellation
+Cancellation SHALL be explicit via `cancelTurn`. The partial assistant text is not stored; the user message stays.
+
+#### Scenario: Partial assistant text is not stored on cancel
+- **WHEN** a turn is cancelled while assistant text is partial
+- **THEN** the partial text is not stored, and the user message remains
+
+### Requirement: Turn lifecycle - one active turn per session
+At most one turn SHALL be active per session. `createTurn` on a busy session SHALL fail with `409 session_busy`, carrying the id of the active turn. A write that conflicts with a concurrent session change SHALL fail with `409 session_conflict`.
+
+#### Scenario: createTurn on busy session fails
+- **WHEN** `createTurn` is invoked for a session with an active turn
+- **THEN** the response is `409 session_busy` and carries the active turn id
+
+### Requirement: Turn lifecycle - terminal status
+A turn SHALL end in exactly one terminal status: `finished`, `failed` or `cancelled`. A failed turn SHALL carry `reason`, `error_kind` and `detail`. Reasons include `backend_error`, `tool_error`, `max_steps_exceeded`, `session_conflict`, `storage_error` and `server_restarted`. Clients MUST tolerate unknown reasons.
+
+#### Scenario: Turn ends in exactly one terminal status
+- **WHEN** a turn completes
+- **THEN** the turn has exactly one of `finished`, `failed`, `cancelled`
+
+### Requirement: Turn result is the session messages
+The authoritative result of a turn SHALL be the session's messages, readable through `listMessages` at any time, including after the event stream is gone.
+
+#### Scenario: Messages readable after stream ends
+- **WHEN** a turn has ended and its event stream is gone
+- **THEN** the turn's messages are still readable via `listMessages`
+
+### Requirement: Event stream framing
+Event framing SHALL use standard server-sent events: `event:` is the event type, `id:` is a sequence number unique and increasing within the turn, `data:` is a JSON object. The server SHALL send a comment line as heartbeat at least every 15 seconds and close the stream after the terminal event.
+
+#### Scenario: SSE framing with event, id, data
+- **WHEN** an event is streamed
+- **THEN** it uses `event:`, `id:` and `data:` fields
+
+#### Scenario: Heartbeat every 15 seconds
+- **WHEN** the stream is open with no events
+- **THEN** a comment line is sent at least every 15 seconds
+
+### Requirement: Event stream resumption
+A client SHALL reconnect with `Last-Event-ID`, and the server SHALL replay everything after it. The server SHALL retain the events of a running turn and SHOULD retain them for at least 5 minutes after it ends. A request for events no longer retained SHALL fail with `410 events_expired`; the client then reads the turn and messages instead.
+
+#### Scenario: Resumption with Last-Event-ID
+- **WHEN** a client reconnects with `Last-Event-ID`
+- **THEN** the server replays events after that id
+
+#### Scenario: events_expired for missing events
+- **WHEN** a client requests events no longer retained
+- **THEN** the response is `410 events_expired`
+
+### Requirement: Event types
+Event types SHALL include `turn.started`, `memory.recalled`, `model.requested`, `model.delta` (`step`, `part` of `text` or `reasoning`, `text`), `model.responded` (the full assistant message), `tool.called`, `tool.returned`, and terminal events `turn.finished`, `turn.failed`, `turn.cancelled` (each carries the `Turn`). Events are not persisted by this version; only messages and the turn record are durable.
+
+#### Scenario: Terminal events carry the Turn
+- **WHEN** `turn.finished`, `turn.failed` or `turn.cancelled` is streamed
+- **THEN** it carries the `Turn` resource
+
+### Requirement: Security - bearer scheme
+The contract SHALL declare an HTTP bearer scheme and the `401` problem. Whether a deployment requires a token is a deployment matter; the contract does not describe cross-origin rules or bind addresses.
+
+#### Scenario: Bearer scheme declared
+- **WHEN** `openapi.yaml` security schemes are inspected
+- **THEN** an HTTP bearer scheme is declared
+
+### Requirement: Conformance suite
+The conformance suite SHALL be black-box tests over HTTP, configured by `CONFORMANCE_BASE_URL` and optional `CONFORMANCE_TOKEN`. It SHALL validate every response body against contract schemas, read SSE events, and gate tests on capabilities reported by `getInfo`. Core capabilities SHALL be mandatory.
+
+#### Scenario: Conformance gates on capabilities
+- **WHEN** the conformance suite runs
+- **THEN** tests are gated on `getInfo` capabilities, and core capabilities are mandatory
+
+### Requirement: Conformance backend profile
+To test turns deterministically without a model, an implementation started in conformance mode SHALL expose a backend with id `conformance`: the reply contains the text of the last user message delivered in at least two `model.delta` events; a user message starting with `/tool <name> <rest>` causes one tool call, its result and a final reply; `/fail` makes the backend fail; `/slow` keeps the turn running until cancelled.
+
+#### Scenario: Conformance backend echoes last user message
+- **WHEN** the `conformance` backend receives a turn
+- **THEN** the reply contains the last user message text in at least two `model.delta` events

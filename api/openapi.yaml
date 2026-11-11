@@ -1,5 +1,852 @@
 openapi: 3.1.0
 info:
   title: aodev API
-  version: 0.0.0
-paths: {}
+  version: 1.0.0
+  description: |
+    Language-neutral HTTP API for the aodev agent platform. All implementations
+    (Python MVP, Rust cluster) and clients (WebUI, native apps) consume this
+    contract. Specified first, implemented second.
+
+    Conventions:
+    - Base path /v1. JSON in UTF-8 except the event stream (text/event-stream).
+    - Identifiers are opaque strings matching ^[A-Za-z0-9_-]{1,128}$.
+    - Timestamps are RFC 3339 UTC with a trailing Z.
+    - Pagination uses limit (1-200, default 50) and an opaque cursor.
+    - Evolution inside v1 is additive only; request bodies are strict.
+    - Errors use application/problem+json (RFC 9457) with a code field.
+    - The contract is node-agnostic.
+
+servers:
+  - url: /v1
+    description: API base path
+
+tags:
+  - name: info
+    description: API metadata and capabilities
+  - name: backends
+    description: Inference backend readiness and listing
+  - name: sessions
+    description: Session lifecycle and history
+  - name: turns
+    description: Turn lifecycle and event stream
+
+paths:
+  /info:
+    get:
+      tags: [info]
+      operationId: getInfo
+      summary: Get API version, implementation and capabilities
+      description: |
+        Reports the API version, the implementation name and the set of
+        capabilities it supports. Conformance suites gate tests on these
+        capabilities; core capabilities are mandatory.
+      security: []
+      responses:
+        '200':
+          description: API version, implementation and capabilities
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Info'
+
+  /backends:
+    get:
+      tags: [backends]
+      operationId: listBackends
+      summary: List configured inference backends
+      description: |
+        Read-only in this version. Returns every configured backend with its
+        id, kind, model and optional node. Does not start a turn, contact a
+        backend or require a model.
+      security: []
+      responses:
+        '200':
+          description: List of configured backends
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [backends]
+                properties:
+                  backends:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Backend'
+                additionalProperties: false
+
+  /backends/{backend_id}:
+    get:
+      tags: [backends]
+      operationId: getBackend
+      summary: Get a backend by id
+      description: Returns id, kind, model and optional node for a backend.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/backendId'
+      responses:
+        '200':
+          description: The backend
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Backend'
+        '404':
+          description: Backend not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /backends/{backend_id}/check:
+    post:
+      tags: [backends]
+      operationId: checkBackend
+      summary: Check backend readiness
+      description: |
+        Readiness probe for a backend. Returns {ok, detail}. For backends
+        that load models, the model is never loaded unless the implementation
+        exposes a separate load operation.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/backendId'
+      responses:
+        '200':
+          description: Backend readiness status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, detail]
+                properties:
+                  ok:
+                    type: boolean
+                    description: Whether the backend is ready.
+                  detail:
+                    type: string
+                    description: Human-readable readiness detail.
+                additionalProperties: false
+        '404':
+          description: Backend not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions:
+    get:
+      tags: [sessions]
+      operationId: listSessions
+      summary: List sessions
+      description: |
+        Returns sessions newest-updated first, cursor-paginated. Optionally
+        filter by agent id.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+        - $ref: '#/components/parameters/agentId'
+      responses:
+        '200':
+          description: Page of sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Session'
+                  next_cursor:
+                    type: ["string", "null"]
+                    description: Opaque cursor for the next page, null at the end.
+                additionalProperties: false
+
+    post:
+      tags: [sessions]
+      operationId: createSession
+      summary: Create a session
+      description: |
+        Creates a session with an inline agent configuration, stored with the
+        session as an immutable snapshot. Returns 201 with the new session.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [system_prompt, backend_id, max_steps]
+              properties:
+                system_prompt:
+                  type: string
+                  description: System prompt prepended to every turn.
+                backend_id:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{1,128}$
+                  description: Backend id used for turns in this session.
+                max_steps:
+                  type: integer
+                  minimum: 1
+                  default: 8
+                  description: Maximum number of backend calls per turn.
+              additionalProperties: false
+      responses:
+        '201':
+          description: The created session
+          headers:
+            Location:
+              description: URL of the created session
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Unauthorized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}:
+    get:
+      tags: [sessions]
+      operationId: getSession
+      summary: Get a session
+      description: Returns the session summary including active_turn_id (or null).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+      responses:
+        '200':
+          description: The session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '404':
+          description: Session not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+    patch:
+      tags: [sessions]
+      operationId: updateSession
+      summary: Update a session
+      description: |
+        JSON merge patch. Only title is mutable; all other fields are ignored.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  description: User-facing session title.
+              additionalProperties: false
+      responses:
+        '200':
+          description: The updated session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '404':
+          description: Session not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+    delete:
+      tags: [sessions]
+      operationId: deleteSession
+      summary: Delete a session
+      description: |
+        Deletes a session and its messages. Returns 204 on success.
+        Fails with 409 session_busy while a turn is running.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+      responses:
+        '204':
+          description: Session deleted
+        '404':
+          description: Session not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Session busy (a turn is running)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}/messages:
+    get:
+      tags: [sessions]
+      operationId: listMessages
+      summary: List messages in a session
+      description: Returns messages in ascending order, cursor-paginated.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: Page of messages
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Message'
+                  next_cursor:
+                    type: ["string", "null"]
+                    description: Opaque cursor for the next page, null at the end.
+                additionalProperties: false
+        '404':
+          description: Session not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}/turns:
+    post:
+      tags: [turns]
+      operationId: createTurn
+      summary: Create a turn
+      description: |
+        Validates the request, appends the user message to the session, starts
+        the turn and returns 202 immediately with the Turn (status running)
+        and the id of the appended user message. Progress is observed through
+        streamTurnEvents; closing that connection does not cancel the turn.
+        The body carries exactly one of text (shorthand) or content (typed
+        parts), and optional overrides (backend_id, max_steps) that apply to
+        this turn only.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: []
+              properties:
+                text:
+                  type: string
+                  description: Shorthand user message text.
+                content:
+                  type: string
+                  description: User message content (typed parts pending refine-message-model).
+                overrides:
+                  $ref: '#/components/schemas/TurnOverrides'
+              additionalProperties: false
+      responses:
+        '202':
+          description: The turn, status running
+          headers:
+            Location:
+              description: URL of the created turn
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Turn'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Unauthorized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Session not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Session busy (a turn is already running)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}/turns/{turn_id}:
+    get:
+      tags: [turns]
+      operationId: getTurn
+      summary: Get a turn
+      description: Returns the turn status and outcome.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+        - $ref: '#/components/parameters/turnId'
+      responses:
+        '200':
+          description: The turn
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Turn'
+        '404':
+          description: Session or turn not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}/turns/{turn_id}/events:
+    get:
+      tags: [turns]
+      operationId: streamTurnEvents
+      summary: Stream turn events
+      description: |
+        Server-sent events describing turn progress. Framing uses event:,
+        id: and data:. The server sends a heartbeat comment at least every
+        15 seconds and closes the stream after the terminal event. A client
+        may reconnect with Last-Event-ID; events no longer retained fail with
+        410 events_expired. Closing this connection does not cancel the turn.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+        - $ref: '#/components/parameters/turnId'
+      responses:
+        '200':
+          description: Server-sent event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '404':
+          description: Session or turn not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '410':
+          description: Requested events are no longer retained
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}/turns/{turn_id}/cancel:
+    post:
+      tags: [turns]
+      operationId: cancelTurn
+      summary: Cancel a turn
+      description: |
+        Idempotent cancellation. Returns the turn. Partial assistant text is
+        not stored; the user message stays.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+        - $ref: '#/components/parameters/turnId'
+      responses:
+        '200':
+          description: The turned, possibly cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Turn'
+        '404':
+          description: Session or turn not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+components:
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          description: A URI reference that identifies the problem type.
+        title:
+          type: string
+          description: A short, human-readable summary of the problem type.
+        status:
+          type: integer
+          description: The HTTP status code generated by the origin server for this occurrence of the problem.
+        detail:
+          type: string
+          description: A human-readable explanation specific to this occurrence of the problem.
+        instance:
+          type: string
+          format: uri-reference
+          description: A URI reference that identifies the specific occurrence of the problem.
+        code:
+          type: string
+          description: A machine-readable error code.
+          enum:
+            - validation_error
+            - unauthorized
+            - session_not_found
+            - turn_not_found
+            - backend_not_found
+            - session_busy
+            - session_conflict
+            - events_expired
+            - internal_error
+      additionalProperties: false
+
+    Backend:
+      type: object
+      required: [id, kind]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque backend identifier.
+        kind:
+          type: string
+          description: Backend kind (e.g. stub, ollama, llamacpp).
+        model:
+          type: string
+          description: The model id the backend serves, if any.
+        node:
+          type: ["string", "null"]
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Optional node hosting the backend; omitted when not applicable.
+      additionalProperties: false
+
+    Session:
+      type: object
+      required: [id, title, created_at, updated_at, message_count]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque session identifier.
+        agent:
+          type: object
+          description: Immutable agent configuration snapshot used to create the session.
+          required: [system_prompt, backend_id, max_steps]
+          properties:
+            system_prompt:
+              type: string
+              description: System prompt prepended to every turn.
+            backend_id:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,128}$
+              description: Backend id used for turns in this session.
+            max_steps:
+              type: integer
+              minimum: 1
+              description: Maximum number of backend calls per turn.
+          additionalProperties: false
+        title:
+          type: string
+          description: User-facing session title.
+        active_turn_id:
+          type: ["string", "null"]
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Id of the currently active turn, if any.
+        created_at:
+          type: string
+          format: date-time
+          description: Session creation time, RFC 3339 UTC.
+        updated_at:
+          type: string
+          format: date-time
+          description: Last update time, RFC 3339 UTC.
+        message_count:
+          type: integer
+          minimum: 0
+          description: Number of messages in the session history.
+      additionalProperties: false
+
+    Message:
+      type: object
+      required: [id, role, content]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque message identifier.
+        role:
+          type: string
+          enum: [system, user, assistant, tool]
+          description: Message role.
+        content:
+          type: string
+          description: Message content. Frozen as a plain string pending refine-message-model (typed content parts).
+        tool_calls:
+          type: ["array", "null"]
+          description: Tool calls requested by the assistant message.
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id:
+                type: string
+                pattern: ^[A-Za-z0-9_-]{1,128}$
+                description: Opaque tool call identifier.
+              name:
+                type: string
+                description: Tool name.
+              arguments:
+                type: object
+                description: Tool arguments as a JSON object.
+            additionalProperties: false
+        tool_call_id:
+          type: ["string", "null"]
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Id of the tool call this message responds to (role tool only).
+        created_at:
+          type: string
+          format: date-time
+          description: Message creation time, RFC 3339 UTC.
+      additionalProperties: false
+
+    Turn:
+      type: object
+      required: [id, session_id, status, started_at]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque turn identifier.
+        session_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Id of the session this turn belongs to.
+        status:
+          type: string
+          enum: [running, finished, failed, cancelled]
+          description: Turn status. Exactly one terminal status when not running.
+        reason:
+          type: ["string", "null"]
+          description: Machine-readable failure reason (failed turns only).
+        error_kind:
+          type: ["string", "null"]
+          description: Machine-readable backend error kind (failed turns only).
+        detail:
+          type: ["string", "null"]
+          description: Human-readable failure detail (failed turns only).
+        started_at:
+          type: string
+          format: date-time
+          description: Turn start time, RFC 3339 UTC.
+        finished_at:
+          type: ["string", "null"]
+          format: date-time
+          description: Turn finish time, RFC 3339 UTC.
+        user_message_id:
+          type: ["string", "null"]
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Id of the user message appended for this turn.
+        overrides:
+          $ref: '#/components/schemas/TurnOverrides'
+      additionalProperties: false
+
+    TurnOverrides:
+      type: object
+      properties:
+        backend_id:
+          type: ["string", "null"]
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Backend id for this turn only.
+        max_steps:
+          type: ["integer", "null"]
+          minimum: 1
+          description: Maximum number of backend calls for this turn only.
+      additionalProperties: false
+
+    Event:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum:
+            - turn.started
+            - memory.recalled
+            - model.requested
+            - model.delta
+            - model.responded
+            - tool.called
+            - tool.returned
+            - turn.finished
+            - turn.failed
+            - turn.cancelled
+          description: Event type.
+        turn_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Id of the turn this event belongs to.
+        step:
+          type: integer
+          minimum: 1
+          description: Backend step number (model.requested, model.delta, model.responded).
+        part:
+          type: string
+          enum: [text, reasoning]
+          description: Content part type (model.delta only).
+        text:
+          type: string
+          description: Text delta (model.delta only).
+        message:
+          $ref: '#/components/schemas/Message'
+          description: The full assistant message (model.responded only).
+        tool_call:
+          type: object
+          required: [id, name]
+          properties:
+            id:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,128}$
+              description: Opaque tool call identifier.
+            name:
+              type: string
+              description: Tool name.
+            arguments:
+              type: object
+              description: Tool arguments as a JSON object.
+          additionalProperties: false
+          description: The tool call (tool.called only).
+        tool_call_id:
+          type: ["string", "null"]
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Id of the tool call being returned (tool.returned only).
+        tool_result:
+          type: string
+          description: Tool result text (tool.returned only).
+        turn:
+          $ref: '#/components/schemas/Turn'
+          description: The Turn resource (terminal events only).
+      additionalProperties: false
+
+    Info:
+      type: object
+      required: [version, implementation, capabilities]
+      properties:
+        version:
+          type: string
+          description: API version string.
+        implementation:
+          type: string
+          description: Implementation name (e.g. python-mvp, rust-cluster).
+        capabilities:
+          type: array
+          description: Set of supported capability names.
+          items:
+            type: string
+            enum: [sessions, turns, turn-events-resume, backends]
+          uniqueItems: true
+      additionalProperties: false
+
+  parameters:
+    backendId:
+      name: backend_id
+      in: path
+      required: true
+      description: Opaque backend identifier.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+
+    sessionId:
+      name: session_id
+      in: path
+      required: true
+      description: Opaque session identifier.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+
+    turnId:
+      name: turn_id
+      in: path
+      required: true
+      description: Opaque turn identifier.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+
+    limit:
+      name: limit
+      in: query
+      required: false
+      description: Maximum number of items to return (1-200, default 50).
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+
+    cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque cursor for the next page.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+
+    agentId:
+      name: agent_id
+      in: query
+      required: false
+      description: Filter sessions by agent id.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        HTTP bearer token. Whether a deployment requires a token is a
+        deployment matter; the contract does not enforce it.

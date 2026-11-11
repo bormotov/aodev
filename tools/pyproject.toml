@@ -6,7 +6,11 @@ authors = [
     { name = "bormotov", email = "bormotov@gmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "jsonschema>=4.20.0",
+    "openapi-spec-validator>=0.7.0",
+    "pyyaml>=6.0.1",
+]
 
 [project.scripts]
 aodev-tools = "aodev_tools:main"

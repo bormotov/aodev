@@ -108,6 +108,15 @@ implementation does not support yet are gated by declared capabilities, not dele
 Streaming (agent output, tool calls, events) is part of the contract. Specify the transport and event
 schema in `api/` before implementing it.
 
+Rules for changing the API contract:
+
+- Evolution inside `v1` is additive only: new response fields, event types and content part types MAY
+  be added; clients MUST ignore unknown ones.
+- Request bodies are strict (`additionalProperties: false`); unknown request fields are rejected.
+- A breaking change requires a new API version (e.g. `/v2`), not a change within `v1`.
+- `just api-lint` must pass: it validates `api/openapi.yaml` is OpenAPI 3.1, every `$ref` resolves,
+  every example validates against its schema, and every conformance `operationId` exists.
+
 ## 5. Python (`uv`)
 
 - Everything is managed with **uv from the repository root**: `uv sync`, `uv run ...`, `uv add --package <member> ...`.

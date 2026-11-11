@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/message.json",
+  "title": "Message",
+  "description": "A single message in a session history or a backend prompt. content is frozen as a plain string pending refine-message-model (typed content parts).",
+  "type": "object",
+  "required": ["id", "role", "content"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Opaque message identifier."
+    },
+    "role": {
+      "type": "string",
+      "enum": ["system", "user", "assistant", "tool"],
+      "description": "Message role."
+    },
+    "content": {
+      "type": "string",
+      "description": "Message content. Frozen as a plain string pending refine-message-model (typed content parts)."
+    },
+    "tool_calls": {
+      "type": ["array", "null"],
+      "description": "Tool calls requested by the assistant message.",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$",
+            "description": "Opaque tool call identifier."
+          },
+          "name": {
+            "type": "string",
+            "description": "Tool name."
+          },
+          "arguments": {
+            "type": "object",
+            "description": "Tool arguments as a JSON object."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "tool_call_id": {
+      "type": ["string", "null"],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Id of the tool call this message responds to (role tool only)."
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Message creation time, RFC 3339 UTC."
+    }
+  },
+  "additionalProperties": false
+}
