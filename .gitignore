@@ -6,6 +6,7 @@ __pycache__/
 target/
 node_modules/
 logs/
+data/
 .env
 .DS_Store
 aodev.toml

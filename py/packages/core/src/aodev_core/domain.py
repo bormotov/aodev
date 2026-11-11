@@ -137,10 +137,17 @@ class AgentConfig:
 
 @dataclass(frozen=True, slots=True)
 class Session:
-    """A conversation context and its ordered history."""
+    """A conversation context and its ordered history.
+
+    ``agent`` is the immutable snapshot of the ``AgentConfig`` used to create the
+    session, so a session can be continued later without the original command-line
+    flags. ``title`` is a user-facing label for the session.
+    """
 
     id: str
     messages: tuple[Message, ...] = ()
+    agent: AgentConfig | None = None
+    title: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,3 +156,27 @@ class MemoryRecord:
 
     id: str
     text: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionSummary:
+    """A lightweight summary of a stored session, for listing sessions."""
+
+    id: str
+    agent_id: str
+    title: str
+    created_at: str  # ISO 8601 UTC
+    updated_at: str  # ISO 8601 UTC
+    message_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class Page[T]:
+    """A page of results from a keyset-paginated list.
+
+    ``cursor`` is an opaque token for fetching the next page; ``None`` means there
+    are no more results.
+    """
+
+    items: tuple[T, ...]
+    cursor: str | None = None

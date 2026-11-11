@@ -1,5 +1,6 @@
 """Tests for the `aodev` CLI."""
 
+import os
 from types import SimpleNamespace
 
 from aodev_core.domain import AgentConfig, BackendConfig, Message
@@ -34,23 +35,31 @@ class ScriptedLoop:
 _VALID_BACKEND_IDS = {"stub", "other"}
 
 
-async def build_graph_stub(backends, backend_id, *, system_prompt="", max_steps=8, session_id="s"):
+async def load_graph_stub(
+    backend_id,
+    config_path=None,
+    system_prompt="",
+    max_steps=8,
+    db=None,
+    ephemeral=False,
+    session=None,
+    last=False,
+    title=None,
+):
     if backend_id not in _VALID_BACKEND_IDS:
         raise ConfigError(f"unknown backend id {backend_id!r}")
     return SimpleNamespace(
         loop=ScriptedLoop(),
         agent=AgentConfig(id="agent-1", name="aodev", backend_id=backend_id),
-        session_id=session_id,
+        session_id="s",
     )
 
 
-async def build_graph_failing(
-    backends, backend_id, *, system_prompt="", max_steps=8, session_id="s"
-):
+async def load_graph_failing(*args, **kwargs):
     return SimpleNamespace(
         loop=FailingLoop(),
-        agent=AgentConfig(id="agent-1", name="aodev", backend_id=backend_id),
-        session_id=session_id,
+        agent=AgentConfig(id="agent-1", name="aodev"),
+        session_id="s",
     )
 
 
@@ -66,7 +75,7 @@ def make_loaded_backends():
 
 
 def test_run_prints_the_reply_and_exits_zero(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
 
     result = runner.invoke(
         app=cli.app,
@@ -78,7 +87,7 @@ def test_run_prints_the_reply_and_exits_zero(tmp_path, monkeypatch):
 
 
 def test_run_failure_prints_reason_and_detail_to_stderr(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "build_graph", build_graph_failing)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_failing)
 
     result = runner.invoke(
         app=cli.app,
@@ -102,7 +111,7 @@ def test_max_steps_zero_is_a_usage_error(tmp_path):
 
 
 def test_stdout_carries_only_the_reply_with_logging_and_events(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
 
     result = runner.invoke(
         app=cli.app,
@@ -123,7 +132,7 @@ def test_stdout_carries_only_the_reply_with_logging_and_events(tmp_path, monkeyp
 
 
 def test_chat_shares_history_between_lines(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
 
     result = runner.invoke(
         app=cli.app,
@@ -136,7 +145,7 @@ def test_chat_shares_history_between_lines(tmp_path, monkeypatch):
 
 
 def test_chat_stops_at_a_blank_line(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
 
     result = runner.invoke(
         app=cli.app,
@@ -150,7 +159,7 @@ def test_chat_stops_at_a_blank_line(tmp_path, monkeypatch):
 
 
 def test_chat_stops_at_end_of_input(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
 
     result = runner.invoke(
         app=cli.app,
@@ -170,7 +179,7 @@ def test_option_overrides_environment(tmp_path, monkeypatch):
         recorded["level"] = level
 
     monkeypatch.setattr(cli, "setup_logging", fake_setup)
-    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
     env_file = tmp_path / "env.log"
     option_file = tmp_path / "option.log"
 
@@ -200,7 +209,7 @@ def test_environment_overrides_defaults(tmp_path, monkeypatch):
         recorded["level"] = level
 
     monkeypatch.setattr(cli, "setup_logging", fake_setup)
-    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
     env_file = tmp_path / "env.log"
 
     result = runner.invoke(
@@ -218,7 +227,7 @@ def test_invalid_log_level_is_a_usage_error(tmp_path, monkeypatch):
     def fail_if_wired(**kwargs):
         raise AssertionError("the command body must not run")
 
-    monkeypatch.setattr(cli, "build_graph", fail_if_wired)
+    monkeypatch.setattr(cli, "_load_graph", fail_if_wired)
 
     result = runner.invoke(
         app=cli.app,
@@ -230,7 +239,7 @@ def test_invalid_log_level_is_a_usage_error(tmp_path, monkeypatch):
 
 
 def test_event_lines_are_cyan_when_color_is_forced(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
 
     result = runner.invoke(
         app=cli.app,
@@ -251,7 +260,7 @@ def test_event_lines_are_cyan_when_color_is_forced(tmp_path, monkeypatch):
 
 
 def test_failure_is_red_when_color_is_forced(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "build_graph", build_graph_failing)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_failing)
 
     result = runner.invoke(
         app=cli.app,
@@ -266,7 +275,7 @@ def test_failure_is_red_when_color_is_forced(tmp_path, monkeypatch):
 
 
 def test_piped_output_has_no_ansi(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
 
     result = runner.invoke(
         app=cli.app,
@@ -286,7 +295,7 @@ def test_piped_output_has_no_ansi(tmp_path, monkeypatch):
 
 
 def test_no_color_environment_disables_color(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
 
     result = runner.invoke(
         app=cli.app,
@@ -323,7 +332,7 @@ def test_config_error_exits_two(tmp_path, monkeypatch):
 
 
 def test_unknown_backend_exits_two(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
 
     result = runner.invoke(
         app=cli.app,
@@ -343,7 +352,7 @@ def test_unknown_backend_exits_two(tmp_path, monkeypatch):
 
 
 def test_backends_list(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
 
     result = runner.invoke(
         app=cli.app,
@@ -356,7 +365,7 @@ def test_backends_list(tmp_path, monkeypatch):
 
 
 def test_backends_list_default_stub(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "build_graph", build_graph_stub)
+    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
 
     result = runner.invoke(
         app=cli.app,
@@ -540,3 +549,385 @@ def test_hf_cache_list_with_models(tmp_path, monkeypatch):
     assert "mistralai/Mistral-7B-v0.1" in result.stderr
     assert "1.0 KB" in result.stderr
     assert "2.0 KB" in result.stderr
+
+
+def _session_id_from_stderr(result) -> str:
+    assert result.stderr.strip()
+    return result.stderr.strip().split("session ", 1)[1]
+
+
+def test_run_creates_session_and_prints_id_to_stderr(tmp_path):
+    db = tmp_path / "sessions.db"
+    result = runner.invoke(
+        app=cli.app,
+        args=[
+            "run",
+            "hello",
+            "--db",
+            str(db),
+            "--log-file",
+            str(tmp_path / "aodev.log"),
+        ],
+    )
+    assert result.exit_code == 0
+    assert result.stdout.strip()
+    session_id = _session_id_from_stderr(result)
+    assert session_id
+    assert os.path.exists(db)
+
+
+def test_run_continue_by_full_id(tmp_path):
+    db = tmp_path / "sessions.db"
+    log = tmp_path / "aodev.log"
+    first = runner.invoke(
+        app=cli.app, args=["run", "first", "--db", str(db), "--log-file", str(log)]
+    )
+    assert first.exit_code == 0
+    session_id = _session_id_from_stderr(first)
+
+    second = runner.invoke(
+        app=cli.app,
+        args=[
+            "run",
+            "second",
+            "--session",
+            session_id,
+            "--db",
+            str(db),
+            "--log-file",
+            str(log),
+        ],
+    )
+    assert second.exit_code == 0
+    assert second.stdout.strip()
+
+
+def test_run_continue_by_unique_prefix(tmp_path):
+    db = tmp_path / "sessions.db"
+    log = tmp_path / "aodev.log"
+    first = runner.invoke(
+        app=cli.app, args=["run", "first", "--db", str(db), "--log-file", str(log)]
+    )
+    assert first.exit_code == 0
+    session_id = _session_id_from_stderr(first)
+
+    second = runner.invoke(
+        app=cli.app,
+        args=[
+            "run",
+            "second",
+            "--session",
+            session_id[:4],
+            "--db",
+            str(db),
+            "--log-file",
+            str(log),
+        ],
+    )
+    assert second.exit_code == 0
+
+
+def test_run_continue_with_last(tmp_path):
+    db = tmp_path / "sessions.db"
+    log = tmp_path / "aodev.log"
+    first = runner.invoke(
+        app=cli.app, args=["run", "first", "--db", str(db), "--log-file", str(log)]
+    )
+    assert first.exit_code == 0
+
+    second = runner.invoke(
+        app=cli.app,
+        args=["run", "second", "--last", "--db", str(db), "--log-file", str(log)],
+    )
+    assert second.exit_code == 0
+
+
+def test_run_system_prompt_rejected_on_continue(tmp_path):
+    db = tmp_path / "sessions.db"
+    log = tmp_path / "aodev.log"
+    first = runner.invoke(
+        app=cli.app, args=["run", "hello", "--db", str(db), "--log-file", str(log)]
+    )
+    assert first.exit_code == 0
+    session_id = _session_id_from_stderr(first)
+
+    second = runner.invoke(
+        app=cli.app,
+        args=[
+            "run",
+            "hi",
+            "--session",
+            session_id,
+            "--system-prompt",
+            "x",
+            "--db",
+            str(db),
+            "--log-file",
+            str(log),
+        ],
+    )
+    assert second.exit_code == 2
+    assert second.stdout == ""
+
+
+def test_session_and_last_are_mutually_exclusive(tmp_path):
+    db = tmp_path / "sessions.db"
+    log = tmp_path / "aodev.log"
+    first = runner.invoke(
+        app=cli.app, args=["run", "hello", "--db", str(db), "--log-file", str(log)]
+    )
+    assert first.exit_code == 0
+    session_id = _session_id_from_stderr(first)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=[
+            "run",
+            "hi",
+            "--session",
+            session_id,
+            "--last",
+            "--db",
+            str(db),
+            "--log-file",
+            str(log),
+        ],
+    )
+    assert result.exit_code == 2
+    assert result.stdout == ""
+
+
+def test_unknown_session_exits_two(tmp_path):
+    db = tmp_path / "sessions.db"
+    result = runner.invoke(
+        app=cli.app,
+        args=[
+            "run",
+            "hello",
+            "--session",
+            "does-not-exist",
+            "--db",
+            str(db),
+            "--log-file",
+            str(tmp_path / "aodev.log"),
+        ],
+    )
+    assert result.exit_code == 2
+    assert result.stdout == ""
+
+
+def test_ephemeral_leaves_no_database_file(tmp_path):
+    db = tmp_path / "should_not_exist.db"
+    result = runner.invoke(
+        app=cli.app,
+        args=[
+            "run",
+            "hello",
+            "--db",
+            str(db),
+            "--ephemeral",
+            "--log-file",
+            str(tmp_path / "aodev.log"),
+        ],
+    )
+    assert result.exit_code == 0
+    assert result.stdout.strip()
+    assert not os.path.exists(db)
+
+
+def test_chat_continues_existing_session(tmp_path):
+    db = tmp_path / "sessions.db"
+    log = tmp_path / "aodev.log"
+    first = runner.invoke(
+        app=cli.app, args=["run", "hello", "--db", str(db), "--log-file", str(log)]
+    )
+    assert first.exit_code == 0
+    session_id = _session_id_from_stderr(first)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=[
+            "chat",
+            "--session",
+            session_id,
+            "--db",
+            str(db),
+            "--log-file",
+            str(log),
+        ],
+        input="hi\n",
+    )
+    assert result.exit_code == 0
+
+
+def _aodev_db_env(tmp_path, db):
+    env = dict(os.environ)
+    env["AODEV_DB"] = str(db)
+    return env
+
+
+def _run_cli(tmp_path, db, *args):
+    env = _aodev_db_env(tmp_path, db)
+    return runner.invoke(
+        cli.app,
+        list(args) + ["--log-file", str(tmp_path / "aodev.log")],
+        env=env,
+    )
+
+
+def _seed_sessions(db, ids):
+    import sqlite3
+
+    now = "2026-01-01T00:00:00+00:00"
+    conn = sqlite3.connect(str(db))
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                agent_id TEXT NOT NULL,
+                agent TEXT NOT NULL,
+                title TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        for sid in ids:
+            conn.execute(
+                "INSERT INTO sessions (id, agent_id, agent, title, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (sid, "agent-1", "{}", "t", now, now),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_sessions_list_shows_stored_sessions(tmp_path):
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    result = _run_cli(tmp_path, db, "sessions", "list")
+    assert result.exit_code == 0
+    assert session_id in result.output
+    assert "agent-1" in result.output
+
+
+def test_sessions_list_json(tmp_path):
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    result = _run_cli(tmp_path, db, "sessions", "list", "--json-output")
+    assert result.exit_code == 0
+    import json as _json
+
+    data = _json.loads(result.output)
+    assert len(data) == 1
+    assert data[0]["id"] == session_id
+    assert data[0]["agent_id"] == "agent-1"
+    assert data[0]["message_count"] == 2
+
+
+def test_sessions_show(tmp_path):
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    result = _run_cli(tmp_path, db, "sessions", "show", session_id)
+    assert result.exit_code == 0
+    assert session_id in result.output
+    assert "agent-1" in result.output
+    assert "messages=2" in result.output
+
+
+def test_sessions_show_json(tmp_path):
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    result = _run_cli(tmp_path, db, "sessions", "show", session_id, "--json-output")
+    assert result.exit_code == 0
+    import json as _json
+
+    data = _json.loads(result.output)
+    assert data["id"] == session_id
+    assert len(data["messages"]) == 2
+
+
+def test_sessions_show_unknown_exits_two(tmp_path):
+    db = tmp_path / "sessions.db"
+    result = _run_cli(tmp_path, db, "sessions", "show", "does-not-exist")
+    assert result.exit_code == 2
+    assert "session not found" in result.stderr
+
+
+def test_sessions_show_ambiguous_prefix_exits_two(tmp_path):
+    db = tmp_path / "sessions.db"
+    _seed_sessions(db, ["aaaa-1", "aaaa-2"])
+    result = _run_cli(tmp_path, db, "sessions", "show", "aaaa")
+    assert result.exit_code == 2
+    assert "ambiguous" in result.stderr
+
+
+def test_sessions_rename(tmp_path):
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    result = _run_cli(tmp_path, db, "sessions", "rename", session_id, "Renamed")
+    assert result.exit_code == 0
+    result = _run_cli(tmp_path, db, "sessions", "show", session_id)
+    assert "Renamed" in result.output
+
+
+def test_sessions_delete_yes(tmp_path):
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    result = _run_cli(tmp_path, db, "sessions", "delete", session_id, "--yes")
+    assert result.exit_code == 0
+    result = _run_cli(tmp_path, db, "sessions", "list")
+    assert session_id not in result.output
+
+
+def test_sessions_delete_unknown_exits_two(tmp_path):
+    db = tmp_path / "sessions.db"
+    result = _run_cli(tmp_path, db, "sessions", "delete", "does-not-exist", "--yes")
+    assert result.exit_code == 2
+    assert "session not found" in result.stderr
+
+
+def test_sessions_export_json(tmp_path):
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    result = _run_cli(tmp_path, db, "sessions", "export", session_id)
+    assert result.exit_code == 0
+    import json as _json
+
+    data = _json.loads(result.output)
+    assert data["id"] == session_id
+
+
+def test_sessions_export_markdown(tmp_path):
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    result = _run_cli(tmp_path, db, "sessions", "export", session_id, "--format", "markdown")
+    assert result.exit_code == 0
+    assert f"# {session_id}" in result.output
+
+
+def test_sessions_export_unknown_format_exits_two(tmp_path):
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    result = _run_cli(tmp_path, db, "sessions", "export", session_id, "--format", "xml")
+    assert result.exit_code == 2
+    assert "unknown format" in result.stderr
+
+
+def test_db_info(tmp_path):
+    db = tmp_path / "sessions.db"
+    _create_cli_session(tmp_path, db, "hello")
+    result = _run_cli(tmp_path, db, "db", "info")
+    assert result.exit_code == 0
+    assert str(db) in result.output
+    assert "schema version: 1" in result.output
+    assert "sessions: 1" in result.output
+    assert "messages: 2" in result.output
+
+
+def _create_cli_session(tmp_path, db, prompt):
+    result = _run_cli(tmp_path, db, "run", prompt)
+    assert result.exit_code == 0
+    return _session_id_from_stderr(result)

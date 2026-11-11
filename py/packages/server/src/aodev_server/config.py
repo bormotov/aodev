@@ -18,14 +18,17 @@ from aodev_server.errors import ConfigError
 
 DEFAULT_CONFIG_PATH = Path("aodev.toml")
 DEFAULT_BACKEND_ID = "stub"
+DEFAULT_DB_PATH = Path("data/aodev.db")
 
 __all__ = [
     "ConfigError",
     "DEFAULT_BACKEND_ID",
     "DEFAULT_CONFIG_PATH",
+    "DEFAULT_DB_PATH",
     "LoadedBackends",
     "load_backends",
     "resolve_config_path",
+    "resolve_db_path",
 ]
 
 
@@ -62,6 +65,50 @@ def resolve_config_path(option: str | Path | None) -> Path | None:
     if env:
         return Path(env)
     return DEFAULT_CONFIG_PATH if DEFAULT_CONFIG_PATH.is_file() else None
+
+
+def _read_storage_path(config: str | Path | None) -> str | None:
+    """Read the ``[storage] path`` from a backend configuration file.
+
+    Returns ``None`` when there is no configuration file, no ``[storage]``
+    table, or no string ``path``.
+    """
+
+    path = resolve_config_path(config)
+    if path is None:
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+    storage = data.get("storage")
+    if not isinstance(storage, Mapping):
+        return None
+    db_path = storage.get("path")
+    return db_path if isinstance(db_path, str) else None
+
+
+def resolve_db_path(option: str | Path | None, config: str | Path | None = None) -> Path:
+    """Resolve the session database path.
+
+    Precedence: the explicit option, then ``AODEV_DB``, then ``[storage] path``
+    in the configuration file, then the default ``data/aodev.db`` relative to
+    the working directory.
+    """
+
+    if option is not None:
+        return Path(option)
+    env = os.environ.get("AODEV_DB")
+    if env:
+        return Path(env)
+    storage_path = _read_storage_path(config)
+    if storage_path is not None:
+        return Path(storage_path)
+    return DEFAULT_DB_PATH
 
 
 def load_backends(

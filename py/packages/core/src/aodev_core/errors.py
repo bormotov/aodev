@@ -51,3 +51,40 @@ class ToolNotFound(LookupError):
     def __init__(self, name: str) -> None:
         self.name = name
         super().__init__(f"tool not found: {name}")
+
+
+class SessionConflict(RuntimeError):
+    """Raised when an append's expected_count does not match the stored message count.
+
+    This is optimistic concurrency control: two writers cannot silently interleave
+    messages in one conversation.
+    """
+
+    def __init__(self, session_id: str, expected: int, actual: int) -> None:
+        self.session_id = session_id
+        self.expected = expected
+        self.actual = actual
+        super().__init__(
+            f"session conflict for {session_id!r}: expected {expected} messages, found {actual}"
+        )
+
+
+class AmbiguousSessionId(LookupError):
+    """Raised when an id prefix matches more than one session."""
+
+    def __init__(self, prefix: str, count: int) -> None:
+        self.prefix = prefix
+        self.count = count
+        super().__init__(f"ambiguous session id prefix {prefix!r}: {count} sessions match")
+
+
+class StorageError(RuntimeError):
+    """Raised when the underlying storage cannot be opened or written.
+
+    Covers a locked database, a corrupt file, or a schema newer than the code
+    understands.
+    """
+
+    def __init__(self, detail: str) -> None:
+        self.detail = detail
+        super().__init__(f"storage error: {detail}")

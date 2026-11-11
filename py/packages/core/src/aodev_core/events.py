@@ -16,6 +16,8 @@ class TurnFailureReason(StrEnum):
     TOOL_ERROR = "tool_error"
     SESSION_NOT_FOUND = "session_not_found"
     MAX_STEPS_EXCEEDED = "max_steps_exceeded"
+    SESSION_CONFLICT = "session_conflict"
+    STORAGE_ERROR = "storage_error"
 
 
 @dataclass(frozen=True, slots=True)

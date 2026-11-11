@@ -72,4 +72,6 @@ def test_failure_reasons_are_exact() -> None:
         "tool_error",
         "session_not_found",
         "max_steps_exceeded",
+        "session_conflict",
+        "storage_error",
     }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import os
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ from time import monotonic
 from typing import Annotated
 
 import typer
+from aodev_core.errors import AmbiguousSessionId, SessionNotFound
 from aodev_core.events import (
     AgentEvent,
     ModelDelta,
@@ -23,6 +25,7 @@ from aodev_core.logging import (
     setup_logging,
 )
 from aodev_core.protocols import BackendHealth
+from aodev_store import InMemorySessionStore, SqliteSessionStore
 from loguru import logger
 
 from aodev_server import hf_cache
@@ -30,6 +33,7 @@ from aodev_server.config import (
     DEFAULT_BACKEND_ID,
     ConfigError,
     load_backends,
+    resolve_db_path,
 )
 from aodev_server.wiring import build_graph
 
@@ -133,6 +137,32 @@ LoadModel = Annotated[
     bool,
     typer.Option("--load", help="Load the model and report load time (llamacpp only)."),
 ]
+DbPath = Annotated[
+    Path | None,
+    typer.Option("--db", help="Path to the session database."),
+]
+Ephemeral = Annotated[
+    bool,
+    typer.Option(
+        "--ephemeral",
+        help="Use the in-memory session store (no database file is created).",
+    ),
+]
+SessionOption = Annotated[
+    str | None,
+    typer.Option(
+        "--session",
+        help="Continue an existing session by id (or a unique prefix).",
+    ),
+]
+LastOption = Annotated[
+    bool,
+    typer.Option("--last", help="Continue the most recently updated session."),
+]
+TitleOption = Annotated[
+    str | None,
+    typer.Option("--title", help="Title for a new session."),
+]
 
 
 def _format_event(event: AgentEvent) -> str:
@@ -164,22 +194,59 @@ def _setup(log_file: Path, log_level: str, verbose: bool) -> None:
     setup_logging(log_file, level=log_level, console=verbose)
 
 
+def _build_store(
+    db: Path | None,
+    ephemeral: bool,
+    config_path: str | Path | None,
+):
+    """Build the session store: in-memory under --ephemeral, SQLite otherwise."""
+
+    if ephemeral:
+        return InMemorySessionStore()
+    return SqliteSessionStore(resolve_db_path(db, config_path))
+
+
 async def _load_graph(
     backend_id: str,
     config_path: str | None,
     system_prompt: str,
     max_steps: int,
-    session_id: str,
+    db: Path | None,
+    ephemeral: bool,
+    session: str | None,
+    last: bool,
+    title: str | None,
 ):
-    """Load backends and build the graph, raising ConfigError on failure."""
+    """Load backends, resolve the session store and session, and build the graph.
+
+    Raises ConfigError (exit 2) for unknown or ambiguous session references.
+    """
 
     loaded = load_backends(config_path)
+    store = _build_store(db, ephemeral, config_path)
+
+    session_id: str | None = None
+    if session is not None and last:
+        raise ConfigError("--session and --last are mutually exclusive")
+    if session is not None:
+        try:
+            session_id = await store.resolve_id(session)
+        except (SessionNotFound, AmbiguousSessionId) as exc:
+            raise ConfigError(str(exc)) from None
+    elif last:
+        page = await store.list(limit=1)
+        if not page.items:
+            raise ConfigError("no sessions to continue")
+        session_id = page.items[0].id
+
     return await build_graph(
         loaded,
+        store,
         backend_id,
         system_prompt=system_prompt,
         max_steps=max_steps,
         session_id=session_id,
+        title=title,
     )
 
 
@@ -225,17 +292,41 @@ def run(
     log_level: LogLevel = DEFAULT_LOG_LEVEL,
     verbose: Verbose = False,
     show_events: ShowEvents = False,
+    db: DbPath = None,
+    ephemeral: Ephemeral = False,
+    session: SessionOption = None,
+    last: LastOption = False,
+    title: TitleOption = None,
 ) -> None:
     """Create one session and run one turn with PROMPT."""
 
     _setup(log_file, log_level, verbose)
 
+    if (session is not None or last) and system_prompt:
+        _echo_error("--system-prompt is not allowed when continuing a session")
+        raise typer.Exit(2)
+
+    is_new = session is None and not last
     try:
-        graph = asyncio.run(_load_graph(backend, config, system_prompt, max_steps, "run-session"))
+        graph = asyncio.run(
+            _load_graph(
+                backend,
+                config,
+                system_prompt,
+                max_steps,
+                db,
+                ephemeral,
+                session,
+                last,
+                title,
+            )
+        )
     except ConfigError as exc:
         _echo_error(f"configuration error: {exc}")
         raise typer.Exit(2) from None
 
+    if is_new:
+        _echo_service(f"session {graph.session_id}")
     reply = asyncio.run(_run_turn(graph, prompt, show_events=show_events))
     raise typer.Exit(0 if reply is not None else 1)
 
@@ -250,13 +341,33 @@ def chat(
     log_level: LogLevel = DEFAULT_LOG_LEVEL,
     verbose: Verbose = False,
     show_events: ShowEvents = False,
+    db: DbPath = None,
+    ephemeral: Ephemeral = False,
+    session: SessionOption = None,
+    last: LastOption = False,
 ) -> None:
     """Read lines from stdin and run one turn per non-empty line."""
 
     _setup(log_file, log_level, verbose)
 
+    if (session is not None or last) and system_prompt:
+        _echo_error("--system-prompt is not allowed when continuing a session")
+        raise typer.Exit(2)
+
     try:
-        graph = asyncio.run(_load_graph(backend, config, system_prompt, max_steps, "chat-session"))
+        graph = asyncio.run(
+            _load_graph(
+                backend,
+                config,
+                system_prompt,
+                max_steps,
+                db,
+                ephemeral,
+                session,
+                last,
+                title=None,
+            )
+        )
     except ConfigError as exc:
         _echo_error(f"configuration error: {exc}")
         raise typer.Exit(2) from None
@@ -272,6 +383,302 @@ def chat(
         return 0
 
     raise typer.Exit(asyncio.run(_main()))
+
+
+sessions_app = typer.Typer(
+    add_completion=False,
+    help="Manage stored sessions.",
+)
+app.add_typer(sessions_app, name="sessions")
+
+
+@sessions_app.command(name="list")
+def sessions_list(
+    limit: int = 10,
+    agent: str | None = None,
+    json_output: bool = False,
+    config: ConfigPath = None,
+    log_file: LogFile = DEFAULT_LOG_FILE,
+    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    verbose: Verbose = False,
+) -> None:
+    """List stored sessions (id, agent, title, message count, last update)."""
+
+    _setup(log_file, log_level, verbose)
+
+    async def _main() -> None:
+        store = _build_store(None, False, config)
+        try:
+            page = await store.list(limit=limit, agent_id=agent)
+        finally:
+            await store.aclose()
+        if json_output:
+            payload = [
+                {
+                    "id": item.id,
+                    "agent_id": item.agent_id,
+                    "title": item.title,
+                    "created_at": item.created_at,
+                    "updated_at": item.updated_at,
+                    "message_count": item.message_count,
+                }
+                for item in page.items
+            ]
+            typer.echo(json.dumps(payload, ensure_ascii=False))
+        else:
+            typer.echo("ID\tAGENT\tTITLE\tMESSAGES")
+            for item in page.items:
+                typer.echo(f"{item.id}\t{item.agent_id}\t{item.title}\t{item.message_count}")
+
+    asyncio.run(_main())
+    raise typer.Exit(0)
+
+
+@sessions_app.command()
+def show(
+    session_id: str,
+    full: bool = False,
+    json_output: bool = False,
+    config: ConfigPath = None,
+    log_file: LogFile = DEFAULT_LOG_FILE,
+    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    verbose: Verbose = False,
+) -> None:
+    """Show a session's header and messages."""
+
+    _setup(log_file, log_level, verbose)
+
+    async def _main() -> None:
+        store = _build_store(None, False, config)
+        try:
+            try:
+                resolved = await store.resolve_id(session_id)
+            except (SessionNotFound, AmbiguousSessionId) as exc:
+                _echo_error(str(exc))
+                raise typer.Exit(2) from None
+            session = await store.get(resolved)
+        finally:
+            await store.aclose()
+
+        if json_output:
+            messages = [
+                {
+                    "id": m.id,
+                    "role": m.role,
+                    "content": m.content if full else _truncate(m.content),
+                    "tool_calls": [{"id": c.id, "name": c.name} for c in m.tool_calls],
+                    "tool_call_id": m.tool_call_id,
+                }
+                for m in session.messages
+            ]
+            typer.echo(
+                json.dumps(
+                    {
+                        "id": session.id,
+                        "agent_id": session.agent.id if session.agent else "",
+                        "title": session.title,
+                        "messages": messages,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            typer.echo(f"id={session.id}")
+            typer.echo(f"agent={session.agent.id if session.agent else ''}")
+            typer.echo(f"title={session.title}")
+            typer.echo(f"messages={len(session.messages)}")
+            for m in session.messages:
+                content = m.content if full else _truncate(m.content)
+                prefix = f"{m.role}:"
+                if m.tool_call_id is not None:
+                    prefix += f" (reply to {m.tool_call_id})"
+                typer.echo(f"  {prefix} {content}")
+                for call in m.tool_calls:
+                    typer.echo(f"    tool call {call.id} {call.name}")
+
+    asyncio.run(_main())
+    raise typer.Exit(0)
+
+
+@sessions_app.command()
+def rename(
+    session_id: str,
+    title: str,
+    config: ConfigPath = None,
+    log_file: LogFile = DEFAULT_LOG_FILE,
+    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    verbose: Verbose = False,
+) -> None:
+    """Rename a session."""
+
+    _setup(log_file, log_level, verbose)
+
+    async def _main() -> None:
+        store = _build_store(None, False, config)
+        try:
+            try:
+                resolved = await store.resolve_id(session_id)
+            except (SessionNotFound, AmbiguousSessionId) as exc:
+                _echo_error(str(exc))
+                raise typer.Exit(2) from None
+            await store.set_title(resolved, title)
+        finally:
+            await store.aclose()
+
+    asyncio.run(_main())
+    raise typer.Exit(0)
+
+
+@sessions_app.command()
+def delete(
+    session_id: str,
+    yes: bool = False,
+    config: ConfigPath = None,
+    log_file: LogFile = DEFAULT_LOG_FILE,
+    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    verbose: Verbose = False,
+) -> None:
+    """Delete a session (asks for confirmation unless --yes)."""
+
+    _setup(log_file, log_level, verbose)
+
+    async def _main() -> None:
+        store = _build_store(None, False, config)
+        try:
+            try:
+                resolved = await store.resolve_id(session_id)
+            except (SessionNotFound, AmbiguousSessionId) as exc:
+                _echo_error(str(exc))
+                raise typer.Exit(2) from None
+            if not yes and not typer.confirm(f"Delete session {resolved}?", err=True):
+                raise typer.Exit(1)
+            await store.delete(resolved)
+        finally:
+            await store.aclose()
+
+    asyncio.run(_main())
+    raise typer.Exit(0)
+
+
+@sessions_app.command()
+def export(
+    session_id: str,
+    format: str = "json",
+    output: str | None = None,
+    config: ConfigPath = None,
+    log_file: LogFile = DEFAULT_LOG_FILE,
+    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    verbose: Verbose = False,
+) -> None:
+    """Export a session as JSON or Markdown (defaults to stdout)."""
+
+    _setup(log_file, log_level, verbose)
+
+    async def _main() -> str:
+        store = _build_store(None, False, config)
+        try:
+            try:
+                resolved = await store.resolve_id(session_id)
+            except (SessionNotFound, AmbiguousSessionId) as exc:
+                _echo_error(str(exc))
+                raise typer.Exit(2) from None
+            session = await store.get(resolved)
+        finally:
+            await store.aclose()
+
+        if format == "json":
+            messages = [
+                {
+                    "id": m.id,
+                    "role": m.role,
+                    "content": m.content,
+                    "tool_calls": [
+                        {
+                            "id": c.id,
+                            "name": c.name,
+                            "arguments": dict(c.arguments),
+                        }
+                        for c in m.tool_calls
+                    ],
+                    "tool_call_id": m.tool_call_id,
+                }
+                for m in session.messages
+            ]
+            return json.dumps(
+                {
+                    "id": session.id,
+                    "agent_id": session.agent.id if session.agent else "",
+                    "title": session.title,
+                    "messages": messages,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        if format == "markdown":
+            lines = [f"# {session.title or session.id}", ""]
+            if session.agent is not None:
+                lines.append(f"Agent: {session.agent.id}")
+                lines.append("")
+            for m in session.messages:
+                lines.append(f"## {m.role}")
+                lines.append(m.content)
+                lines.append("")
+            return "\n".join(lines)
+        _echo_error(f"unknown format {format!r}; use json or markdown")
+        raise typer.Exit(2)
+
+    text = asyncio.run(_main())
+    if text is None:
+        return
+    if output is not None:
+        Path(output).write_text(text, encoding="utf-8")
+    else:
+        typer.echo(text)
+    raise typer.Exit(0)
+
+
+db_app = typer.Typer(
+    add_completion=False,
+    help="Inspect the session database.",
+)
+app.add_typer(db_app, name="db")
+
+
+@db_app.command()
+def info(
+    config: ConfigPath = None,
+    log_file: LogFile = DEFAULT_LOG_FILE,
+    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    verbose: Verbose = False,
+) -> None:
+    """Report session database details."""
+
+    _setup(log_file, log_level, verbose)
+
+    async def _main() -> None:
+        db_path = resolve_db_path(None, config)
+        store = SqliteSessionStore(db_path)
+        try:
+            version = await store.schema_version()
+            sessions = await store.count_sessions()
+            messages = await store.count_messages()
+        finally:
+            await store.aclose()
+        size = db_path.stat().st_size if db_path.exists() else 0
+        typer.echo(f"database: {db_path}")
+        typer.echo(f"schema version: {version}")
+        typer.echo(f"size: {size} bytes")
+        typer.echo(f"sessions: {sessions}")
+        typer.echo(f"messages: {messages}")
+
+    asyncio.run(_main())
+    raise typer.Exit(0)
+
+
+def _truncate(content: str, max_len: int = 120) -> str:
+    if len(content) <= max_len:
+        return content
+    return content[: max_len - 3] + "..."
 
 
 @backends_app.command(name="list")

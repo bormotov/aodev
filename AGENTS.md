@@ -159,6 +159,19 @@ schema in `api/` before implementing it.
   `uv sync`. It is imported lazily, only when a `llamacpp` backend is created.
 - Keep the MVP minimal. Do not build abstractions for cluster concerns in Python.
 
+- Session storage conventions: the `SessionStore` protocol in `aodev-core` is store-agnostic — ids
+  and cursors are opaque strings and nothing SQLite-specific may leak through it, because a cluster
+  will use a different store. The SQLite schema (in `aodev-store`) is private to the Python
+  implementation and is not a compatibility contract with any other implementation. Every schema
+  change requires an ordered migration (applied at open, tracked via `PRAGMA user_version`) and a
+  test; a database newer than the code understands is refused with `StorageError`. Message text is
+  never logged above `DEBUG`.
+
+- Session commands: `aodev run`/`aodev chat` continue a session with `--session ID` (unique prefix
+  allowed) or `--last`, and `--title` names a new session; `--system-prompt` is rejected when
+  continuing. `aodev sessions {list,show,rename,delete,export}` manage sessions and `aodev db info`
+  reports database details. `--ephemeral` selects the in-memory store and leaves no file behind.
+
 ## 6. Rust (`cargo`)
 
 - Everything runs from the repository root: `cargo build`, `cargo test --workspace`, `cargo xtask ...`.

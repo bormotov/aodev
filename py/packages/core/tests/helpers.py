@@ -5,20 +5,28 @@ from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 
 from aodev_core.domain import (
+    AgentConfig,
     Completion,
     CompletionChunk,
     CompletionRequest,
     Done,
     MemoryRecord,
     Message,
+    Page,
     Session,
+    SessionSummary,
     TextDelta,
     ToolCall,
     ToolCallChunk,
     ToolResult,
     ToolSpec,
 )
-from aodev_core.errors import SessionNotFound, ToolNotFound
+from aodev_core.errors import (
+    AmbiguousSessionId,
+    SessionConflict,
+    SessionNotFound,
+    ToolNotFound,
+)
 
 
 class FakeClock:
@@ -88,10 +96,12 @@ class FakeStore:
     """An in-memory session store used by loop tests."""
 
     def __init__(self) -> None:
+        self._ids = SequentialIds(prefix="session")
         self._sessions: dict[str, Session] = {}
 
-    async def create(self, session_id: str) -> Session:
-        session = Session(id=session_id)
+    async def create(self, agent: AgentConfig, title: str | None = None) -> Session:
+        session_id = self._ids.new_id()
+        session = Session(id=session_id, agent=agent, title=title or "")
         self._sessions[session_id] = session
         return session
 
@@ -101,11 +111,51 @@ class FakeStore:
         except KeyError:
             raise SessionNotFound(session_id) from None
 
-    async def append(self, session_id: str, messages: Sequence[Message]) -> Session:
+    async def append(
+        self,
+        session_id: str,
+        messages: Sequence[Message],
+        expected_count: int | None = None,
+    ) -> None:
         session = await self.get(session_id)
-        updated = Session(id=session.id, messages=session.messages + tuple(messages))
+        if expected_count is not None and len(session.messages) != expected_count:
+            raise SessionConflict(session_id, expected_count, len(session.messages))
+        updated = Session(
+            id=session.id,
+            agent=session.agent,
+            title=session.title,
+            messages=session.messages + tuple(messages),
+        )
         self._sessions[session_id] = updated
-        return updated
+
+    async def list(
+        self,
+        limit: int,
+        cursor: str | None = None,
+        agent_id: str | None = None,
+    ) -> Page[SessionSummary]:
+        return Page(items=(), cursor=None)
+
+    async def set_title(self, session_id: str, title: str) -> None:
+        session = await self.get(session_id)
+        self._sessions[session_id] = Session(
+            id=session.id, agent=session.agent, title=title, messages=session.messages
+        )
+
+    async def delete(self, session_id: str) -> None:
+        await self.get(session_id)
+        del self._sessions[session_id]
+
+    async def resolve_id(self, prefix: str) -> str:
+        matches = [sid for sid in self._sessions if sid.startswith(prefix)]
+        if not matches:
+            raise SessionNotFound(prefix)
+        if len(matches) > 1:
+            raise AmbiguousSessionId(prefix, len(matches))
+        return matches[0]
+
+    async def aclose(self) -> None:
+        return None
 
 
 class FakeMemory:

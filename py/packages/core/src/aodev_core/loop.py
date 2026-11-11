@@ -15,7 +15,13 @@ from aodev_core.domain import (
     Message,
     TextDelta,
 )
-from aodev_core.errors import BackendError, BackendErrorKind, SessionNotFound
+from aodev_core.errors import (
+    BackendError,
+    BackendErrorKind,
+    SessionConflict,
+    SessionNotFound,
+    StorageError,
+)
 from aodev_core.events import (
     AgentEvent,
     MemoryRecalled,
@@ -96,7 +102,20 @@ class AgentLoop:
             role="user",
             content=user_input,
         )
-        session = await self._sessions.append(session_id, [user_message])
+        # Track the stored message count locally so every append carries the
+        # expected count for optimistic concurrency control.
+        expected_count = len(session.messages)
+        messages: list[Message] = list(session.messages)
+        try:
+            await self._sessions.append(session_id, [user_message], expected_count=expected_count)
+        except SessionConflict as exc:
+            yield self._failure(log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc))
+            return
+        except StorageError as exc:
+            yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
+            return
+        messages.append(user_message)
+        expected_count += 1
 
         records = tuple(await self._memory.recall(user_input, MEMORY_RECALL_LIMIT))
         yield MemoryRecalled(records=records)
@@ -113,7 +132,7 @@ class AgentLoop:
                 return
 
             steps += 1
-            prompt = self._build_prompt(agent, records, session.messages)
+            prompt = self._build_prompt(agent, records, tuple(messages))
             yield ModelRequested(step=steps, message_count=len(prompt))
             log.info("model requested step={} message_count={}", steps, len(prompt))
 
@@ -165,7 +184,18 @@ class AgentLoop:
                 content=completion.content or "",
                 tool_calls=completion.tool_calls,
             )
-            session = await self._sessions.append(session_id, [assistant_message])
+            try:
+                await self._sessions.append(
+                    session_id, [assistant_message], expected_count=expected_count
+                )
+            except SessionConflict as exc:
+                yield self._failure(log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc))
+                return
+            except StorageError as exc:
+                yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
+                return
+            messages.append(assistant_message)
+            expected_count += 1
 
             if not completion.tool_calls:
                 yield TurnFinished(message=assistant_message)
@@ -192,7 +222,20 @@ class AgentLoop:
                     content=result.content,
                     tool_call_id=result.tool_call_id,
                 )
-                session = await self._sessions.append(session_id, [tool_message])
+                try:
+                    await self._sessions.append(
+                        session_id, [tool_message], expected_count=expected_count
+                    )
+                except SessionConflict as exc:
+                    yield self._failure(
+                        log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc)
+                    )
+                    return
+                except StorageError as exc:
+                    yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
+                    return
+                messages.append(tool_message)
+                expected_count += 1
 
     def _build_prompt(
         self,

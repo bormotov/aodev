@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from aodev_core.domain import AgentConfig
 from aodev_core.loop import AgentLoop
 from aodev_core.tools import StubTool, ToolRegistry
-from aodev_store import InMemorySessionStore, StubMemory
+from aodev_store import StubMemory
 
 DEFAULT_AGENT_ID = "agent-1"
 DEFAULT_AGENT_NAME = "aodev"
@@ -26,19 +26,22 @@ class Graph:
 
 async def build_graph(
     backends,
+    store,
     backend_id: str = DEFAULT_BACKEND_ID,
     *,
     system_prompt: str = "",
     max_steps: int = 8,
-    session_id: str,
+    session_id: str | None = None,
+    title: str | None = None,
 ) -> Graph:
     """Build the agent graph from a resolved backend configuration.
 
-    Creates the session and wires the loop with the selected backend.
+    Wires the loop with the supplied session store. When ``session_id`` is
+    given the stored session is continued (its agent snapshot is reused);
+    otherwise a new session is created, storing the agent configuration as an
+    immutable snapshot.
     """
 
-    sessions = InMemorySessionStore()
-    await sessions.create(session_id)
     backend = backends.select(backend_id)
     # Only advertise tools to backends that can use them. Backends that do not
     # support tool calling reject any request carrying tool specs.
@@ -49,15 +52,29 @@ async def build_graph(
     )
     loop = AgentLoop(
         backend=backend,
-        sessions=sessions,
+        sessions=store,
         memory=StubMemory(),
         tools=tools,
     )
-    agent = AgentConfig(
-        id=DEFAULT_AGENT_ID,
-        name=DEFAULT_AGENT_NAME,
-        system_prompt=system_prompt,
-        max_steps=max_steps,
-        backend_id=backend_id,
-    )
-    return Graph(loop=loop, agent=agent, session_id=session_id)
+    if session_id is not None:
+        session = await store.get(session_id)
+        stored_agent = session.agent
+        agent = AgentConfig(
+            id=stored_agent.id if stored_agent is not None else DEFAULT_AGENT_ID,
+            name=stored_agent.name if stored_agent is not None else DEFAULT_AGENT_NAME,
+            system_prompt=(
+                stored_agent.system_prompt if stored_agent is not None else system_prompt
+            ),
+            max_steps=max_steps,
+            backend_id=backend_id,
+        )
+    else:
+        agent = AgentConfig(
+            id=DEFAULT_AGENT_ID,
+            name=DEFAULT_AGENT_NAME,
+            system_prompt=system_prompt,
+            max_steps=max_steps,
+            backend_id=backend_id,
+        )
+        session = await store.create(agent, title=title)
+    return Graph(loop=loop, agent=agent, session_id=session.id)

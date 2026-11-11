@@ -11,12 +11,15 @@ from datetime import datetime
 from typing import Protocol, runtime_checkable
 
 from aodev_core.domain import (
+    AgentConfig,
     BackendStatus,
     CompletionChunk,
     CompletionRequest,
     MemoryRecord,
     Message,
+    Page,
     Session,
+    SessionSummary,
     ToolCall,
     ToolResult,
     ToolSpec,
@@ -41,13 +44,38 @@ class BackendHealth(Protocol):
 
 @runtime_checkable
 class SessionStore(Protocol):
-    """Persists sessions and their ordered message history."""
+    """Persists sessions and their ordered message history.
 
-    async def create(self, session_id: str) -> Session: ...
+    Nothing SQLite-specific (or store-specific) leaks through this protocol: ids
+    and cursors are opaque strings, and the agent configuration is carried as a
+    domain snapshot so a cluster can adopt a different store.
+    """
+
+    async def create(self, agent: AgentConfig, title: str | None = None) -> Session: ...
 
     async def get(self, session_id: str) -> Session: ...
 
-    async def append(self, session_id: str, messages: Sequence[Message]) -> Session: ...
+    async def append(
+        self,
+        session_id: str,
+        messages: Sequence[Message],
+        expected_count: int | None = None,
+    ) -> None: ...
+
+    async def list(
+        self,
+        limit: int,
+        cursor: str | None = None,
+        agent_id: str | None = None,
+    ) -> Page[SessionSummary]: ...
+
+    async def set_title(self, session_id: str, title: str) -> None: ...
+
+    async def delete(self, session_id: str) -> None: ...
+
+    async def resolve_id(self, prefix: str) -> str: ...
+
+    async def aclose(self) -> None: ...
 
 
 @runtime_checkable

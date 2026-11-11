@@ -3,19 +3,28 @@ from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, timedelta
 
 from aodev_core.domain import (
+    AgentConfig,
     BackendStatus,
     CompletionChunk,
     CompletionRequest,
     Done,
     MemoryRecord,
     Message,
+    Page,
     Session,
+    SessionSummary,
     TextDelta,
     ToolCall,
     ToolResult,
     ToolSpec,
 )
-from aodev_core.errors import SessionNotFound, ToolNotFound
+from aodev_core.errors import (
+    AmbiguousSessionId,
+    SessionConflict,
+    SessionNotFound,
+    StorageError,
+    ToolNotFound,
+)
 from aodev_core.protocols import (
     BackendHealth,
     Clock,
@@ -43,14 +52,39 @@ class FakeHealth:
 
 
 class FakeStore:
-    async def create(self, session_id: str) -> Session:
-        return Session(id=session_id)
+    async def create(self, agent: AgentConfig, title: str | None = None) -> Session:
+        return Session(id="session-1", agent=agent, title=title or "")
 
     async def get(self, session_id: str) -> Session:
         return Session(id=session_id)
 
-    async def append(self, session_id: str, messages: Sequence[Message]) -> Session:
-        return Session(id=session_id, messages=tuple(messages))
+    async def append(
+        self,
+        session_id: str,
+        messages: Sequence[Message],
+        expected_count: int | None = None,
+    ) -> None:
+        return None
+
+    async def list(
+        self,
+        limit: int,
+        cursor: str | None = None,
+        agent_id: str | None = None,
+    ) -> Page[SessionSummary]:
+        return Page(items=(), cursor=None)
+
+    async def set_title(self, session_id: str, title: str) -> None:
+        return None
+
+    async def delete(self, session_id: str) -> None:
+        return None
+
+    async def resolve_id(self, prefix: str) -> str:
+        return prefix
+
+    async def aclose(self) -> None:
+        return None
 
 
 class FakeMemory:
@@ -107,3 +141,24 @@ def test_errors_carry_the_identifier() -> None:
     assert "session-1" in str(session_error)
     assert tool_error.name == "echo"
     assert "echo" in str(tool_error)
+
+
+def test_session_conflict_carries_expected_and_actual() -> None:
+    error = SessionConflict("session-1", expected=2, actual=5)
+    assert error.session_id == "session-1"
+    assert error.expected == 2
+    assert error.actual == 5
+    assert "session-1" in str(error)
+
+
+def test_ambiguous_session_id_carries_prefix_and_count() -> None:
+    error = AmbiguousSessionId("sess", count=3)
+    assert error.prefix == "sess"
+    assert error.count == 3
+    assert "sess" in str(error)
+
+
+def test_storage_error_carries_detail() -> None:
+    error = StorageError("database is locked")
+    assert error.detail == "database is locked"
+    assert "database is locked" in str(error)

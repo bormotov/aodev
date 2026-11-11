@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 
 import pytest
 from aodev_core.domain import (
+    AgentConfig,
     BackendConfig,
     BackendStatus,
     CompletionChunk,
@@ -15,6 +16,7 @@ from aodev_core.events import TurnFinished
 from aodev_inference import StubInferenceBackend
 from aodev_server.config import LoadedBackends
 from aodev_server.wiring import DEFAULT_BACKEND_ID, build_graph
+from aodev_store import InMemorySessionStore
 
 
 class NoToolsBackend:
@@ -49,15 +51,18 @@ def make_loaded_backends():
 @pytest.mark.asyncio
 async def test_build_graph_runs_stub_turn():
     loaded = make_loaded_backends()
-    graph = await build_graph(
-        loaded, DEFAULT_BACKEND_ID, system_prompt="Be nice.", session_id="session-1"
+    store = InMemorySessionStore()
+    agent = AgentConfig(
+        id="agent-1", name="aodev", system_prompt="Be nice.", backend_id=DEFAULT_BACKEND_ID
     )
+    session = await store.create(agent)
+    graph = await build_graph(loaded, store, DEFAULT_BACKEND_ID, session_id=session.id)
 
-    assert graph.session_id == "session-1"
+    assert graph.session_id == session.id
     assert graph.agent.backend_id == DEFAULT_BACKEND_ID
     assert graph.agent.system_prompt == "Be nice."
 
-    events = [event async for event in graph.loop.run(graph.agent, "session-1", "hello")]
+    events = [event async for event in graph.loop.run(graph.agent, session.id, "hello")]
     assert isinstance(events[-1], TurnFinished)
     assert events[-1].message.content is not None
 
@@ -65,7 +70,10 @@ async def test_build_graph_runs_stub_turn():
 @pytest.mark.asyncio
 async def test_build_graph_selects_non_default_backend():
     loaded = make_loaded_backends()
-    graph = await build_graph(loaded, "other", session_id="session-2")
+    store = InMemorySessionStore()
+    agent = AgentConfig(id="agent-1", name="aodev", backend_id="other")
+    session = await store.create(agent)
+    graph = await build_graph(loaded, store, "other", session_id=session.id)
 
     assert graph.agent.backend_id == "other"
     assert isinstance(graph.loop._backend, StubInferenceBackend)
@@ -78,8 +86,11 @@ async def test_build_graph_does_not_advertise_tools_to_unsupported_backend():
         configs=(BackendConfig(id="local", kind="llamacpp"),),
         backends={"local": NoToolsBackend()},
     )
-    graph = await build_graph(loaded, "local", session_id="session-3")
+    store = InMemorySessionStore()
+    agent = AgentConfig(id="agent-1", name="aodev", backend_id="local")
+    session = await store.create(agent)
+    graph = await build_graph(loaded, store, "local", session_id=session.id)
 
-    events = [event async for event in graph.loop.run(graph.agent, "session-3", "hello")]
+    events = [event async for event in graph.loop.run(graph.agent, session.id, "hello")]
     assert isinstance(events[-1], TurnFinished)
     assert events[-1].message.content == "ok"

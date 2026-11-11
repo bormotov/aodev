@@ -1,36 +1,66 @@
 import pytest
-from aodev_core.domain import MemoryRecord, Message
-from aodev_core.errors import SessionNotFound
+from aodev_core.domain import AgentConfig, MemoryRecord, Message
+from aodev_core.errors import SessionConflict, SessionNotFound
 from aodev_store import InMemorySessionStore, StubMemory
 
 
-async def test_create_get_round_trip() -> None:
+@pytest.fixture
+def agent() -> AgentConfig:
+    return AgentConfig(id="agent-1", name="aodev", system_prompt="Be nice.")
+
+
+async def test_create_get_round_trip(agent: AgentConfig) -> None:
     store = InMemorySessionStore()
+    created = await store.create(agent, title="My Session")
 
-    created = await store.create("session-1")
+    assert created.id
+    assert created.agent == agent
+    assert created.title == "My Session"
+    assert (await store.get(created.id)) == created
 
-    assert created.id == "session-1"
-    assert await store.get("session-1") == created
 
-
-async def test_appends_keep_messages_in_order() -> None:
+async def test_appends_keep_messages_in_order(agent: AgentConfig) -> None:
     store = InMemorySessionStore()
-    await store.create("session-1")
+    session = await store.create(agent)
     first = Message(id="message-1", role="user", content="one")
     second = Message(id="message-2", role="assistant", content="two")
 
-    await store.append("session-1", [first])
-    updated = await store.append("session-1", [second])
+    await store.append(session.id, [first], expected_count=0)
+    await store.append(session.id, [second], expected_count=1)
 
-    assert updated.messages == (first, second)
-    assert (await store.get("session-1")).messages == (first, second)
+    stored = await store.get(session.id)
+    assert stored.messages == (first, second)
 
 
-async def test_unknown_session_raises_session_not_found() -> None:
+async def test_append_rejects_stale_expected_count(agent: AgentConfig) -> None:
     store = InMemorySessionStore()
+    session = await store.create(agent)
+
+    with pytest.raises(SessionConflict):
+        await store.append(
+            session.id,
+            [Message(id="m", role="user", content="x")],
+            expected_count=99,
+        )
+
+
+async def test_unknown_session_raises_session_not_found(agent: AgentConfig) -> None:
+    store = InMemorySessionStore()
+    await store.create(agent)
 
     with pytest.raises(SessionNotFound):
         await store.get("missing")
+
+
+async def test_append_to_unknown_session_raises_session_not_found(agent: AgentConfig) -> None:
+    store = InMemorySessionStore()
+    await store.create(agent)
+
+    with pytest.raises(SessionNotFound):
+        await store.append(
+            "missing",
+            [Message(id="m", role="user", content="x")],
+        )
 
 
 async def test_recall_echoes_query_and_limit() -> None:
