@@ -151,19 +151,28 @@ Rules for changing the API contract:
   not been selected yet; choose one via an ADR before adding it to the dev group.
 - CLI: Python entry points use **Typer**. `aodev-server` exposes the `aodev` console script
   (`aodev = "aodev_server.cli:app"`). Commands: `aodev run PROMPT` for one turn and `aodev chat` for
-  one turn per stdin line. A nested `aodev backends` group provides `backends list` and
-  `backends check ID`. Shared options: `--system-prompt`, `--max-steps`, `--backend ID`,
-  `--config PATH`, `--log-file`, `--log-level`, `--verbose`, `--show-events`. Replies go to
-  stdout; logs, event display and failure details go to stderr. Replies and echoed input keep the
-  terminal's default color; service lines such as event display are cyan and failure details are
-  red. Color is applied only to interactive streams and is disabled by `NO_COLOR`, so piped or
-  redirected output stays plain. There is no `--color`/`--no-color` option. `AODEV_LOG_FILE` and
-  `AODEV_LOG_LEVEL` are the environment fallbacks.
+  one turn per stdin line. `aodev serve` starts the HTTP API server (Starlette + uvicorn) with
+  `--host/--port/--config/--db/--log-file/--log-level/--verbose/--conformance`. A nested
+  `aodev backends` group provides `backends list` and `backends check ID`. Shared options:
+  `--system-prompt`, `--max-steps`, `--backend ID`, `--config PATH`, `--log-file`, `--log-level`,
+  `--verbose`, `--show-events`. Replies go to stdout; logs, event display and failure details go to
+  stderr. Replies and echoed input keep the terminal's default color; service lines such as event
+  display are cyan and failure details are red. Color is applied only to interactive streams and is
+  disabled by `NO_COLOR`, so piped or redirected output stays plain. There is no `--color`/`--no-color`
+  option. `AODEV_LOG_FILE` and `AODEV_LOG_LEVEL` are the environment fallbacks.
 - Backend configuration: backends are named resources defined in a TOML file (default `./aodev.toml`,
   overridable via `--config` or `AODEV_CONFIG`). Each `[[backends]]` entry carries an opaque `id`,
   a `kind` (`stub`, `ollama` or `llamacpp`), and kind-specific parameters. Secrets are referenced by
   environment variable name (`api_key_env`) and never stored in the config or logs. With no config
   file, a built-in `stub` backend is used. Example: `docs/aodev.example.toml`.
+- HTTP server configuration: the `[server]` table in the config file (overridable via CLI options or
+  `AODEV_SERVER_*` environment variables) sets `host`, `port`, `token_env`, `cors_origins`,
+  `event_retention_seconds`, `max_retained_turns`, `max_events_per_turn`, `max_request_bytes`,
+  `cancel_wait_seconds` and `shutdown_grace_seconds`. The default bind is loopback (`127.0.0.1`);
+  binding a non-loopback address refuses to start unless the bearer token env var named by
+  `token_env` is set. Bearer auth (constant-time compare, `WWW-Authenticate: Bearer`) protects all
+  non-public paths (`/v1/info` and `/v1/backends/*` stay public) when a token is configured. CORS is
+  opt-in via `cors_origins`.
 - `llama-cpp-python` is a required dependency of `aodev-inference`, installed by default with
   `uv sync`. It is imported lazily, only when a `llamacpp` backend is created.
 - Keep the MVP minimal. Do not build abstractions for cluster concerns in Python.
@@ -238,7 +247,8 @@ uv run aodev backends list         # list configured backends (id<TAB>kind) to s
 uv run aodev backends check stub   # check a backend's readiness
 uv run aodev backends check llamacpp --load  # load model and report GPU offload
 uv run aodev run "hello" --backend stub --config ./aodev.toml  # explicit backend and config
-uv run pytest -m integration -m llamacpp  # llama.cpp integration test (requires AODEV_LLAMACPP_MODEL)
+uv run pytest -m integration -m llamacpp  # llama.cpp integration test (defaults to HF model google/gemma-4-12B-it-qat-q4_0-gguf; override with AODEV_LLAMACPP_MODEL)
+uv run pytest -m integration -m ollama    # ollama integration test (defaults to http://localhost:11434 and model gemma4:12b; override with AODEV_OLLAMA_URL / AODEV_OLLAMA_MODEL)
 ```
 
 Add a `dev` recipe (start the Python server) once the server exists, and `web-*` recipes when `web/` is initialised.

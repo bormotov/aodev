@@ -77,17 +77,29 @@ class AgentLoop:
         self,
         agent: AgentConfig,
         session_id: str,
-        user_input: str,
+        user_message: Message | None = None,
+        *,
+        already_persisted: bool = False,
+        turn_id: str | None = None,
+        user_input: str | None = None,
     ) -> AsyncIterator[AgentEvent]:
-        """Run one turn and emit its events, ending with exactly one terminal event."""
+        """Run one turn and emit its events, ending with exactly one terminal event.
 
-        turn_id = self._ids.new_id()
+        ``user_message`` lets the caller supply (and pre-persist) the user
+        message. When ``already_persisted`` is set the loop uses that message as
+        is and does not append it again; otherwise the loop appends it once as
+        today. ``turn_id`` lets the caller fix the turn id (the runner owns the
+        turn); when omitted the loop generates one. ``user_input`` preserves the
+        historical string-based entry point used by the CLI.
+        """
+
+        resolved_turn_id = turn_id or self._ids.new_id()
         log = logger.bind(
             session_id=session_id,
-            turn_id=turn_id,
+            turn_id=resolved_turn_id,
             backend_id=agent.backend_id,
         )
-        yield TurnStarted(turn_id=turn_id, session_id=session_id, agent_id=agent.id)
+        yield TurnStarted(turn_id=resolved_turn_id, session_id=session_id, agent_id=agent.id)
 
         log.info("turn started agent_id={}", agent.id)
 
@@ -97,27 +109,33 @@ class AgentLoop:
             yield self._failure(log, TurnFailureReason.SESSION_NOT_FOUND, _failure_detail(exc))
             return
 
-        user_message = Message(
-            id=self._ids.new_id(),
-            role="user",
-            content=user_input,
-        )
-        # Track the stored message count locally so every append carries the
-        # expected count for optimistic concurrency control.
-        expected_count = len(session.messages)
-        messages: list[Message] = list(session.messages)
-        try:
-            await self._sessions.append(session_id, [user_message], expected_count=expected_count)
-        except SessionConflict as exc:
-            yield self._failure(log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc))
-            return
-        except StorageError as exc:
-            yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
-            return
-        messages.append(user_message)
-        expected_count += 1
+        if user_message is None:
+            if user_input is None:
+                yield self._failure(
+                    log,
+                    TurnFailureReason.STORAGE_ERROR,
+                    "no user message or input provided",
+                )
+                return
+            user_message = Message(id=self._ids.new_id(), role="user", content=user_input)
 
-        records = tuple(await self._memory.recall(user_input, MEMORY_RECALL_LIMIT))
+        messages: list[Message] = list(session.messages)
+        expected_count = len(messages)
+        if not already_persisted:
+            try:
+                await self._sessions.append(
+                    session_id, [user_message], expected_count=expected_count
+                )
+            except SessionConflict as exc:
+                yield self._failure(log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc))
+                return
+            except StorageError as exc:
+                yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
+                return
+            messages.append(user_message)
+            expected_count += 1
+
+        records = tuple(await self._memory.recall(user_message.content, MEMORY_RECALL_LIMIT))
         yield MemoryRecalled(records=records)
         log.info("memory recalled records={}", len(records))
 
@@ -165,7 +183,33 @@ class AgentLoop:
                 return
 
             duration_ms = self._elapsed_ms(started)
-            yield ModelResponded(step=steps, completion=completion, duration_ms=duration_ms)
+
+            assistant_message = Message(
+                id=self._ids.new_id(),
+                role="assistant",
+                content=completion.content or "",
+                tool_calls=completion.tool_calls,
+            )
+            try:
+                stored = await self._sessions.append(
+                    session_id, [assistant_message], expected_count=expected_count
+                )
+            except SessionConflict as exc:
+                yield self._failure(log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc))
+                return
+            except StorageError as exc:
+                yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
+                return
+            stored_assistant = stored[0]
+            messages.append(stored_assistant)
+            expected_count += 1
+
+            yield ModelResponded(
+                step=steps,
+                completion=completion,
+                duration_ms=duration_ms,
+                message=stored_assistant,
+            )
             usage = completion.usage
             log.info(
                 "model responded step={} duration_ms={} finish_reason={} tool_calls={} "
@@ -178,27 +222,8 @@ class AgentLoop:
                 usage.completion_tokens if usage else None,
             )
 
-            assistant_message = Message(
-                id=self._ids.new_id(),
-                role="assistant",
-                content=completion.content or "",
-                tool_calls=completion.tool_calls,
-            )
-            try:
-                await self._sessions.append(
-                    session_id, [assistant_message], expected_count=expected_count
-                )
-            except SessionConflict as exc:
-                yield self._failure(log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc))
-                return
-            except StorageError as exc:
-                yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
-                return
-            messages.append(assistant_message)
-            expected_count += 1
-
             if not completion.tool_calls:
-                yield TurnFinished(message=assistant_message)
+                yield TurnFinished(message=stored_assistant)
                 log.info("turn finished steps={}", steps)
                 return
 

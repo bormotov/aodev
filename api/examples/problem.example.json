@@ -4,5 +4,6 @@
   "status": 404,
   "detail": "No session exists with id abc-123.",
   "instance": "/v1/sessions/abc-123",
-  "code": "session_not_found"
+  "code": "session_not_found",
+  "errors": ["session_id"]
 }

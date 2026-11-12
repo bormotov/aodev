@@ -77,16 +77,25 @@ or bind addresses.
 ## Session and Turn Lifecycle
 
 - `createSession` returns `201` with the session; the body carries the inline
-  agent configuration, stored with the session as a snapshot.
+  agent configuration, stored with the session as a snapshot. `max_steps` is
+  optional and defaults to `8` when omitted.
 - `createTurn` returns `202` immediately with a `Turn` (status `running`) and
   the id of the appended user message. Progress is observed through
   `streamTurnEvents`. Closing or losing that connection does NOT cancel the
   turn; a client may reconnect any number of times.
 - Cancellation is explicit via `cancelTurn` (idempotent; returns the turn).
+- `updateSession` applies a JSON merge patch; only `title` is mutable. A
+  `title` of `null` clears the title.
 - At most one turn is active per session; `createTurn` on a busy session fails
   with `409 session_busy`.
 - A turn ends in exactly one terminal status: `finished`, `failed` or
   `cancelled`. A failed turn carries `reason`, `error_kind` and `detail`.
+  Documented failure reasons include `backend_error`, `tool_error`,
+  `session_not_found`, `max_steps_exceeded`, `session_conflict`, `storage_error`,
+  `event_limit_exceeded` (the turn produced more events than the per-turn cap),
+  `server_shutdown` (the turn was ended by graceful shutdown) and
+  `server_restarted` (a running turn was left behind by a previous process).
+  Clients MUST tolerate unknown reasons.
 
 ## Agents and Memory
 

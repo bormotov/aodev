@@ -18,6 +18,9 @@ class TurnFailureReason(StrEnum):
     MAX_STEPS_EXCEEDED = "max_steps_exceeded"
     SESSION_CONFLICT = "session_conflict"
     STORAGE_ERROR = "storage_error"
+    EVENT_LIMIT_EXCEEDED = "event_limit_exceeded"
+    SERVER_SHUTDOWN = "server_shutdown"
+    SERVER_RESTARTED = "server_restarted"
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +52,7 @@ class ModelResponded:
     step: int
     completion: Completion
     duration_ms: int
+    message: Message | None = None
 
 
 @dataclass(frozen=True, slots=True)

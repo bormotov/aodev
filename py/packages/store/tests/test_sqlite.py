@@ -44,7 +44,7 @@ async def test_fresh_database_gets_current_version(db_path: str) -> None:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert version == 1
+    assert version == 2
 
 
 async def test_newer_schema_is_refused(db_path: str) -> None:

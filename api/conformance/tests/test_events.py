@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import jsonschema
+from conftest import auth_headers
 
 
 def _post(base_url: str, path: str, json: dict) -> dict:
     import httpx
 
-    response = httpx.post(f"{base_url}{path}", json=json, timeout=10.0)
+    headers = auth_headers()
+    response = httpx.post(f"{base_url}{path}", json=json, headers=headers, timeout=10.0)
     assert response.status_code in (200, 201, 202), response.text
     return response.json()
 
@@ -30,9 +32,11 @@ PROBLEM_SCHEMA = _load_schema("problem.json")
 def _create_session(base_url: str) -> dict:
     import httpx
 
+    headers = auth_headers()
     response = httpx.post(
         f"{base_url}/sessions",
         json={"system_prompt": "", "backend_id": "stub", "max_steps": 8},
+        headers=headers,
         timeout=10.0,
     )
     assert response.status_code in (200, 201), response.text
@@ -48,8 +52,10 @@ def test_reconnection_with_last_event_id(base_url: str) -> None:
     import httpx
 
     # First connection: read a few events, capture an event id.
+    headers = auth_headers()
     response = httpx.get(
         f"{base_url}/sessions/{session['id']}/turns/{turn_id}/events",
+        headers=headers,
         timeout=10.0,
     )
     assert response.status_code == 200, response.text
@@ -62,9 +68,11 @@ def test_reconnection_with_last_event_id(base_url: str) -> None:
 
     # Reconnect with Last-Event-ID.
     if last_event_id is not None:
+        headers = auth_headers()
+        headers["Last-Event-ID"] = last_event_id
         response2 = httpx.get(
             f"{base_url}/sessions/{session['id']}/turns/{turn_id}/events",
-            headers={"Last-Event-ID": last_event_id},
+            headers=headers,
             timeout=10.0,
         )
         assert response2.status_code == 200, response2.text
@@ -78,9 +86,11 @@ def test_events_expired_410(base_url: str) -> None:
 
     import httpx
 
+    headers = auth_headers()
+    headers["Last-Event-ID"] = "nonexistent-id"
     response = httpx.get(
         f"{base_url}/sessions/{session['id']}/turns/{turn_id}/events",
-        headers={"Last-Event-ID": "nonexistent-id"},
+        headers=headers,
         timeout=10.0,
     )
     # 410 is acceptable for expired events; 200 is also acceptable if the

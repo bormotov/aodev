@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import jsonschema
+from conftest import auth_headers
 
 
 def _post(base_url: str, path: str, json: dict) -> dict:
     import httpx
 
-    response = httpx.post(f"{base_url}{path}", json=json, timeout=10.0)
+    headers = auth_headers()
+    response = httpx.post(f"{base_url}{path}", json=json, headers=headers, timeout=10.0)
     assert response.status_code in (200, 201, 202), response.text
     return response.json()
 
@@ -16,7 +18,8 @@ def _post(base_url: str, path: str, json: dict) -> dict:
 def _get(base_url: str, path: str) -> dict:
     import httpx
 
-    response = httpx.get(f"{base_url}{path}", timeout=10.0)
+    headers = auth_headers()
+    response = httpx.get(f"{base_url}{path}", headers=headers, timeout=10.0)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -86,9 +89,11 @@ def test_busy_session_409(base_url: str) -> None:
 
     import httpx
 
+    headers = auth_headers()
     response = httpx.post(
         f"{base_url}/sessions/{session['id']}/turns",
         json={"text": "another"},
+        headers=headers,
         timeout=10.0,
     )
     assert response.status_code == 409, response.text

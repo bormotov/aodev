@@ -1,3 +1,4 @@
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -12,9 +13,13 @@ from aodev_server.backends import (
     ollama_factory,
 )
 from aodev_server.config import (
+    DEFAULT_SERVER_HOST,
+    DEFAULT_SERVER_PORT,
     ConfigError,
     load_backends,
+    load_server_settings,
     resolve_config_path,
+    validate_bind_address,
 )
 
 
@@ -404,3 +409,77 @@ def test_llamacpp_factory_invalid_n_ctx_is_an_error() -> None:
         llamacpp_factory(config)
 
     assert "n_ctx" in str(excinfo.value)
+
+
+def test_server_settings_defaults() -> None:
+    settings = load_server_settings(None)
+    assert settings.host == DEFAULT_SERVER_HOST
+    assert settings.port == DEFAULT_SERVER_PORT
+    assert settings.token_env == "AODEV_TOKEN"
+    assert settings.cors_origins == ()
+    assert settings.event_retention_seconds == 300
+    assert settings.max_retained_turns == 1000
+    assert settings.max_events_per_turn == 100_000
+    assert settings.max_request_bytes == 1_048_576
+    assert settings.cancel_wait_seconds == 5
+    assert settings.shutdown_grace_seconds == 10
+
+
+def test_server_settings_precedence_option_env_file_default(tmp_path, monkeypatch) -> None:
+    path = write_config(
+        tmp_path,
+        '[server]\nhost = "file-host"\nport = "1000"\ntoken_env = "FILE_TOKEN"\n',
+    )
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+
+    # Default.
+    default = load_server_settings(data)
+    assert default.host == "file-host"
+    assert default.port == 1000
+    assert default.token_env == "FILE_TOKEN"
+
+    # Environment beats file.
+    monkeypatch.setenv("AODEV_SERVER_HOST", "env-host")
+    env = load_server_settings(data)
+    assert env.host == "env-host"
+    assert env.port == 1000  # still from file
+
+    # Option beats environment.
+    option = load_server_settings(data, host="option-host")
+    assert option.host == "option-host"
+    assert option.port == 1000
+
+
+def test_server_settings_cors_from_file_array_and_env_csv(tmp_path, monkeypatch) -> None:
+    path = write_config(
+        tmp_path,
+        '[server]\ncors_origins = ["http://a.com", "http://b.com"]\n',
+    )
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert load_server_settings(data).cors_origins == ("http://a.com", "http://b.com")
+
+    monkeypatch.setenv("AODEV_SERVER_CORS_ORIGINS", "http://env.com, http://env2.com")
+    assert load_server_settings({}).cors_origins == ("http://env.com", "http://env2.com")
+
+
+def test_validate_bind_address_allows_loopback_without_token() -> None:
+    for host in ("127.0.0.1", "::1", "localhost"):
+        validate_bind_address(host, 8000, None)
+
+
+def test_validate_bind_address_refuses_non_loopback_without_token() -> None:
+    with pytest.raises(ConfigError):
+        validate_bind_address("0.0.0.0", 8000, None)
+    with pytest.raises(ConfigError):
+        validate_bind_address("192.168.1.5", 8000, None)
+
+
+def test_validate_bind_address_allows_non_loopback_with_token(monkeypatch) -> None:
+    monkeypatch.setenv("AODEV_TOKEN", "secret")
+    validate_bind_address("0.0.0.0", 8000, "AODEV_TOKEN")
+
+
+def test_validate_bind_address_refuses_non_loopback_when_token_env_unset(monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_TOKEN", raising=False)
+    with pytest.raises(ConfigError):
+        validate_bind_address("0.0.0.0", 8000, "AODEV_TOKEN")

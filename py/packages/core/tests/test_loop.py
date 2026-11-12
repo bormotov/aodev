@@ -176,7 +176,7 @@ async def test_successful_turn_emits_events_and_composes_the_prompt() -> None:
     agent = AgentConfig(id="agent-1", name="aodev", system_prompt="Be nice.")
     session_id = (await store.create(agent)).id
 
-    events = [event async for event in loop.run(agent, session_id, "hello")]
+    events = [event async for event in loop.run(agent, session_id, user_input="hello")]
 
     assert [type(event) for event in events] == [
         TurnStarted,
@@ -210,9 +210,9 @@ async def test_second_turn_prompt_contains_the_first_exchange() -> None:
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
-    async for _ in loop.run(agent, session_id, "first input"):
+    async for _ in loop.run(agent, session_id, user_input="first input"):
         pass
-    async for _ in loop.run(agent, session_id, "second input"):
+    async for _ in loop.run(agent, session_id, user_input="second input"):
         pass
 
     second_request = backend.requests[1]
@@ -236,7 +236,7 @@ async def test_tool_step_executes_calls_sequentially_and_requests_again() -> Non
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
-    events = [event async for event in loop.run(agent, session_id, "go")]
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
 
     assert [type(event) for event in events] == [
         TurnStarted,
@@ -286,7 +286,7 @@ async def test_max_steps_exceeded_ends_the_turn() -> None:
     agent = AgentConfig(id="agent-1", name="aodev", max_steps=1)
     session_id = (await store.create(agent)).id
 
-    events = [event async for event in loop.run(agent, session_id, "go")]
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.MAX_STEPS_EXCEEDED
@@ -300,7 +300,7 @@ async def test_unknown_session_fails_without_calling_the_backend() -> None:
     loop = build_loop(backend, store=store)
     agent = AgentConfig(id="agent-1", name="aodev")
 
-    events = [event async for event in loop.run(agent, "missing", "hello")]
+    events = [event async for event in loop.run(agent, "missing", user_input="hello")]
 
     assert [type(event) for event in events] == [TurnStarted, TurnFailed]
     assert events[-1].reason == TurnFailureReason.SESSION_NOT_FOUND
@@ -314,7 +314,7 @@ async def test_backend_error_keeps_the_appended_user_message() -> None:
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
-    events = [event async for event in loop.run(agent, session_id, "hello")]
+    events = [event async for event in loop.run(agent, session_id, user_input="hello")]
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
@@ -334,7 +334,7 @@ async def test_tool_error_ends_the_turn() -> None:
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
-    events = [event async for event in loop.run(agent, session_id, "go")]
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.TOOL_ERROR
@@ -352,7 +352,7 @@ async def test_cancellation_propagates_instead_of_becoming_an_event() -> None:
     session_id = (await store.create(agent)).id
 
     async def consume() -> None:
-        async for _ in loop.run(agent, session_id, "hello"):
+        async for _ in loop.run(agent, session_id, user_input="hello"):
             pass
 
     task = asyncio.create_task(consume())
@@ -371,7 +371,7 @@ async def test_successful_turn_never_writes_to_memory() -> None:
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
-    async for _ in loop.run(agent, session_id, "hello"):
+    async for _ in loop.run(agent, session_id, user_input="hello"):
         pass
 
     assert len(memory.recalls) == 1
@@ -396,7 +396,7 @@ async def test_tool_turn_logs_steps_without_prompt_or_tool_content(tmp_path) -> 
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
-    async for _ in loop.run(agent, session_id, "SECRET_PROMPT"):
+    async for _ in loop.run(agent, session_id, user_input="SECRET_PROMPT"):
         pass
 
     content = log_path.read_text(encoding="utf-8")
@@ -426,7 +426,7 @@ async def test_streamed_step_logs_finish_reason_and_usage_without_delta_records(
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
-    async for _ in loop.run(agent, session_id, "SECRET_PROMPT"):
+    async for _ in loop.run(agent, session_id, user_input="SECRET_PROMPT"):
         pass
 
     content = log_path.read_text(encoding="utf-8")
@@ -454,7 +454,7 @@ async def test_fixed_clock_and_ids_produce_identical_runs() -> None:
         )
         agent = AgentConfig(id="agent-1", name="aodev", system_prompt="Be nice.")
         session_id = (await store.create(agent)).id
-        events = [event async for event in loop.run(agent, session_id, "hello")]
+        events = [event async for event in loop.run(agent, session_id, user_input="hello")]
         session = await store.get(session_id)
         return events, session
 
@@ -480,7 +480,7 @@ async def test_deltas_are_emitted_in_order_between_request_and_response() -> Non
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
-    events = [event async for event in loop.run(agent, session_id, "hello")]
+    events = [event async for event in loop.run(agent, session_id, user_input="hello")]
 
     assert [type(event) for event in events] == [
         TurnStarted,
@@ -507,7 +507,7 @@ async def test_backend_error_carries_its_kind_on_turn_failed() -> None:
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
-    events = [event async for event in loop.run(agent, session_id, "hello")]
+    events = [event async for event in loop.run(agent, session_id, user_input="hello")]
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
@@ -521,7 +521,7 @@ async def test_stream_without_done_fails_as_bad_response() -> None:
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
-    events = [event async for event in loop.run(agent, session_id, "hello")]
+    events = [event async for event in loop.run(agent, session_id, user_input="hello")]
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
@@ -539,7 +539,7 @@ async def test_closing_the_event_iterator_cancels_the_backend_without_partial_hi
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
-    events = loop.run(agent, session_id, "hello")
+    events = loop.run(agent, session_id, user_input="hello")
     seen = []
     async for event in events:
         seen.append(event)
@@ -567,7 +567,7 @@ async def test_session_conflict_ends_the_turn() -> None:
     loop = build_loop(backend, store=store)
     agent = AgentConfig(id="agent-1", name="aodev")
 
-    events = [event async for event in loop.run(agent, "session-1", "hello")]
+    events = [event async for event in loop.run(agent, "session-1", user_input="hello")]
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.SESSION_CONFLICT
@@ -580,7 +580,7 @@ async def test_storage_error_ends_the_turn() -> None:
     loop = build_loop(backend, store=store)
     agent = AgentConfig(id="agent-1", name="aodev")
 
-    events = [event async for event in loop.run(agent, "session-1", "hello")]
+    events = [event async for event in loop.run(agent, "session-1", user_input="hello")]
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.STORAGE_ERROR

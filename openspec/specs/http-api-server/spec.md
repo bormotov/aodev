@@ -1,0 +1,256 @@
+# http-api-server Specification
+
+## Purpose
+
+Defines the single-host HTTP implementation of the v1 contract: how requests are validated and answered, how sessions and messages are served, how turns run detached from HTTP connections with resumable event streams, and how authentication, configuration and process lifecycle behave.
+
+## Requirements
+
+### Requirement: The server implements the v1 contract
+The server SHALL expose every operation defined in `api/openapi.yaml` under the `/v1` base path and SHALL report its supported capabilities through `getInfo`. Response bodies MUST conform to the contract's JSON Schemas and MUST NOT add fields that the schema forbids.
+
+#### Scenario: Every contract operation is routed
+- **WHEN** each method and path in `api/openapi.yaml` is requested
+- **THEN** the server handles the operation rather than returning an unmatched-route error
+
+#### Scenario: Info reports core capabilities
+- **WHEN** `getInfo` is invoked
+- **THEN** the response reports `sessions`, `turns` and `backends`
+- **AND** reports `turn-events-resume` when event replay is available
+
+### Requirement: The contract is the source of truth for shapes
+Request and response DTOs SHALL be generated from `api/schemas/` and committed, and domain objects SHALL be mapped to them by explicit mapping code. A staleness check SHALL fail lint when the committed DTOs no longer match the schemas.
+
+#### Scenario: Committed DTOs match the schemas
+- **WHEN** the staleness check runs against unchanged contract schemas
+- **THEN** it reports no differences
+
+#### Scenario: Stale DTOs are reported
+- **WHEN** a contract schema changes without regenerating the committed DTOs
+- **THEN** the staleness check fails and names the drifted model
+
+### Requirement: Requests are strict and bounded
+Request bodies SHALL reject unknown fields with `400 validation_error`, naming the offending fields. A body larger than the configured maximum MUST be refused with `413 payload_too_large`, and an unsupported content type MUST return `415 unsupported_media_type`.
+
+#### Scenario: Unknown field is rejected
+- **WHEN** a request body carries a field the contract does not define
+- **THEN** the response is `400 validation_error` naming that field
+
+#### Scenario: Oversized body is refused
+- **WHEN** a request body exceeds the configured maximum size
+- **THEN** the response is `413 payload_too_large`
+
+#### Scenario: Unsupported media type is refused
+- **WHEN** a request carries a content type the operation does not accept
+- **THEN** the response is `415 unsupported_media_type`
+
+### Requirement: Errors are problem documents
+Every error response SHALL use `application/problem+json` and carry the contract `code`. Domain failures MUST map to the contract codes. An unmatched route SHALL return `404 not_found`, a wrong method `405 method_not_allowed`, and an unexpected failure `500 internal_error` without leaking internal details.
+
+#### Scenario: Domain failure maps to a code
+- **WHEN** an operation targets an unknown session
+- **THEN** the response is a problem document with `session_not_found`
+
+#### Scenario: Unmatched route
+- **WHEN** a request targets a path no operation defines
+- **THEN** the response is a problem document with `not_found`
+
+#### Scenario: Unexpected failure hides internals
+- **WHEN** an unhandled exception occurs while serving a request
+- **THEN** the response is `500 internal_error`
+- **AND** the body contains no traceback or exception text
+
+### Requirement: Session resources reflect stored state and the runner
+`createSession` SHALL return `201` with the stored agent snapshot and a `Location` header. `listSessions` SHALL be newest-updated first with limit, cursor and agent filter. `getSession` SHALL carry `active_turn_id` from the turn runner. `updateSession` SHALL apply a merge patch where only `title` is mutable and `title: null` clears it. `deleteSession` SHALL return `204`, or `409 session_busy` while a turn runs.
+
+#### Scenario: Create returns 201 and Location
+- **WHEN** a session is created with an inline agent configuration
+- **THEN** the response is `201` with the session and a `Location` header
+
+#### Scenario: Clear the title
+- **WHEN** `updateSession` is sent with `title: null`
+- **THEN** the stored title becomes empty
+
+#### Scenario: Delete rejects a busy session
+- **WHEN** `deleteSession` is invoked while a turn is active
+- **THEN** the response is `409 session_busy`
+
+#### Scenario: Get reports the active turn
+- **WHEN** `getSession` is invoked while a turn is active
+- **THEN** `active_turn_id` is that turn's id
+- **AND** it is null when no turn is active
+
+### Requirement: Message listing is ascending and cursor-paginated
+`listMessages` SHALL return a session's messages in ascending sequence order, paginated with the contract limit and opaque cursor, and each message MUST carry a stable id, its role, its content and a creation timestamp.
+
+#### Scenario: Ascending page
+- **WHEN** a session has several messages and `listMessages` is invoked
+- **THEN** messages are ordered oldest first
+- **AND** `next_cursor` is null on the last page
+
+#### Scenario: Messages remain readable after the turn ends
+- **WHEN** a turn has finished and its event stream is gone
+- **THEN** its messages are still returned by `listMessages`
+
+### Requirement: createTurn returns before the turn completes
+`createTurn` SHALL validate that the body carries exactly one of `text` or `content`, resolve per-turn overrides, append the user message, create the turn record and return `202` with the `Turn` (status `running`), a `Location` header and the appended user message id, without waiting for the turn to finish.
+
+#### Scenario: 202 with running turn
+- **WHEN** a valid turn request is made
+- **THEN** the response is `202` with status `running` and a non-empty `user_message_id`
+
+#### Scenario: Exactly one input form
+- **WHEN** a turn request carries both `text` and `content`, or neither
+- **THEN** the response is `400 validation_error`
+
+### Requirement: Turns run detached from HTTP connections
+A turn SHALL continue when the event-stream connection closes, and several clients MAY watch the same turn. Closing a stream MUST NOT cancel the turn or discard persisted messages.
+
+#### Scenario: Disconnect does not cancel
+- **WHEN** a client closes the event stream while the turn is running
+- **THEN** the turn continues to a terminal status
+
+#### Scenario: Multiple watchers
+- **WHEN** two clients open the event stream for one turn
+- **THEN** both receive the turn's events
+
+### Requirement: The event stream replays from a position
+Each turn SHALL keep an ordered event log with sequence ids increasing from one. A subscriber SHALL receive events after its `Last-Event-ID`, or the whole log when no position is given. Events of a running turn MUST be retained; after a terminal event they SHALL be retained for the configured retention period. A request for an evicted or unknown position MUST return `410 events_expired`.
+
+#### Scenario: Replay after Last-Event-ID
+- **WHEN** a client reconnects with `Last-Event-ID: 3`
+- **THEN** it receives the events with ids greater than three, in order
+
+#### Scenario: Expired events
+- **WHEN** a client requests a position that is no longer retained
+- **THEN** the response is `410 events_expired`
+
+#### Scenario: Retention and eviction
+- **WHEN** a terminal turn is older than the retention period or beyond the retained-turn cap
+- **THEN** its events are dropped and later stream requests return `410 events_expired`
+
+### Requirement: Event volume is bounded
+A turn SHALL fail with reason `event_limit_exceeded` when its streamed events exceed the configured per-turn maximum, rather than silently dropping events.
+
+#### Scenario: Event limit reached
+- **WHEN** a turn produces more events than the configured maximum
+- **THEN** the turn ends failed with reason `event_limit_exceeded`
+
+### Requirement: One active turn per session
+At most one turn SHALL be active per session. A second `createTurn` MUST fail with `409 session_busy` carrying the active turn id. The rule SHALL be enforced both in memory and by the session store so that a second process cannot start a second active turn.
+
+#### Scenario: Busy session
+- **WHEN** `createTurn` is invoked for a session with an active turn
+- **THEN** the response is `409 session_busy` with the active turn id
+
+### Requirement: Turn status and outcome are durable
+A turn SHALL end in exactly one terminal status: `finished`, `failed` or `cancelled`. A failed turn MUST carry a reason and human-readable detail, and the backend error kind when applicable. The turn record SHALL be readable through `getTurn` after the process restarts.
+
+#### Scenario: Failed turn carries its outcome
+- **WHEN** a turn fails because the backend failed
+- **THEN** `getTurn` reports status `failed` with reason `backend_error` and a detail
+
+### Requirement: Cancellation is explicit and idempotent
+`cancelTurn` SHALL request cancellation of a running turn, wait at most the configured period for it to stop, and return the turn as it stands. Cancelling a finished turn MUST change nothing. Partial assistant text MUST NOT be stored, and the user message MUST remain.
+
+#### Scenario: Cancel twice
+- **WHEN** `cancelTurn` is invoked twice for one turn
+- **THEN** both requests return the turn without error
+
+#### Scenario: Partial text is discarded
+- **WHEN** a turn is cancelled while assistant text is partial
+- **THEN** the partial text is not stored and the user message remains
+
+### Requirement: Startup and shutdown reconcile running turns
+At startup, turns left running by a previous process SHALL be recorded as failed with reason `server_restarted`. During shutdown, new turns SHALL be refused, running turns cancelled within a grace period and recorded as failed with reason `server_shutdown`. After a configured wait the process MUST exit even if a backend has not stopped.
+
+#### Scenario: Orphaned turn is failed
+- **WHEN** the server starts and the store holds a running turn
+- **THEN** that turn is recorded as failed with reason `server_restarted`
+
+#### Scenario: Graceful shutdown
+- **WHEN** the server shuts down while a turn runs
+- **THEN** the turn is recorded as failed with reason `server_shutdown`
+- **AND** the process exits within the grace period
+
+### Requirement: Server-sent events are framed and resumable
+The event stream SHALL use `text/event-stream`, write `event:`, `id:` and `data:` per event, send a heartbeat comment at least every fifteen seconds, set `Cache-Control: no-store` and `X-Accel-Buffering: no`, and close after the terminal event. The heartbeat interval SHALL be injectable for tests.
+
+#### Scenario: Framing and headers
+- **WHEN** a client opens the event stream
+- **THEN** the response has the SSE content type and the no-buffering headers
+- **AND** each event carries `event:`, `id:` and `data:` lines
+
+#### Scenario: Heartbeat while idle
+- **WHEN** no event has been produced for the heartbeat interval
+- **THEN** the server writes a comment line to keep the connection alive
+
+### Requirement: Responses carry a request id
+Every response SHALL carry an `X-Request-ID` header, echoing a client-supplied value when present and otherwise generating one. The same id SHALL appear in the request log record.
+
+#### Scenario: Client request id is echoed
+- **WHEN** a request carries `X-Request-ID: abc`
+- **THEN** the response carries `X-Request-ID: abc`
+
+### Requirement: Bearer authentication is enforced where required
+Operations that declare bearer security SHALL require a valid token when the deployment configures one. The token SHALL be read from the environment variable named by configuration and compared in constant time. A missing or wrong token MUST return `401 unauthorized` with a `WWW-Authenticate: Bearer` header. `getInfo` and backend reads SHALL remain public.
+
+#### Scenario: Missing token
+- **WHEN** a token is configured and a secured operation is called without it
+- **THEN** the response is `401 unauthorized` with `WWW-Authenticate: Bearer`
+
+#### Scenario: Public operations stay public
+- **WHEN** a token is configured and `getInfo` is called without it
+- **THEN** the request succeeds
+
+### Requirement: The server refuses unsafe bind addresses
+The server SHALL bind to a loopback address by default. It MUST refuse to start on a non-loopback address while no token is configured, exiting with code 2 without binding the socket. Conformance mode MUST also refuse a non-loopback bind.
+
+#### Scenario: Non-loopback without token
+- **WHEN** the server is asked to bind a non-loopback address and no token is configured
+- **THEN** startup fails with exit code 2 and no socket is bound
+
+### Requirement: Cross-origin access is opt-in
+Cross-origin access SHALL be disabled by default. When origins are configured, the server SHALL allow the `Authorization`, `Content-Type` and `Last-Event-ID` request headers and expose `Location` and `X-Request-ID`. Preflight requests for unconfigured origins MUST NOT be allowed.
+
+#### Scenario: No origins configured
+- **WHEN** cross-origin access is unconfigured and a preflight request arrives
+- **THEN** the request is not granted cross-origin access
+
+#### Scenario: Configured origin
+- **WHEN** a preflight request comes from a configured origin
+- **THEN** the response allows it with the documented headers
+
+### Requirement: Server settings follow options, environment, file, default
+Server settings SHALL be read from the `[server]` table of the configuration file and overridden by environment variables and then by command-line options. Settings SHALL include bind address, port, token variable name, origins, event retention, retained-turn cap, per-turn event cap, request size limit, cancellation wait and shutdown grace.
+
+#### Scenario: Option wins
+- **WHEN** a setting is supplied both by option and by the file
+- **THEN** the option value is used
+
+#### Scenario: Defaults are bounded
+- **WHEN** no server settings are supplied
+- **THEN** the server binds loopback, retains events for at least five minutes and cap event volume
+
+### Requirement: Backend resources are listable and checkable
+`listBackends` SHALL return every configured backend read-only. `getBackend` SHALL return one backend or `404 backend_not_found`. `checkBackend` SHALL return `{ok, detail}` without loading a model.
+
+#### Scenario: Unknown backend
+- **WHEN** `getBackend` or `checkBackend` names an unconfigured backend
+- **THEN** the response is `404 backend_not_found`
+
+#### Scenario: Readiness probe
+- **WHEN** `checkBackend` is invoked for a configured backend
+- **THEN** the response carries `ok` and `detail`
+
+### Requirement: Conformance mode implements the backend profile
+When started in conformance mode, the server SHALL use a temporary database, refuse a non-loopback bind, and expose a backend with id `conformance` that echoes the last user text in at least two deltas, handles `/tool <name> <rest>` with one tool call and a final reply, fails on `/fail` and keeps running on `/slow` until cancelled.
+
+#### Scenario: Conformance reply is streamed in parts
+- **WHEN** the `conformance` backend handles a normal user message
+- **THEN** the reply contains that text in at least two `model.delta` events
+
+#### Scenario: Conformance failure and cancellation
+- **WHEN** the user message is `/fail`
+- **THEN** the turn fails
+- **AND** when it is `/slow` the turn stays running until cancelled

@@ -74,4 +74,7 @@ def test_failure_reasons_are_exact() -> None:
         "max_steps_exceeded",
         "session_conflict",
         "storage_error",
+        "event_limit_exceeded",
+        "server_shutdown",
+        "server_restarted",
     }

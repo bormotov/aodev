@@ -4,19 +4,26 @@ from __future__ import annotations
 
 import jsonschema
 import pytest
+from conftest import auth_headers
 
 
-def _post(base_url: str, path: str, json: dict | None = None) -> object:
+def _post(
+    base_url: str, path: str, json: dict | None = None, headers: dict | None = None
+) -> object:
     import httpx
 
-    response = httpx.post(f"{base_url}{path}", json=json, timeout=10.0)
+    request_headers = auth_headers()
+    if headers:
+        request_headers.update(headers)
+    response = httpx.post(f"{base_url}{path}", json=json, headers=request_headers, timeout=10.0)
     return response
 
 
 def _get(base_url: str, path: str) -> object:
     import httpx
 
-    response = httpx.get(f"{base_url}{path}", timeout=10.0)
+    headers = auth_headers()
+    response = httpx.get(f"{base_url}{path}", headers=headers, timeout=10.0)
     return response
 
 

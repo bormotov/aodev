@@ -17,6 +17,7 @@ from aodev_core.domain import (
     Session,
     SessionSummary,
     ToolCall,
+    Turn,
 )
 from aodev_core.errors import (
     AmbiguousSessionId,
@@ -27,7 +28,7 @@ from aodev_core.errors import (
 from aodev_core.protocols import Clock, IdGenerator
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Ordered migrations, one entry per schema version. A migration is applied when
 # the database's PRAGMA user_version is below its version. Migrations run inside
@@ -56,6 +57,27 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             PRIMARY KEY (session_id, seq),
             FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
         );
+        """,
+    ),
+    (
+        2,
+        """
+        ALTER TABLE messages ADD COLUMN id TEXT;
+        UPDATE messages SET id = session_id || '-' || seq WHERE id IS NULL;
+        CREATE TABLE IF NOT EXISTS turns (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            reason TEXT,
+            error_kind TEXT,
+            detail TEXT,
+            backend_id TEXT,
+            input_message_id TEXT,
+            started_at TEXT,
+            finished_at TEXT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS turns_one_running
+            ON turns(session_id) WHERE status = 'running';
         """,
     ),
 )
@@ -207,12 +229,15 @@ class SqliteSessionStore:
                 agent=agent,
                 title=title_value,
                 messages=(),
+                created_at=now,
+                updated_at=now,
             )
 
     async def get(self, session_id: str) -> Session:
         async with self._connect() as conn:
             cursor = await conn.execute(
-                "SELECT id, agent, title FROM sessions WHERE id = ?", (session_id,)
+                "SELECT id, agent, title, created_at, updated_at FROM sessions WHERE id = ?",
+                (session_id,),
             )
             row = await cursor.fetchone()
             if row is None:
@@ -220,7 +245,7 @@ class SqliteSessionStore:
             agent = _agent_from_json(row["agent"])
             cursor = await conn.execute(
                 """
-                SELECT seq, role, content, tool_calls, tool_call_id, created_at
+                SELECT id, seq, role, content, tool_calls, tool_call_id, created_at
                 FROM messages
                 WHERE session_id = ?
                 ORDER BY seq
@@ -230,11 +255,12 @@ class SqliteSessionStore:
             message_rows = await cursor.fetchall()
             messages = tuple(
                 Message(
-                    id=f"{session_id}-{row['seq']}",
+                    id=row["id"],
                     role=row["role"],  # type: ignore[arg-type]
                     content=row["content"],
                     tool_calls=_tool_calls_from_json(row["tool_calls"]),
                     tool_call_id=row["tool_call_id"],
+                    created_at=row["created_at"],
                 )
                 for row in message_rows
             )
@@ -243,6 +269,8 @@ class SqliteSessionStore:
                 agent=agent,
                 title=row["title"],
                 messages=messages,
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
             )
 
     async def append(
@@ -250,7 +278,7 @@ class SqliteSessionStore:
         session_id: str,
         messages: Sequence[Message],
         expected_count: int | None = None,
-    ) -> None:
+    ) -> Sequence[Message]:
         async with self._connect() as conn:
             await conn.execute("BEGIN IMMEDIATE")
             try:
@@ -275,16 +303,20 @@ class SqliteSessionStore:
                 )
                 row = await cursor.fetchone()
                 next_seq = int(row["m"]) if row is not None else 0
+                stored: list[Message] = []
                 for index, message in enumerate(messages, start=1):
+                    seq = next_seq + index
                     await conn.execute(
                         """
                         INSERT INTO messages
-                            (session_id, seq, role, content, tool_calls, tool_call_id, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                            (session_id, seq, id, role, content, tool_calls,
+                             tool_call_id, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             session_id,
-                            next_seq + index,
+                            seq,
+                            message.id,
                             message.role,
                             message.content,
                             _tool_calls_to_json(message.tool_calls),
@@ -292,13 +324,182 @@ class SqliteSessionStore:
                             now,
                         ),
                     )
+                    stored.append(
+                        Message(
+                            id=message.id,
+                            role=message.role,
+                            content=message.content,
+                            tool_calls=message.tool_calls,
+                            tool_call_id=message.tool_call_id,
+                            created_at=message.created_at or now,
+                        )
+                    )
                 await conn.execute(
                     "UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id)
                 )
                 await conn.commit()
+                return stored
             except BaseException:
                 await conn.rollback()
                 raise
+
+    async def list_messages(
+        self,
+        session_id: str,
+        limit: int,
+        cursor: str | None = None,
+    ) -> Page[Message]:
+        async with self._connect() as conn:
+            # Verify the session exists.
+            check = await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+            if await check.fetchone() is None:
+                raise SessionNotFound(session_id)
+            params: list = [session_id]
+            sql = (
+                "SELECT id, seq, role, content, tool_calls, tool_call_id, created_at "
+                "FROM messages WHERE session_id = ?"
+            )
+            if cursor is not None:
+                sql += " AND seq > ?"
+                params.append(int(cursor))
+            sql += " ORDER BY seq LIMIT ?"
+            params.append(limit + 1)
+            cur = await conn.execute(sql, params)
+            rows = await cur.fetchall()
+        messages = tuple(
+            Message(
+                id=row["id"],
+                role=row["role"],  # type: ignore[arg-type]
+                content=row["content"],
+                tool_calls=_tool_calls_from_json(row["tool_calls"]),
+                tool_call_id=row["tool_call_id"],
+                created_at=row["created_at"],
+            )
+            for row in rows[:limit]
+        )
+        next_cursor: str | None = None
+        if len(rows) > limit and rows:
+            next_cursor = str(rows[limit - 1]["seq"])
+        return Page(items=messages, cursor=next_cursor)
+
+    # -- TurnStore ---------------------------------------------------------
+
+    async def create_turn(self, turn: Turn) -> None:
+        async with self._connect() as conn:
+            try:
+                await conn.execute(
+                    """
+                    INSERT INTO turns
+                        (id, session_id, status, reason, error_kind, detail,
+                         backend_id, input_message_id, started_at, finished_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        turn.id,
+                        turn.session_id,
+                        turn.status,
+                        turn.reason,
+                        turn.error_kind,
+                        turn.detail,
+                        turn.backend_id,
+                        turn.input_message_id,
+                        turn.started_at,
+                        turn.finished_at,
+                    ),
+                )
+                await conn.commit()
+            except aiosqlite.IntegrityError as exc:
+                await conn.rollback()
+                # The partial unique index turns_one_running rejects a second
+                # running turn for the same session.
+                raise SessionConflict(turn.session_id, 1, 1) from exc
+
+    async def finish_turn(
+        self,
+        turn_id: str,
+        *,
+        status: str,
+        reason: str | None = None,
+        error_kind: str | None = None,
+        detail: str | None = None,
+        finished_at: str | None = None,
+    ) -> bool:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                """
+                UPDATE turns
+                SET status = ?, reason = ?, error_kind = ?, detail = ?,
+                    finished_at = ?
+                WHERE id = ? AND status = 'running'
+                """,
+                (status, reason, error_kind, detail, finished_at, turn_id),
+            )
+            await conn.commit()
+            return cursor.rowcount > 0
+
+    async def get_turn(self, turn_id: str) -> Turn | None:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                """
+                SELECT id, session_id, status, reason, error_kind, detail,
+                       backend_id, input_message_id, started_at, finished_at
+                FROM turns WHERE id = ?
+                """,
+                (turn_id,),
+            )
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        return self._row_to_turn(row)
+
+    async def active_turn_for_session(self, session_id: str) -> Turn | None:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                """
+                SELECT id, session_id, status, reason, error_kind, detail,
+                       backend_id, input_message_id, started_at, finished_at
+                FROM turns WHERE session_id = ? AND status = 'running'
+                """,
+                (session_id,),
+            )
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        return self._row_to_turn(row)
+
+    async def mark_orphans(
+        self,
+        *,
+        reason: str,
+        detail: str,
+        finished_at: str,
+    ) -> int:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                """
+                UPDATE turns
+                SET status = 'failed', reason = ?, detail = ?, finished_at = ?
+                WHERE status = 'running'
+                """,
+                (reason, detail, finished_at),
+            )
+            await conn.commit()
+            return cursor.rowcount or 0
+
+    @staticmethod
+    def _row_to_turn(row) -> Turn:
+        return Turn(
+            id=row["id"],
+            session_id=row["session_id"],
+            status=row["status"],  # type: ignore[arg-type]
+            reason=row["reason"],
+            error_kind=row["error_kind"],
+            detail=row["detail"],
+            backend_id=row["backend_id"],
+            input_message_id=row["input_message_id"],
+            started_at=row["started_at"],
+            finished_at=row["finished_at"],
+        )
 
     async def list(
         self,

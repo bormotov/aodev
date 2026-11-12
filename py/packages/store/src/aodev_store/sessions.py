@@ -12,6 +12,7 @@ from aodev_core.domain import (
     Page,
     Session,
     SessionSummary,
+    Turn,
 )
 from aodev_core.errors import (
     AmbiguousSessionId,
@@ -46,6 +47,7 @@ class InMemorySessionStore:
         self._clock = clock or SystemClock()
         self._ids = ids or Uuid4IdGenerator()
         self._sessions: dict[str, _Record] = {}
+        self._turns: dict[str, Turn] = {}
         self._closed = False
 
     async def create(self, agent: AgentConfig, title: str | None = None) -> Session:
@@ -67,6 +69,8 @@ class InMemorySessionStore:
             agent=agent,
             title=title or "",
             messages=(),
+            created_at=now.isoformat(),
+            updated_at=now.isoformat(),
         )
 
     async def get(self, session_id: str) -> Session:
@@ -78,6 +82,8 @@ class InMemorySessionStore:
             agent=record.agent,
             title=record.title,
             messages=record.messages,
+            created_at=record.created_at.isoformat(),
+            updated_at=record.updated_at.isoformat(),
         )
 
     async def append(
@@ -85,22 +91,129 @@ class InMemorySessionStore:
         session_id: str,
         messages: Sequence[Message],
         expected_count: int | None = None,
-    ) -> None:
+    ) -> Sequence[Message]:
         record = self._sessions.get(session_id)
         if record is None:
             raise SessionNotFound(session_id)
         if expected_count is not None and len(record.messages) != expected_count:
             raise SessionConflict(session_id, expected_count, len(record.messages))
         now = self._clock.now()
+        stored: list[Message] = []
+        for message in messages:
+            stored.append(
+                Message(
+                    id=message.id,
+                    role=message.role,
+                    content=message.content,
+                    tool_calls=message.tool_calls,
+                    tool_call_id=message.tool_call_id,
+                    created_at=message.created_at or now.isoformat(),
+                )
+            )
         updated = _Record(
             id=record.id,
             agent=record.agent,
             title=record.title,
-            messages=record.messages + tuple(messages),
+            messages=record.messages + tuple(stored),
             created_at=record.created_at,
             updated_at=now,
         )
         self._sessions[session_id] = updated
+        return stored
+
+    async def list_messages(
+        self,
+        session_id: str,
+        limit: int,
+        cursor: str | None = None,
+    ) -> Page[Message]:
+        record = self._sessions.get(session_id)
+        if record is None:
+            raise SessionNotFound(session_id)
+        messages = list(record.messages)
+        start = 0
+        if cursor is not None:
+            try:
+                start = int(cursor) + 1
+            except ValueError as exc:
+                raise StorageError(f"invalid cursor: {cursor}") from exc
+        page = messages[start : start + limit]
+        next_cursor: str | None = None
+        if start + limit < len(messages):
+            next_cursor = str(start + len(page) - 1)
+        return Page(items=tuple(page), cursor=next_cursor)
+
+    # -- TurnStore ---------------------------------------------------------
+
+    async def create_turn(self, turn: Turn) -> None:
+        if self._closed:
+            raise StorageError("store is closed")
+        if turn.status == "running" and any(
+            t.session_id == turn.session_id and t.status == "running" for t in self._turns.values()
+        ):
+            raise SessionConflict(turn.session_id, 1, 1)
+        self._turns[turn.id] = turn
+
+    async def finish_turn(
+        self,
+        turn_id: str,
+        *,
+        status: str,
+        reason: str | None = None,
+        error_kind: str | None = None,
+        detail: str | None = None,
+        finished_at: str | None = None,
+    ) -> bool:
+        turn = self._turns.get(turn_id)
+        if turn is None or turn.status != "running":
+            return False
+        self._turns[turn_id] = Turn(
+            id=turn.id,
+            session_id=turn.session_id,
+            status=status,
+            reason=reason,
+            error_kind=error_kind,
+            detail=detail,
+            backend_id=turn.backend_id,
+            input_message_id=turn.input_message_id,
+            started_at=turn.started_at,
+            finished_at=finished_at,
+        )
+        return True
+
+    async def get_turn(self, turn_id: str) -> Turn | None:
+        return self._turns.get(turn_id)
+
+    async def active_turn_for_session(self, session_id: str) -> Turn | None:
+        for turn in self._turns.values():
+            if turn.session_id == session_id and turn.status == "running":
+                return turn
+        return None
+
+    async def mark_orphans(
+        self,
+        *,
+        reason: str,
+        detail: str,
+        finished_at: str,
+    ) -> int:
+        marked = 0
+        for turn_id, turn in list(self._turns.items()):
+            if turn.status == "running":
+                self._turns[turn_id] = Turn(
+                    id=turn.id,
+                    session_id=turn.session_id,
+                    status="failed",
+                    reason=reason,
+                    error_kind=None,
+                    detail=detail,
+                    backend_id=turn.backend_id,
+                    input_message_id=turn.input_message_id,
+                    started_at=turn.started_at,
+                    finished_at=finished_at,
+                )
+                marked += 1
+        return marked
 
     async def list(
         self,

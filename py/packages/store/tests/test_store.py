@@ -29,7 +29,11 @@ async def test_appends_keep_messages_in_order(agent: AgentConfig) -> None:
     await store.append(session.id, [second], expected_count=1)
 
     stored = await store.get(session.id)
-    assert stored.messages == (first, second)
+    assert [m.id for m in stored.messages] == ["message-1", "message-2"]
+    assert [m.role for m in stored.messages] == ["user", "assistant"]
+    assert [m.content for m in stored.messages] == ["one", "two"]
+    # Timestamps are stamped on append.
+    assert all(m.created_at is not None for m in stored.messages)
 
 
 async def test_append_rejects_stale_expected_count(agent: AgentConfig) -> None:

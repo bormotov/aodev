@@ -23,6 +23,7 @@ from aodev_core.domain import (
     ToolCall,
     ToolResult,
     ToolSpec,
+    Turn,
 )
 
 
@@ -60,7 +61,20 @@ class SessionStore(Protocol):
         session_id: str,
         messages: Sequence[Message],
         expected_count: int | None = None,
-    ) -> None: ...
+    ) -> Sequence[Message]:
+        """Append messages and return the stored messages (with ids and
+        timestamps) so callers can report stable identifiers."""
+        ...
+
+    async def list_messages(
+        self,
+        session_id: str,
+        limit: int,
+        cursor: str | None = None,
+    ) -> Page[Message]:
+        """List one session's messages in ascending append order, paginated by
+        an opaque cursor. Raises SessionNotFound for an unknown session."""
+        ...
 
     async def list(
         self,
@@ -117,3 +131,51 @@ class IdGenerator(Protocol):
     """Produces opaque identifiers."""
 
     def new_id(self) -> str: ...
+
+
+@runtime_checkable
+class TurnStore(Protocol):
+    """Persists turn records and enforces one active turn per session.
+
+    Turns are owned by the runtime, not by any HTTP connection. A session has at
+    most one running turn; the store enforces this so a second process cannot
+    start a second active turn for the same session.
+    """
+
+    async def create(self, turn: Turn) -> None:
+        """Insert a running turn record. Rejected if the session already has a
+        running turn (store raises the documented conflict error)."""
+        ...
+
+    async def finish(
+        self,
+        turn_id: str,
+        *,
+        status: str,
+        reason: str | None = None,
+        error_kind: str | None = None,
+        detail: str | None = None,
+        finished_at: str | None = None,
+    ) -> bool:
+        """Conditionally finish a turn. Returns True when the turn was running
+        and is now terminal; False when it was already terminal."""
+        ...
+
+    async def get(self, turn_id: str) -> Turn | None:
+        """Fetch a turn record by id, or None when unknown."""
+        ...
+
+    async def active_for_session(self, session_id: str) -> Turn | None:
+        """Return the session's running turn, or None when none is active."""
+        ...
+
+    async def mark_orphans(
+        self,
+        *,
+        reason: str,
+        detail: str,
+        finished_at: str,
+    ) -> int:
+        """Mark every running turn as failed with the given reason, returning the
+        number of turns marked. Terminal turns are unchanged."""
+        ...

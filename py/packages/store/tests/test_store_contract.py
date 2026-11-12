@@ -1,17 +1,19 @@
 """Protocol contract tests for session stores.
 
 Parametrised over the in-memory and SQLite implementations. Every store must
-pass these tests; they assert only what the ``SessionStore`` protocol promises.
+pass these tests; they assert only what the ``SessionStore`` and ``TurnStore``
+protocols promise.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 import pytest
-from aodev_core.domain import AgentConfig, Message, SessionSummary
+from aodev_core.domain import AgentConfig, Message, SessionSummary, Turn
 from aodev_core.errors import AmbiguousSessionId, SessionConflict, SessionNotFound
-from aodev_core.protocols import SessionStore
+from aodev_core.protocols import SessionStore, TurnStore
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 
 AGENT = AgentConfig(id="agent-1", name="aodev", system_prompt="Be nice.")
@@ -23,6 +25,17 @@ async def session_store(request: pytest.FixtureRequest, tmp_path) -> SessionStor
     if request.param is SqliteSessionStore:
         db_path = os.path.join(str(tmp_path), "sessions.db")
         store: SessionStore = request.param(db_path)  # type: ignore[arg-type]
+    else:
+        store = request.param()  # type: ignore[call-arg]
+    yield store
+    await store.aclose()
+
+
+@pytest.fixture(params=[InMemorySessionStore, SqliteSessionStore], ids=["in-memory", "sqlite"])
+async def turn_store(request: pytest.FixtureRequest, tmp_path) -> TurnStore:
+    if request.param is SqliteSessionStore:
+        db_path = os.path.join(str(tmp_path), "turns.db")
+        store: TurnStore = request.param(db_path)  # type: ignore[arg-type]
     else:
         store = request.param()  # type: ignore[call-arg]
     yield store
@@ -195,3 +208,170 @@ async def test_atomic_append(session_store: SessionStore) -> None:
     await session_store.append(session.id, messages, expected_count=0)
     stored = await session_store.get(session.id)
     assert [(m.role, m.content) for m in stored.messages] == [(m.role, m.content) for m in messages]
+
+
+async def test_list_messages_returns_messages_in_order(session_store: SessionStore) -> None:
+    session = await _create(session_store)
+    messages = [
+        Message(id="m-1", role="user", content="one"),
+        Message(id="m-2", role="assistant", content="two"),
+        Message(id="m-3", role="tool", content="three"),
+    ]
+    await session_store.append(session.id, messages[:1], expected_count=0)
+    await session_store.append(session.id, messages[1:], expected_count=1)
+
+    page = await session_store.list_messages(session.id, limit=10)
+    assert [m.id for m in page.items] == ["m-1", "m-2", "m-3"]
+    assert page.cursor is None
+
+
+async def test_list_messages_is_cursor_paginated(session_store: SessionStore) -> None:
+    session = await _create(session_store)
+    messages = [Message(id=f"m-{i}", role="user", content=str(i)) for i in range(6)]
+    await session_store.append(session.id, messages, expected_count=0)
+
+    all_ids: list[str] = []
+    cursor: str | None = None
+    while True:
+        page = await session_store.list_messages(session.id, limit=2, cursor=cursor)
+        all_ids.extend(m.id for m in page.items)
+        if page.cursor is None:
+            break
+        cursor = page.cursor
+
+    assert all_ids == [m.id for m in messages]
+
+
+async def test_list_messages_cursor_resumes_after_last_page_item(
+    session_store: SessionStore,
+) -> None:
+    session = await _create(session_store)
+    await session_store.append(
+        session.id,
+        [Message(id=f"m-{i}", role="user", content=str(i)) for i in range(4)],
+        expected_count=0,
+    )
+    first = await session_store.list_messages(session.id, limit=2)
+    assert first.cursor is not None
+    second = await session_store.list_messages(session.id, limit=2, cursor=first.cursor)
+    assert [m.id for m in second.items] == ["m-2", "m-3"]
+    assert second.cursor is None
+
+
+async def test_list_messages_unknown_session_raises(session_store: SessionStore) -> None:
+    with pytest.raises(SessionNotFound):
+        await session_store.list_messages("missing", limit=10)
+
+
+async def test_append_returns_stored_messages_with_ids_and_timestamps(
+    session_store: SessionStore,
+) -> None:
+    session = await _create(session_store)
+    messages = [Message(id="m-1", role="user", content="one")]
+    stored = await session_store.append(session.id, messages, expected_count=0)
+    assert [m.id for m in stored] == ["m-1"]
+    assert stored[0].created_at is not None
+
+
+async def test_turn_create_and_get(turn_store: TurnStore) -> None:
+    turn = Turn(
+        id="turn-1",
+        session_id="session-1",
+        status="running",
+        input_message_id="msg-1",
+        started_at="2026-11-11T15:30:00Z",
+    )
+    await turn_store.create_turn(turn)
+    fetched = await turn_store.get_turn("turn-1")
+    assert fetched == turn
+    assert await turn_store.get_turn("missing") is None
+
+
+async def test_turn_create_rejects_second_running_turn(turn_store: TurnStore) -> None:
+    session = "session-1"
+    first = Turn(id="t-1", session_id=session, status="running", started_at="2026-11-11T15:30:00Z")
+    second = Turn(id="t-2", session_id=session, status="running", started_at="2026-11-11T15:30:00Z")
+    await turn_store.create_turn(first)
+    with pytest.raises(SessionConflict):
+        await turn_store.create_turn(second)
+
+
+async def test_turn_finish_marks_terminal(turn_store: TurnStore) -> None:
+    turn = Turn(id="turn-1", session_id="s-1", status="running", started_at="2026-11-11T15:30:00Z")
+    await turn_store.create_turn(turn)
+    assert await turn_store.finish_turn(
+        "turn-1", status="finished", finished_at="2026-11-11T15:31:00Z"
+    )
+    fetched = await turn_store.get_turn("turn-1")
+    assert fetched.status == "finished"
+    assert fetched.finished_at == "2026-11-11T15:31:00Z"
+
+
+async def test_turn_finish_on_terminal_is_noop(turn_store: TurnStore) -> None:
+    turn = Turn(
+        id="turn-1", session_id="s-1", status="finished", finished_at="2026-11-11T15:31:00Z"
+    )
+    await turn_store.create_turn(turn)
+    assert not await turn_store.finish_turn("turn-1", status="failed")
+
+
+async def test_active_turn_for_session(turn_store: TurnStore) -> None:
+    session = "session-1"
+    turn = Turn(
+        id="turn-1", session_id=session, status="running", started_at="2026-11-11T15:30:00Z"
+    )
+    await turn_store.create_turn(turn)
+    active = await turn_store.active_turn_for_session(session)
+    assert active is not None
+    assert active.id == "turn-1"
+    assert await turn_store.active_turn_for_session("other") is None
+
+
+async def test_mark_orphans_marks_running_only(turn_store: TurnStore) -> None:
+    session = "session-1"
+    running = Turn(
+        id="t-1", session_id=session, status="running", started_at="2026-11-11T15:30:00Z"
+    )
+    finished = Turn(
+        id="t-2",
+        session_id=session,
+        status="finished",
+        started_at="2026-11-11T15:30:00Z",
+        finished_at="2026-11-11T15:31:00Z",
+    )
+    await turn_store.create_turn(running)
+    await turn_store.create_turn(finished)
+    marked = await turn_store.mark_orphans(
+        reason="server_restarted",
+        detail="previous process died",
+        finished_at="2026-11-11T15:45:00Z",
+    )
+    assert marked == 1
+    assert (await turn_store.get_turn("t-1")).status == "failed"
+    assert (await turn_store.get_turn("t-1")).reason == "server_restarted"
+    assert (await turn_store.get_turn("t-2")).status == "finished"
+
+
+async def test_store_supports_concurrent_appends(session_store: SessionStore) -> None:
+    """Many tasks share one store; every append lands exactly once."""
+    session = await _create(session_store)
+
+    async def append_one(message_id: str, expected_count: int) -> None:
+        await session_store.append(
+            session.id,
+            [Message(id=message_id, role="user", content=message_id)],
+            expected_count=expected_count,
+        )
+
+    # All appends expect count 0 (the store was just created). Only one will
+    # win; the rest raise SessionConflict, which is the documented behaviour.
+    results = await asyncio.gather(
+        *(append_one(f"m-{i}", 0) for i in range(20)), return_exceptions=True
+    )
+    successes = [r for r in results if not isinstance(r, BaseException)]
+    failures = [r for r in results if isinstance(r, BaseException)]
+    assert len(successes) == 1
+    assert all(isinstance(f, SessionConflict) for f in failures)
+
+    stored = await session_store.get(session.id)
+    assert len(stored.messages) == 1

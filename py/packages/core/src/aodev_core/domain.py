@@ -35,6 +35,7 @@ class Message:
     content: str
     tool_calls: tuple[ToolCall, ...] = ()
     tool_call_id: str | None = None
+    created_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +149,8 @@ class Session:
     messages: tuple[Message, ...] = ()
     agent: AgentConfig | None = None
     title: str = ""
+    created_at: str | None = None
+    updated_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,3 +183,24 @@ class Page[T]:
 
     items: tuple[T, ...]
     cursor: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    """A durable turn record, decoupled from any client connection.
+
+    ``status`` is one of ``running``, ``finished``, ``failed`` or ``cancelled``.
+    Exactly one terminal status applies when not running. A failed turn carries
+    ``reason``, ``error_kind`` and ``detail``.
+    """
+
+    id: str
+    session_id: str
+    status: str
+    reason: str | None = None
+    error_kind: str | None = None
+    detail: str | None = None
+    backend_id: str | None = None
+    input_message_id: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None

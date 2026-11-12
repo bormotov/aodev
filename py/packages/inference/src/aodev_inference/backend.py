@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 
 from aodev_core.domain import (
@@ -27,6 +28,10 @@ class StubInferenceBackend:
         self.name = name
 
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        # Brief simulated inference delay so a turn stays "running" long enough
+        # for a concurrent createTurn on the same session to observe the busy
+        # conflict instead of racing with instant completion.
+        await asyncio.sleep(0.01)
         last = request.messages[-1] if request.messages else None
         if last is not None and last.role == "user" and last.content.startswith(_TOOL_PREFIX):
             tool_call = _parse_tool_directive(last)

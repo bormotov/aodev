@@ -6,8 +6,8 @@ from dataclasses import dataclass
 
 from aodev_core.domain import AgentConfig
 from aodev_core.loop import AgentLoop
-from aodev_core.tools import StubTool, ToolRegistry
-from aodev_store import StubMemory
+
+from aodev_server.composition import build_loop, build_services
 
 DEFAULT_AGENT_ID = "agent-1"
 DEFAULT_AGENT_NAME = "aodev"
@@ -42,20 +42,8 @@ async def build_graph(
     immutable snapshot.
     """
 
-    backend = backends.select(backend_id)
-    # Only advertise tools to backends that can use them. Backends that do not
-    # support tool calling reject any request carrying tool specs.
-    tools = (
-        ToolRegistry([StubTool(DEFAULT_TOOL_NAME)])
-        if getattr(backend, "supports_tools", True)
-        else ToolRegistry()
-    )
-    loop = AgentLoop(
-        backend=backend,
-        sessions=store,
-        memory=StubMemory(),
-        tools=tools,
-    )
+    services = build_services(backends, store)
+    loop = build_loop(services, backend_id, system_prompt=system_prompt, max_steps=max_steps)
     if session_id is not None:
         session = await store.get(session_id)
         stored_agent = session.agent

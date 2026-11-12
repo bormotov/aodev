@@ -109,12 +109,101 @@ def cmd_api_lint(args: argparse.Namespace) -> int:
     if missing:
         errors.append(f"conformance tests reference unknown operationIds: {sorted(missing)}")
 
+    # 4. Committed DTO models must match a fresh generation from api/schemas/.
+    errors.extend(_dto_staleness_errors())
+
     if errors:
         for err in errors:
             print(f"ERROR: {err}")
         return 1
 
     print("api lint: OK")
+    return 0
+
+
+def _dto_staleness_errors() -> list[str]:
+    import filecmp
+    import subprocess
+    import tempfile
+
+    errors: list[str] = []
+    models_dir = ROOT / "py" / "packages" / "server" / "src" / "aodev_server" / "api" / "models"
+
+    if not models_dir.is_dir():
+        return [f"committed models directory missing: {models_dir}"]
+
+    schema_files = sorted(SCHEMAS_DIR.glob("*.json"))
+    if not schema_files:
+        return []
+
+    flags = [
+        "datamodel-codegen",
+        "--output-model-type",
+        "pydantic_v2.BaseModel",
+        "--field-constraints",
+        "--use-standard-collections",
+        "--use-union-operator",
+        "--disable-timestamp",
+    ]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = pathlib.Path(tmp)
+        for schema_path in schema_files:
+            output_path = tmp_path / f"{schema_path.stem}.py"
+            result = subprocess.run(
+                [*flags, "--input", str(schema_path), "--output", str(output_path)],
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode != 0:
+                detail = result.stderr.strip()
+                errors.append(f"datamodel-codegen failed for {schema_path.name}: {detail}")
+                continue
+            committed = models_dir / f"{schema_path.stem}.py"
+            if not committed.exists():
+                errors.append(f"committed model missing: {committed}")
+            elif not filecmp.cmp(output_path, committed, shallow=False):
+                errors.append(
+                    f"committed model stale: {committed.name} (run aodev-tools api gen-models)"
+                )
+
+    return errors
+
+
+def cmd_api_gen_models(args: argparse.Namespace) -> int:
+    import subprocess
+
+    models_dir = ROOT / "py" / "packages" / "server" / "src" / "aodev_server" / "api" / "models"
+    models_dir.mkdir(parents=True, exist_ok=True)
+
+    schema_files = sorted(SCHEMAS_DIR.glob("*.json"))
+    if not schema_files:
+        print("ERROR: no schema files found in api/schemas/")
+        return 1
+
+    flags = [
+        "datamodel-codegen",
+        "--output-model-type",
+        "pydantic_v2.BaseModel",
+        "--field-constraints",
+        "--use-standard-collections",
+        "--use-union-operator",
+        "--disable-timestamp",
+    ]
+
+    for schema_path in schema_files:
+        output_path = models_dir / f"{schema_path.stem}.py"
+        result = subprocess.run(
+            [*flags, "--input", str(schema_path), "--output", str(output_path)],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            print(f"ERROR: datamodel-codegen failed for {schema_path.name}:")
+            print(result.stderr)
+            return 1
+
+    print(f"Generated {len(schema_files)} models into {models_dir}")
     return 0
 
 
@@ -126,6 +215,8 @@ def main(argv: list[str] | None = None) -> int:
     api_sub = api_parser.add_subparsers(dest="subcommand")
     lint_parser = api_sub.add_parser("lint", help="Lint the API contract")
     lint_parser.set_defaults(func=cmd_api_lint)
+    gen_parser = api_sub.add_parser("gen-models", help="Generate pydantic DTOs from api/schemas/")
+    gen_parser.set_defaults(func=cmd_api_gen_models)
 
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):

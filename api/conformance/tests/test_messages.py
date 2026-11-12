@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 import jsonschema
+from conftest import auth_headers
 
 
 def _post(base_url: str, path: str, json: dict) -> dict:
     import httpx
 
-    response = httpx.post(f"{base_url}{path}", json=json, timeout=10.0)
-    assert response.status_code in (200, 201), response.text
+    headers = auth_headers()
+    response = httpx.post(f"{base_url}{path}", json=json, headers=headers, timeout=10.0)
+    assert response.status_code in (200, 201, 202), response.text
     return response.json()
 
 
 def _get(base_url: str, path: str, params: dict | None = None) -> dict:
     import httpx
 
-    response = httpx.get(f"{base_url}{path}", params=params, timeout=10.0)
+    headers = auth_headers()
+    response = httpx.get(f"{base_url}{path}", params=params, headers=headers, timeout=10.0)
     assert response.status_code == 200, response.text
     return response.json()
 

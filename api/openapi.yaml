@@ -179,7 +179,7 @@ paths:
           application/json:
             schema:
               type: object
-              required: [system_prompt, backend_id, max_steps]
+              required: [system_prompt, backend_id]
               properties:
                 system_prompt:
                   type: string
@@ -192,7 +192,9 @@ paths:
                   type: integer
                   minimum: 1
                   default: 8
-                  description: Maximum number of backend calls per turn.
+                  description: |
+                    Maximum number of backend calls per turn.
+                    Defaults to 8 when omitted.
               additionalProperties: false
       responses:
         '201':
@@ -250,6 +252,7 @@ paths:
       summary: Update a session
       description: |
         JSON merge patch. Only title is mutable; all other fields are ignored.
+        A `title` of `null` clears the title.
       security:
         - bearerAuth: []
       parameters:
@@ -262,8 +265,9 @@ paths:
               type: object
               properties:
                 title:
-                  type: string
-                  description: User-facing session title.
+                  type: ["string", "null"]
+                  description: |
+                    User-facing session title. Set to `null` to clear the title.
               additionalProperties: false
       responses:
         '200':
@@ -538,6 +542,15 @@ components:
             - session_conflict
             - events_expired
             - internal_error
+            - not_found
+            - method_not_allowed
+            - payload_too_large
+            - unsupported_media_type
+        errors:
+          type: array
+          description: Optional list of offending field names or locations when validation fails.
+          items:
+            type: string
       additionalProperties: false
 
     Backend:
@@ -667,7 +680,11 @@ components:
           description: Turn status. Exactly one terminal status when not running.
         reason:
           type: ["string", "null"]
-          description: Machine-readable failure reason (failed turns only).
+          description: |
+            Machine-readable failure reason (failed turns only). Known reasons:
+            backend_error, tool_error, session_not_found, max_steps_exceeded,
+            session_conflict, storage_error, event_limit_exceeded,
+            server_shutdown, server_restarted. Tolerate unknown reasons.
         error_kind:
           type: ["string", "null"]
           description: Machine-readable backend error kind (failed turns only).

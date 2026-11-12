@@ -116,17 +116,29 @@ class FakeStore:
         session_id: str,
         messages: Sequence[Message],
         expected_count: int | None = None,
-    ) -> None:
+    ) -> Sequence[Message]:
         session = await self.get(session_id)
         if expected_count is not None and len(session.messages) != expected_count:
             raise SessionConflict(session_id, expected_count, len(session.messages))
+        stored = [
+            Message(
+                id=message.id,
+                role=message.role,
+                content=message.content,
+                tool_calls=message.tool_calls,
+                tool_call_id=message.tool_call_id,
+                created_at=message.created_at,
+            )
+            for message in messages
+        ]
         updated = Session(
             id=session.id,
             agent=session.agent,
             title=session.title,
-            messages=session.messages + tuple(messages),
+            messages=session.messages + tuple(stored),
         )
         self._sessions[session_id] = updated
+        return stored
 
     async def list(
         self,

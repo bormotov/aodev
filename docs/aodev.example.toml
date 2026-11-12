@@ -26,3 +26,20 @@ model_path = "models/llama.gguf"
 n_ctx = 4096
 n_gpu_layers = -1
 # api_key_env is not applicable for llamacpp
+
+# HTTP API server settings. The server binds loopback by default and refuses a
+# non-loopback bind unless a bearer token is configured.
+[server]
+host = "127.0.0.1"
+port = 8000
+# Bearer token is read from this environment variable; when unset the API is
+# reachable only on loopback. Never store the secret itself here.
+token_env = "AODEV_TOKEN"
+# Cross-origin access is disabled by default. Uncomment to allow specific origins.
+# cors_origins = ["http://localhost:3000"]
+event_retention_seconds = 300
+max_retained_turns = 1000
+max_events_per_turn = 100000
+max_request_bytes = 1048576
+cancel_wait_seconds = 5
+shutdown_grace_seconds = 10

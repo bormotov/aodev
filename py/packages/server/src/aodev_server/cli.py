@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -12,6 +13,8 @@ from time import monotonic
 from typing import Annotated
 
 import typer
+import uvicorn
+from aodev_core.domain import BackendConfig
 from aodev_core.errors import AmbiguousSessionId, SessionNotFound
 from aodev_core.events import (
     AgentEvent,
@@ -24,16 +27,26 @@ from aodev_core.logging import (
     DEFAULT_LOG_LEVEL,
     setup_logging,
 )
-from aodev_core.protocols import BackendHealth
+from aodev_core.protocols import BackendHealth, InferenceBackend
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from loguru import logger
 
 from aodev_server import hf_cache
+from aodev_server.api.app import create_app
+from aodev_server.composition import build_services
 from aodev_server.config import (
     DEFAULT_BACKEND_ID,
+    DEFAULT_SERVER_HOST,
+    DEFAULT_SERVER_PORT,
     ConfigError,
     load_backends,
+    load_server_settings_from_toml,
     resolve_db_path,
+    validate_bind_address,
+)
+from aodev_server.conformance_backend import (
+    ConformanceBackend,
+    PermissiveToolRegistry,
 )
 from aodev_server.wiring import build_graph
 
@@ -194,6 +207,27 @@ def _setup(log_file: Path, log_level: str, verbose: bool) -> None:
     setup_logging(log_file, level=log_level, console=verbose)
 
 
+def _route_uvicorn_logging_to_loguru() -> None:
+    """Route uvicorn's stdlib logging through the loguru sinks.
+
+    Uvicorn configures its own stdlib loggers by default. With
+    ``log_config=None`` it installs nothing, so we attach an interception
+    handler that forwards ``uvicorn``, ``uvicorn.access`` and
+    ``uvicorn.error`` records to loguru (file + optional console sink).
+    """
+
+    class _InterceptHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            logger.opt(depth=6, exception=record.exc_info).log(
+                record.levelname, record.getMessage()
+            )
+
+    for name in ("uvicorn", "uvicorn.access", "uvicorn.error"):
+        uvicorn_logger = logging.getLogger(name)
+        uvicorn_logger.handlers = [_InterceptHandler()]
+        uvicorn_logger.propagate = False
+
+
 def _build_store(
     db: Path | None,
     ephemeral: bool,
@@ -259,7 +293,7 @@ async def _run_turn(
     """Consume one turn, stream the reply to stdout, and return it (or None on failure)."""
 
     reply_written = False
-    async for event in graph.loop.run(graph.agent, graph.session_id, user_input):
+    async for event in graph.loop.run(graph.agent, graph.session_id, user_input=user_input):
         if show_events:
             _echo_service(_format_event(event))
         if isinstance(event, ModelDelta):
@@ -737,3 +771,100 @@ def check(
         raise typer.Exit(1)
     _echo_service(f"{backend_id}: no health check available")
     raise typer.Exit(0)
+
+
+@app.command()
+def serve(
+    host: Annotated[
+        str,
+        typer.Option("--host", help="Bind address (defaults to loopback 127.0.0.1)."),
+    ] = DEFAULT_SERVER_HOST,
+    port: Annotated[
+        int, typer.Option("--port", help="Bind port (default 8000).")
+    ] = DEFAULT_SERVER_PORT,
+    token_env: Annotated[
+        str | None,
+        typer.Option(
+            "--token-env",
+            envvar="AODEV_SERVER_TOKEN_ENV",
+            help="Environment variable name holding the bearer token.",
+        ),
+    ] = None,
+    config: ConfigPath = None,
+    db: DbPath = None,
+    log_file: LogFile = DEFAULT_LOG_FILE,
+    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    verbose: Verbose = False,
+    conformance: Annotated[
+        bool,
+        typer.Option(
+            "--conformance",
+            help="Run the deterministic conformance backend instead of configured backends.",
+        ),
+    ] = False,
+) -> None:
+    """Start the HTTP API server (``aodev serve``)."""
+
+    _setup(log_file, log_level, verbose)
+
+    try:
+        loaded = load_backends(config)
+    except ConfigError as exc:
+        _echo_error(f"configuration error: {exc}")
+        raise typer.Exit(2) from None
+
+    settings = load_server_settings_from_toml(
+        config,
+        host=host,
+        port=port,
+        token_env=token_env,
+    )
+
+    try:
+        validate_bind_address(settings.host, settings.port, settings.token_env)
+    except ConfigError as exc:
+        _echo_error(str(exc))
+        raise typer.Exit(2) from None
+
+    store = SqliteSessionStore(resolve_db_path(db, config))
+    services = build_services(loaded, store)
+    turn_store = store
+
+    if conformance:
+        backends_map: dict[str, InferenceBackend] = {
+            "conformance": ConformanceBackend(),
+        }
+        backend_configs_map: dict[str, BackendConfig] = {
+            "conformance": BackendConfig(id="conformance", kind="stub"),
+        }
+        tools = PermissiveToolRegistry()
+    else:
+        backends_map = loaded.backends
+        backend_configs_map = {c.id: c for c in loaded.configs}
+        tools = services.tools
+
+    app = create_app(
+        settings=settings,
+        backends=backends_map,
+        backend_configs=backend_configs_map,
+        store=store,
+        turn_store=turn_store,
+        tools=tools,
+        clock=services.clock,
+        ids=services.ids,
+    )
+
+    _route_uvicorn_logging_to_loguru()
+
+    _echo_service(f"serving on {settings.host}:{settings.port}")
+    if settings.token_env and os.environ.get(settings.token_env):
+        _echo_service("bearer auth required on non-public paths")
+
+    uvicorn_config = uvicorn.Config(
+        app=app,
+        host=settings.host,
+        port=settings.port,
+        log_config=None,
+    )
+    server = uvicorn.Server(uvicorn_config)
+    asyncio.run(server.serve())

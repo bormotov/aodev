@@ -12,3 +12,4 @@ data/
 aodev.toml
 *.gguf
 models/
+!py/packages/server/src/aodev_server/api/models/

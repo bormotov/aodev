@@ -1,0 +1,714 @@
+"""HTTP API application: Starlette routes, middleware, problem responses.
+
+The contract (``api/openapi.yaml``) is the source of truth; this module only
+routes and translates between the contract and the domain layer. Generated
+pydantic DTOs live in ``aodev_server.api.models`` and explicit mappers in
+``aodev_server.api.mappers``.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import time
+import uuid
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from typing import Any
+
+from aodev_core.domain import AgentConfig, BackendConfig, Message, SessionSummary
+from aodev_core.errors import SessionConflict, SessionNotFound
+from aodev_core.protocols import SessionStore, ToolRegistry, TurnStore
+from loguru import logger
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.routing import Route
+
+from aodev_server.api.mappers import (
+    info_dto,
+    message_to_dto,
+    problem_dto,
+    session_to_dto,
+    turn_to_dto,
+)
+from aodev_server.config import ServerSettings
+from aodev_server.runtime.turn_runner import TurnRunner
+
+PUBLIC_PATH_PREFIXES = ("/v1/info", "/v1/backends")
+
+
+def _request_id(request: Request) -> str:
+    return request.headers.get("x-request-id") or uuid.uuid4().hex
+
+
+def _problem_response(
+    request: Request,
+    *,
+    typ: str,
+    title: str,
+    status: int,
+    code: str,
+    detail: str | None = None,
+    headers: Mapping[str, str] | None = None,
+    errors: list[str] | None = None,
+) -> JSONResponse:
+    body = problem_dto(
+        typ=typ,
+        title=title,
+        status=status,
+        code=code,
+        detail=detail,
+        instance=str(request.url.path),
+    )
+    if errors is not None:
+        body.errors = errors
+    response_headers = {
+        "x-request-id": _request_id(request),
+        "content-type": "application/problem+json",
+    }
+    if headers:
+        response_headers.update(headers)
+    dump_kwargs: dict[str, Any] = {"mode": "json"}
+    if errors is None:
+        dump_kwargs["exclude"] = {"errors"}
+    return JSONResponse(
+        body.model_dump(**dump_kwargs),
+        status_code=status,
+        headers=response_headers,
+    )
+
+
+def _json_response(
+    request: Request,
+    body: Any,
+    status: int = 200,
+    headers: Mapping[str, str] | None = None,
+) -> JSONResponse:
+    response_headers = {"x-request-id": _request_id(request)}
+    if headers:
+        response_headers.update(headers)
+    return JSONResponse(body, status_code=status, headers=response_headers)
+
+
+def _sse_frame(event_type: str, event_id: int, data: Any) -> str:
+    if hasattr(data, "model_dump"):
+        data = data.model_dump(mode="json")
+    payload = data if isinstance(data, str) else json.dumps(data, separators=(",", ":"))
+    return f"event: {event_type}\nid: {event_id}\ndata: {payload}\n\n"
+
+
+def _heartbeat_frame() -> str:
+    return ": heartbeat\n\n"
+
+
+def _is_public_path(path: str) -> bool:
+    return any(path.startswith(prefix) for prefix in PUBLIC_PATH_PREFIXES)
+
+
+class _AuthMiddleware:
+    """Bearer authentication for non-public paths when a token is configured."""
+
+    def __init__(self, app, settings: ServerSettings) -> None:
+        self._app = app
+        self._settings = settings
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or _is_public_path(scope["path"]):
+            await self._app(scope, receive, send)
+            return
+        request = Request(scope, receive)
+        token_env = self._settings.token_env
+        if token_env is None:
+            await self._app(scope, receive, send)
+            return
+        expected = os.environ.get(token_env)
+        if expected is None:
+            # No token configured: authentication is disabled.
+            await self._app(scope, receive, send)
+            return
+        provided = request.headers.get("authorization", "")
+        if not provided.startswith("Bearer "):
+            await _problem_response(
+                request,
+                typ="https://aodev.dev/problems/unauthorized",
+                title="Unauthorized",
+                status=401,
+                code="unauthorized",
+                detail="missing bearer token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )(scope, receive, send)
+            return
+        token = provided[len("Bearer ") :]
+        if not hmac.compare_digest(token, expected or ""):
+            await _problem_response(
+                request,
+                typ="https://aodev.dev/problems/unauthorized",
+                title="Unauthorized",
+                status=401,
+                code="unauthorized",
+                detail="invalid bearer token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )(scope, receive, send)
+            return
+        await self._app(scope, receive, send)
+
+
+class _RequestSizeMiddleware:
+    """Refuse bodies larger than ``max_request_bytes``."""
+
+    def __init__(self, app, max_bytes: int) -> None:
+        self._app = app
+        self._max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        request = Request(scope, receive)
+        content_length = request.headers.get("content-length")
+        if content_length is not None:
+            try:
+                length = int(content_length)
+            except ValueError:
+                length = 0
+            if length > self._max_bytes:
+                await _problem_response(
+                    request,
+                    typ="https://aodev.dev/problems/payload-too-large",
+                    title="Payload Too Large",
+                    status=413,
+                    code="payload_too_large",
+                    detail="request body exceeds the configured maximum",
+                )(scope, receive, send)
+                return
+        await self._app(scope, receive, send)
+
+
+class _RequestLoggingMiddleware:
+    """One INFO line per request: method, route template, status, duration, request id."""
+
+    def __init__(self, app) -> None:
+        self._app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        request = Request(scope, receive)
+        start = time.monotonic()
+        request_id = _request_id(request)
+        status_holder = {"value": 0}
+
+        async def _send(message):
+            if message["type"] == "http.response.start":
+                status_holder["value"] = message["status"]
+                headers = list(message.get("headers", []))
+                headers.append((b"x-request-id", request_id.encode()))
+                message["headers"] = headers
+            await send(message)
+
+        try:
+            await self._app(scope, receive, _send)
+        finally:
+            duration_ms = int((time.monotonic() - start) * 1000)
+            route = scope.get("route")
+            route_template = getattr(route, "path", scope["path"]) if route else scope["path"]
+            logger.info(
+                "method={} route={} status={} duration_ms={} request_id={}",
+                request.method,
+                route_template,
+                status_holder["value"],
+                duration_ms,
+                request_id,
+            )
+
+
+def create_app(
+    *,
+    settings: ServerSettings,
+    backends: Mapping[str, Any],
+    backend_configs: Mapping[str, BackendConfig] | None = None,
+    store: SessionStore,
+    turn_store: TurnStore,
+    tools: ToolRegistry,
+    clock,
+    ids,
+) -> Starlette:
+    """Build the Starlette application and the detached turn runner."""
+
+    runner = TurnRunner(
+        store=store,
+        turn_store=turn_store,
+        backends=backends,
+        tools=tools,
+        clock=clock,
+        ids=ids,
+        settings=settings,
+    )
+
+    @asynccontextmanager
+    async def _lifespan(app: Starlette) -> AsyncIterator[None]:
+        """Reconcile orphaned turns on startup and shut down gracefully."""
+        await runner.start()
+        try:
+            yield
+        finally:
+            await runner.shutdown(settings.shutdown_grace_seconds)
+
+    # ------------------------------------------------------------------ routes
+
+    async def get_info(request: Request) -> Response:
+        return _json_response(
+            request,
+            info_dto(
+                version="1.0.0",
+                implementation="python-mvp",
+                capabilities=["sessions", "turns", "turn-events-resume", "backends"],
+            ).model_dump(mode="json"),
+        )
+
+    async def list_backends(request: Request) -> Response:
+        configs = backend_configs or {
+            backend_id: BackendConfig(id=backend_id, kind="", params={}) for backend_id in backends
+        }
+        return _json_response(
+            request,
+            {
+                "backends": [
+                    {"id": c.id, "kind": c.kind, "model": c.params.get("model")}
+                    for c in configs.values()
+                ]
+            },
+        )
+
+    async def get_backend(request: Request) -> Response:
+        backend_id = request.path_params["backend_id"]
+        backend = backends.get(backend_id)
+        if backend is None:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/backend-not-found",
+                title="Backend not found",
+                status=404,
+                code="backend_not_found",
+                detail=f"No backend configured with id {backend_id!r}.",
+            )
+        config = backend_configs.get(backend_id) if backend_configs is not None else None
+        return _json_response(
+            request,
+            {
+                "id": backend_id,
+                "kind": config.kind if config is not None else getattr(backend, "kind", ""),
+                "model": (
+                    config.params.get("model")
+                    if config is not None
+                    else getattr(backend, "model", None)
+                ),
+            },
+        )
+
+    async def check_backend(request: Request) -> Response:
+        backend_id = request.path_params["backend_id"]
+        backend = backends.get(backend_id)
+        if backend is None:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/backend-not-found",
+                title="Backend not found",
+                status=404,
+                code="backend_not_found",
+                detail=f"No backend configured with id {backend_id!r}.",
+            )
+        status = await backend.check(load=False)
+        return _json_response(request, {"ok": status.ok, "detail": status.detail})
+
+    async def create_session(request: Request) -> Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/validation-error",
+                title="Validation error",
+                status=400,
+                code="validation_error",
+                detail="invalid JSON body",
+            )
+        system_prompt = body.get("system_prompt", "")
+        backend_id = body.get("backend_id")
+        max_steps = body.get("max_steps", 8)
+        # Strict request body: reject unknown fields.
+        known_fields = {"system_prompt", "backend_id", "max_steps", "title"}
+        unknown = set(body) - known_fields
+        if unknown:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/validation-error",
+                title="Validation error",
+                status=400,
+                code="validation_error",
+                detail=f"unknown field(s): {', '.join(sorted(unknown))}",
+                errors=sorted(unknown),
+            )
+        if not isinstance(backend_id, str) or not backend_id:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/validation-error",
+                title="Validation error",
+                status=400,
+                code="validation_error",
+                detail="backend_id is required",
+                errors=["backend_id"],
+            )
+        agent = AgentConfig(
+            id="agent-1",
+            name="aodev",
+            system_prompt=system_prompt,
+            backend_id=backend_id,
+            max_steps=int(max_steps),
+        )
+        session = await store.create(agent, title=body.get("title"))
+        now = clock.now().isoformat()
+        summary = SessionSummary(
+            id=session.id,
+            agent_id=agent.id,
+            title=session.title,
+            created_at=now,
+            updated_at=now,
+            message_count=0,
+        )
+        dto = session_to_dto(session, summary)
+        headers = {"location": f"/v1/sessions/{session.id}"}
+        return _json_response(request, dto.model_dump(mode="json"), status=201, headers=headers)
+
+    async def list_sessions(request: Request) -> Response:
+        limit = min(int(request.query_params.get("limit", 50)), 200)
+        agent_id = request.query_params.get("agent_id")
+        page = await store.list(limit=limit, agent_id=agent_id)
+        items = []
+        for summary in page.items:
+            session = await store.get(summary.id)
+            active = await runner.active_turn_for_session(session.id)
+            items.append(
+                session_to_dto(
+                    session, summary, active_turn_id=active.id if active else None
+                ).model_dump(mode="json")
+            )
+        return _json_response(request, {"items": items, "next_cursor": page.cursor})
+
+    async def get_session(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        try:
+            session = await store.get(session_id)
+        except SessionNotFound:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/session-not-found",
+                title="Session not found",
+                status=404,
+                code="session_not_found",
+                detail=f"No session exists with id {session_id!r}.",
+            )
+        summary = SessionSummary(
+            id=session.id,
+            agent_id=session.agent.id if session.agent else "",
+            title=session.title,
+            created_at=session.created_at or "",
+            updated_at=session.updated_at or "",
+            message_count=len(session.messages),
+        )
+        active = await runner.active_turn_for_session(session_id)
+        return _json_response(
+            request,
+            session_to_dto(
+                session, summary, active_turn_id=active.id if active else None
+            ).model_dump(mode="json"),
+        )
+
+    async def update_session(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        try:
+            body = await request.json()
+        except Exception:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/validation-error",
+                title="Validation error",
+                status=400,
+                code="validation_error",
+                detail="invalid JSON body",
+            )
+        title = body.get("title")
+        if title is None:
+            title = ""
+        try:
+            await store.set_title(session_id, title)
+        except SessionNotFound:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/session-not-found",
+                title="Session not found",
+                status=404,
+                code="session_not_found",
+                detail=f"No session exists with id {session_id!r}.",
+            )
+        session = await store.get(session_id)
+        summary = SessionSummary(
+            id=session.id,
+            agent_id=session.agent.id if session.agent else "",
+            title=session.title,
+            created_at=session.created_at or "",
+            updated_at=session.updated_at or "",
+            message_count=len(session.messages),
+        )
+        active = await runner.active_turn_for_session(session_id)
+        return _json_response(
+            request,
+            session_to_dto(
+                session, summary, active_turn_id=active.id if active else None
+            ).model_dump(mode="json"),
+        )
+
+    async def delete_session(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        active = await runner.active_turn_for_session(session_id)
+        if active is not None:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/session-busy",
+                title="Session busy",
+                status=409,
+                code="session_busy",
+                detail=f"A turn ({active.id}) is already running on this session.",
+                errors=["turn_id"],
+            )
+        try:
+            await store.delete(session_id)
+        except SessionNotFound:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/session-not-found",
+                title="Session not found",
+                status=404,
+                code="session_not_found",
+                detail=f"No session exists with id {session_id!r}.",
+            )
+        return Response(status_code=204, headers={"x-request-id": _request_id(request)})
+
+    async def list_messages(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        limit = int(request.query_params.get("limit", 50))
+        if limit < 1 or limit > 200:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/validation-error",
+                title="Validation error",
+                status=400,
+                code="validation_error",
+                detail="limit must be between 1 and 200",
+                errors=["limit"],
+            )
+        limit = min(limit, 200)
+        cursor = request.query_params.get("cursor")
+        try:
+            page = await store.list_messages(session_id, limit, cursor)
+        except SessionNotFound:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/session-not-found",
+                title="Session not found",
+                status=404,
+                code="session_not_found",
+                detail=f"No session exists with id {session_id!r}.",
+            )
+        items = [message_to_dto(message).model_dump(mode="json") for message in page.items]
+        return _json_response(request, {"items": items, "next_cursor": page.cursor})
+
+    async def create_turn(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        try:
+            body = await request.json()
+        except Exception:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/validation-error",
+                title="Validation error",
+                status=400,
+                code="validation_error",
+                detail="invalid JSON body",
+            )
+        text = body.get("text")
+        content = body.get("content")
+        if (text is None) == (content is None):
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/validation-error",
+                title="Validation error",
+                status=400,
+                code="validation_error",
+                detail="exactly one of text or content is required",
+                errors=["text", "content"],
+            )
+        user_content = text if text is not None else content
+        backend_id = body.get("backend_id")
+        max_steps = body.get("max_steps")
+        user_message = Message(id=ids.new_id(), role="user", content=user_content)
+        try:
+            turn = await runner.start_turn(
+                session_id, user_message, backend_id=backend_id, max_steps=max_steps
+            )
+        except SessionNotFound:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/session-not-found",
+                title="Session not found",
+                status=404,
+                code="session_not_found",
+                detail=f"No session exists with id {session_id!r}.",
+            )
+        except SessionConflict:
+            active = await runner.active_turn_for_session(session_id)
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/session-busy",
+                title="Session busy",
+                status=409,
+                code="session_busy",
+                detail=(
+                    f"A turn ({active.id if active else 'unknown'}) is already running "
+                    f"on this session."
+                ),
+                errors=["turn_id"],
+            )
+        except KeyError as exc:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/backend-not-found",
+                title="Backend not found",
+                status=404,
+                code="backend_not_found",
+                detail=str(exc),
+            )
+        headers = {"location": f"/v1/sessions/{session_id}/turns/{turn.id}"}
+        return _json_response(
+            request,
+            {
+                "id": turn.id,
+                "session_id": turn.session_id,
+                "status": turn.status,
+                "user_message_id": turn.input_message_id,
+                "started_at": turn.started_at,
+            },
+            status=202,
+            headers=headers,
+        )
+
+    async def get_turn(request: Request) -> Response:
+        turn_id = request.path_params["turn_id"]
+        turn = await runner.get_turn(turn_id)
+        if turn is None:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/turn-not-found",
+                title="Turn not found",
+                status=404,
+                code="turn_not_found",
+                detail=f"No turn exists with id {turn_id!r}.",
+            )
+        return _json_response(request, turn_to_dto(turn).model_dump(mode="json"))
+
+    async def cancel_turn(request: Request) -> Response:
+        turn_id = request.path_params["turn_id"]
+        turn = await runner.cancel_turn(turn_id)
+        if turn is None:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/turn-not-found",
+                title="Turn not found",
+                status=404,
+                code="turn_not_found",
+                detail=f"No turn exists with id {turn_id!r}.",
+            )
+        return _json_response(request, turn_to_dto(turn).model_dump(mode="json"))
+
+    async def stream_turn_events(request: Request) -> Response:
+        turn_id = request.path_params["turn_id"]
+        try:
+            last_event_id = int(request.headers.get("last-event-id", "0") or "0")
+        except ValueError:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/events-expired",
+                title="Events Expired",
+                status=410,
+                code="events_expired",
+                detail="invalid Last-Event-ID",
+            )
+
+        async def event_generator() -> AsyncIterator[bytes]:
+            try:
+                async for seq, event in runner.stream_events(turn_id, last_event_id):
+                    yield _sse_frame(event.type.value, seq, event).encode()
+            except KeyError:
+                yield _sse_frame(
+                    "turn.failed",
+                    0,
+                    {"turn": {"id": turn_id, "status": "failed", "reason": "turn_not_found"}},
+                ).encode()
+
+        headers = {
+            "cache-control": "no-store",
+            "x-accel-buffering": "no",
+            "x-request-id": _request_id(request),
+        }
+        return StreamingResponse(event_generator(), media_type="text/event-stream", headers=headers)
+
+    routes = [
+        Route("/v1/info", get_info, methods=["GET"]),
+        Route("/v1/backends", list_backends, methods=["GET"]),
+        Route("/v1/backends/{backend_id}", get_backend, methods=["GET"]),
+        Route("/v1/backends/{backend_id}/check", check_backend, methods=["POST"]),
+        Route("/v1/sessions", create_session, methods=["POST"]),
+        Route("/v1/sessions", list_sessions, methods=["GET"]),
+        Route("/v1/sessions/{session_id}", get_session, methods=["GET"]),
+        Route("/v1/sessions/{session_id}", update_session, methods=["PATCH"]),
+        Route("/v1/sessions/{session_id}", delete_session, methods=["DELETE"]),
+        Route("/v1/sessions/{session_id}/messages", list_messages, methods=["GET"]),
+        Route("/v1/sessions/{session_id}/turns", create_turn, methods=["POST"]),
+        Route("/v1/sessions/{session_id}/turns/{turn_id}", get_turn, methods=["GET"]),
+        Route(
+            "/v1/sessions/{session_id}/turns/{turn_id}/events",
+            stream_turn_events,
+            methods=["GET"],
+        ),
+        Route(
+            "/v1/sessions/{session_id}/turns/{turn_id}/cancel",
+            cancel_turn,
+            methods=["POST"],
+        ),
+    ]
+
+    middleware = [
+        Middleware(_RequestLoggingMiddleware),
+        Middleware(_RequestSizeMiddleware, max_bytes=settings.max_request_bytes),
+        Middleware(_AuthMiddleware, settings=settings),
+    ]
+    if settings.cors_origins:
+        middleware.append(
+            Middleware(
+                CORSMiddleware,
+                allow_origins=list(settings.cors_origins),
+                allow_methods=["*"],
+                allow_headers=["Authorization", "Content-Type", "Last-Event-ID"],
+                expose_headers=["Location", "X-Request-ID"],
+            )
+        )
+
+    app = Starlette(routes=routes, middleware=middleware, lifespan=_lifespan)
+    app.state.runner = runner
+    app.state.settings = settings
+    return app

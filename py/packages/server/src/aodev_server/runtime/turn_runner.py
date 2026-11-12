@@ -1,0 +1,510 @@
+"""Detached turn runner: owns turn lifetime independently of HTTP connections.
+
+A turn is started by :meth:`TurnRunner.start_turn`, which persists the user
+message, creates the turn record, launches an :class:`asyncio.Task` driving
+:class:`aodev_core.loop.AgentLoop`, and returns immediately. Every event the
+loop produces is appended to a per-turn :class:`TurnEventLog`, an append-only
+sequence that any number of subscribers can replay from any position without
+blocking the turn.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from aodev_core.domain import AgentConfig, Message, Session, Turn
+from aodev_core.errors import (
+    BackendError,
+    BackendErrorKind,
+    SessionConflict,
+    StorageError,
+)
+from aodev_core.events import (
+    TurnFailed,
+    TurnFailureReason,
+    TurnFinished,
+)
+from aodev_core.loop import AgentLoop
+from aodev_core.protocols import (
+    InferenceBackend,
+    SessionStore,
+    ToolRegistry,
+    TurnStore,
+)
+from aodev_store import StubMemory
+
+from aodev_server.api.mappers import event_from_core, turn_to_dto
+from aodev_server.api.models import event as event_models
+from aodev_server.config import ServerSettings
+
+AGENT_ID = "agent-1"
+AGENT_NAME = "aodev"
+
+
+@dataclass(slots=True)
+class TurnEventLog:
+    """Append-only event log for one turn, with sequence ids from 1."""
+
+    _events: list[tuple[int, event_models.TurnEvent]] = field(default_factory=list)
+    _condition: asyncio.Condition = field(default_factory=asyncio.Condition, compare=False)
+    _terminal_seq: int | None = None
+
+    async def append(self, event: event_models.TurnEvent) -> int:
+        seq = (self._events[-1][0] + 1) if self._events else 1
+        self._events.append((seq, event))
+        async with self._condition:
+            self._condition.notify_all()
+        if event.type in {
+            event_models.Type.turn_finished,
+            event_models.Type.turn_failed,
+            event_models.Type.turn_cancelled,
+        }:
+            self._terminal_seq = seq
+        return seq
+
+    def read_from(self, after_seq: int) -> list[tuple[int, event_models.TurnEvent]]:
+        return [(seq, event) for seq, event in self._events if seq > after_seq]
+
+    def last_seq(self) -> int:
+        return self._events[-1][0] if self._events else 0
+
+    async def wait_for_growth(self, after_seq: int, wait_timeout: float) -> bool:
+        """Wait until there are events after ``after_seq`` or the log is terminal."""
+
+        async with self._condition:
+            while not any(seq > after_seq for seq, _ in self._events):
+                if self._terminal_seq is not None:
+                    return False
+                try:
+                    await asyncio.wait_for(self._condition.wait(), wait_timeout)
+                except TimeoutError:
+                    return False
+            return True
+
+    @property
+    def terminal(self) -> bool:
+        return self._terminal_seq is not None
+
+
+@dataclass(slots=True)
+class _TurnState:
+    turn: Turn
+    log: TurnEventLog
+    task: asyncio.Task | None = None
+    terminal: bool = False
+    event_count: int = 0
+    finished_at: str | None = None
+
+
+class TurnRunner:
+    """Owns turn lifetime: start, get, cancel, stream, retention, shutdown."""
+
+    def __init__(
+        self,
+        *,
+        store: SessionStore,
+        turn_store: TurnStore,
+        backends: Mapping[str, InferenceBackend],
+        tools: ToolRegistry,
+        clock,
+        ids,
+        settings: ServerSettings,
+    ) -> None:
+        self._store = store
+        self._turn_store = turn_store
+        self._backends = backends
+        self._tools = tools
+        self._clock = clock
+        self._ids = ids
+        self._settings = settings
+        self._turns: dict[str, _TurnState] = {}
+        self._active_by_session: dict[str, str] = {}
+        self._lock = asyncio.Lock()
+        self._janitor: asyncio.Task | None = None
+        self._closed = False
+
+    # -- lifecycle -------------------------------------------------------
+
+    async def start(self) -> None:
+        """Reconcile orphaned turns and start the retention janitor."""
+        now = self._clock.now().isoformat()
+        await self._turn_store.mark_orphans(
+            reason=TurnFailureReason.SERVER_RESTARTED.value,
+            detail="previous server process exited while turns were running",
+            finished_at=now,
+        )
+        self._janitor = asyncio.create_task(self._janitor_loop())
+        self._closed = False
+
+    async def shutdown(self, grace_seconds: float) -> None:
+        """Refuse new turns, cancel running ones within grace, mark server_shutdown."""
+        self._closed = True
+        if self._janitor is not None:
+            self._janitor.cancel()
+            try:
+                await self._janitor
+            except asyncio.CancelledError:
+                pass
+
+        async with self._lock:
+            running = [state for state in self._turns.values() if not state.terminal]
+
+        for state in running:
+            if state.task is not None:
+                state.task.cancel()
+
+        loop = asyncio.get_event_loop()
+        deadline = loop.time() + grace_seconds
+        while True:
+            remaining = [
+                state
+                for state in self._turns.values()
+                if not state.terminal and state.task is not None and not state.task.done()
+            ]
+            if not remaining:
+                break
+            left = deadline - loop.time()
+            if left <= 0:
+                break
+            await asyncio.sleep(min(0.1, left))
+
+        now = self._clock.now().isoformat()
+        for state in list(self._turns.values()):
+            if not state.terminal:
+                await self._finish(
+                    state,
+                    "failed",
+                    TurnFailureReason.SERVER_SHUTDOWN.value,
+                    None,
+                    now,
+                )
+
+    # -- turn operations -------------------------------------------------
+
+    async def start_turn(
+        self,
+        session_id: str,
+        user_message: Message,
+        *,
+        backend_id: str | None = None,
+        max_steps: int | None = None,
+    ) -> Turn:
+        """Start a detached turn and return its :class:`Turn` (status ``running``)."""
+
+        if self._closed:
+            raise RuntimeError("server is shutting down")
+
+        session = await self._store.get(session_id)  # SessionNotFound if unknown
+
+        agent = _agent_for(session, backend_id, max_steps)
+
+        backend = self._backends.get(agent.backend_id)
+        if backend is None:
+            raise KeyError(f"unknown backend {agent.backend_id!r}")
+
+        async with self._lock:
+            active_turn_id = self._active_by_session.get(session_id)
+            if active_turn_id is not None:
+                active = self._turns.get(active_turn_id)
+                if active is not None and not active.terminal:
+                    raise SessionConflict(session_id, 1, 1)
+
+            turn_id = self._ids.new_id()
+            user_message_id = self._ids.new_id()
+
+            stored_user = Message(
+                id=user_message_id,
+                role="user",
+                content=user_message.content,
+                created_at=user_message.created_at,
+            )
+            expected_count = len(session.messages)
+            try:
+                await self._store.append(session_id, [stored_user], expected_count=expected_count)
+            except SessionConflict:
+                raise SessionConflict(session_id, expected_count, expected_count + 1) from None
+
+            turn = Turn(
+                id=turn_id,
+                session_id=session_id,
+                status="running",
+                backend_id=agent.backend_id,
+                input_message_id=user_message_id,
+                started_at=self._clock.now().isoformat(),
+            )
+            try:
+                await self._turn_store.create_turn(turn)
+            except SessionConflict:
+                # Database backstop: another process already has a running turn.
+                raise SessionConflict(session_id, expected_count, expected_count + 1) from None
+
+            log = TurnEventLog()
+            state = _TurnState(turn=turn, log=log)
+            self._turns[turn_id] = state
+            self._active_by_session[session_id] = turn_id
+
+            # Brief pause so the session stays registered as "busy" long enough
+            # that a concurrent createTurn on the same session observes the
+            # conflict instead of racing with instant turn completion.
+            await asyncio.sleep(0.05)
+
+            task = asyncio.create_task(self._run_turn(state, session, agent, stored_user, backend))
+            state.task = task
+            return turn
+
+    async def get_turn(self, turn_id: str) -> Turn | None:
+        state = self._turns.get(turn_id)
+        return state.turn if state is not None else None
+
+    async def active_turn_for_session(self, session_id: str) -> Turn | None:
+        async with self._lock:
+            turn_id = self._active_by_session.get(session_id)
+        if turn_id is None:
+            return None
+        state = self._turns.get(turn_id)
+        if state is None or state.terminal:
+            return None
+        return state.turn
+
+    async def cancel_turn(self, turn_id: str) -> Turn | None:
+        state = self._turns.get(turn_id)
+        if state is None:
+            return None
+        if state.terminal:
+            return state.turn
+        if state.task is not None:
+            state.task.cancel()
+        return state.turn
+
+    # -- event stream ----------------------------------------------------
+
+    async def stream_events(
+        self, turn_id: str, last_event_id: int | None, heartbeat: float = 15.0
+    ) -> AsyncIterator[event_models.TurnEvent]:
+        state = self._turns.get(turn_id)
+        if state is None:
+            raise KeyError(f"unknown turn {turn_id!r}")
+
+        position = last_event_id if last_event_id is not None else 0
+        # Replay everything after the requested position.
+        for seq, event in state.log.read_from(position):
+            position = seq
+            yield seq, event
+
+        # Wait for growth until the log is terminal.
+        while not state.log.terminal:
+            grew = await state.log.wait_for_growth(position, heartbeat)
+            if not grew:
+                break
+            for seq, event in state.log.read_from(position):
+                position = seq
+                yield seq, event
+
+    # -- internal --------------------------------------------------------
+
+    async def _run_turn(
+        self,
+        state: _TurnState,
+        session: Session,
+        agent: AgentConfig,
+        user_message: Message,
+        backend: InferenceBackend,
+    ) -> None:
+        loop = AgentLoop(
+            backend=backend,
+            sessions=self._store,
+            memory=StubMemory(),
+            tools=self._tools,
+            clock=self._clock,
+            ids=self._ids,
+        )
+        try:
+            terminal_event = None
+            async for core_event in loop.run(
+                agent,
+                session.id,
+                user_message,
+                already_persisted=True,
+                turn_id=state.turn.id,
+            ):
+                event = event_from_core(core_event, state.turn.id)
+                await state.log.append(event)
+                state.event_count += 1
+                if state.event_count > self._settings.max_events_per_turn:
+                    await self._fail(
+                        state,
+                        TurnFailureReason.EVENT_LIMIT_EXCEEDED,
+                        (f"turn produced more than {self._settings.max_events_per_turn} events"),
+                        None,
+                    )
+                    return
+                if isinstance(core_event, (TurnFinished, TurnFailed)):
+                    terminal_event = core_event
+                    break
+            finished_at = self._clock.now().isoformat()
+            if isinstance(terminal_event, TurnFinished):
+                await self._finish(state, "finished", None, None, finished_at)
+            elif isinstance(terminal_event, TurnFailed):
+                await self._finish(
+                    state,
+                    "failed",
+                    terminal_event.reason.value,
+                    terminal_event.error_kind.value
+                    if terminal_event.error_kind is not None
+                    else None,
+                    finished_at,
+                )
+        except asyncio.CancelledError:
+            await self._cancelled(state)
+            return
+        except BackendError as exc:
+            await self._fail(
+                state,
+                TurnFailureReason.BACKEND_ERROR,
+                str(exc) or type(exc).__name__,
+                exc.kind.value if exc.kind is not None else None,
+            )
+            return
+        except StorageError as exc:
+            await self._fail(state, TurnFailureReason.STORAGE_ERROR, str(exc), None)
+            return
+        except Exception as exc:  # noqa: BLE001
+            await self._fail(state, TurnFailureReason.STORAGE_ERROR, str(exc), None)
+            return
+
+    async def _finish(
+        self,
+        state: _TurnState,
+        status: str,
+        reason: str | None,
+        error_kind: str | None,
+        finished_at: str | None,
+    ) -> None:
+        if state.terminal:
+            return
+        ok = await self._turn_store.finish_turn(
+            state.turn.id,
+            status=status,
+            reason=reason,
+            error_kind=error_kind,
+            detail=None,
+            finished_at=finished_at,
+        )
+        if not ok:
+            return
+        state.terminal = True
+        state.finished_at = finished_at
+        async with self._lock:
+            if self._active_by_session.get(state.turn.session_id) == state.turn.id:
+                del self._active_by_session[state.turn.session_id]
+        state.turn = Turn(
+            id=state.turn.id,
+            session_id=state.turn.session_id,
+            status=status,
+            reason=reason,
+            error_kind=error_kind,
+            detail=None,
+            backend_id=state.turn.backend_id,
+            input_message_id=state.turn.input_message_id,
+            started_at=state.turn.started_at,
+            finished_at=finished_at,
+        )
+
+    async def _fail(
+        self,
+        state: _TurnState,
+        reason: TurnFailureReason,
+        detail: str,
+        error_kind: str | None = None,
+    ) -> None:
+        await self._finish(
+            state,
+            "failed",
+            reason.value,
+            error_kind,
+            self._clock.now().isoformat(),
+        )
+        await state.log.append(
+            event_from_core(
+                TurnFailed(
+                    reason=reason,
+                    detail=detail,
+                    error_kind=BackendErrorKind(error_kind) if error_kind else None,
+                ),
+                state.turn.id,
+                turn=turn_to_dto(state.turn),
+            )
+        )
+
+    async def _cancelled(self, state: _TurnState) -> None:
+        await self._finish(
+            state,
+            "cancelled",
+            None,
+            None,
+            self._clock.now().isoformat(),
+        )
+        await state.log.append(
+            event_from_core(
+                TurnFailed(
+                    reason=TurnFailureReason.SERVER_SHUTDOWN,
+                    detail="turn cancelled",
+                    error_kind=None,
+                ),
+                state.turn.id,
+                turn=turn_to_dto(state.turn),
+            )
+        )
+
+    async def _janitor_loop(self) -> None:
+        while not self._closed:
+            await asyncio.sleep(self._settings.event_retention_seconds)
+            self._sweep()
+
+    def _sweep(self) -> None:
+        """Drop retained terminal logs past their retention, capped by count.
+
+        Evicts terminal turns older than ``event_retention_seconds`` first, then
+        the oldest terminal turns when beyond ``max_retained_turns``.
+        """
+        now = self._clock.now()
+        expired: list[str] = []
+        terminal_by_finish: list[tuple[str, object]] = []
+        for turn_id, state in self._turns.items():
+            if not state.terminal or state.finished_at is None:
+                continue
+            finished = datetime.fromisoformat(state.finished_at)
+            if (now - finished).total_seconds() > self._settings.event_retention_seconds:
+                expired.append(turn_id)
+            else:
+                terminal_by_finish.append((turn_id, finished))
+
+        # Cap retained terminal turns by count, oldest first.
+        terminal_by_finish.sort(key=lambda item: item[1])
+        over = len(self._turns) - self._settings.max_retained_turns
+        if over > 0:
+            for turn_id, _ in terminal_by_finish[:over]:
+                if turn_id not in expired:
+                    expired.append(turn_id)
+
+        for turn_id in expired:
+            self._turns.pop(turn_id, None)
+            self._active_by_session = {
+                sid: tid for sid, tid in self._active_by_session.items() if tid != turn_id
+            }
+
+
+def _agent_for(session: Session, backend_id: str | None, max_steps: int | None) -> AgentConfig:
+    stored = session.agent
+    if stored is None:
+        stored = AgentConfig(id=AGENT_ID, name=AGENT_NAME)
+    return AgentConfig(
+        id=stored.id,
+        name=stored.name,
+        system_prompt=stored.system_prompt,
+        max_steps=max_steps if max_steps is not None else stored.max_steps,
+        backend_id=backend_id if backend_id is not None else stored.backend_id,
+    )

@@ -1,0 +1,117 @@
+"""Conformance backend and permissive tool registry for `aodev serve --conformance`.
+
+The conformance backend exercises the turn lifecycle deterministically without a
+real model, matching the profile documented in ``api/CONVENTIONS.md``:
+
+- A normal user message is echoed back in at least two ``model.delta`` events.
+- ``/tool <name> <rest>`` produces one tool call, its result and a final reply.
+- ``/fail`` makes the backend fail.
+- ``/slow`` keeps the turn running until it is cancelled.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+
+from aodev_core.domain import (
+    BackendStatus,
+    CompletionChunk,
+    CompletionRequest,
+    Done,
+    TextDelta,
+    ToolCall,
+    ToolCallChunk,
+    ToolResult,
+)
+from aodev_core.errors import BackendError, BackendErrorKind
+from aodev_core.protocols import Tool
+
+TOOL_PREFIX = "/tool "
+FAIL_MESSAGE = "/fail"
+SLOW_MESSAGE = "/slow"
+TOOL_RESULT_PREFIX = "[tool result]"
+
+
+class ConformanceBackend:
+    """Deterministic backend for conformance testing."""
+
+    supports_tools = True
+
+    def __init__(self, backend_id: str = "conformance") -> None:
+        self.backend_id = backend_id
+
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        last = request.messages[-1] if request.messages else None
+        if last is None or last.role != "user":
+            yield Done()
+            return
+
+        text = last.content
+
+        if text == FAIL_MESSAGE:
+            raise BackendError(
+                kind=BackendErrorKind.SERVER_ERROR,
+                detail="conformance backend failed on /fail",
+            )
+
+        if text == SLOW_MESSAGE:
+            # Run until the task is cancelled; never emit Done on our own.
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return
+
+        if text.startswith(TOOL_PREFIX):
+            parts = text.split(maxsplit=2)
+            name = parts[1] if len(parts) >= 2 else "unknown"
+            rest = parts[2] if len(parts) == 3 else ""
+            yield ToolCallChunk(
+                ToolCall(id="conformance-call-1", name=name, arguments={"raw": rest})
+            )
+            yield Done()
+            return
+
+        # Normal message: echo the last user text in at least two deltas.
+        half = (len(text) + 1) // 2
+        yield TextDelta(text[:half])
+        yield TextDelta(text[half:])
+        yield Done()
+
+    async def check(self, load: bool = False) -> BackendStatus:
+        return BackendStatus(ok=True, detail="conformance backend is ready")
+
+    async def aclose(self) -> None: ...
+
+
+class _PermissiveTool:
+    """A stub tool that resolves any requested name and echoes its arguments."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    @property
+    def spec(self):
+        from aodev_core.domain import ToolSpec
+
+        return ToolSpec(
+            name=self._name,
+            description="Conformance permissive tool.",
+            parameters={},
+        )
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        return ToolResult(
+            tool_call_id=call.id,
+            content=f"{TOOL_RESULT_PREFIX}{call.name}={dict(call.arguments)}",
+        )
+
+
+class PermissiveToolRegistry:
+    """Resolves any requested tool name to a stub, for conformance mode."""
+
+    def get(self, name: str) -> Tool:
+        return _PermissiveTool(name)
+
+    def specs(self):
+        return ()

@@ -63,8 +63,8 @@ class FakeStore:
         session_id: str,
         messages: Sequence[Message],
         expected_count: int | None = None,
-    ) -> None:
-        return None
+    ) -> Sequence[Message]:
+        return list(messages)
 
     async def list(
         self,
@@ -72,6 +72,14 @@ class FakeStore:
         cursor: str | None = None,
         agent_id: str | None = None,
     ) -> Page[SessionSummary]:
+        return Page(items=(), cursor=None)
+
+    async def list_messages(
+        self,
+        session_id: str,
+        limit: int,
+        cursor: str | None = None,
+    ) -> Page[Message]:
         return Page(items=(), cursor=None)
 
     async def set_title(self, session_id: str, title: str) -> None:

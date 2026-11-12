@@ -1,0 +1,420 @@
+"""In-process tests for the HTTP API application.
+
+These exercise every contract operation through Starlette's test client,
+against a real application built from the shared composition.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+
+import pytest
+from aodev_core.domain import BackendStatus, Completion, Done, Message, TextDelta
+from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+from aodev_server.api.app import create_app
+from aodev_server.config import ServerSettings
+from aodev_store import InMemorySessionStore
+from starlette.testclient import TestClient
+
+
+class FakeBackend:
+    """Deterministic backend for in-process API tests."""
+
+    def __init__(
+        self,
+        backend_id="stub",
+        completions=None,
+        error: BaseException | None = None,
+    ) -> None:
+        self.id = backend_id
+        self._completions = list(completions or [])
+        self._error = error
+        self.calls = 0
+        self.kind = "stub"
+        self.params = {"name": backend_id}
+
+    async def stream(self, request):
+        self.calls += 1
+        if self._error is not None:
+            raise self._error
+        if not self._completions:
+            yield Done()
+            return
+        completion = self._completions.pop(0)
+        if completion.content is not None:
+            yield TextDelta(completion.content)
+        yield Done()
+
+    async def check(self, load: bool = False) -> BackendStatus:
+        return BackendStatus(ok=True, detail="ready")
+
+
+class BlockingBackend:
+    """Blocks inside ``stream`` until released."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self._released = asyncio.Event()
+
+    async def stream(self, request):
+        self.started.set()
+        if False:  # pragma: no cover - make this an async generator
+            yield  # type: ignore[misc]
+        await self._released.wait()
+
+    def release(self) -> None:
+        self._released.set()
+
+
+class FakeTools:
+    """Minimal tool registry: no tools advertised."""
+
+    def get(self, name):
+        raise LookupError(name)
+
+    def specs(self):
+        return ()
+
+
+def _settings(**overrides) -> ServerSettings:
+    base = dict(
+        host="127.0.0.1",
+        port=8000,
+        token_env=None,
+        cors_origins=(),
+        event_retention_seconds=300,
+        max_retained_turns=1000,
+        max_events_per_turn=100_000,
+        max_request_bytes=1_048_576,
+        cancel_wait_seconds=5,
+        shutdown_grace_seconds=10,
+    )
+    base.update(overrides)
+    return ServerSettings(**base)
+
+
+def _build_app(*, backends=None, settings=None, store=None):
+    store = store or InMemorySessionStore()
+    return create_app(
+        settings=settings or _settings(),
+        backends=backends or {},
+        store=store,
+        turn_store=store,
+        tools=FakeTools(),
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+
+
+def _create_session(client, backend_id="stub", title=None):
+    response = client.post(
+        "/v1/sessions",
+        json={"system_prompt": "You are helpful.", "backend_id": backend_id, "title": title},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+@pytest.fixture
+def client_and_store():
+    store = InMemorySessionStore()
+    backend = FakeBackend(completions=[Completion(content="reply")])
+    client = TestClient(_build_app(backends={"stub": backend}, store=store))
+    return client, store
+
+
+def test_get_info(client_and_store):
+    client, store = client_and_store
+    response = client.get("/v1/info")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["version"] == "1.0.0"
+    assert body["implementation"] == "python-mvp"
+    assert set(body["capabilities"]) == {"sessions", "turns", "turn-events-resume", "backends"}
+
+
+def test_backends(client_and_store):
+    client, store = client_and_store
+    response = client.get("/v1/backends")
+    assert response.status_code == 200
+    assert len(response.json()["backends"]) >= 1
+
+    response = client.get("/v1/backends/stub")
+    assert response.status_code == 200
+    assert response.json()["id"] == "stub"
+
+    response = client.get("/v1/backends/no-such-backend")
+    assert response.status_code == 404
+    assert response.json()["code"] == "backend_not_found"
+
+    response = client.post("/v1/backends/stub/check")
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+
+    response = client.post("/v1/backends/no-such-backend/check")
+    assert response.status_code == 404
+
+
+def test_session_crud(client_and_store):
+    client, store = client_and_store
+    session_id = _create_session(client)
+
+    response = client.get(f"/v1/sessions/{session_id}")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == session_id
+    assert body["title"] == ""
+    assert body["active_turn_id"] is None
+    assert body["message_count"] == 0
+    assert body["created_at"]
+    assert body["updated_at"]
+
+    response = client.patch(f"/v1/sessions/{session_id}", json={"title": None})
+    assert response.status_code == 200
+    assert response.json()["title"] == ""
+
+    response = client.patch(f"/v1/sessions/{session_id}", json={"title": "My Title"})
+    assert response.status_code == 200
+    assert response.json()["title"] == "My Title"
+
+    response = client.get("/v1/sessions")
+    assert response.status_code == 200
+    assert any(item["id"] == session_id for item in response.json()["items"])
+
+    response = client.delete(f"/v1/sessions/{session_id}")
+    assert response.status_code == 204
+
+    response = client.get(f"/v1/sessions/{session_id}")
+    assert response.status_code == 404
+    assert response.json()["code"] == "session_not_found"
+
+
+@pytest.mark.asyncio
+async def test_delete_busy_session_is_409():
+    store = InMemorySessionStore()
+    blocking = BlockingBackend()
+    client = TestClient(_build_app(backends={"stub": blocking}, store=store))
+    session_id = _create_session(client)
+    runner = client.app.state.runner
+
+    turn = await runner.start_turn(session_id, Message(id="msg-1", role="user", content="hi"))
+    assert turn.status == "running"
+    await blocking.started.wait()
+
+    response = client.delete(f"/v1/sessions/{session_id}")
+    assert response.status_code == 409
+    assert response.json()["code"] == "session_busy"
+
+    await runner.cancel_turn(turn.id)
+    await asyncio.sleep(0.1)
+    blocking.release()
+
+    response = client.delete(f"/v1/sessions/{session_id}")
+    assert response.status_code == 204
+
+
+def test_list_messages(client_and_store):
+    client, store = client_and_store
+    session_id = _create_session(client)
+
+    response = client.get(f"/v1/sessions/{session_id}/messages")
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+    assert response.json()["next_cursor"] is None
+
+    runner = client.app.state.runner
+    asyncio.run(runner.start_turn(session_id, Message(id="msg-1", role="user", content="hello")))
+    response = client.get(f"/v1/sessions/{session_id}/messages")
+    assert response.status_code == 200
+    items = response.json()["items"]
+    assert len(items) >= 1
+    assert items[0]["role"] == "user"
+    assert items[0]["content"] == "hello"
+    assert items[0]["created_at"]
+
+    response = client.get("/v1/sessions/no-such-session/messages")
+    assert response.status_code == 404
+    assert response.json()["code"] == "session_not_found"
+
+
+def test_create_turn(client_and_store):
+    client, store = client_and_store
+    session_id = _create_session(client)
+
+    response = client.post(f"/v1/sessions/{session_id}/turns", json={})
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
+
+    response = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "a", "content": "b"})
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
+
+    response = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "hello"})
+    assert response.status_code == 202
+    body = response.json()
+    assert body["status"] == "running"
+    assert body["user_message_id"]
+    assert body["started_at"]
+    assert response.headers["location"] == f"/v1/sessions/{session_id}/turns/{body['id']}"
+
+    response = client.post("/v1/sessions/no-such-session/turns", json={"text": "hi"})
+    assert response.status_code == 404
+    assert response.json()["code"] == "session_not_found"
+
+    response = client.post(
+        f"/v1/sessions/{session_id}/turns",
+        json={"text": "hi", "backend_id": "no-such-backend"},
+    )
+    assert response.status_code == 404
+    assert response.json()["code"] == "backend_not_found"
+
+
+def test_get_and_cancel_turn(client_and_store):
+    client, store = client_and_store
+    session_id = _create_session(client)
+    runner = client.app.state.runner
+
+    turn = asyncio.run(
+        runner.start_turn(session_id, Message(id="msg-1", role="user", content="hi"))
+    )
+    assert turn.status == "running"
+
+    response = client.get(f"/v1/sessions/{session_id}/turns/{turn.id}")
+    assert response.status_code == 200
+    assert response.json()["id"] == turn.id
+    assert response.json()["status"] in ("running", "finished")
+
+    response = client.post(f"/v1/sessions/{session_id}/turns/{turn.id}/cancel")
+    assert response.status_code == 200
+    status = response.json()["status"]
+    assert status in ("running", "finished", "cancelled")
+
+    # Cancel is idempotent: cancelling again returns the same terminal status.
+    response = client.post(f"/v1/sessions/{session_id}/turns/{turn.id}/cancel")
+    assert response.status_code == 200
+    assert response.json()["status"] == status
+
+    response = client.get(f"/v1/sessions/{session_id}/turns/no-such-turn")
+    assert response.status_code == 404
+    assert response.json()["code"] == "turn_not_found"
+
+    response = client.post(f"/v1/sessions/{session_id}/turns/no-such-turn/cancel")
+    assert response.status_code == 404
+
+
+def test_stream_turn_events(client_and_store):
+    client, store = client_and_store
+    session_id = _create_session(client)
+
+    # Create the turn via HTTP so the turn task runs in the TestClient's event
+    # loop and generates events for the stream.
+    resp = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "hi"})
+    assert resp.status_code == 202
+    turn_id = resp.json()["id"]
+
+    with client.stream(
+        "GET",
+        f"/v1/sessions/{session_id}/turns/{turn_id}/events",
+        headers={"Accept": "text/event-stream"},
+    ) as response:
+        assert response.status_code == 200
+        assert "text/event-stream" in response.headers["content-type"]
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["x-accel-buffering"] == "no"
+        assert "x-request-id" in response.headers
+
+        lines = [line for line in response.iter_lines() if line.strip()]
+
+    types = [line for line in lines if line.startswith("event:")]
+    assert "event: turn.started" in types
+    assert "event: turn.finished" in types
+
+    ids = [int(line.split("id: ", 1)[1]) for line in lines if line.startswith("id: ")]
+    assert ids == sorted(ids)
+    assert ids[0] == 1
+
+    with client.stream(
+        "GET",
+        f"/v1/sessions/{session_id}/turns/{turn_id}/events",
+        headers={"Last-Event-ID": str(ids[0])},
+    ) as response:
+        replay_lines = [line for line in response.iter_lines() if line.strip()]
+    replay_types = [line for line in replay_lines if line.startswith("event:")]
+    assert "event: turn.started" not in replay_types
+
+
+def test_stream_unknown_turn(client_and_store):
+    client, store = client_and_store
+    response = client.get("/v1/sessions/no-such-session/turns/no-such-turn/events")
+    assert response.status_code == 200
+    body = response.text
+    assert "turn.failed" in body
+    assert "turn_not_found" in body
+
+
+def test_validation_and_limits(client_and_store):
+    client, store = client_and_store
+    session_id = _create_session(client)
+
+    response = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "hi", "content": "b"})
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
+
+    response = client.get(f"/v1/sessions/{session_id}/messages?limit=0")
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
+
+    big = "x" * 100
+    tiny_settings = _settings(max_request_bytes=10)
+    tiny_client = TestClient(
+        _build_app(backends={"stub": FakeBackend()}, settings=tiny_settings, store=store)
+    )
+    response = tiny_client.post(f"/v1/sessions/{session_id}/turns", json={"text": big})
+    assert response.status_code == 413
+    assert response.json()["code"] == "payload_too_large"
+
+
+def test_bearer_auth():
+    store = InMemorySessionStore()
+    settings = _settings(token_env="AODEV_TEST_TOKEN")
+    os.environ["AODEV_TEST_TOKEN"] = "secret-token"
+    try:
+        backend = FakeBackend()
+        app = _build_app(backends={"stub": backend}, settings=settings, store=store)
+        client = TestClient(app)
+
+        response = client.post("/v1/sessions", json={"backend_id": "stub"})
+        assert response.status_code == 401
+        assert response.json()["code"] == "unauthorized"
+        assert "WWW-Authenticate" in response.headers
+
+        response = client.post(
+            "/v1/sessions",
+            json={"backend_id": "stub"},
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        assert response.status_code == 201
+
+        response = client.get("/v1/info")
+        assert response.status_code == 200
+    finally:
+        del os.environ["AODEV_TEST_TOKEN"]
+
+
+def test_cors_preflight():
+    settings = _settings(cors_origins=("http://localhost:3000",))
+    store = InMemorySessionStore()
+    backend = FakeBackend()
+    client = TestClient(_build_app(backends={"stub": backend}, settings=settings, store=store))
+
+    response = client.options(
+        "/v1/sessions",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Authorization, Content-Type",
+        },
+    )
+    assert response.status_code == 200
+    assert "http://localhost:3000" in response.headers.get("access-control-allow-origin", "")

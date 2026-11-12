@@ -1,0 +1,408 @@
+"""Tests for the detached turn runner (TurnRunner + TurnEventLog).
+
+Exercises the turn runtime directly, without the HTTP layer: start,
+busy-session rejection, backend override, unknown backend, cancellation
+(including during a blocking backend stream), cancelling a finished turn,
+orphan marking at startup, shutdown, event ids and replay, retention eviction
+and the per-turn event cap.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from aodev_core.domain import AgentConfig, Completion, Done, Message, TextDelta, Turn
+from aodev_core.errors import SessionConflict, SessionNotFound
+from aodev_core.events import TurnFailureReason
+from aodev_core.runtime import Uuid4IdGenerator
+from aodev_server.config import ServerSettings
+from aodev_server.runtime.turn_runner import TurnRunner
+from aodev_store import InMemorySessionStore
+
+
+class ScriptedBackend:
+    """Yields scripted completions, recording how many times stream was called."""
+
+    def __init__(self, *completions: Completion, error: BaseException | None = None) -> None:
+        self._completions = list(completions)
+        self._error = error
+        self.calls = 0
+
+    async def stream(self, request):
+        self.calls += 1
+        if self._error is not None:
+            raise self._error
+        if not self._completions:
+            raise AssertionError("scripted backend ran out of completions")
+        completion = self._completions.pop(0)
+        if completion.content is not None:
+            yield TextDelta(completion.content)
+        yield Done(finish_reason=completion.finish_reason)
+
+
+class BlockingBackend:
+    """Blocks inside ``stream`` until released or the task is cancelled."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self._released = asyncio.Event()
+
+    async def stream(self, request):
+        self.started.set()
+        if False:  # pragma: no cover - make this an async generator
+            yield  # type: ignore[misc]
+        await self._released.wait()
+
+    def release(self) -> None:
+        self._released.set()
+
+
+class StubbornBackend:
+    """Ignores cancellation and keeps blocking until released."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self._released = asyncio.Event()
+
+    async def stream(self, request):
+        self.started.set()
+        if False:  # pragma: no cover - make this an async generator
+            yield  # type: ignore[misc]
+        try:
+            await self._released.wait()
+        except asyncio.CancelledError:
+            # Ignore cancellation and keep waiting.
+            await self._released.wait()
+
+    def release(self) -> None:
+        self._released.set()
+
+
+class FakeTools:
+    """Minimal tool registry: no tools advertised."""
+
+    def get(self, name):
+        raise LookupError(name)
+
+    def specs(self):
+        return ()
+
+
+class FakeClock:
+    """A clock whose ``now`` can be set directly."""
+
+    def __init__(self, now: datetime) -> None:
+        self._now = now
+
+    def now(self) -> datetime:
+        return self._now
+
+    def set(self, now: datetime) -> None:
+        self._now = now
+
+
+def _utc_clock():
+    class UtcClock:
+        def now(self):
+            return datetime.now(UTC)
+
+    return UtcClock()
+
+
+def _settings(**overrides) -> ServerSettings:
+    base = dict(
+        host="127.0.0.1",
+        port=8000,
+        token_env=None,
+        cors_origins=(),
+        event_retention_seconds=300,
+        max_retained_turns=1000,
+        max_events_per_turn=100_000,
+        max_request_bytes=1_048_576,
+        cancel_wait_seconds=5,
+        shutdown_grace_seconds=10,
+    )
+    base.update(overrides)
+    return ServerSettings(**base)
+
+
+def _build_runner(*, store, backends=None, clock=None, settings=None) -> TurnRunner:
+    return TurnRunner(
+        store=store,
+        turn_store=store,
+        backends=backends or {},
+        tools=FakeTools(),
+        clock=clock or _utc_clock(),
+        ids=Uuid4IdGenerator(),
+        settings=settings or _settings(),
+    )
+
+
+def _user_message(content="hello", message_id="msg-1"):
+    return Message(id=message_id, role="user", content=content)
+
+
+async def _wait_for_terminal(runner, turn_id, wait_timeout: float = 2.0):
+    deadline = asyncio.get_event_loop().time() + wait_timeout
+    while True:
+        turn = await runner.get_turn(turn_id)
+        if turn is not None and turn.status != "running":
+            return turn
+        if asyncio.get_event_loop().time() > deadline:
+            raise AssertionError(f"turn {turn_id} did not reach terminal status")
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_start_turn_returns_running_turn_with_user_message_id():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(
+        store=store, backends={"stub": ScriptedBackend(Completion(content="reply"))}
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    assert turn.status == "running"
+    assert turn.session_id == session.id
+    assert turn.input_message_id
+    assert turn.started_at is not None
+
+
+@pytest.mark.asyncio
+async def test_start_turn_unknown_session_raises():
+    runner = _build_runner(store=InMemorySessionStore())
+    with pytest.raises(SessionNotFound):
+        await runner.start_turn("no-such-session", _user_message())
+
+
+@pytest.mark.asyncio
+async def test_start_turn_unknown_backend_raises():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="missing"))
+    runner = _build_runner(store=store, backends={})
+    with pytest.raises(KeyError):
+        await runner.start_turn(session.id, _user_message())
+
+
+@pytest.mark.asyncio
+async def test_start_turn_backend_override():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    override = ScriptedBackend(Completion(content="override-reply"))
+    runner = _build_runner(
+        store=store,
+        backends={"stub": ScriptedBackend(Completion(content="stub-reply")), "override": override},
+    )
+    turn = await runner.start_turn(session.id, _user_message(), backend_id="override")
+    assert turn.backend_id == "override"
+    # The turn task runs asynchronously; wait until the backend has been invoked.
+    for _ in range(100):
+        if override.calls == 1:
+            break
+        await asyncio.sleep(0.01)
+    assert override.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_second_turn_on_busy_session_rejected():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    backend = BlockingBackend()
+    runner = _build_runner(store=store, backends={"stub": backend})
+    turn = await runner.start_turn(session.id, _user_message())
+    await backend.started.wait()
+    with pytest.raises(SessionConflict):
+        await runner.start_turn(session.id, _user_message(message_id="msg-2"))
+    await runner.cancel_turn(turn.id)
+    backend.release()
+    await asyncio.sleep(0.1)
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_backend_stream_marks_cancelled():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    backend = BlockingBackend()
+    runner = _build_runner(store=store, backends={"stub": backend})
+    turn = await runner.start_turn(session.id, _user_message())
+    await backend.started.wait()
+    await runner.cancel_turn(turn.id)
+    # Give the cancellation handler a moment to run.
+    await asyncio.sleep(0.1)
+    result = await runner.get_turn(turn.id)
+    assert result.status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_cancel_finished_turn_returns_unchanged():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(
+        store=store, backends={"stub": ScriptedBackend(Completion(content="reply"))}
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    fetched = await _wait_for_terminal(runner, turn.id)
+    assert fetched.status == "finished"
+    result = await runner.cancel_turn(turn.id)
+    assert result.status == "finished"
+
+
+@pytest.mark.asyncio
+async def test_event_ids_increment_and_support_replay():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(
+        store=store, backends={"stub": ScriptedBackend(Completion(content="reply"))}
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    await _wait_for_terminal(runner, turn.id)
+    # Replay from the beginning.
+    all_events = [seq async for seq, _ in runner.stream_events(turn.id, 0)]
+    assert all_events == [1, 2, 3, 4, 5, 6]
+    # Replay from position 3 yields only later events.
+    tail = [seq async for seq, _ in runner.stream_events(turn.id, 3)]
+    assert tail == [4, 5, 6]
+
+
+@pytest.mark.asyncio
+async def test_unknown_turn_stream_raises():
+    runner = _build_runner(store=InMemorySessionStore())
+    with pytest.raises(KeyError):
+        async for _ in runner.stream_events("no-such-turn", 0):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_slow_subscriber_does_not_delay_turn():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(
+        store=store, backends={"stub": ScriptedBackend(Completion(content="reply"))}
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    seen = []
+    async for seq, _event in runner.stream_events(turn.id, 0):
+        seen.append(seq)
+        await asyncio.sleep(0.05)
+    assert seen == [1, 2, 3, 4, 5, 6]
+    fetched = await runner.get_turn(turn.id)
+    assert fetched.status == "finished"
+
+
+@pytest.mark.asyncio
+async def test_two_subscribers_receive_same_events():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(
+        store=store, backends={"stub": ScriptedBackend(Completion(content="reply"))}
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+
+    async def collect():
+        return [seq async for seq, _ in runner.stream_events(turn.id, 0)]
+
+    results = await asyncio.gather(collect(), collect())
+    assert results[0] == [1, 2, 3, 4, 5, 6]
+    assert results[1] == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.asyncio
+async def test_event_cap_fails_turn_with_event_limit_exceeded():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(
+        store=store,
+        backends={"stub": ScriptedBackend(Completion(content="reply"))},
+        settings=_settings(max_events_per_turn=2),
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    fetched = await _wait_for_terminal(runner, turn.id)
+    assert fetched.status == "failed"
+    assert fetched.reason == TurnFailureReason.EVENT_LIMIT_EXCEEDED.value
+
+
+@pytest.mark.asyncio
+async def test_startup_marks_orphaned_turns_server_restarted():
+    store = InMemorySessionStore()
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    await store.create_turn(
+        Turn(
+            id="orphan-1",
+            session_id="session-1",
+            status="running",
+            backend_id="stub",
+            input_message_id="msg-1",
+            started_at=now.isoformat(),
+        )
+    )
+    clock = FakeClock(now)
+    runner = _build_runner(store=store, clock=clock)
+    await runner.start()
+    fetched = await store.get_turn("orphan-1")
+    assert fetched.status == "failed"
+    assert fetched.reason == TurnFailureReason.SERVER_RESTARTED.value
+
+
+@pytest.mark.asyncio
+async def test_shutdown_marks_running_turns_server_shutdown():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    backend = StubbornBackend()
+    runner = _build_runner(
+        store=store, backends={"stub": backend}, settings=_settings(shutdown_grace_seconds=1)
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    await backend.started.wait()
+    await runner.shutdown(grace_seconds=1)
+    fetched = await runner.get_turn(turn.id)
+    assert fetched.status == "failed"
+    assert fetched.reason == TurnFailureReason.SERVER_SHUTDOWN.value
+    backend.release()
+    await asyncio.sleep(0.1)
+
+
+@pytest.mark.asyncio
+async def test_retention_evicts_terminal_turn_past_expiry():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    finished = datetime(2026, 1, 1, tzinfo=UTC)
+    now = finished + timedelta(minutes=10)
+    clock = FakeClock(now)
+    runner = _build_runner(
+        store=store,
+        clock=clock,
+        settings=_settings(event_retention_seconds=60),
+        backends={"stub": ScriptedBackend(Completion(content="reply"))},
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    state = runner._turns[turn.id]
+    await runner._finish(state, "finished", None, None, finished.isoformat())
+    assert turn.id in runner._turns
+    runner._sweep()
+    assert turn.id not in runner._turns
+
+
+@pytest.mark.asyncio
+async def test_retained_turn_cap_evicts_oldest_first():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    clock = FakeClock(base)
+    runner = _build_runner(
+        store=store,
+        clock=clock,
+        settings=_settings(max_retained_turns=2, event_retention_seconds=3600),
+        backends={"stub": ScriptedBackend(Completion(content="reply"))},
+    )
+    turns = []
+    for i in range(3):
+        turn = await runner.start_turn(session.id, _user_message(message_id=f"msg-{i}"))
+        state = runner._turns[turn.id]
+        await runner._finish(state, "finished", None, None, base.isoformat())
+        turns.append(turn)
+        clock.set(base + timedelta(seconds=i))
+    runner._sweep()
+    assert turns[0].id not in runner._turns
+    assert turns[1].id in runner._turns
+    assert turns[2].id in runner._turns

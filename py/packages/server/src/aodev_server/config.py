@@ -20,15 +20,40 @@ DEFAULT_CONFIG_PATH = Path("aodev.toml")
 DEFAULT_BACKEND_ID = "stub"
 DEFAULT_DB_PATH = Path("data/aodev.db")
 
+# Default bind is loopback only; a non-loopback bind requires a token.
+DEFAULT_SERVER_HOST = "127.0.0.1"
+DEFAULT_SERVER_PORT = 8000
+DEFAULT_SERVER_TOKEN_ENV = "AODEV_TOKEN"
+DEFAULT_SERVER_CORS_ORIGINS: tuple[str, ...] = ()
+DEFAULT_SERVER_EVENT_RETENTION_SECONDS = 300
+DEFAULT_SERVER_MAX_RETAINED_TURNS = 1000
+DEFAULT_SERVER_MAX_EVENTS_PER_TURN = 100_000
+DEFAULT_SERVER_MAX_REQUEST_BYTES = 1_048_576
+DEFAULT_SERVER_CANCEL_WAIT_SECONDS = 5
+DEFAULT_SERVER_SHUTDOWN_GRACE_SECONDS = 10
+
 __all__ = [
     "ConfigError",
     "DEFAULT_BACKEND_ID",
     "DEFAULT_CONFIG_PATH",
     "DEFAULT_DB_PATH",
+    "DEFAULT_SERVER_CANCEL_WAIT_SECONDS",
+    "DEFAULT_SERVER_CORS_ORIGINS",
+    "DEFAULT_SERVER_EVENT_RETENTION_SECONDS",
+    "DEFAULT_SERVER_HOST",
+    "DEFAULT_SERVER_MAX_EVENTS_PER_TURN",
+    "DEFAULT_SERVER_MAX_REQUEST_BYTES",
+    "DEFAULT_SERVER_MAX_RETAINED_TURNS",
+    "DEFAULT_SERVER_PORT",
+    "DEFAULT_SERVER_SHUTDOWN_GRACE_SECONDS",
+    "DEFAULT_SERVER_TOKEN_ENV",
     "LoadedBackends",
+    "ServerSettings",
     "load_backends",
+    "load_server_settings",
     "resolve_config_path",
     "resolve_db_path",
+    "validate_bind_address",
 ]
 
 
@@ -179,3 +204,174 @@ def _build(
         logger.info("backend configured id={} kind={}", config.id, config.kind)
         backends[config.id] = registry.build(config)
     return LoadedBackends(configs=configs, backends=backends)
+
+
+@dataclass(frozen=True, slots=True)
+class ServerSettings:
+    """Resolved HTTP server configuration.
+
+    Precedence for every field: command-line option, environment variable,
+    configuration file, documented default.
+    """
+
+    host: str
+    port: int
+    token_env: str | None
+    cors_origins: tuple[str, ...]
+    event_retention_seconds: int
+    max_retained_turns: int
+    max_events_per_turn: int
+    max_request_bytes: int
+    cancel_wait_seconds: int
+    shutdown_grace_seconds: int
+
+
+def _env(name: str) -> str | None:
+    return os.environ.get(name)
+
+
+def _parse_csv(value: str | None) -> tuple[str, ...]:
+    if not value:
+        return ()
+    return tuple(part.strip() for part in value.split(",") if part.strip())
+
+
+def _is_loopback(host: str) -> bool:
+    """Return True when ``host`` is a loopback address (127/8, ::1, localhost)."""
+    if host in {"localhost", "localhost.localdomain"}:
+        return True
+    try:
+        import ipaddress
+
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_bind_address(host: str, port: int, token_env: str | None) -> None:
+    """Refuse to bind a non-loopback address when no bearer token is configured.
+
+    Exits the process with code 2 without binding the socket. The check is
+    intentionally strict: a token is cheap and exposes the API to the network
+    only when explicitly opted into.
+    """
+
+    if _is_loopback(host):
+        return
+    if token_env and _env(token_env):
+        return
+    raise ConfigError(
+        f"refusing to bind non-loopback address {host}:{port} without a bearer token "
+        f"(set {token_env or 'AODEV_TOKEN'})"
+    )
+
+
+def load_server_settings(
+    data: Mapping[str, Any] | None,
+    *,
+    host: str | None = None,
+    port: int | None = None,
+    token_env: str | None = None,
+    cors_origins: tuple[str, ...] | None = None,
+    event_retention_seconds: int | None = None,
+    max_retained_turns: int | None = None,
+    max_events_per_turn: int | None = None,
+    max_request_bytes: int | None = None,
+    cancel_wait_seconds: int | None = None,
+    shutdown_grace_seconds: int | None = None,
+) -> ServerSettings:
+    """Resolve server settings from option, environment, file, default."""
+
+    file = data.get("server") if isinstance(data, Mapping) else None
+    file = file if isinstance(file, Mapping) else {}
+
+    def resolved(
+        option: Any,
+        default: Any,
+        env_name: str,
+        cast: Any = str,
+    ) -> Any:
+        # CLI option wins, then environment, then file, then default.
+        if option is not None:
+            return option
+        env = _env(env_name)
+        if env is not None:
+            return cast(env)
+        if file:
+            value = file.get(env_name.lower().replace("aodev_server_", ""), None)
+            if value is not None:
+                return value if isinstance(value, (list, tuple)) else cast(value)
+        return default
+
+    cors_raw = resolved(
+        cors_origins,
+        DEFAULT_SERVER_CORS_ORIGINS,
+        "AODEV_SERVER_CORS_ORIGINS",
+    )
+    if isinstance(cors_raw, (list, tuple)):
+        cors = tuple(str(part) for part in cors_raw)
+    else:
+        cors = _parse_csv(cors_raw)
+
+    return ServerSettings(
+        host=resolved(host, DEFAULT_SERVER_HOST, "AODEV_SERVER_HOST"),
+        port=resolved(port, DEFAULT_SERVER_PORT, "AODEV_SERVER_PORT", cast=int),
+        token_env=resolved(token_env, DEFAULT_SERVER_TOKEN_ENV, "AODEV_SERVER_TOKEN_ENV"),
+        cors_origins=cors,
+        event_retention_seconds=resolved(
+            event_retention_seconds,
+            DEFAULT_SERVER_EVENT_RETENTION_SECONDS,
+            "AODEV_SERVER_EVENT_RETENTION_SECONDS",
+            cast=int,
+        ),
+        max_retained_turns=resolved(
+            max_retained_turns,
+            DEFAULT_SERVER_MAX_RETAINED_TURNS,
+            "AODEV_SERVER_MAX_RETAINED_TURNS",
+            cast=int,
+        ),
+        max_events_per_turn=resolved(
+            max_events_per_turn,
+            DEFAULT_SERVER_MAX_EVENTS_PER_TURN,
+            "AODEV_SERVER_MAX_EVENTS_PER_TURN",
+            cast=int,
+        ),
+        max_request_bytes=resolved(
+            max_request_bytes,
+            DEFAULT_SERVER_MAX_REQUEST_BYTES,
+            "AODEV_SERVER_MAX_REQUEST_BYTES",
+            cast=int,
+        ),
+        cancel_wait_seconds=resolved(
+            cancel_wait_seconds,
+            DEFAULT_SERVER_CANCEL_WAIT_SECONDS,
+            "AODEV_SERVER_CANCEL_WAIT_SECONDS",
+            cast=int,
+        ),
+        shutdown_grace_seconds=resolved(
+            shutdown_grace_seconds,
+            DEFAULT_SERVER_SHUTDOWN_GRACE_SECONDS,
+            "AODEV_SERVER_SHUTDOWN_GRACE_SECONDS",
+            cast=int,
+        ),
+    )
+
+
+def load_server_settings_from_toml(
+    config: str | Path | None = None,
+    **overrides: Any,
+) -> ServerSettings:
+    """Load ``[server]`` settings from the config file plus CLI/env overrides.
+
+    Precedence for every field: explicit override, environment variable,
+    configuration file, documented default.
+    """
+
+    path = resolve_config_path(config)
+    data: Mapping[str, Any] = {}
+    if path is not None and path.is_file():
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8")) or {}
+        except (OSError, tomllib.TOMLDecodeError):
+            data = {}
+    return load_server_settings(data, **overrides)

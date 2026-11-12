@@ -62,7 +62,7 @@ async def test_build_graph_runs_stub_turn():
     assert graph.agent.backend_id == DEFAULT_BACKEND_ID
     assert graph.agent.system_prompt == "Be nice."
 
-    events = [event async for event in graph.loop.run(graph.agent, session.id, "hello")]
+    events = [event async for event in graph.loop.run(graph.agent, session.id, user_input="hello")]
     assert isinstance(events[-1], TurnFinished)
     assert events[-1].message.content is not None
 
@@ -91,6 +91,6 @@ async def test_build_graph_does_not_advertise_tools_to_unsupported_backend():
     session = await store.create(agent)
     graph = await build_graph(loaded, store, "local", session_id=session.id)
 
-    events = [event async for event in graph.loop.run(graph.agent, session.id, "hello")]
+    events = [event async for event in graph.loop.run(graph.agent, session.id, user_input="hello")]
     assert isinstance(events[-1], TurnFinished)
     assert events[-1].message.content == "ok"

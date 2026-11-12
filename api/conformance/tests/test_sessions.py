@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import jsonschema
+from conftest import auth_headers
 
 
 def _load_schema(name: str) -> dict:
@@ -23,7 +24,8 @@ PROBLEM_SCHEMA = _load_schema("problem.json")
 def _get(base_url: str, path: str, params: dict | None = None) -> dict:
     import httpx
 
-    response = httpx.get(f"{base_url}{path}", params=params, timeout=10.0)
+    headers = auth_headers()
+    response = httpx.get(f"{base_url}{path}", params=params, headers=headers, timeout=10.0)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -31,7 +33,8 @@ def _get(base_url: str, path: str, params: dict | None = None) -> dict:
 def _post(base_url: str, path: str, json: dict) -> dict:
     import httpx
 
-    response = httpx.post(f"{base_url}{path}", json=json, timeout=10.0)
+    headers = auth_headers()
+    response = httpx.post(f"{base_url}{path}", json=json, headers=headers, timeout=10.0)
     assert response.status_code in (200, 201), response.text
     return response.json()
 
@@ -39,7 +42,8 @@ def _post(base_url: str, path: str, json: dict) -> dict:
 def _patch(base_url: str, path: str, json: dict) -> dict:
     import httpx
 
-    response = httpx.patch(f"{base_url}{path}", json=json, timeout=10.0)
+    headers = auth_headers()
+    response = httpx.patch(f"{base_url}{path}", json=json, headers=headers, timeout=10.0)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -47,7 +51,8 @@ def _patch(base_url: str, path: str, json: dict) -> dict:
 def _delete(base_url: str, path: str) -> None:
     import httpx
 
-    response = httpx.delete(f"{base_url}{path}", timeout=10.0)
+    headers = auth_headers()
+    response = httpx.delete(f"{base_url}{path}", headers=headers, timeout=10.0)
     assert response.status_code == 204, response.text
 
 
@@ -123,5 +128,6 @@ def test_delete_session_returns_204(base_url: str) -> None:
     # Session is gone.
     import httpx
 
-    response = httpx.get(f"{base_url}/sessions/{created['id']}", timeout=10.0)
+    headers = auth_headers()
+    response = httpx.get(f"{base_url}/sessions/{created['id']}", headers=headers, timeout=10.0)
     assert response.status_code == 404, response.text
