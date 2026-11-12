@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from aodev_core.domain import Completion, MemoryRecord, Message, ToolCall, ToolResult
+from aodev_core.domain import Completion, MemoryRecord, Message, ToolCall, ToolMessage, ToolResult
 from aodev_core.errors import BackendErrorKind
 
 
@@ -45,6 +45,7 @@ class ModelRequested:
 class ModelDelta:
     step: int
     text: str
+    part: str = "text"
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +64,7 @@ class ToolCalled:
 @dataclass(frozen=True, slots=True)
 class ToolReturned:
     result: ToolResult
+    message: ToolMessage | None = None
 
 
 @dataclass(frozen=True, slots=True)

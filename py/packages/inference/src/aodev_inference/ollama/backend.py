@@ -41,6 +41,7 @@ class OllamaBackend:
         keep_alive: str | None = None,
         options: Mapping[str, object] | None = None,
         api_key: str | None = None,
+        think: bool | str | None = None,
         ids: IdGenerator | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
@@ -52,6 +53,7 @@ class OllamaBackend:
         self._keep_alive = keep_alive
         self._options = dict(options or {})
         self._api_key = api_key
+        self._think = think
         self._ids = ids or Uuid4IdGenerator()
         self._transport = transport
 
@@ -74,6 +76,8 @@ class OllamaBackend:
             "messages": messages,
             "stream": True,
         }
+        if self._think is not None:
+            body["think"] = self._think
         if tools:
             body["tools"] = tools
         if self._keep_alive is not None:

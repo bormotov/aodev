@@ -19,6 +19,7 @@ from aodev_core.domain import (
     CompletionChunk,
     CompletionRequest,
     Done,
+    ReasoningDelta,
     TextDelta,
     ToolCall,
     ToolCallChunk,
@@ -47,7 +48,7 @@ class ConformanceBackend:
             yield Done()
             return
 
-        text = last.content
+        text = last.text
 
         if text == FAIL_MESSAGE:
             raise BackendError(
@@ -57,10 +58,10 @@ class ConformanceBackend:
 
         if text == SLOW_MESSAGE:
             # Run until the task is cancelled; never emit Done on our own.
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                return
+            await asyncio.Event().wait()
+
+        if text.startswith("/think "):
+            yield ReasoningDelta(text[len("/think ") :])
 
         if text.startswith(TOOL_PREFIX):
             parts = text.split(maxsplit=2)

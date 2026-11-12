@@ -43,7 +43,7 @@
     },
     "message": {
       "$ref": "message.json",
-      "description": "The full assistant message (model.responded only)."
+      "description": "Assistant or tool message for the event."
     },
     "tool_call": {
       "type": "object",
@@ -80,5 +80,9 @@
       "description": "The Turn resource (terminal events only)."
     }
   },
+  "allOf": [
+    {"if": {"properties": {"type": {"const": "model.responded"}}, "required": ["type"]}, "then": {"required": ["message"], "properties": {"message": {"properties": {"role": {"const": "assistant"}}}}}},
+    {"if": {"properties": {"type": {"const": "tool.returned"}}, "required": ["type"]}, "then": {"required": ["message"], "properties": {"message": {"properties": {"role": {"const": "tool"}}}}}}
+  ],
   "additionalProperties": false
 }

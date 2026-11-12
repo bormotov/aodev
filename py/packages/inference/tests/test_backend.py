@@ -1,10 +1,15 @@
 from aodev_core.domain import (
+    AssistantMessage,
     CompletionRequest,
     Done,
     Message,
+    SystemMessage,
     TextDelta,
+    TextPart,
     ToolCall,
     ToolCallChunk,
+    ToolMessage,
+    UserMessage,
 )
 from aodev_core.inference import collect_completion
 from aodev_inference import StubInferenceBackend
@@ -21,26 +26,26 @@ async def collect(backend: StubInferenceBackend, request: CompletionRequest):
 async def test_reply_names_backend_counts_messages_and_echoes_the_prompt() -> None:
     backend = StubInferenceBackend("test-backend")
     request = request_with(
-        Message(id="m1", role="system", content="Be nice."),
-        Message(id="m2", role="user", content="hello"),
-        Message(id="m3", role="assistant", content="hi"),
+        SystemMessage(id="m1", content=(TextPart("Be nice."),)),
+        UserMessage(id="m2", content=(TextPart("hello"),)),
+        AssistantMessage(id="m3", content=(TextPart("hi"),)),
     )
 
     completion = await collect(backend, request)
 
     assert completion.tool_calls == ()
-    assert completion.content is not None
-    assert "[stub-inference backend=test-backend]" in completion.content
-    assert "model received 3 message(s) as the prompt:" in completion.content
-    assert "system: Be nice." in completion.content
-    assert "user: hello" in completion.content
-    assert "assistant: hi" in completion.content
-    assert "No real inference was performed." in completion.content
+    assert completion.content
+    assert "[stub-inference backend=test-backend]" in completion.text
+    assert "model received 3 message(s) as the prompt:" in completion.text
+    assert "system: Be nice." in completion.text
+    assert "user: hello" in completion.text
+    assert "assistant: hi" in completion.text
+    assert "No real inference was performed." in completion.text
 
 
 async def test_replies_are_deterministic() -> None:
     backend = StubInferenceBackend("test-backend")
-    request = request_with(Message(id="m1", role="user", content="hello"))
+    request = request_with(UserMessage(id="m1", content=(TextPart("hello"),)))
 
     first = await collect(backend, request)
     second = await collect(backend, request)
@@ -51,12 +56,12 @@ async def test_replies_are_deterministic() -> None:
 async def test_tool_directive_returns_one_tool_call() -> None:
     backend = StubInferenceBackend()
     request = request_with(
-        Message(id="m1", role="user", content="/tool echo hello world"),
+        UserMessage(id="m1", content=(TextPart("/tool echo hello world"),)),
     )
 
     completion = await collect(backend, request)
 
-    assert completion.content is None
+    assert completion.content == ()
     assert completion.tool_calls == (
         ToolCall(id="stub-call-1", name="echo", arguments={"raw": "hello world"}),
     )
@@ -64,7 +69,7 @@ async def test_tool_directive_returns_one_tool_call() -> None:
 
 async def test_tool_directive_without_rest_uses_an_empty_string() -> None:
     backend = StubInferenceBackend()
-    request = request_with(Message(id="m1", role="user", content="/tool echo"))
+    request = request_with(UserMessage(id="m1", content=(TextPart("/tool echo"),)))
 
     completion = await collect(backend, request)
 
@@ -76,20 +81,20 @@ async def test_tool_directive_without_rest_uses_an_empty_string() -> None:
 async def test_reply_after_a_tool_result_quotes_the_prompt() -> None:
     backend = StubInferenceBackend()
     request = request_with(
-        Message(id="m1", role="user", content="/tool echo hello"),
-        Message(id="m2", role="tool", content="result text"),
+        UserMessage(id="m1", content=(TextPart("/tool echo hello"),)),
+        ToolMessage(id="m2", content=(TextPart("result text"),), tool_call_id="call-1"),
     )
 
     completion = await collect(backend, request)
 
     assert completion.tool_calls == ()
-    assert completion.content is not None
-    assert "tool: result text" in completion.content
+    assert completion.content
+    assert "tool: result text" in completion.text
 
 
 async def test_streams_line_by_line_and_ends_with_one_done() -> None:
     backend = StubInferenceBackend()
-    request = request_with(Message(id="m1", role="user", content="hello"))
+    request = request_with(UserMessage(id="m1", content=(TextPart("hello"),)))
 
     chunks = [chunk async for chunk in backend.stream(request)]
 
@@ -97,12 +102,12 @@ async def test_streams_line_by_line_and_ends_with_one_done() -> None:
     assert len(chunks) > 2
     assert isinstance(chunks[-1], Done)
     assert chunks[-1].finish_reason == "stop"
-    assert "".join(chunk.text for chunk in chunks[:-1]) == (await collect(backend, request)).content
+    assert "".join(chunk.text for chunk in chunks[:-1]) == (await collect(backend, request)).text
 
 
 async def test_tool_directive_streams_one_tool_call_then_done() -> None:
     backend = StubInferenceBackend()
-    request = request_with(Message(id="m1", role="user", content="/tool echo hi"))
+    request = request_with(UserMessage(id="m1", content=(TextPart("/tool echo hi"),)))
 
     chunks = [chunk async for chunk in backend.stream(request)]
 
@@ -117,3 +122,16 @@ async def test_check_reports_ready() -> None:
 
     assert status.ok is True
     assert "test-backend" in status.detail
+
+
+async def test_thinking_directive_precedes_normal_reply() -> None:
+    backend = StubInferenceBackend()
+    chunks = [
+        chunk
+        async for chunk in backend.stream(
+            request_with(UserMessage("u", (TextPart("/think private"),)))
+        )
+    ]
+    assert type(chunks[0]).__name__ == "ReasoningDelta"
+    assert chunks[0].text == "private"
+    assert any(isinstance(chunk, TextDelta) for chunk in chunks[1:])

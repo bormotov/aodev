@@ -1,0 +1,66 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import info from "../../../api/examples/info.example.json";
+import problem from "../../../api/examples/problem.example.json";
+import { apiBaseUrl, compatible, createApi, responseError } from "./client";
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("API boundary", () => {
+  it("normalizes endpoints and rejects credentials and unsafe schemes", () => {
+    expect(apiBaseUrl("", "https://example.test")).toBe(
+      "https://example.test/v1",
+    );
+    expect(() =>
+      apiBaseUrl("https://user:pass@example.test", "https://example.test"),
+    ).toThrow();
+    expect(() =>
+      apiBaseUrl("javascript:alert(1)", "https://example.test"),
+    ).toThrow();
+  });
+  it("checks contract versions and capabilities", () => {
+    expect(compatible(info)).toBe(true);
+    expect(compatible({ ...info, version: "2.0.0" })).toBe(false);
+    expect(compatible({ ...info, capabilities: [] })).toBe(false);
+  });
+  it("extracts problem details", async () => {
+    const response = new Response(JSON.stringify(problem), {
+      status: 404,
+      headers: { "content-type": "application/problem+json" },
+    });
+    expect((await responseError(response)).problem?.code).toBe(
+      "session_not_found",
+    );
+  });
+  it("returns to connection on protected 401", async () => {
+    const unauthorized = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(problem), {
+          status: 401,
+          headers: { "content-type": "application/problem+json" },
+        }),
+      ),
+    );
+    await createApi("https://example.test/v1", "token", unauthorized).GET(
+      "/sessions",
+    );
+    expect(unauthorized).toHaveBeenCalledOnce();
+  });
+  it("allows a network failure to be retried explicitly", async () => {
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(info), {
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    vi.stubGlobal("fetch", request);
+    const client = createApi("https://example.test/v1", "", () => {});
+    await expect(client.GET("/info")).rejects.toThrow("offline");
+    expect((await client.GET("/info")).data?.implementation).toBe(
+      info.implementation,
+    );
+  });
+});

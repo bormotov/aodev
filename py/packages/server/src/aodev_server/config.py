@@ -224,6 +224,7 @@ class ServerSettings:
     max_request_bytes: int
     cancel_wait_seconds: int
     shutdown_grace_seconds: int
+    web_dir: str | None = None
 
 
 def _env(name: str) -> str | None:
@@ -279,6 +280,7 @@ def load_server_settings(
     max_request_bytes: int | None = None,
     cancel_wait_seconds: int | None = None,
     shutdown_grace_seconds: int | None = None,
+    web_dir: str | None = None,
 ) -> ServerSettings:
     """Resolve server settings from option, environment, file, default."""
 
@@ -312,6 +314,10 @@ def load_server_settings(
         cors = tuple(str(part) for part in cors_raw)
     else:
         cors = _parse_csv(cors_raw)
+
+    resolved_web_dir = resolved(web_dir, None, "AODEV_SERVER_WEB_DIR")
+    if resolved_web_dir is not None and not Path(resolved_web_dir).is_dir():
+        raise ConfigError(f"web directory does not exist or is not a directory: {resolved_web_dir}")
 
     return ServerSettings(
         host=resolved(host, DEFAULT_SERVER_HOST, "AODEV_SERVER_HOST"),
@@ -354,6 +360,7 @@ def load_server_settings(
             "AODEV_SERVER_SHUTDOWN_GRACE_SECONDS",
             cast=int,
         ),
+        web_dir=resolved_web_dir,
     )
 
 

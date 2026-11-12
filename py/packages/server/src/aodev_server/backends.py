@@ -19,7 +19,16 @@ BackendFactory = Callable[[BackendConfig], InferenceBackend]
 
 _STUB_KEYS = frozenset({"name"})
 _OLLAMA_KEYS = frozenset(
-    {"base_url", "model", "connect_timeout", "read_timeout", "keep_alive", "options", "api_key_env"}
+    {
+        "base_url",
+        "model",
+        "connect_timeout",
+        "read_timeout",
+        "keep_alive",
+        "options",
+        "api_key_env",
+        "think",
+    }
 )
 _LLAMACPP_KEYS = frozenset(
     {
@@ -108,6 +117,7 @@ def ollama_factory(config: BackendConfig) -> InferenceBackend:
         read_timeout=ollama_params.read_timeout,
         keep_alive=ollama_params.keep_alive,
         options=ollama_params.options,
+        think=ollama_params.think,
         api_key=api_key,
     )
 

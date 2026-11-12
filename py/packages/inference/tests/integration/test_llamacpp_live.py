@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 
 import pytest
+from aodev_core.domain import TextPart, UserMessage
 
 pytestmark = pytest.mark.integration
 
@@ -56,9 +57,9 @@ async def test_llamacpp_live_stream():
     model_path = _resolve_model_path(model_ref)
     backend = LlamaCppBackend(backend_id="live", model_path=model_path)
 
-    from aodev_core.domain import CompletionRequest, Message
+    from aodev_core.domain import CompletionRequest
 
-    request = CompletionRequest(messages=(Message(id="m1", role="user", content="hello"),))
+    request = CompletionRequest(messages=(UserMessage(id="m1", content=(TextPart("hello"),)),))
     chunks = [chunk async for chunk in backend.stream(request)]
     assert chunks
     done = chunks[-1]

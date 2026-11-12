@@ -1,11 +1,15 @@
 """Pure request/response mapping between domain objects and Ollama's chat format."""
 
 from aodev_core.domain import (
+    AssistantMessage,
     Done,
-    Message,
+    SystemMessage,
     TextDelta,
+    TextPart,
     ToolCall,
+    ToolMessage,
     ToolSpec,
+    UserMessage,
 )
 from aodev_core.inference import collect_completion
 from aodev_core.protocols import IdGenerator
@@ -29,9 +33,9 @@ class SequentialIds(IdGenerator):
 
 def test_messages_to_ollama_converts_roles_and_content() -> None:
     messages = [
-        Message(id="m1", role="system", content="Be nice."),
-        Message(id="m2", role="user", content="hello"),
-        Message(id="m3", role="assistant", content="hi there"),
+        SystemMessage(id="m1", content=(TextPart("Be nice."),)),
+        UserMessage(id="m2", content=(TextPart("hello"),)),
+        AssistantMessage(id="m3", content=(TextPart("hi there"),)),
     ]
 
     result = messages_to_ollama(messages)
@@ -45,10 +49,9 @@ def test_messages_to_ollama_converts_roles_and_content() -> None:
 
 def test_assistant_tool_calls_map_to_ollama() -> None:
     messages = [
-        Message(
+        AssistantMessage(
             id="m1",
-            role="assistant",
-            content="",
+            content=(TextPart(""),),
             tool_calls=(ToolCall(id="call-1", name="echo", arguments={"raw": "a"}),),
         ),
     ]
@@ -74,13 +77,12 @@ def test_assistant_tool_calls_map_to_ollama() -> None:
 
 def test_tool_result_carries_tool_call_id_and_tool_name() -> None:
     messages = [
-        Message(
+        AssistantMessage(
             id="m1",
-            role="assistant",
-            content="",
+            content=(TextPart(""),),
             tool_calls=(ToolCall(id="call-1", name="echo", arguments={}),),
         ),
-        Message(id="m2", role="tool", content="ok", tool_call_id="call-1"),
+        ToolMessage(id="m2", content=(TextPart("ok"),), tool_call_id="call-1"),
     ]
 
     result = messages_to_ollama(messages)
@@ -94,7 +96,7 @@ def test_tool_result_carries_tool_call_id_and_tool_name() -> None:
 
 
 def test_tool_result_without_known_call_omits_tool_name() -> None:
-    messages = [Message(id="m1", role="tool", content="ok", tool_call_id="unknown")]
+    messages = [ToolMessage(id="m1", content=(TextPart("ok"),), tool_call_id="unknown")]
 
     result = messages_to_ollama(messages)
 
@@ -201,5 +203,31 @@ async def test_collect_completion_round_trip_maps_tool_calls() -> None:
 
     completion = await collect_completion(chunks())
 
-    assert completion.content == "running"
+    assert completion.text == "running"
     assert [call.id for call in completion.tool_calls] == ["call-alpha", "call-1"]
+
+
+def test_reasoning_and_model_identity():
+    from aodev_core.domain import ReasoningDelta, TextDelta
+    from aodev_inference.ollama.mapping import done_from_response
+
+    chunks = chunks_from_message({"thinking": "private", "content": "answer"}, SequentialIds())
+    assert chunks == [ReasoningDelta("private"), TextDelta("answer")]
+    assert done_from_response({"model": "actual-model"}).model == "actual-model"
+
+
+def test_ollama_think_configuration_and_prompt_isolation():
+    from aodev_core.domain import AssistantMessage, CompletionRequest, ReasoningPart, TextPart
+    from aodev_inference.ollama.backend import OllamaBackend
+    from aodev_inference.ollama.config import OllamaParams
+
+    params = OllamaParams.from_mapping(
+        {"base_url": "http://localhost", "model": "x", "think": "high"}
+    )
+    backend = OllamaBackend(
+        backend_id="x", base_url=params.base_url, model=params.model, think=params.think
+    )
+    message = AssistantMessage(id="m", content=(ReasoningPart("secret"), TextPart("visible")))
+    body = backend._build_request(CompletionRequest(messages=(message,)))
+    assert body["think"] == "high"
+    assert body["messages"] == [{"role": "assistant", "content": "visible"}]

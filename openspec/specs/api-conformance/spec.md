@@ -147,3 +147,10 @@ To test turns deterministically without a model, an implementation started in co
 #### Scenario: Conformance backend /slow
 - **WHEN** a user message is `/slow`
 - **THEN** the turn keeps running until cancelled
+
+### Requirement: Conformance covers typed messages and reasoning
+The black-box suite SHALL validate typed message shapes, assistant backend metadata, reasoning deltas and persisted parts, and rejection of reasoning user input, while retaining existing coverage.
+
+#### Scenario: Reasoning and validation
+- **WHEN** the suite invokes `/think` and submits a reasoning input part
+- **THEN** it verifies the reasoning stream and stored part and the `400 validation_error`

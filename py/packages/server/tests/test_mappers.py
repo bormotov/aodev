@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from aodev_core.domain import (
     AgentConfig,
+    AssistantMessage,
     BackendConfig,
     Completion,
-    Message,
     Session,
     SessionSummary,
+    TextPart,
     ToolCall,
     Turn,
+    UserMessage,
 )
 from aodev_core.errors import BackendErrorKind
 from aodev_core.events import (
@@ -97,40 +99,30 @@ def test_session_to_dto_omits_agent_and_turn_when_none() -> None:
 
 
 def test_message_to_dto_preserves_all_fields() -> None:
-    message = Message(
+    message = AssistantMessage(
         id="m-1",
-        role="assistant",
-        content="hello",
+        content=(TextPart("hello"),),
         tool_calls=(ToolCall(id="c-1", name="echo", arguments={"x": 1}),),
-        tool_call_id="c-1",
         created_at="2026-11-11T15:30:00Z",
     )
-    dto = message_to_dto(message)
+    dto = message_to_dto(message).root
     assert dto.id == "m-1"
-    assert dto.role.value == "assistant"
-    assert dto.content == "hello"
+    assert dto.role == "assistant"
+    assert dto.content[0].text == "hello"
     assert len(dto.tool_calls) == 1
     assert dto.tool_calls[0].id == "c-1"
     assert dto.tool_calls[0].name == "echo"
     assert dto.tool_calls[0].arguments == {"x": 1}
-    assert dto.tool_call_id == "c-1"
     assert dto.created_at is not None
 
 
 def test_message_dto_to_domain_round_trip() -> None:
-    message = Message(
-        id="m-1",
-        role="user",
-        content="hi",
-        tool_call_id=None,
-        created_at=None,
-    )
+    message = UserMessage(id="m-1", content=(TextPart("hi"),), created_at=None)
     dto = message_to_dto(message)
     back = message_dto_to_domain(dto)
     assert back.id == message.id
-    assert back.role.value == message.role
+    assert back.role == message.role
     assert back.content == message.content
-    assert back.tool_calls == message.tool_calls
 
 
 def test_turn_to_dto_maps_terminal_fields() -> None:
@@ -199,16 +191,16 @@ def test_event_from_core_turn_delta_and_responded() -> None:
     ev = event_from_core(
         ModelResponded(
             step=1,
-            completion=Completion(content="reply"),
+            completion=Completion(content=(TextPart("reply"),)),
             duration_ms=3,
-            message=Message(id="m-1", role="assistant", content="reply"),
+            message=AssistantMessage(id="m-1", content=(TextPart("reply"),)),
         ),
         "t-1",
     )
     assert ev.type.value == "model.responded"
     assert ev.message is not None
-    assert ev.message.id == "m-1"
-    assert ev.message.content == "reply"
+    assert ev.message.root.id == "m-1"
+    assert ev.message.root.content[0].text == "reply"
 
 
 def test_event_from_core_terminal_includes_turn() -> None:

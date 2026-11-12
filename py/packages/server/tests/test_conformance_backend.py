@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from aodev_core.domain import CompletionRequest, Message, ToolCall
+from aodev_core.domain import CompletionRequest, TextPart, ToolCall, UserMessage
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_server.conformance_backend import ConformanceBackend, PermissiveToolRegistry
 
@@ -14,7 +14,7 @@ async def _chunks(backend, text: str):
     return [
         c
         async for c in backend.stream(
-            CompletionRequest(messages=(Message(id="m-1", role="user", content=text),))
+            CompletionRequest(messages=(UserMessage(id="m-1", content=(TextPart(text),)),))
         )
     ]
 
@@ -26,6 +26,13 @@ def test_conformance_echo_is_at_least_two_deltas() -> None:
     assert len(deltas) >= 2
     assert "".join(c.text for c in deltas) == "hello world"
     assert any(type(c).__name__ == "Done" for c in chunks)
+
+
+def test_conformance_thinking_precedes_reply() -> None:
+    chunks = asyncio.run(_chunks(ConformanceBackend(), "/think private"))
+    assert type(chunks[0]).__name__ == "ReasoningDelta"
+    assert chunks[0].text == "private"
+    assert any(type(chunk).__name__ == "TextDelta" for chunk in chunks[1:])
 
 
 def test_conformance_fail_raises_backend_error() -> None:
@@ -40,7 +47,7 @@ def test_conformance_slow_runs_until_cancelled() -> None:
 
     async def run_slow() -> None:
         async for _ in backend.stream(
-            CompletionRequest(messages=(Message(id="m-1", role="user", content="/slow"),))
+            CompletionRequest(messages=(UserMessage(id="m-1", content=(TextPart("/slow"),)),))
         ):
             pass
 
@@ -49,7 +56,8 @@ def test_conformance_slow_runs_until_cancelled() -> None:
         await asyncio.sleep(0.2)
         assert not task.done()  # running until cancelled
         task.cancel()
-        await task  # stops cleanly when cancelled
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
     asyncio.run(cancel_after())
 

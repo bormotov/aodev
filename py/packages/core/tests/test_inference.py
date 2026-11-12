@@ -23,7 +23,7 @@ async def test_collects_text_in_order() -> None:
         stream_of(TextDelta("hello"), TextDelta(" "), TextDelta("world"), Done())
     )
 
-    assert completion.content == "hello world"
+    assert completion.text == "hello world"
     assert completion.tool_calls == ()
     assert completion.finish_reason == "stop"
     assert completion.usage is None
@@ -32,7 +32,7 @@ async def test_collects_text_in_order() -> None:
 async def test_content_is_none_without_text() -> None:
     completion = await collect_completion(stream_of(Done()))
 
-    assert completion.content is None
+    assert completion.content == ()
 
 
 async def test_collects_tool_calls_in_order() -> None:
@@ -44,7 +44,7 @@ async def test_collects_tool_calls_in_order() -> None:
     )
 
     assert completion.tool_calls == (first, second)
-    assert completion.content is None
+    assert completion.content == ()
 
 
 async def test_keeps_finish_reason_and_usage() -> None:

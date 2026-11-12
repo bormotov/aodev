@@ -10,16 +10,25 @@ Generated DTO modules reuse class names (``Message``, ``Turn``, ``ToolCall``,
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import UTC, datetime
 
 from aodev_core.domain import (
     AgentConfig,
+    AssistantMessage,
     BackendConfig,
+    GenerationInfo,
     Message,
+    ReasoningPart,
     Session,
     SessionSummary,
+    TextPart,
     ToolCall,
+    ToolMessage,
     Turn,
+    UnknownPart,
+    Usage,
+    UserMessage,
 )
 
 from aodev_server.api.models import (
@@ -87,30 +96,50 @@ def session_to_dto(
 
 
 def message_to_dto(message: Message) -> message_models.Message:
-    return message_models.Message(
-        id=message.id,
-        role=message.role,
-        content=message.content,
-        tool_calls=[
-            message_models.ToolCall(id=call.id, name=call.name, arguments=dict(call.arguments))
-            for call in message.tool_calls
-        ],
-        tool_call_id=message.tool_call_id,
-        created_at=_parse_aware(message.created_at) if message.created_at else None,
-    )
+    parts = [
+        {"type": "text", "text": part.text}
+        if isinstance(part, TextPart)
+        else {"type": "reasoning", "text": part.text}
+        if isinstance(part, ReasoningPart)
+        else dict(part.data)
+        for part in message.content
+    ]
+    data = {"id": message.id, "role": message.role, "content": parts}
+    if message.created_at:
+        data["created_at"] = message.created_at
+    if isinstance(message, AssistantMessage):
+        data["tool_calls"] = [asdict(call) for call in message.tool_calls]
+        if message.generation:
+            data["generation"] = asdict(message.generation)
+    elif isinstance(message, ToolMessage):
+        data["tool_call_id"] = message.tool_call_id
+    return message_models.Message.model_validate(data)
 
 
 def message_dto_to_domain(message: message_models.Message) -> Message:
-    return Message(
-        id=message.id,
-        role=message.role,  # type: ignore[arg-type]
-        content=message.content,
-        tool_calls=tuple(
-            ToolCall(id=call.id, name=call.name, arguments=dict(call.arguments or {}))
-            for call in (message.tool_calls or ())
-        ),
-        tool_call_id=message.tool_call_id,
-        created_at=message.created_at.isoformat() if message.created_at else None,
+    data = message.model_dump(mode="json", exclude_none=True)
+    parts = tuple(
+        TextPart(p["text"])
+        if p["type"] == "text"
+        else ReasoningPart(p["text"])
+        if p["type"] == "reasoning"
+        else UnknownPart(p["type"], p)
+        for p in data["content"]
+    )
+    common = dict(
+        id=data["id"], content=parts, created_at=data.get("created_at"), allow_unknown=True
+    )
+    if data["role"] == "user":
+        return UserMessage(**common)
+    if data["role"] == "tool":
+        return ToolMessage(**common, tool_call_id=data["tool_call_id"])
+    generation = data.get("generation")
+    if generation and generation.get("usage"):
+        generation["usage"] = Usage(**generation["usage"])
+    return AssistantMessage(
+        **common,
+        tool_calls=tuple(ToolCall(**call) for call in data.get("tool_calls", [])),
+        generation=GenerationInfo(**generation) if generation else None,
     )
 
 
@@ -177,16 +206,7 @@ def event_from_core(
 
     event_turn: event_models.Turn | None = None
     if turn is not None and turn.started_at is not None:
-        event_turn = event_models.Turn(
-            id=turn.id,
-            session_id=turn.session_id,
-            status=str(turn.status.value),  # type: ignore[arg-type]
-            reason=turn.reason,
-            error_kind=turn.error_kind,
-            detail=turn.detail,
-            started_at=turn.started_at,
-            finished_at=turn.finished_at,
-        )
+        event_turn = event_models.Turn.model_validate(turn.model_dump(mode="json"))
 
     if isinstance(core_event, TurnStarted):
         # turn.started is not terminal: the contract reserves `turn` for terminal events.
@@ -205,7 +225,7 @@ def event_from_core(
             type=event_models.Type.model_delta,
             turn_id=turn_id,
             step=core_event.step,
-            part=event_models.Part.text,
+            part=event_models.Part(core_event.part),
             text=core_event.text,
         )
     if isinstance(core_event, ModelResponded):
@@ -215,20 +235,8 @@ def event_from_core(
             "step": core_event.step,
         }
         if core_event.message is not None:
-            kwargs["message"] = event_models.Message(
-                id=core_event.message.id,
-                role=core_event.message.role,  # type: ignore[arg-type]
-                content=core_event.message.content,
-                tool_calls=[
-                    event_models.ToolCall(
-                        id=call.id, name=call.name, arguments=dict(call.arguments)
-                    )
-                    for call in core_event.message.tool_calls
-                ],
-                tool_call_id=core_event.message.tool_call_id,
-                created_at=_parse_aware(core_event.message.created_at)
-                if core_event.message.created_at
-                else None,
+            kwargs["message"] = event_models.Message.model_validate(
+                message_to_dto(core_event.message).model_dump(mode="json", exclude_none=True)
             )
         return event_models.TurnEvent(**kwargs)  # type: ignore[arg-type]
     if isinstance(core_event, ToolCalled):
@@ -247,6 +255,11 @@ def event_from_core(
             turn_id=turn_id,
             tool_call_id=core_event.result.tool_call_id,
             tool_result=core_event.result.content,
+            message=event_models.Message.model_validate(
+                message_to_dto(core_event.message).model_dump(mode="json", exclude_none=True)
+            )
+            if core_event.message
+            else None,
         )
     if isinstance(core_event, TurnFinished):
         return event_models.TurnEvent(

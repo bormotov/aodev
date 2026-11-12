@@ -156,3 +156,10 @@ configuration, so that running a turn with them succeeds on any machine.
 
 - **WHEN** a turn runs entirely with stub components
 - **THEN** it completes without network or filesystem access
+
+### Requirement: Stub can emit reasoning
+The stub SHALL emit the text after `/think ` as reasoning before its normal reply.
+
+#### Scenario: Reasoning trigger
+- **WHEN** the user input starts with `/think example`
+- **THEN** a reasoning delta contains `example` before the reply text

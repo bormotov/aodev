@@ -92,10 +92,13 @@ def test_list_sessions_pagination(base_url: str) -> None:
         _post(base_url, "/sessions", {"system_prompt": "", "backend_id": "stub"})
 
     body = _get(base_url, "/sessions", {"limit": 2})
-    assert len(body["items"]) <= 2
-    if body["next_cursor"] is not None:
-        body2 = _get(base_url, "/sessions", {"limit": 2, "cursor": body["next_cursor"]})
-        assert len(body2["items"]) <= 2
+    assert len(body["items"]) == 2
+    assert body["next_cursor"] is not None
+    body2 = _get(base_url, "/sessions", {"limit": 2, "cursor": body["next_cursor"]})
+    assert 1 <= len(body2["items"]) <= 2
+    assert {item["id"] for item in body["items"]}.isdisjoint(
+        {item["id"] for item in body2["items"]}
+    )
 
 
 def test_list_sessions_filter_by_agent(base_url: str) -> None:

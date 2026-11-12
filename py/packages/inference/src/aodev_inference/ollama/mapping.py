@@ -6,9 +6,11 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from aodev_core.domain import (
+    AssistantMessage,
     CompletionChunk,
     Done,
     Message,
+    ReasoningDelta,
     TextDelta,
     ToolCall,
     ToolCallChunk,
@@ -25,8 +27,8 @@ def messages_to_ollama(messages: Sequence[Message]) -> list[dict[str, Any]]:
     tool_names = _tool_call_names(messages)
     converted: list[dict[str, Any]] = []
     for message in messages:
-        entry: dict[str, Any] = {"role": message.role, "content": message.content}
-        if message.tool_calls:
+        entry: dict[str, Any] = {"role": message.role, "content": message.text}
+        if isinstance(message, AssistantMessage) and message.tool_calls:
             entry["tool_calls"] = [
                 {
                     "id": call.id,
@@ -68,6 +70,9 @@ def chunks_from_message(
     """Convert one Ollama response message to text and tool-call chunks."""
 
     chunks: list[CompletionChunk] = []
+    thinking = message.get("thinking")
+    if isinstance(thinking, str) and thinking:
+        chunks.append(ReasoningDelta(thinking))
     content = message.get("content")
     if isinstance(content, str) and content:
         chunks.append(TextDelta(content))
@@ -88,14 +93,19 @@ def done_from_response(data: Mapping[str, Any]) -> Done:
 
     reason = data.get("done_reason")
     finish_reason = reason if isinstance(reason, str) and reason else "stop"
-    return Done(finish_reason=finish_reason, usage=_usage_from_response(data))
+    return Done(
+        finish_reason=finish_reason,
+        usage=_usage_from_response(data),
+        model=data.get("model") if isinstance(data.get("model"), str) else None,
+    )
 
 
 def _tool_call_names(messages: Sequence[Message]) -> dict[str, str]:
     names: dict[str, str] = {}
     for message in messages:
-        for call in message.tool_calls:
-            names[call.id] = call.name
+        if isinstance(message, AssistantMessage):
+            for call in message.tool_calls:
+                names[call.id] = call.name
     return names
 
 

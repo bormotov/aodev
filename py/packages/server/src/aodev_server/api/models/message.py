@@ -3,54 +3,94 @@
 
 from __future__ import annotations
 
-from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
 
-class Role(Enum):
-    system = 'system'
-    user = 'user'
-    assistant = 'assistant'
-    tool = 'tool'
+class TextPart(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    type: Literal['text']
+    text: str
+
+
+class ReasoningPart(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    type: Literal['reasoning']
+    text: str
+
+
+class UnknownPart(BaseModel):
+    model_config = ConfigDict(
+        extra='allow',
+    )
+    type: str
 
 
 class ToolCall(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    id: str = Field(
-        ...,
-        description='Opaque tool call identifier.',
-        pattern='^[A-Za-z0-9_-]{1,128}$',
-    )
-    name: str = Field(..., description='Tool name.')
-    arguments: dict[str, Any] | None = Field(
-        None, description='Tool arguments as a JSON object.'
-    )
+    id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
+    name: str
+    arguments: dict[str, Any] | None = None
 
 
-class Message(BaseModel):
+class Usage(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    id: str = Field(
-        ..., description='Opaque message identifier.', pattern='^[A-Za-z0-9_-]{1,128}$'
+    prompt_tokens: int | None = Field(None, ge=0)
+    completion_tokens: int | None = Field(None, ge=0)
+
+
+class GenerationInfo(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
     )
-    role: Role = Field(..., description='Message role.')
-    content: str = Field(
-        ...,
-        description='Message content. Frozen as a plain string pending refine-message-model (typed content parts).',
+    backend_id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
+    model: str | None = None
+    finish_reason: str | None = None
+    usage: Usage | None = None
+    duration_ms: int | None = Field(None, ge=0)
+
+
+class UserMessage(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
     )
-    tool_calls: list[ToolCall] | None = Field(
-        None, description='Tool calls requested by the assistant message.'
+    id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
+    role: Literal['user']
+    content: list[TextPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+
+
+class AssistantMessage(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
     )
-    tool_call_id: str | None = Field(
-        None,
-        description='Id of the tool call this message responds to (role tool only).',
-        pattern='^[A-Za-z0-9_-]{1,128}$',
+    id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
+    role: Literal['assistant']
+    content: list[TextPart | ReasoningPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+    tool_calls: list[ToolCall] | None = None
+    generation: GenerationInfo | None = None
+
+
+class ToolMessage(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
     )
-    created_at: AwareDatetime | None = Field(
-        None, description='Message creation time, RFC 3339 UTC.'
-    )
+    id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
+    role: Literal['tool']
+    content: list[TextPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+    tool_call_id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
+
+
+class Message(RootModel[UserMessage | AssistantMessage | ToolMessage]):
+    root: UserMessage | AssistantMessage | ToolMessage = Field(..., title='Message')

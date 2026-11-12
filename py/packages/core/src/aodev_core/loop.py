@@ -4,16 +4,24 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from contextlib import aclosing
+from dataclasses import replace
 from datetime import datetime
 
 from loguru import logger
 
 from aodev_core.domain import (
     AgentConfig,
+    AssistantMessage,
     CompletionRequest,
+    GenerationInfo,
     MemoryRecord,
     Message,
+    ReasoningDelta,
+    SystemMessage,
     TextDelta,
+    TextPart,
+    ToolMessage,
+    UserMessage,
 )
 from aodev_core.errors import (
     BackendError,
@@ -77,7 +85,7 @@ class AgentLoop:
         self,
         agent: AgentConfig,
         session_id: str,
-        user_message: Message | None = None,
+        user_message: UserMessage | None = None,
         *,
         already_persisted: bool = False,
         turn_id: str | None = None,
@@ -117,7 +125,7 @@ class AgentLoop:
                     "no user message or input provided",
                 )
                 return
-            user_message = Message(id=self._ids.new_id(), role="user", content=user_input)
+            user_message = UserMessage(id=self._ids.new_id(), content=(TextPart(user_input),))
 
         messages: list[Message] = list(session.messages)
         expected_count = len(messages)
@@ -135,7 +143,7 @@ class AgentLoop:
             messages.append(user_message)
             expected_count += 1
 
-        records = tuple(await self._memory.recall(user_message.content, MEMORY_RECALL_LIMIT))
+        records = tuple(await self._memory.recall(user_message.text, MEMORY_RECALL_LIMIT))
         yield MemoryRecalled(records=records)
         log.info("memory recalled records={}", len(records))
 
@@ -166,8 +174,12 @@ class AgentLoop:
                     )
                 ) as chunks:
                     async for chunk in chunks:
-                        if isinstance(chunk, TextDelta):
-                            yield ModelDelta(step=steps, text=chunk.text)
+                        if isinstance(chunk, (TextDelta, ReasoningDelta)):
+                            yield ModelDelta(
+                                step=steps,
+                                text=chunk.text,
+                                part="reasoning" if isinstance(chunk, ReasoningDelta) else "text",
+                            )
                         accumulator.add(chunk)
                 completion = accumulator.completion()
             except BackendError as exc:
@@ -184,11 +196,17 @@ class AgentLoop:
 
             duration_ms = self._elapsed_ms(started)
 
-            assistant_message = Message(
+            assistant_message = AssistantMessage(
                 id=self._ids.new_id(),
-                role="assistant",
-                content=completion.content or "",
+                content=completion.content,
                 tool_calls=completion.tool_calls,
+                generation=GenerationInfo(
+                    backend_id=agent.backend_id,
+                    model=completion.model,
+                    finish_reason=completion.finish_reason,
+                    usage=completion.usage,
+                    duration_ms=duration_ms,
+                ),
             )
             try:
                 stored = await self._sessions.append(
@@ -238,17 +256,13 @@ class AgentLoop:
                     yield self._failure(log, TurnFailureReason.TOOL_ERROR, _failure_detail(exc))
                     return
 
-                yield ToolReturned(result=result)
-                log.info("tool returned name={} call_id={}", call.name, call.id)
-
-                tool_message = Message(
+                tool_message = ToolMessage(
                     id=self._ids.new_id(),
-                    role="tool",
-                    content=result.content,
+                    content=(TextPart(result.content),),
                     tool_call_id=result.tool_call_id,
                 )
                 try:
-                    await self._sessions.append(
+                    stored_tool = await self._sessions.append(
                         session_id, [tool_message], expected_count=expected_count
                     )
                 except SessionConflict as exc:
@@ -259,7 +273,9 @@ class AgentLoop:
                 except StorageError as exc:
                     yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
                     return
-                messages.append(tool_message)
+                yield ToolReturned(result=result, message=stored_tool[0])
+                log.info("tool returned name={} call_id={}", call.name, call.id)
+                messages.append(stored_tool[0])
                 expected_count += 1
 
     def _build_prompt(
@@ -271,21 +287,21 @@ class AgentLoop:
         messages: list[Message] = []
         if agent.system_prompt:
             messages.append(
-                Message(
+                SystemMessage(
                     id=self._ids.new_id(),
-                    role="system",
-                    content=agent.system_prompt,
+                    content=(TextPart(agent.system_prompt),),
                 )
             )
         if records:
             messages.append(
-                Message(
+                SystemMessage(
                     id=self._ids.new_id(),
-                    role="system",
-                    content="\n".join(record.text for record in records),
+                    content=(TextPart("\n".join(record.text for record in records)),),
                 )
             )
-        messages.extend(history)
+        for message in history:
+            parts = tuple(part for part in message.content if isinstance(part, TextPart))
+            messages.append(replace(message, content=parts))
         return tuple(messages)
 
     def _elapsed_ms(self, started: datetime) -> int:

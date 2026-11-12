@@ -12,10 +12,12 @@ from pathlib import Path
 import aiosqlite
 from aodev_core.domain import (
     AgentConfig,
+    AssistantMessage,
     Message,
     Page,
     Session,
     SessionSummary,
+    SystemMessage,
     ToolCall,
     Turn,
 )
@@ -27,8 +29,16 @@ from aodev_core.errors import (
 )
 from aodev_core.protocols import Clock, IdGenerator
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+from loguru import logger
 
-SCHEMA_VERSION = 2
+from aodev_store.message_codec import (
+    generation_to_json,
+    parts_to_json,
+    row_to_message,
+    stored_message,
+)
+
+SCHEMA_VERSION = 3
 
 # Ordered migrations, one entry per schema version. A migration is applied when
 # the database's PRAGMA user_version is below its version. Migrations run inside
@@ -78,6 +88,38 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         );
         CREATE UNIQUE INDEX IF NOT EXISTS turns_one_running
             ON turns(session_id) WHERE status = 'running';
+        """,
+    ),
+    (
+        3,
+        """
+        CREATE TABLE messages_new (
+            session_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            content_json TEXT NOT NULL,
+            tool_calls TEXT NOT NULL,
+            tool_call_id TEXT,
+            created_at TEXT NOT NULL,
+            id TEXT,
+            generation_json TEXT,
+            PRIMARY KEY (session_id, seq),
+            FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+        );
+        INSERT INTO messages_new
+            (session_id, seq, role, content_json, tool_calls, tool_call_id, created_at, id)
+        SELECT session_id, seq,
+            CASE WHEN role NOT IN ('user', 'assistant', 'tool') OR
+                (role = 'tool' AND (tool_call_id IS NULL OR tool_call_id = ''))
+                THEN 'user' ELSE role END,
+            json_array(json_object('type', 'text', 'text', content)),
+            CASE WHEN role = 'assistant' THEN tool_calls ELSE '[]' END,
+            CASE WHEN role = 'tool' AND tool_call_id IS NOT NULL AND tool_call_id != ''
+                THEN tool_call_id ELSE NULL END,
+            created_at, id
+        FROM messages;
+        DROP TABLE messages;
+        ALTER TABLE messages_new RENAME TO messages;
         """,
     ),
 )
@@ -189,25 +231,61 @@ class SqliteSessionStore:
         await conn.commit()
 
     async def _apply_migrations(self, conn: aiosqlite.Connection) -> None:
-        cursor = await conn.execute("PRAGMA user_version")
-        row = await cursor.fetchone()
-        user_version = int(row[0]) if row is not None else 0
+        await conn.execute("BEGIN IMMEDIATE")
+        try:
+            cursor = await conn.execute("PRAGMA user_version")
+            row = await cursor.fetchone()
+            user_version = int(row[0]) if row is not None else 0
+            if user_version > SCHEMA_VERSION:
+                raise StorageError(
+                    f"database schema version {user_version} is newer than this code understands "
+                    f"(max {SCHEMA_VERSION})"
+                )
+            if 0 < user_version < 3:
+                await self._backup_before_migration(user_version)
+            for version, sql in MIGRATIONS:
+                if version > user_version:
+                    if version == 3:
+                        count_cursor = await conn.execute(
+                            "SELECT COUNT(*) FROM messages "
+                            "WHERE role NOT IN ('user', 'assistant', 'tool') "
+                            "OR (role = 'tool' AND (tool_call_id IS NULL OR tool_call_id = '')) "
+                            "OR (role != 'assistant' AND json_array_length(tool_calls) > 0) "
+                            "OR (role != 'tool' AND tool_call_id IS NOT NULL)"
+                        )
+                        count = (await count_cursor.fetchone())[0]
+                        if count:
+                            logger.warning(
+                                "legacy message migration converts {} incompatible rows", count
+                            )
+                    for statement in sql.split(";"):
+                        if statement.strip():
+                            await conn.execute(statement)
+                    await conn.execute(f"PRAGMA user_version = {version}")
+                    user_version = version
+            await conn.commit()
+        except BaseException:
+            await conn.rollback()
+            raise
 
-        if user_version > SCHEMA_VERSION:
-            raise StorageError(
-                f"database schema version {user_version} is newer than this code understands "
-                f"(max {SCHEMA_VERSION})"
-            )
-
-        for version, sql in MIGRATIONS:
-            if version > user_version:
-                # A migration may contain multiple statements; executescript runs
-                # them all in one call.
-                await conn.executescript(sql)
-                await conn.execute(f"PRAGMA user_version = {version}")
-                user_version = version
-
-        await conn.commit()
+    async def _backup_before_migration(self, version: int) -> None:
+        backup = self._path.with_name(f"{self._path.name}.bak-{version}")
+        created = False
+        try:
+            fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            created = True
+            os.close(fd)
+            async with aiosqlite.connect(str(self._path)) as source:
+                async with aiosqlite.connect(str(backup)) as destination:
+                    await source.backup(destination)
+                    row = await (await destination.execute("PRAGMA integrity_check")).fetchone()
+                    current = await (await destination.execute("PRAGMA user_version")).fetchone()
+                    if row is None or row[0] != "ok" or current is None or current[0] != version:
+                        raise StorageError("pre-migration backup verification failed")
+        except Exception as exc:
+            if created:
+                backup.unlink(missing_ok=True)
+            raise StorageError(f"cannot create pre-migration backup: {exc}") from exc
 
     async def create(self, agent: AgentConfig, title: str | None = None) -> Session:
         async with self._connect() as conn:
@@ -245,7 +323,8 @@ class SqliteSessionStore:
             agent = _agent_from_json(row["agent"])
             cursor = await conn.execute(
                 """
-                SELECT id, seq, role, content, tool_calls, tool_call_id, created_at
+                SELECT id, seq, role, content_json, generation_json, tool_calls,
+                       tool_call_id, created_at
                 FROM messages
                 WHERE session_id = ?
                 ORDER BY seq
@@ -253,17 +332,7 @@ class SqliteSessionStore:
                 (session_id,),
             )
             message_rows = await cursor.fetchall()
-            messages = tuple(
-                Message(
-                    id=row["id"],
-                    role=row["role"],  # type: ignore[arg-type]
-                    content=row["content"],
-                    tool_calls=_tool_calls_from_json(row["tool_calls"]),
-                    tool_call_id=row["tool_call_id"],
-                    created_at=row["created_at"],
-                )
-                for row in message_rows
-            )
+            messages = tuple(row_to_message(row) for row in message_rows)
             return Session(
                 id=row["id"],
                 agent=agent,
@@ -305,35 +374,31 @@ class SqliteSessionStore:
                 next_seq = int(row["m"]) if row is not None else 0
                 stored: list[Message] = []
                 for index, message in enumerate(messages, start=1):
+                    if isinstance(message, SystemMessage):
+                        raise ValueError("system messages cannot be stored in sessions")
                     seq = next_seq + index
                     await conn.execute(
                         """
                         INSERT INTO messages
-                            (session_id, seq, id, role, content, tool_calls,
-                             tool_call_id, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            (session_id, seq, id, role, content_json, tool_calls,
+                             tool_call_id, created_at, generation_json)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             session_id,
                             seq,
                             message.id,
                             message.role,
-                            message.content,
-                            _tool_calls_to_json(message.tool_calls),
-                            message.tool_call_id,
-                            now,
+                            parts_to_json(message),
+                            _tool_calls_to_json(
+                                message.tool_calls if isinstance(message, AssistantMessage) else ()
+                            ),
+                            message.tool_call_id if message.role == "tool" else None,
+                            message.created_at or now,
+                            generation_to_json(message),
                         ),
                     )
-                    stored.append(
-                        Message(
-                            id=message.id,
-                            role=message.role,
-                            content=message.content,
-                            tool_calls=message.tool_calls,
-                            tool_call_id=message.tool_call_id,
-                            created_at=message.created_at or now,
-                        )
-                    )
+                    stored.append(stored_message(message, now))
                 await conn.execute(
                     "UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id)
                 )
@@ -356,7 +421,8 @@ class SqliteSessionStore:
                 raise SessionNotFound(session_id)
             params: list = [session_id]
             sql = (
-                "SELECT id, seq, role, content, tool_calls, tool_call_id, created_at "
+                "SELECT id, seq, role, content_json, generation_json, tool_calls, "
+                "tool_call_id, created_at "
                 "FROM messages WHERE session_id = ?"
             )
             if cursor is not None:
@@ -366,17 +432,7 @@ class SqliteSessionStore:
             params.append(limit + 1)
             cur = await conn.execute(sql, params)
             rows = await cur.fetchall()
-        messages = tuple(
-            Message(
-                id=row["id"],
-                role=row["role"],  # type: ignore[arg-type]
-                content=row["content"],
-                tool_calls=_tool_calls_from_json(row["tool_calls"]),
-                tool_call_id=row["tool_call_id"],
-                created_at=row["created_at"],
-            )
-            for row in rows[:limit]
-        )
+        messages = tuple(row_to_message(row) for row in rows[:limit])
         next_cursor: str | None = None
         if len(rows) > limit and rows:
             next_cursor = str(rows[limit - 1]["seq"])

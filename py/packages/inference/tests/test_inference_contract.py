@@ -15,9 +15,10 @@ from aodev_core.domain import (
     CompletionChunk,
     CompletionRequest,
     Done,
-    Message,
     TextDelta,
+    TextPart,
     ToolCallChunk,
+    UserMessage,
 )
 from aodev_core.inference import collect_completion
 from aodev_core.protocols import InferenceBackend
@@ -79,7 +80,7 @@ def backend(request: pytest.FixtureRequest) -> InferenceBackend:
 
 
 def text_request(content: str = "hello") -> CompletionRequest:
-    return CompletionRequest(messages=(Message(id="message-1", role="user", content=content),))
+    return CompletionRequest(messages=(UserMessage(id="message-1", content=(TextPart(content),)),))
 
 
 async def test_backend_satisfies_the_protocol(backend: InferenceBackend) -> None:
@@ -101,7 +102,7 @@ async def test_concatenated_text_deltas_equal_the_collected_content(
     completion = await collect_completion(backend.stream(text_request()))
 
     text = "".join(chunk.text for chunk in chunks if isinstance(chunk, TextDelta))
-    assert completion.content == text
+    assert completion.text == text
 
 
 async def test_collection_is_deterministic_for_the_same_request(

@@ -128,6 +128,7 @@ conformance mode exposes a backend with id `conformance`:
   its result and a final reply.
 - A user message `/fail` makes the backend fail.
 - A user message `/slow` keeps the turn running until it is cancelled.
+- A user message `/think <text>` emits `<text>` as reasoning before the normal reply.
 
 This profile is documented so that conformance suites can test turn behavior
 without a real model and with deterministic results.

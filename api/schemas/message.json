@@ -2,58 +2,282 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://aodev.dev/schemas/message.json",
   "title": "Message",
-  "description": "A single message in a session history or a backend prompt. content is frozen as a plain string pending refine-message-model (typed content parts).",
-  "type": "object",
-  "required": ["id", "role", "content"],
-  "properties": {
-    "id": {
-      "type": "string",
-      "pattern": "^[A-Za-z0-9_-]{1,128}$",
-      "description": "Opaque message identifier."
+  "oneOf": [
+    {
+      "$ref": "#/$defs/UserMessage"
     },
-    "role": {
-      "type": "string",
-      "enum": ["system", "user", "assistant", "tool"],
-      "description": "Message role."
+    {
+      "$ref": "#/$defs/AssistantMessage"
     },
-    "content": {
-      "type": "string",
-      "description": "Message content. Frozen as a plain string pending refine-message-model (typed content parts)."
+    {
+      "$ref": "#/$defs/ToolMessage"
+    }
+  ],
+  "$defs": {
+    "TextPart": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "text"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     },
-    "tool_calls": {
-      "type": ["array", "null"],
-      "description": "Tool calls requested by the assistant message.",
-      "items": {
-        "type": "object",
-        "required": ["id", "name"],
-        "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,128}$",
-            "description": "Opaque tool call identifier."
-          },
-          "name": {
-            "type": "string",
-            "description": "Tool name."
-          },
-          "arguments": {
-            "type": "object",
-            "description": "Tool arguments as a JSON object."
+    "ReasoningPart": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "reasoning"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "UnknownPart": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "not": {
+            "enum": [
+              "text",
+              "reasoning"
+            ]
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "ToolCall": {
+      "type": "object",
+      "required": [
+        "id",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "name": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "Usage": {
+      "type": "object",
+      "properties": {
+        "prompt_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "completion_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "GenerationInfo": {
+      "type": "object",
+      "required": [
+        "backend_id"
+      ],
+      "properties": {
+        "backend_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finish_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "duration_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "UserMessage": {
+      "type": "object",
+      "required": [
+        "id",
+        "role",
+        "content"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "role": {
+          "const": "user"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/TextPart"
+              },
+              {
+                "$ref": "#/$defs/UnknownPart"
+              }
+            ]
           }
         },
-        "additionalProperties": false
-      }
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
     },
-    "tool_call_id": {
-      "type": ["string", "null"],
-      "pattern": "^[A-Za-z0-9_-]{1,128}$",
-      "description": "Id of the tool call this message responds to (role tool only)."
+    "AssistantMessage": {
+      "type": "object",
+      "required": [
+        "id",
+        "role",
+        "content"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "role": {
+          "const": "assistant"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/TextPart"
+              },
+              {
+                "$ref": "#/$defs/ReasoningPart"
+              },
+              {
+                "$ref": "#/$defs/UnknownPart"
+              }
+            ]
+          }
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "tool_calls": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/ToolCall"
+          }
+        },
+        "generation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenerationInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
     },
-    "created_at": {
-      "type": "string",
-      "format": "date-time",
-      "description": "Message creation time, RFC 3339 UTC."
+    "ToolMessage": {
+      "type": "object",
+      "required": [
+        "id",
+        "role",
+        "content",
+        "tool_call_id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "role": {
+          "const": "tool"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/TextPart"
+              },
+              {
+                "$ref": "#/$defs/UnknownPart"
+              }
+            ]
+          }
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "tool_call_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        }
+      },
+      "additionalProperties": false
     }
-  },
-  "additionalProperties": false
+  }
 }

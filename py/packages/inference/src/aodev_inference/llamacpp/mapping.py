@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from aodev_core.domain import (
+    AssistantMessage,
     CompletionChunk,
     Done,
     Message,
@@ -25,8 +26,8 @@ def messages_to_llamacpp(messages: Sequence[Message]) -> list[dict[str, Any]]:
     tool_names = _tool_call_names(messages)
     converted: list[dict[str, Any]] = []
     for message in messages:
-        entry: dict[str, Any] = {"role": message.role, "content": message.content}
-        if message.tool_calls:
+        entry: dict[str, Any] = {"role": message.role, "content": message.text}
+        if isinstance(message, AssistantMessage) and message.tool_calls:
             entry["tool_calls"] = [
                 {
                     "id": call.id,
@@ -94,8 +95,9 @@ def done_from_response(data: Mapping[str, Any]) -> Done:
 def _tool_call_names(messages: Sequence[Message]) -> dict[str, str]:
     names: dict[str, str] = {}
     for message in messages:
-        for call in message.tool_calls:
-            names[call.id] = call.name
+        if isinstance(message, AssistantMessage):
+            for call in message.tool_calls:
+                names[call.id] = call.name
     return names
 
 

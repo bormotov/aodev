@@ -11,13 +11,15 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
-from aodev_core.domain import AgentConfig, BackendConfig, Message, SessionSummary
+from aodev_core.domain import AgentConfig, BackendConfig, SessionSummary, TextPart, UserMessage
 from aodev_core.errors import SessionConflict, SessionNotFound
 from aodev_core.protocols import SessionStore, ToolRegistry, TurnStore
 from loguru import logger
@@ -25,7 +27,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from aodev_server.api.mappers import (
@@ -96,7 +98,7 @@ def _json_response(
 
 def _sse_frame(event_type: str, event_id: int, data: Any) -> str:
     if hasattr(data, "model_dump"):
-        data = data.model_dump(mode="json")
+        data = data.model_dump(mode="json", exclude_none=True)
     payload = data if isinstance(data, str) else json.dumps(data, separators=(",", ":"))
     return f"event: {event_type}\nid: {event_id}\ndata: {payload}\n\n"
 
@@ -109,6 +111,17 @@ def _is_public_path(path: str) -> bool:
     return any(path.startswith(prefix) for prefix in PUBLIC_PATH_PREFIXES)
 
 
+def _web_file(web_dir: str | None, path: str) -> Path | None:
+    if not web_dir or path == "/v1" or path.startswith("/v1/"):
+        return None
+    try:
+        root = Path(web_dir).resolve()
+        candidate = (root / (path.lstrip("/") or "index.html")).resolve()
+        return candidate if candidate.is_relative_to(root) and candidate.is_file() else None
+    except (OSError, RuntimeError):
+        return None
+
+
 class _AuthMiddleware:
     """Bearer authentication for non-public paths when a token is configured."""
 
@@ -117,7 +130,14 @@ class _AuthMiddleware:
         self._settings = settings
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or _is_public_path(scope["path"]):
+        if (
+            scope["type"] != "http"
+            or _is_public_path(scope["path"])
+            or (
+                scope["method"] in {"GET", "HEAD"}
+                and _web_file(self._settings.web_dir, scope["path"]) is not None
+            )
+        ):
             await self._app(scope, receive, send)
             return
         request = Request(scope, receive)
@@ -388,7 +408,8 @@ def create_app(
     async def list_sessions(request: Request) -> Response:
         limit = min(int(request.query_params.get("limit", 50)), 200)
         agent_id = request.query_params.get("agent_id")
-        page = await store.list(limit=limit, agent_id=agent_id)
+        cursor = request.query_params.get("cursor")
+        page = await store.list(limit=limit, cursor=cursor, agent_id=agent_id)
         items = []
         for summary in page.items:
             session = await store.get(summary.id)
@@ -525,7 +546,10 @@ def create_app(
                 code="session_not_found",
                 detail=f"No session exists with id {session_id!r}.",
             )
-        items = [message_to_dto(message).model_dump(mode="json") for message in page.items]
+        items = [
+            message_to_dto(message).model_dump(mode="json", exclude_none=True)
+            for message in page.items
+        ]
         return _json_response(request, {"items": items, "next_cursor": page.cursor})
 
     async def create_turn(request: Request) -> Response:
@@ -541,22 +565,53 @@ def create_app(
                 code="validation_error",
                 detail="invalid JSON body",
             )
-        text = body.get("text")
-        content = body.get("content")
-        if (text is None) == (content is None):
+        valid = isinstance(body, dict) and set(body) <= {"text", "content", "overrides"}
+        valid = valid and (("text" in body) != ("content" in body))
+        text = body.get("text") if isinstance(body, dict) else None
+        content = body.get("content") if isinstance(body, dict) else None
+        overrides = body.get("overrides", {}) if isinstance(body, dict) else {}
+        valid = valid and (
+            isinstance(text, str)
+            if "text" in body
+            else (
+                isinstance(content, list)
+                and all(
+                    isinstance(p, dict)
+                    and set(p) == {"type", "text"}
+                    and p["type"] == "text"
+                    and isinstance(p["text"], str)
+                    for p in content
+                )
+            )
+        )
+        valid = (
+            valid and isinstance(overrides, dict) and set(overrides) <= {"backend_id", "max_steps"}
+        )
+        if valid:
+            valid = (
+                "backend_id" not in overrides
+                or isinstance(overrides["backend_id"], str)
+                and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", overrides["backend_id"]) is not None
+            ) and (
+                "max_steps" not in overrides
+                or type(overrides["max_steps"]) is int
+                and overrides["max_steps"] >= 1
+            )
+        if not valid:
             return _problem_response(
                 request,
                 typ="https://aodev.dev/problems/validation-error",
                 title="Validation error",
                 status=400,
                 code="validation_error",
-                detail="exactly one of text or content is required",
-                errors=["text", "content"],
+                detail="invalid turn input",
             )
-        user_content = text if text is not None else content
-        backend_id = body.get("backend_id")
-        max_steps = body.get("max_steps")
-        user_message = Message(id=ids.new_id(), role="user", content=user_content)
+        parts = (
+            (TextPart(text),) if text is not None else tuple(TextPart(p["text"]) for p in content)
+        )
+        backend_id = overrides.get("backend_id")
+        max_steps = overrides.get("max_steps")
+        user_message = UserMessage(id=ids.new_id(), content=parts)
         try:
             turn = await runner.start_turn(
                 session_id, user_message, backend_id=backend_id, max_steps=max_steps
@@ -667,6 +722,27 @@ def create_app(
         }
         return StreamingResponse(event_generator(), media_type="text/event-stream", headers=headers)
 
+    async def static_file(request: Request) -> Response:
+        file = _web_file(settings.web_dir, request.url.path)
+        if file is None:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/not-found",
+                title="Not found",
+                status=404,
+                code="not_found",
+            )
+        return FileResponse(
+            file,
+            headers={
+                "Content-Security-Policy": (
+                    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'none'; "
+                    "connect-src 'self' http: https:; base-uri 'none'; object-src 'none'; "
+                    "frame-ancestors 'none'"
+                )
+            },
+        )
+
     routes = [
         Route("/v1/info", get_info, methods=["GET"]),
         Route("/v1/backends", list_backends, methods=["GET"]),
@@ -691,6 +767,8 @@ def create_app(
             methods=["POST"],
         ),
     ]
+    if settings.web_dir:
+        routes.append(Route("/{path:path}", static_file, methods=["GET", "HEAD"]))
 
     middleware = [
         Middleware(_RequestLoggingMiddleware),

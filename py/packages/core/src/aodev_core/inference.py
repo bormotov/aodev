@@ -8,7 +8,10 @@ from aodev_core.domain import (
     Completion,
     CompletionChunk,
     Done,
+    ReasoningDelta,
+    ReasoningPart,
     TextDelta,
+    TextPart,
     ToolCall,
     ToolCallChunk,
 )
@@ -23,7 +26,7 @@ class CompletionAccumulator:
     """
 
     def __init__(self) -> None:
-        self._text: list[str] = []
+        self._parts: list[TextPart | ReasoningPart] = []
         self._tool_calls: list[ToolCall] = []
         self._done: Done | None = None
 
@@ -33,8 +36,13 @@ class CompletionAccumulator:
                 BackendErrorKind.BAD_RESPONSE,
                 "received a chunk after the final Done",
             )
-        if isinstance(chunk, TextDelta):
-            self._text.append(chunk.text)
+        if isinstance(chunk, (TextDelta, ReasoningDelta)):
+            part_type = TextPart if isinstance(chunk, TextDelta) else ReasoningPart
+            if self._parts and isinstance(self._parts[-1], part_type):
+                previous = self._parts.pop()
+                self._parts.append(part_type(previous.text + chunk.text))
+            else:
+                self._parts.append(part_type(chunk.text))
         elif isinstance(chunk, ToolCallChunk):
             self._tool_calls.append(chunk.call)
         else:
@@ -47,10 +55,11 @@ class CompletionAccumulator:
                 "stream ended without Done",
             )
         return Completion(
-            content="".join(self._text) if self._text else None,
+            content=tuple(self._parts),
             tool_calls=tuple(self._tool_calls),
             finish_reason=self._done.finish_reason,
             usage=self._done.usage,
+            model=self._done.model,
         )
 
 

@@ -3,7 +3,7 @@
 import os
 from types import SimpleNamespace
 
-from aodev_core.domain import AgentConfig, BackendConfig, Message
+from aodev_core.domain import AgentConfig, AssistantMessage, BackendConfig, TextPart
 from aodev_core.events import ModelDelta, TurnFailed, TurnFailureReason, TurnFinished, TurnStarted
 from aodev_inference import StubInferenceBackend
 from aodev_server import cli
@@ -11,6 +11,22 @@ from aodev_server.config import ConfigError, LoadedBackends
 from typer.testing import CliRunner
 
 runner = CliRunner()
+
+
+def test_serve_rejects_missing_web_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "load_backends", lambda _config: None)
+    result = runner.invoke(
+        cli.app,
+        [
+            "serve",
+            "--web-dir",
+            str(tmp_path / "missing"),
+            "--log-file",
+            str(tmp_path / "server.log"),
+        ],
+    )
+    assert result.exit_code == 2
+    assert "web directory" in result.stderr
 
 
 class FailingLoop:
@@ -28,7 +44,7 @@ class ScriptedLoop:
         yield TurnStarted(turn_id="t-1", session_id=session_id, agent_id=agent.id)
         for chunk in self._text.split(" "):
             yield ModelDelta(step=1, text=chunk + " ")
-        message = Message(id="m-1", role="assistant", content=self._text)
+        message = AssistantMessage(id="m-1", content=(TextPart(self._text),))
         yield TurnFinished(message=message)
 
 
@@ -922,7 +938,7 @@ def test_db_info(tmp_path):
     result = _run_cli(tmp_path, db, "db", "info")
     assert result.exit_code == 0
     assert str(db) in result.output
-    assert "schema version: 2" in result.output
+    assert "schema version: 3" in result.output
     assert "sessions: 1" in result.output
     assert "messages: 2" in result.output
 
@@ -931,3 +947,44 @@ def _create_cli_session(tmp_path, db, prompt):
     result = _run_cli(tmp_path, db, "run", prompt)
     assert result.exit_code == 0
     return _session_id_from_stderr(result)
+
+
+def test_reasoning_visibility_and_exports(tmp_path):
+    import json
+
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "/think secret")
+    default = _run_cli(tmp_path, db, "sessions", "show", session_id)
+    visible = _run_cli(tmp_path, db, "sessions", "show", session_id, "--reasoning", "--full")
+    assert default.exit_code == visible.exit_code == 0
+    assert "reasoning:" not in default.output
+    assert "reasoning:" in visible.output
+    assert "generation:" in visible.output
+    json_export = _run_cli(tmp_path, db, "sessions", "export", session_id)
+    messages = json.loads(json_export.output)["messages"]
+    assert any(part["type"] == "reasoning" for message in messages for part in message["content"])
+    assert any(message.get("generation") for message in messages)
+    markdown = _run_cli(tmp_path, db, "sessions", "export", session_id, "--format", "markdown")
+    assert "\n> " in markdown.output
+
+
+def test_json_export_preserves_unknown_parts(tmp_path):
+    import json
+    import sqlite3
+
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    with sqlite3.connect(db) as connection:
+        content = json.loads(
+            connection.execute(
+                "SELECT content_json FROM messages WHERE role='assistant'"
+            ).fetchone()[0]
+        )
+        content.append({"type": "future", "nested": {"value": 1}})
+        connection.execute(
+            "UPDATE messages SET content_json=? WHERE role='assistant'", (json.dumps(content),)
+        )
+    result = _run_cli(tmp_path, db, "sessions", "export", session_id)
+    assert result.exit_code == 0
+    parts = json.loads(result.output)["messages"][-1]["content"]
+    assert {"type": "future", "nested": {"value": 1}} in parts

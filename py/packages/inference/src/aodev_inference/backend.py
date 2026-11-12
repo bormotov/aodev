@@ -11,6 +11,7 @@ from aodev_core.domain import (
     CompletionRequest,
     Done,
     Message,
+    ReasoningDelta,
     TextDelta,
     ToolCall,
     ToolCallChunk,
@@ -33,7 +34,9 @@ class StubInferenceBackend:
         # conflict instead of racing with instant completion.
         await asyncio.sleep(0.01)
         last = request.messages[-1] if request.messages else None
-        if last is not None and last.role == "user" and last.content.startswith(_TOOL_PREFIX):
+        if last is not None and last.role == "user" and last.text.startswith("/think "):
+            yield ReasoningDelta(last.text[len("/think ") :])
+        if last is not None and last.role == "user" and last.text.startswith(_TOOL_PREFIX):
             tool_call = _parse_tool_directive(last)
             if tool_call is not None:
                 yield ToolCallChunk(tool_call)
@@ -53,7 +56,7 @@ class StubInferenceBackend:
             f"[stub-inference backend={self.name}] "
             f"model received {len(messages)} message(s) as the prompt:",
             "--- prompt ---",
-            *(f"{message.role}: {message.content}" for message in messages),
+            *(f"{message.role}: {message.text}" for message in messages),
             "--- end prompt ---",
             "and would answer here. No real inference was performed.",
         ]
@@ -61,7 +64,7 @@ class StubInferenceBackend:
 
 
 def _parse_tool_directive(message: Message) -> ToolCall | None:
-    parts = message.content.split(maxsplit=2)
+    parts = message.text.split(maxsplit=2)
     if len(parts) < 2:
         return None
     rest = parts[2] if len(parts) == 3 else ""

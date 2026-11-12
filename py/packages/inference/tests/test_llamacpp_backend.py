@@ -6,8 +6,9 @@ import pytest
 from aodev_core.domain import (
     CompletionRequest,
     Done,
-    Message,
+    TextPart,
     ToolCallChunk,
+    UserMessage,
 )
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.protocols import IdGenerator
@@ -73,7 +74,7 @@ async def collect(backend, request):
 
 
 def text_request():
-    return CompletionRequest(messages=(Message(id="m1", role="user", content="hello"),))
+    return CompletionRequest(messages=(UserMessage(id="m1", content=(TextPart("hello"),)),))
 
 
 async def test_streamed_text_emits_text_delta() -> None:
@@ -119,7 +120,7 @@ async def test_tools_rejected_when_supports_tools_false() -> None:
         model_factory=lambda: model,
     )
     request = CompletionRequest(
-        messages=(Message(id="m1", role="user", content="hello"),),
+        messages=(UserMessage(id="m1", content=(TextPart("hello"),)),),
         tools=(ToolSpec(name="echo"),),
     )
     with pytest.raises(BackendError) as excinfo:

@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from aodev_core.domain import AgentConfig, Message, Session, Turn
+from aodev_core.domain import AgentConfig, Message, Session, Turn, UserMessage
 from aodev_core.errors import (
     BackendError,
     BackendErrorKind,
@@ -171,15 +171,10 @@ class TurnRunner:
                 break
             await asyncio.sleep(min(0.1, left))
 
-        now = self._clock.now().isoformat()
         for state in list(self._turns.values()):
             if not state.terminal:
-                await self._finish(
-                    state,
-                    "failed",
-                    TurnFailureReason.SERVER_SHUTDOWN.value,
-                    None,
-                    now,
+                await self._fail(
+                    state, TurnFailureReason.SERVER_SHUTDOWN, "server shut down during turn"
                 )
 
     # -- turn operations -------------------------------------------------
@@ -215,9 +210,8 @@ class TurnRunner:
             turn_id = self._ids.new_id()
             user_message_id = self._ids.new_id()
 
-            stored_user = Message(
+            stored_user = UserMessage(
                 id=user_message_id,
-                role="user",
                 content=user_message.content,
                 created_at=user_message.created_at,
             )
@@ -330,8 +324,12 @@ class TurnRunner:
                 already_persisted=True,
                 turn_id=state.turn.id,
             ):
-                event = event_from_core(core_event, state.turn.id)
-                await state.log.append(event)
+                if state.terminal:
+                    return
+                if isinstance(core_event, (TurnFinished, TurnFailed)):
+                    terminal_event = core_event
+                    break
+                await state.log.append(event_from_core(core_event, state.turn.id))
                 state.event_count += 1
                 if state.event_count > self._settings.max_events_per_turn:
                     await self._fail(
@@ -341,9 +339,6 @@ class TurnRunner:
                         None,
                     )
                     return
-                if isinstance(core_event, (TurnFinished, TurnFailed)):
-                    terminal_event = core_event
-                    break
             finished_at = self._clock.now().isoformat()
             if isinstance(terminal_event, TurnFinished):
                 await self._finish(state, "finished", None, None, finished_at)
@@ -356,6 +351,11 @@ class TurnRunner:
                     if terminal_event.error_kind is not None
                     else None,
                     finished_at,
+                    detail=terminal_event.detail,
+                )
+            if terminal_event is not None and state.terminal:
+                await state.log.append(
+                    event_from_core(terminal_event, state.turn.id, turn=turn_to_dto(state.turn))
                 )
         except asyncio.CancelledError:
             await self._cancelled(state)
@@ -382,6 +382,8 @@ class TurnRunner:
         reason: str | None,
         error_kind: str | None,
         finished_at: str | None,
+        *,
+        detail: str | None = None,
     ) -> None:
         if state.terminal:
             return
@@ -390,7 +392,7 @@ class TurnRunner:
             status=status,
             reason=reason,
             error_kind=error_kind,
-            detail=None,
+            detail=detail,
             finished_at=finished_at,
         )
         if not ok:
@@ -406,7 +408,7 @@ class TurnRunner:
             status=status,
             reason=reason,
             error_kind=error_kind,
-            detail=None,
+            detail=detail,
             backend_id=state.turn.backend_id,
             input_message_id=state.turn.input_message_id,
             started_at=state.turn.started_at,
@@ -420,12 +422,15 @@ class TurnRunner:
         detail: str,
         error_kind: str | None = None,
     ) -> None:
+        if state.terminal:
+            return
         await self._finish(
             state,
             "failed",
             reason.value,
             error_kind,
             self._clock.now().isoformat(),
+            detail=detail,
         )
         await state.log.append(
             event_from_core(
@@ -440,6 +445,13 @@ class TurnRunner:
         )
 
     async def _cancelled(self, state: _TurnState) -> None:
+        if state.terminal:
+            return
+        if self._closed:
+            await self._fail(
+                state, TurnFailureReason.SERVER_SHUTDOWN, "server shut down during turn"
+            )
+            return
         await self._finish(
             state,
             "cancelled",
@@ -447,15 +459,11 @@ class TurnRunner:
             None,
             self._clock.now().isoformat(),
         )
+        turn = turn_to_dto(state.turn)
+        event_turn = event_models.Turn.model_validate(turn.model_dump(mode="json"))
         await state.log.append(
-            event_from_core(
-                TurnFailed(
-                    reason=TurnFailureReason.SERVER_SHUTDOWN,
-                    detail="turn cancelled",
-                    error_kind=None,
-                ),
-                state.turn.id,
-                turn=turn_to_dto(state.turn),
+            event_models.TurnEvent(
+                type=event_models.Type.turn_cancelled, turn_id=state.turn.id, turn=event_turn
             )
         )
 

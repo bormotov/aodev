@@ -93,4 +93,4 @@ async def test_build_graph_does_not_advertise_tools_to_unsupported_backend():
 
     events = [event async for event in graph.loop.run(graph.agent, session.id, user_input="hello")]
     assert isinstance(events[-1], TurnFinished)
-    assert events[-1].message.content == "ok"
+    assert events[-1].message.text == "ok"

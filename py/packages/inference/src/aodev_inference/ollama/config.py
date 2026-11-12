@@ -19,6 +19,7 @@ class OllamaParams:
         read_timeout: float = DEFAULT_READ_TIMEOUT,
         keep_alive: str | None = None,
         options: dict[str, Any] | None = None,
+        think: bool | str | None = None,
     ) -> None:
         self.base_url = base_url
         self.model = model
@@ -26,6 +27,7 @@ class OllamaParams:
         self.read_timeout = read_timeout
         self.keep_alive = keep_alive
         self.options = dict(options or {})
+        self.think = think
 
     @classmethod
     def from_mapping(cls, mapping: dict[str, Any]) -> OllamaParams:
@@ -47,6 +49,10 @@ class OllamaParams:
         if not isinstance(options, dict):
             raise ValueError("'options' must be a table")
 
+        think = mapping.get("think")
+        if think is not None and not isinstance(think, (bool, str)):
+            raise ValueError("'think' must be a boolean or string")
+
         return cls(
             base_url=base_url,
             model=model,
@@ -54,6 +60,7 @@ class OllamaParams:
             read_timeout=read_timeout,
             keep_alive=keep_alive,
             options=options,
+            think=think,
         )
 
 

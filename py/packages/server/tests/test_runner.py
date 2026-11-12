@@ -13,8 +13,16 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from aodev_core.domain import AgentConfig, Completion, Done, Message, TextDelta, Turn
-from aodev_core.errors import SessionConflict, SessionNotFound
+from aodev_core.domain import (
+    AgentConfig,
+    Completion,
+    Done,
+    TextDelta,
+    TextPart,
+    Turn,
+    UserMessage,
+)
+from aodev_core.errors import BackendError, BackendErrorKind, SessionConflict, SessionNotFound
 from aodev_core.events import TurnFailureReason
 from aodev_core.runtime import Uuid4IdGenerator
 from aodev_server.config import ServerSettings
@@ -141,7 +149,7 @@ def _build_runner(*, store, backends=None, clock=None, settings=None) -> TurnRun
 
 
 def _user_message(content="hello", message_id="msg-1"):
-    return Message(id=message_id, role="user", content=content)
+    return UserMessage(id=message_id, content=(TextPart(content),))
 
 
 async def _wait_for_terminal(runner, turn_id, wait_timeout: float = 2.0):
@@ -232,6 +240,41 @@ async def test_cancel_during_backend_stream_marks_cancelled():
     await asyncio.sleep(0.1)
     result = await runner.get_turn(turn.id)
     assert result.status == "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["finished", "failed", "cancelled"])
+async def test_terminal_event_contains_durable_turn_and_replays(outcome):
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    if outcome == "cancelled":
+        backend = BlockingBackend()
+    elif outcome == "failed":
+        backend = ScriptedBackend(error=BackendError(BackendErrorKind.UNAVAILABLE, "model offline"))
+    else:
+        backend = ScriptedBackend(Completion(content="reply"))
+    runner = _build_runner(store=store, backends={"stub": backend})
+    turn = await runner.start_turn(session.id, _user_message())
+    if outcome == "cancelled":
+        await backend.started.wait()
+        await runner.cancel_turn(turn.id)
+    events = [event async for _, event in runner.stream_events(turn.id, 0)]
+    terminal = [
+        event
+        for event in events
+        if event.type.value.startswith("turn.") and event.type.value != "turn.started"
+    ]
+    assert len(terminal) == 1
+    assert terminal[0].type.value == f"turn.{outcome}"
+    assert terminal[0].turn.status.value == outcome
+    stored = await store.get_turn(turn.id)
+    assert stored.status == outcome
+    if outcome == "failed":
+        assert terminal[0].turn.detail == stored.detail
+        assert "model offline" in stored.detail
+        assert terminal[0].turn.reason == stored.reason == "backend_error"
+    replay = [event async for _, event in runner.stream_events(turn.id, 0)]
+    assert replay[-1] == terminal[0]
 
 
 @pytest.mark.asyncio

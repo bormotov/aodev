@@ -10,7 +10,14 @@ import asyncio
 import os
 
 import pytest
-from aodev_core.domain import BackendStatus, Completion, Done, Message, TextDelta
+from aodev_core.domain import (
+    BackendStatus,
+    Completion,
+    Done,
+    TextDelta,
+    TextPart,
+    UserMessage,
+)
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_server.api.app import create_app
 from aodev_server.config import ServerSettings
@@ -116,6 +123,43 @@ def _create_session(client, backend_id="stub", title=None):
     return response.json()["id"]
 
 
+def test_static_hosting_is_public_confined_and_keeps_api_auth(tmp_path, monkeypatch):
+    root = tmp_path / "web"
+    root.mkdir()
+    (root / "index.html").write_text("hello")
+    (root / "app.js").write_text("export {}")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("secret")
+    (root / "link.txt").symlink_to(outside)
+    monkeypatch.setenv("TEST_WEB_TOKEN", "secret-token")
+    client = TestClient(
+        _build_app(settings=_settings(web_dir=str(root), token_env="TEST_WEB_TOKEN"))
+    )
+    response = client.get("/")
+    assert response.status_code == 200 and response.text == "hello"
+    assert "default-src 'none'" in response.headers["content-security-policy"]
+    assert client.get("/app.js").text == "export {}"
+    assert client.get("/v1/sessions").status_code == 401
+    assert client.get("/link.txt").status_code != 200
+    assert client.get("/missing.js").status_code != 200
+    assert client.get("/%2e%2e/secret.txt").status_code != 200
+    assert TestClient(_build_app()).get("/").status_code == 404
+
+
+def test_session_list_cursor_advances_to_distinct_page():
+    client = TestClient(_build_app(backends={"stub": FakeBackend()}))
+    for _ in range(3):
+        response = client.post("/v1/sessions", json={"system_prompt": "", "backend_id": "stub"})
+        assert response.status_code == 201
+    first = client.get("/v1/sessions", params={"limit": 2}).json()
+    assert first["next_cursor"]
+    second = client.get("/v1/sessions", params={"limit": 2, "cursor": first["next_cursor"]}).json()
+    assert {item["id"] for item in first["items"]}.isdisjoint(
+        {item["id"] for item in second["items"]}
+    )
+    assert len(second["items"]) == 1
+
+
 @pytest.fixture
 def client_and_store():
     store = InMemorySessionStore()
@@ -198,7 +242,7 @@ async def test_delete_busy_session_is_409():
     session_id = _create_session(client)
     runner = client.app.state.runner
 
-    turn = await runner.start_turn(session_id, Message(id="msg-1", role="user", content="hi"))
+    turn = await runner.start_turn(session_id, UserMessage(id="msg-1", content=(TextPart("hi"),)))
     assert turn.status == "running"
     await blocking.started.wait()
 
@@ -224,13 +268,15 @@ def test_list_messages(client_and_store):
     assert response.json()["next_cursor"] is None
 
     runner = client.app.state.runner
-    asyncio.run(runner.start_turn(session_id, Message(id="msg-1", role="user", content="hello")))
+    asyncio.run(
+        runner.start_turn(session_id, UserMessage(id="msg-1", content=(TextPart("hello"),)))
+    )
     response = client.get(f"/v1/sessions/{session_id}/messages")
     assert response.status_code == 200
     items = response.json()["items"]
     assert len(items) >= 1
     assert items[0]["role"] == "user"
-    assert items[0]["content"] == "hello"
+    assert items[0]["content"] == [{"type": "text", "text": "hello"}]
     assert items[0]["created_at"]
 
     response = client.get("/v1/sessions/no-such-session/messages")
@@ -264,7 +310,7 @@ def test_create_turn(client_and_store):
 
     response = client.post(
         f"/v1/sessions/{session_id}/turns",
-        json={"text": "hi", "backend_id": "no-such-backend"},
+        json={"text": "hi", "overrides": {"backend_id": "no-such-backend"}},
     )
     assert response.status_code == 404
     assert response.json()["code"] == "backend_not_found"
@@ -276,7 +322,7 @@ def test_get_and_cancel_turn(client_and_store):
     runner = client.app.state.runner
 
     turn = asyncio.run(
-        runner.start_turn(session_id, Message(id="msg-1", role="user", content="hi"))
+        runner.start_turn(session_id, UserMessage(id="msg-1", content=(TextPart("hi"),)))
     )
     assert turn.status == "running"
 
@@ -418,3 +464,19 @@ def test_cors_preflight():
     )
     assert response.status_code == 200
     assert "http://localhost:3000" in response.headers.get("access-control-allow-origin", "")
+
+
+def test_turn_rejects_invalid_typed_input_and_overrides(client_and_store):
+    client, _ = client_and_store
+    session_id = _create_session(client)
+    path = f"/v1/sessions/{session_id}/turns"
+    invalid = [
+        {"content": [{"type": "reasoning", "text": "private"}]},
+        {"content": [{"type": "text", "text": "x", "extra": True}]},
+        {"content": "legacy"},
+        {"text": "x", "extra": 1},
+        {"text": "x", "overrides": {"backend_id": "invalid id"}},
+        {"text": "x", "overrides": {"max_steps": True}},
+    ]
+    for body in invalid:
+        assert client.post(path, json=body).status_code == 400

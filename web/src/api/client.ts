@@ -1,0 +1,71 @@
+import createClient from "openapi-fetch";
+import { text as ui } from "../strings";
+import type { components, paths } from "./schema";
+
+export type Problem = components["schemas"]["Problem"];
+export type Info = components["schemas"]["Info"];
+
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly problem?: Problem,
+  ) {
+    super(problem?.detail || problem?.title || ui.httpStatus(status));
+  }
+}
+
+export function apiBaseUrl(input: string, origin: string): string {
+  const url = new URL(input || origin, origin);
+  if (
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error(ui.invalidUrl);
+  }
+  return `${url.href.replace(/\/+$/, "")}/v1`;
+}
+
+export async function responseError(response: Response): Promise<ApiError> {
+  let problem: Problem | undefined;
+  if (
+    response.headers.get("content-type")?.includes("application/problem+json")
+  ) {
+    try {
+      problem = (await response.json()) as Problem;
+    } catch {
+      /* Use status fallback. */
+    }
+  }
+  return new ApiError(response.status, problem);
+}
+
+export function compatible(info: {
+  version: string;
+  capabilities: readonly string[];
+}): boolean {
+  return (
+    /^1(?:\.|$)/.test(info.version) &&
+    ["sessions", "turns", "backends", "turn-events-resume"].every((name) =>
+      info.capabilities.includes(name),
+    )
+  );
+}
+
+export function createApi(
+  baseUrl: string,
+  token: string,
+  onUnauthorized: () => void,
+) {
+  const headers: Record<string, string> = token
+    ? { Authorization: `Bearer ${token}` }
+    : {};
+  const fetchApi: typeof fetch = async (request, init) => {
+    const response = await fetch(request, init);
+    if (response.status === 401) onUnauthorized();
+    return response;
+  };
+  return createClient<paths>({ baseUrl, headers, fetch: fetchApi });
+}

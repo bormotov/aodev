@@ -14,7 +14,7 @@ from typing import Annotated
 
 import typer
 import uvicorn
-from aodev_core.domain import BackendConfig
+from aodev_core.domain import BackendConfig, ReasoningPart, TextPart
 from aodev_core.errors import AmbiguousSessionId, SessionNotFound
 from aodev_core.events import (
     AgentEvent,
@@ -296,13 +296,13 @@ async def _run_turn(
     async for event in graph.loop.run(graph.agent, graph.session_id, user_input=user_input):
         if show_events:
             _echo_service(_format_event(event))
-        if isinstance(event, ModelDelta):
+        if isinstance(event, ModelDelta) and event.part == "text":
             if not reply_written:
                 reply_written = True
             typer.echo(event.text, nl=False, color=_color_mode())
         elif isinstance(event, TurnFinished):
             if not reply_written:
-                typer.echo(event.message.content)
+                typer.echo(event.message.text)
             reply_written = True
         elif isinstance(event, TurnFailed):
             _echo_error(
@@ -472,6 +472,7 @@ def sessions_list(
 def show(
     session_id: str,
     full: bool = False,
+    reasoning: bool = False,
     json_output: bool = False,
     config: ConfigPath = None,
     log_file: LogFile = DEFAULT_LOG_FILE,
@@ -495,16 +496,15 @@ def show(
             await store.aclose()
 
         if json_output:
+            from aodev_server.api.mappers import message_to_dto
+
             messages = [
-                {
-                    "id": m.id,
-                    "role": m.role,
-                    "content": m.content if full else _truncate(m.content),
-                    "tool_calls": [{"id": c.id, "name": c.name} for c in m.tool_calls],
-                    "tool_call_id": m.tool_call_id,
-                }
+                message_to_dto(m).model_dump(mode="json", exclude_none=True)
                 for m in session.messages
             ]
+            if not reasoning:
+                for message in messages:
+                    message["content"] = [p for p in message["content"] if p["type"] != "reasoning"]
             typer.echo(
                 json.dumps(
                     {
@@ -522,13 +522,20 @@ def show(
             typer.echo(f"title={session.title}")
             typer.echo(f"messages={len(session.messages)}")
             for m in session.messages:
-                content = m.content if full else _truncate(m.content)
+                content = m.text if full else _truncate(m.text)
                 prefix = f"{m.role}:"
-                if m.tool_call_id is not None:
+                if m.role == "tool":
                     prefix += f" (reply to {m.tool_call_id})"
                 typer.echo(f"  {prefix} {content}")
-                for call in m.tool_calls:
-                    typer.echo(f"    tool call {call.id} {call.name}")
+                if reasoning:
+                    for part in m.content:
+                        if isinstance(part, ReasoningPart):
+                            typer.echo(f"    reasoning: {part.text}")
+                if m.role == "assistant":
+                    for call in m.tool_calls:
+                        typer.echo(f"    tool call {call.id} {call.name}")
+                    if full and m.generation:
+                        typer.echo(f"    generation: {m.generation}")
 
     asyncio.run(_main())
     raise typer.Exit(0)
@@ -621,21 +628,10 @@ def export(
             await store.aclose()
 
         if format == "json":
+            from aodev_server.api.mappers import message_to_dto
+
             messages = [
-                {
-                    "id": m.id,
-                    "role": m.role,
-                    "content": m.content,
-                    "tool_calls": [
-                        {
-                            "id": c.id,
-                            "name": c.name,
-                            "arguments": dict(c.arguments),
-                        }
-                        for c in m.tool_calls
-                    ],
-                    "tool_call_id": m.tool_call_id,
-                }
+                message_to_dto(m).model_dump(mode="json", exclude_none=True)
                 for m in session.messages
             ]
             return json.dumps(
@@ -655,7 +651,11 @@ def export(
                 lines.append("")
             for m in session.messages:
                 lines.append(f"## {m.role}")
-                lines.append(m.content)
+                for part in m.content:
+                    if isinstance(part, ReasoningPart):
+                        lines.extend(f"> {line}" for line in part.text.splitlines())
+                    elif isinstance(part, TextPart):
+                        lines.append(part.text)
                 lines.append("")
             return "\n".join(lines)
         _echo_error(f"unknown format {format!r}; use json or markdown")
@@ -791,6 +791,9 @@ def serve(
         ),
     ] = None,
     config: ConfigPath = None,
+    web_dir: Annotated[
+        str | None, typer.Option("--web-dir", help="Directory containing the built WebUI.")
+    ] = None,
     db: DbPath = None,
     log_file: LogFile = DEFAULT_LOG_FILE,
     log_level: LogLevel = DEFAULT_LOG_LEVEL,
@@ -813,14 +816,14 @@ def serve(
         _echo_error(f"configuration error: {exc}")
         raise typer.Exit(2) from None
 
-    settings = load_server_settings_from_toml(
-        config,
-        host=host,
-        port=port,
-        token_env=token_env,
-    )
-
     try:
+        settings = load_server_settings_from_toml(
+            config,
+            host=host,
+            port=port,
+            token_env=token_env,
+            web_dir=web_dir,
+        )
         validate_bind_address(settings.host, settings.port, settings.token_env)
     except ConfigError as exc:
         _echo_error(str(exc))

@@ -7,8 +7,9 @@ import pytest
 from aodev_core.domain import (
     CompletionRequest,
     Done,
-    Message,
+    TextPart,
     ToolCallChunk,
+    UserMessage,
 )
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.runtime import Uuid4IdGenerator
@@ -48,7 +49,7 @@ async def collect(backend, request):
 
 
 def text_request():
-    return CompletionRequest(messages=(Message(id="m1", role="user", content="hello"),))
+    return CompletionRequest(messages=(UserMessage(id="m1", content=(TextPart("hello"),)),))
 
 
 async def test_streamed_text_emits_one_delta_per_fragment_in_order() -> None:
@@ -124,7 +125,7 @@ async def test_options_merge_with_request_overrides() -> None:
         transport=httpx.MockTransport(handler),
     )
     request = CompletionRequest(
-        messages=(Message(id="m1", role="user", content="hello"),),
+        messages=(UserMessage(id="m1", content=(TextPart("hello"),)),),
         temperature=0.9,
         max_tokens=50,
     )

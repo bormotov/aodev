@@ -370,13 +370,18 @@ paths:
             schema:
               type: object
               required: []
+              oneOf:
+                - required: [text]
+                - required: [content]
               properties:
                 text:
                   type: string
                   description: Shorthand user message text.
                 content:
-                  type: string
-                  description: User message content (typed parts pending refine-message-model).
+                  type: array
+                  description: User text parts.
+                  items:
+                    $ref: "#/components/schemas/TextPart"
                 overrides:
                   $ref: '#/components/schemas/TurnOverrides'
               additionalProperties: false
@@ -619,48 +624,192 @@ components:
           description: Number of messages in the session history.
       additionalProperties: false
 
-    Message:
+    TextPart:
       type: object
-      required: [id, role, content]
+      required:
+      - type
+      - text
+      properties:
+        type:
+          const: text
+        text:
+          type: string
+      additionalProperties: false
+    ReasoningPart:
+      type: object
+      required:
+      - type
+      - text
+      properties:
+        type:
+          const: reasoning
+        text:
+          type: string
+      additionalProperties: false
+    UnknownPart:
+      type: object
+      required:
+      - type
+      properties:
+        type:
+          type: string
+          not:
+            enum:
+            - text
+            - reasoning
+      additionalProperties: true
+    ToolCall:
+      type: object
+      required:
+      - id
+      - name
       properties:
         id:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
-          description: Opaque message identifier.
-        role:
+        name:
           type: string
-          enum: [system, user, assistant, tool]
-          description: Message role.
-        content:
+        arguments:
+          type: object
+          additionalProperties: true
+      additionalProperties: false
+    Usage:
+      type: object
+      properties:
+        prompt_tokens:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        completion_tokens:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+      additionalProperties: false
+    GenerationInfo:
+      type: object
+      required:
+      - backend_id
+      properties:
+        backend_id:
           type: string
-          description: Message content. Frozen as a plain string pending refine-message-model (typed content parts).
-        tool_calls:
-          type: ["array", "null"]
-          description: Tool calls requested by the assistant message.
-          items:
-            type: object
-            required: [id, name]
-            properties:
-              id:
-                type: string
-                pattern: ^[A-Za-z0-9_-]{1,128}$
-                description: Opaque tool call identifier.
-              name:
-                type: string
-                description: Tool name.
-              arguments:
-                type: object
-                description: Tool arguments as a JSON object.
-            additionalProperties: false
-        tool_call_id:
-          type: ["string", "null"]
           pattern: ^[A-Za-z0-9_-]{1,128}$
-          description: Id of the tool call this message responds to (role tool only).
+        model:
+          type:
+          - string
+          - 'null'
+        finish_reason:
+          type:
+          - string
+          - 'null'
+        usage:
+          anyOf:
+          - $ref: '#/components/schemas/Usage'
+          - type: 'null'
+        duration_ms:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+      additionalProperties: false
+    UserMessage:
+      type: object
+      required:
+      - id
+      - role
+      - content
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        role:
+          const: user
+        content:
+          type: array
+          items:
+            oneOf:
+            - $ref: '#/components/schemas/TextPart'
+            - $ref: '#/components/schemas/UnknownPart'
         created_at:
           type: string
           format: date-time
-          description: Message creation time, RFC 3339 UTC.
       additionalProperties: false
+    AssistantMessage:
+      type: object
+      required:
+      - id
+      - role
+      - content
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        role:
+          const: assistant
+        content:
+          type: array
+          items:
+            oneOf:
+            - $ref: '#/components/schemas/TextPart'
+            - $ref: '#/components/schemas/ReasoningPart'
+            - $ref: '#/components/schemas/UnknownPart'
+        created_at:
+          type: string
+          format: date-time
+        tool_calls:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/ToolCall'
+        generation:
+          anyOf:
+          - $ref: '#/components/schemas/GenerationInfo'
+          - type: 'null'
+      additionalProperties: false
+    ToolMessage:
+      type: object
+      required:
+      - id
+      - role
+      - content
+      - tool_call_id
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        role:
+          const: tool
+        content:
+          type: array
+          items:
+            oneOf:
+            - $ref: '#/components/schemas/TextPart'
+            - $ref: '#/components/schemas/UnknownPart'
+        created_at:
+          type: string
+          format: date-time
+        tool_call_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    Message:
+      oneOf:
+      - $ref: '#/components/schemas/UserMessage'
+      - $ref: '#/components/schemas/AssistantMessage'
+      - $ref: '#/components/schemas/ToolMessage'
+      discriminator:
+        propertyName: role
+        mapping:
+          user: '#/components/schemas/UserMessage'
+          assistant: '#/components/schemas/AssistantMessage'
+          tool: '#/components/schemas/ToolMessage'
+    ContentPart:
+      oneOf:
+      - $ref: '#/components/schemas/TextPart'
+      - $ref: '#/components/schemas/ReasoningPart'
+      - $ref: '#/components/schemas/UnknownPart'
 
     Turn:
       type: object
@@ -723,6 +872,19 @@ components:
     Event:
       type: object
       required: [type]
+      allOf:
+        - if:
+            properties: {type: {const: model.responded}}
+            required: [type]
+          then:
+            required: [message]
+            properties: {message: {properties: {role: {const: assistant}}}}
+        - if:
+            properties: {type: {const: tool.returned}}
+            required: [type]
+          then:
+            required: [message]
+            properties: {message: {properties: {role: {const: tool}}}}
       properties:
         type:
           type: string
@@ -755,7 +917,7 @@ components:
           description: Text delta (model.delta only).
         message:
           $ref: '#/components/schemas/Message'
-          description: The full assistant message (model.responded only).
+          description: Assistant or tool message for the event.
         tool_call:
           type: object
           required: [id, name]

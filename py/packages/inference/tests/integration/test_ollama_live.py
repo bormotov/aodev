@@ -8,6 +8,7 @@ environment variables to test a different server or model.
 import os
 
 import pytest
+from aodev_core.domain import TextPart, UserMessage
 from aodev_inference.ollama.backend import OllamaBackend
 
 pytestmark = pytest.mark.integration
@@ -21,9 +22,9 @@ async def test_ollama_live_stream():
     model = os.environ.get("AODEV_OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)
     backend = OllamaBackend(backend_id="live", base_url=url, model=model)
 
-    from aodev_core.domain import CompletionRequest, Message
+    from aodev_core.domain import CompletionRequest
 
-    request = CompletionRequest(messages=(Message(id="m1", role="user", content="hello"),))
+    request = CompletionRequest(messages=(UserMessage(id="m1", content=(TextPart("hello"),)),))
     chunks = [chunk async for chunk in backend.stream(request)]
     assert chunks
     assert any(isinstance(c, type(chunks[-1])) for c in chunks)

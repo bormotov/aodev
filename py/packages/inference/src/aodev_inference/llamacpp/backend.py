@@ -278,7 +278,12 @@ class LlamaCppBackend:
                                 continue
                     finish_reason = data.get("finish_reason")
                     if isinstance(finish_reason, str) and finish_reason:
-                        _enqueue(Done(finish_reason=finish_reason))
+                        _enqueue(
+                            Done(
+                                finish_reason=finish_reason,
+                                model=os.path.basename(self._resolved_model_path()),
+                            )
+                        )
                         done_seen.set()
                         return
             except Exception as exc:  # noqa: BLE001 - propagate to queue

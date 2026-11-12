@@ -1,5 +1,5 @@
 import pytest
-from aodev_core.domain import AgentConfig, MemoryRecord, Message
+from aodev_core.domain import AgentConfig, AssistantMessage, MemoryRecord, TextPart, UserMessage
 from aodev_core.errors import SessionConflict, SessionNotFound
 from aodev_store import InMemorySessionStore, StubMemory
 
@@ -22,8 +22,8 @@ async def test_create_get_round_trip(agent: AgentConfig) -> None:
 async def test_appends_keep_messages_in_order(agent: AgentConfig) -> None:
     store = InMemorySessionStore()
     session = await store.create(agent)
-    first = Message(id="message-1", role="user", content="one")
-    second = Message(id="message-2", role="assistant", content="two")
+    first = UserMessage(id="message-1", content=(TextPart("one"),))
+    second = AssistantMessage(id="message-2", content=(TextPart("two"),))
 
     await store.append(session.id, [first], expected_count=0)
     await store.append(session.id, [second], expected_count=1)
@@ -31,7 +31,7 @@ async def test_appends_keep_messages_in_order(agent: AgentConfig) -> None:
     stored = await store.get(session.id)
     assert [m.id for m in stored.messages] == ["message-1", "message-2"]
     assert [m.role for m in stored.messages] == ["user", "assistant"]
-    assert [m.content for m in stored.messages] == ["one", "two"]
+    assert [m.text for m in stored.messages] == ["one", "two"]
     # Timestamps are stamped on append.
     assert all(m.created_at is not None for m in stored.messages)
 
@@ -43,7 +43,7 @@ async def test_append_rejects_stale_expected_count(agent: AgentConfig) -> None:
     with pytest.raises(SessionConflict):
         await store.append(
             session.id,
-            [Message(id="m", role="user", content="x")],
+            [UserMessage(id="m", content=(TextPart("x"),))],
             expected_count=99,
         )
 
@@ -63,7 +63,7 @@ async def test_append_to_unknown_session_raises_session_not_found(agent: AgentCo
     with pytest.raises(SessionNotFound):
         await store.append(
             "missing",
-            [Message(id="m", role="user", content="x")],
+            [UserMessage(id="m", content=(TextPart("x"),))],
         )
 
 

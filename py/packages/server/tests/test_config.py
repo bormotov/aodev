@@ -29,6 +29,24 @@ def write_config(tmp_path: Path, text: str) -> Path:
     return path
 
 
+def test_web_dir_precedence_and_invalid_directory(tmp_path, monkeypatch) -> None:
+    configured = tmp_path / "configured"
+    environment = tmp_path / "environment"
+    option = tmp_path / "option"
+    for path in (configured, environment, option):
+        path.mkdir()
+    monkeypatch.delenv("AODEV_SERVER_WEB_DIR", raising=False)
+    assert load_server_settings({}).web_dir is None
+    assert load_server_settings({"server": {"web_dir": str(configured)}}).web_dir == str(configured)
+    monkeypatch.setenv("AODEV_SERVER_WEB_DIR", str(environment))
+    assert load_server_settings({"server": {"web_dir": str(configured)}}).web_dir == str(
+        environment
+    )
+    assert load_server_settings({}, web_dir=str(option)).web_dir == str(option)
+    with pytest.raises(ConfigError):
+        load_server_settings({}, web_dir=str(tmp_path / "missing"))
+
+
 def test_option_beats_environment_and_default(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("AODEV_CONFIG", str(tmp_path / "env.toml"))
     option = tmp_path / "option.toml"

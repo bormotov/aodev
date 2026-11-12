@@ -30,6 +30,8 @@ n_gpu_layers = -1
 # HTTP API server settings. The server binds loopback by default and refuses a
 # non-loopback bind unless a bearer token is configured.
 [server]
+# Optional: serve a built WebUI from this directory.
+# web_dir = "web/dist"
 host = "127.0.0.1"
 port = 8000
 # Bearer token is read from this environment variable; when unset the API is
@@ -43,3 +45,5 @@ max_events_per_turn = 100000
 max_request_bytes = 1048576
 cancel_wait_seconds = 5
 shutdown_grace_seconds = 10
+
+# Ollama reasoning can be requested per backend: think = true (or a model-supported level such as "high").

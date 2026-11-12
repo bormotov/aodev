@@ -1,7 +1,14 @@
 import dataclasses
 
 import pytest
-from aodev_core.domain import Completion, MemoryRecord, Message, ToolCall, ToolResult
+from aodev_core.domain import (
+    AssistantMessage,
+    Completion,
+    MemoryRecord,
+    TextPart,
+    ToolCall,
+    ToolResult,
+)
 from aodev_core.errors import BackendErrorKind
 from aodev_core.events import (
     AgentEvent,
@@ -22,10 +29,10 @@ EVENTS = [
     MemoryRecalled(records=(MemoryRecord(id="memory-1", text="fact"),)),
     ModelRequested(step=1, message_count=2),
     ModelDelta(step=1, text="hel"),
-    ModelResponded(step=1, completion=Completion(content="reply"), duration_ms=3),
+    ModelResponded(step=1, completion=Completion(content=(TextPart("reply"),)), duration_ms=3),
     ToolCalled(call=ToolCall(id="call-1", name="echo")),
     ToolReturned(result=ToolResult(tool_call_id="call-1", content="done")),
-    TurnFinished(message=Message(id="msg-1", role="assistant", content="reply")),
+    TurnFinished(message=AssistantMessage(id="msg-1", content=(TextPart("reply"),))),
     TurnFailed(reason=TurnFailureReason.BACKEND_ERROR, detail="boom"),
 ]
 

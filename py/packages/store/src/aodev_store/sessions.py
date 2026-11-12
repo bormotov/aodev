@@ -23,6 +23,8 @@ from aodev_core.errors import (
 from aodev_core.protocols import Clock, IdGenerator
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 
+from aodev_store.message_codec import stored_message
+
 
 @dataclass(frozen=True, slots=True)
 class _Record:
@@ -100,16 +102,7 @@ class InMemorySessionStore:
         now = self._clock.now()
         stored: list[Message] = []
         for message in messages:
-            stored.append(
-                Message(
-                    id=message.id,
-                    role=message.role,
-                    content=message.content,
-                    tool_calls=message.tool_calls,
-                    tool_call_id=message.tool_call_id,
-                    created_at=message.created_at or now.isoformat(),
-                )
-            )
+            stored.append(stored_message(message, now.isoformat()))
         updated = _Record(
             id=record.id,
             agent=record.agent,

@@ -14,6 +14,7 @@ from aodev_core.domain import (
     Session,
     SessionSummary,
     TextDelta,
+    TextPart,
     ToolCall,
     Usage,
 )
@@ -169,7 +170,7 @@ class StorageErrorStore:
 
 
 async def test_successful_turn_emits_events_and_composes_the_prompt() -> None:
-    backend = ScriptedBackend(Completion(content="hello back"))
+    backend = ScriptedBackend(Completion(content=(TextPart("hello back"),)))
     store = FakeStore()
     memory = FakeMemory(records=(MemoryRecord(id="memory-1", text="likes tea"),))
     loop = build_loop(backend, store=store, memory=memory)
@@ -191,19 +192,19 @@ async def test_successful_turn_emits_events_and_composes_the_prompt() -> None:
 
     request = backend.requests[0]
     assert [message.role for message in request.messages] == ["system", "system", "user"]
-    assert request.messages[0].content == "Be nice."
-    assert request.messages[1].content == "likes tea"
-    assert request.messages[2].content == "hello"
+    assert request.messages[0].text == "Be nice."
+    assert request.messages[1].text == "likes tea"
+    assert request.messages[2].text == "hello"
 
     session = await store.get(session_id)
     assert [message.role for message in session.messages] == ["user", "assistant"]
-    assert session.messages[-1].content == "hello back"
+    assert session.messages[-1].text == "hello back"
 
 
 async def test_second_turn_prompt_contains_the_first_exchange() -> None:
     backend = ScriptedBackend(
-        Completion(content="first reply"),
-        Completion(content="second reply"),
+        Completion(content=(TextPart("first reply"),)),
+        Completion(content=(TextPart("second reply"),)),
     )
     store = FakeStore()
     loop = build_loop(backend, store=store)
@@ -216,7 +217,7 @@ async def test_second_turn_prompt_contains_the_first_exchange() -> None:
         pass
 
     second_request = backend.requests[1]
-    assert [(message.role, message.content) for message in second_request.messages] == [
+    assert [(message.role, message.text) for message in second_request.messages] == [
         ("user", "first input"),
         ("assistant", "first reply"),
         ("user", "second input"),
@@ -228,7 +229,7 @@ async def test_tool_step_executes_calls_sequentially_and_requests_again() -> Non
     second_call = ToolCall(id="call-2", name="echo", arguments={"raw": "b"})
     backend = ScriptedBackend(
         Completion(tool_calls=(first_call, second_call)),
-        Completion(content="done"),
+        Completion(content=(TextPart("done"),)),
     )
     tool = RecordingTool("echo")
     store = FakeStore()
@@ -269,6 +270,10 @@ async def test_tool_step_executes_calls_sequentially_and_requests_again() -> Non
         "tool",
         "assistant",
     ]
+    replies = [message for message in session.messages if message.role == "assistant"]
+    assert len(replies) == 2
+    assert all(message.generation.backend_id == agent.backend_id for message in replies)
+    assert all(event.message is not None for event in events if isinstance(event, ToolReturned))
 
 
 async def test_max_steps_exceeded_ends_the_turn() -> None:
@@ -295,7 +300,7 @@ async def test_max_steps_exceeded_ends_the_turn() -> None:
 
 
 async def test_unknown_session_fails_without_calling_the_backend() -> None:
-    backend = ScriptedBackend(Completion(content="unused"))
+    backend = ScriptedBackend(Completion(content=(TextPart("unused"),)))
     store = FakeStore()
     loop = build_loop(backend, store=store)
     agent = AgentConfig(id="agent-1", name="aodev")
@@ -322,7 +327,7 @@ async def test_backend_error_keeps_the_appended_user_message() -> None:
 
     session = await store.get(session_id)
     assert [message.role for message in session.messages] == ["user"]
-    assert session.messages[0].content == "hello"
+    assert session.messages[0].text == "hello"
 
 
 async def test_tool_error_ends_the_turn() -> None:
@@ -364,7 +369,7 @@ async def test_cancellation_propagates_instead_of_becoming_an_event() -> None:
 
 
 async def test_successful_turn_never_writes_to_memory() -> None:
-    backend = ScriptedBackend(Completion(content="reply"))
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
     memory = FakeMemory()
     store = FakeStore()
     loop = build_loop(backend, store=store, memory=memory)
@@ -385,7 +390,7 @@ async def test_tool_turn_logs_steps_without_prompt_or_tool_content(tmp_path) -> 
     call = ToolCall(id="call-1", name="echo", arguments={"raw": "SECRET_ARGUMENT"})
     backend = ScriptedBackend(
         Completion(tool_calls=(call,)),
-        Completion(content="done"),
+        Completion(content=(TextPart("done"),)),
     )
     store = FakeStore()
     loop = build_loop(
@@ -442,7 +447,7 @@ async def test_streamed_step_logs_finish_reason_and_usage_without_delta_records(
 
 async def test_fixed_clock_and_ids_produce_identical_runs() -> None:
     async def run_once():
-        backend = ScriptedBackend(Completion(content="reply"))
+        backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
         store = FakeStore()
         memory = FakeMemory(records=(MemoryRecord(id="memory-1", text="fact"),))
         loop = build_loop(
@@ -497,7 +502,7 @@ async def test_deltas_are_emitted_in_order_between_request_and_response() -> Non
         "b",
         "c",
     ]
-    assert events[-2].completion.content == "abc"
+    assert events[-2].completion.text == "abc"
 
 
 async def test_backend_error_carries_its_kind_on_turn_failed() -> None:
@@ -529,7 +534,7 @@ async def test_stream_without_done_fails_as_bad_response() -> None:
 
     session = await store.get(session_id)
     assert [message.role for message in session.messages] == ["user"]
-    assert session.messages[0].content == "hello"
+    assert session.messages[0].text == "hello"
 
 
 async def test_closing_the_event_iterator_cancels_the_backend_without_partial_history() -> None:
@@ -558,11 +563,11 @@ async def test_closing_the_event_iterator_cancels_the_backend_without_partial_hi
 
     session = await store.get(session_id)
     assert [message.role for message in session.messages] == ["user"]
-    assert session.messages[0].content == "hello"
+    assert session.messages[0].text == "hello"
 
 
 async def test_session_conflict_ends_the_turn() -> None:
-    backend = ScriptedBackend(Completion(content="reply"))
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
     store = ConflictStore()
     loop = build_loop(backend, store=store)
     agent = AgentConfig(id="agent-1", name="aodev")
@@ -575,7 +580,7 @@ async def test_session_conflict_ends_the_turn() -> None:
 
 
 async def test_storage_error_ends_the_turn() -> None:
-    backend = ScriptedBackend(Completion(content="reply"))
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
     store = StorageErrorStore()
     loop = build_loop(backend, store=store)
     agent = AgentConfig(id="agent-1", name="aodev")

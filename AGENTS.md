@@ -168,7 +168,8 @@ Rules for changing the API contract:
 - HTTP server configuration: the `[server]` table in the config file (overridable via CLI options or
   `AODEV_SERVER_*` environment variables) sets `host`, `port`, `token_env`, `cors_origins`,
   `event_retention_seconds`, `max_retained_turns`, `max_events_per_turn`, `max_request_bytes`,
-  `cancel_wait_seconds` and `shutdown_grace_seconds`. The default bind is loopback (`127.0.0.1`);
+  `cancel_wait_seconds`, `shutdown_grace_seconds` and optional `web_dir` (also `--web-dir` or
+  `AODEV_SERVER_WEB_DIR`), which serves a built UI from `/`. The default bind is loopback (`127.0.0.1`);
   binding a non-loopback address refuses to start unless the bearer token env var named by
   `token_env` is set. Bearer auth (constant-time compare, `WWW-Authenticate: Bearer`) protects all
   non-public paths (`/v1/info` and `/v1/backends/*` stay public) when a token is configured. CORS is
@@ -177,17 +178,27 @@ Rules for changing the API contract:
   `uv sync`. It is imported lazily, only when a `llamacpp` backend is created.
 - Keep the MVP minimal. Do not build abstractions for cluster concerns in Python.
 
+- Messages have role-specific typed content parts. Reasoning and unknown parts are retained in history
+  but stripped from inference prompts; only assistant messages carry reasoning and generation metadata.
+  The coordinated `refine-message-model` change revises the existing v1 message shape once, on the
+  stated assumption that there are no external v1 clients.
+
 - Session storage conventions: the `SessionStore` protocol in `aodev-core` is store-agnostic — ids
   and cursors are opaque strings and nothing SQLite-specific may leak through it, because a cluster
   will use a different store. The SQLite schema (in `aodev-store`) is private to the Python
-  implementation and is not a compatibility contract with any other implementation. Every schema
+  implementation and is not a compatibility contract with any other implementation. Before rebuilding messages, SQLite writes and verifies a WAL-consistent `<database>.bak-<version>`
+  backup; an existing backup is never overwritten. Legacy incompatible fields are discarded, while
+  system/unknown roles and orphan tool messages become user messages with their text preserved. To roll
+  back, stop the server and restore the backup with its matching older code. Every schema
   change requires an ordered migration (applied at open, tracked via `PRAGMA user_version`) and a
   test; a database newer than the code understands is refused with `StorageError`. Message text is
   never logged above `DEBUG`.
 
 - Session commands: `aodev run`/`aodev chat` continue a session with `--session ID` (unique prefix
   allowed) or `--last`, and `--title` names a new session; `--system-prompt` is rejected when
-  continuing. `aodev sessions {list,show,rename,delete,export}` manage sessions and `aodev db info`
+  continuing. `aodev sessions {list,show,rename,delete,export}` manage sessions; `show --reasoning` reveals
+  reasoning and `show --full` includes generation details. JSON exports preserve typed parts and
+  Markdown exports include quoted reasoning. `aodev db info`
   reports database details. `--ephemeral` selects the in-memory store and leaves no file behind.
 
 ## 6. Rust (`cargo`)
@@ -228,6 +239,11 @@ Product code never imports `tools` or `xtask`.
 - A pure client of the HTTP API. No server-side coupling to `py/` or `rs/`.
 - Must work unchanged against a single-host server and a cluster.
 - Do not show or require node-level concepts unless the API exposes the optional node dimension.
+- TypeScript, React, Vite and pnpm live in `web/`, with Node pinned in `.node-version`.
+  Use Biome, Vitest/Testing Library and Playwright for checks. Generate API types from
+  `api/openapi.yaml`; never edit them by hand. Fix contract gaps in `api/` first.
+- `just web-install`, `web-gen`, `web-gen-check`, `web-dev`, `web-build`, `web-test`,
+  `web-lint` and `web-e2e` are the web workflow entry points.
 
 ## 9. Commands
 

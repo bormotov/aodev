@@ -1,0 +1,220 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import example from "../../../../api/examples/message.example.json";
+import { Chat } from "./Chat";
+
+const mocks = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+  stream: vi.fn(),
+}));
+vi.mock("../../api/client", async (original) => ({
+  ...(await original()),
+  createApi: () => ({ GET: mocks.get, POST: mocks.post }),
+}));
+vi.mock("../../api/stream", () => ({ streamTurn: mocks.stream }));
+const connection = {
+  baseUrl: "http://localhost/v1",
+  token: "",
+  implementation: "test",
+  version: "1.0.0",
+  capabilities: ["sessions"],
+};
+function renderChat() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <Chat connection={connection} sessionId="s1" onUnauthorized={() => {}} />
+    </QueryClientProvider>,
+  );
+}
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.get.mockImplementation(
+    async (
+      path: string,
+      options?: { params?: { query?: { cursor?: string } } },
+    ) => {
+      if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+      if (path === "/sessions/{session_id}")
+        return { data: { id: "s1", title: "", active_turn_id: null } };
+      if (path.endsWith("/messages"))
+        return {
+          data: options?.params?.query?.cursor
+            ? {
+                items: [
+                  {
+                    ...example,
+                    id: "second",
+                    content: [{ type: "text", text: "Second page" }],
+                  },
+                ],
+                next_cursor: null,
+              }
+            : { items: [example], next_cursor: "next" },
+        };
+      return { data: { id: "t1", status: "finished" } };
+    },
+  );
+  mocks.stream.mockResolvedValue(undefined);
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+it("loads all transcript pages and sends on Enter but not Shift+Enter", async () => {
+  renderChat();
+  expect(await screen.findByText("Second page")).toBeTruthy();
+  const composer = screen.getByLabelText("Message");
+  fireEvent.change(composer, { target: { value: "hello" } });
+  fireEvent.keyDown(composer, { key: "Enter", shiftKey: true });
+  expect(mocks.post).not.toHaveBeenCalled();
+  mocks.post.mockResolvedValue({
+    data: { id: "t1", user_message_id: "new" },
+    response: { ok: true },
+  });
+  fireEvent.keyDown(composer, { key: "Enter" });
+  await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
+  expect(await screen.findByText("hello")).toBeTruthy();
+});
+
+it("does not automatically resend an uncertain submission", async () => {
+  mocks.post.mockRejectedValue(new TypeError("offline"));
+  renderChat();
+  await screen.findByText("Second page");
+  const composer = screen.getByLabelText("Message");
+  fireEvent.change(composer, { target: { value: "hello" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "avoid sending twice",
+  );
+  expect(mocks.post).toHaveBeenCalledTimes(1);
+});
+
+it("attaches to the active turn after a busy response", async () => {
+  let sessionReads = 0;
+  const original = mocks.get.getMockImplementation();
+  if (!original) throw new Error("Missing mock implementation");
+  mocks.get.mockImplementation(async (path: string, options: unknown) => {
+    if (path === "/sessions/{session_id}" && ++sessionReads > 1)
+      return { data: { id: "s1", title: "", active_turn_id: "active" } };
+    return original(path, options);
+  });
+  mocks.post.mockResolvedValue({
+    response: { status: 409, ok: false },
+    error: { code: "session_busy" },
+  });
+  renderChat();
+  await screen.findByText("Second page");
+  fireEvent.change(screen.getByLabelText("Message"), {
+    target: { value: "unsent" },
+  });
+  fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+  await waitFor(() => expect(mocks.stream).toHaveBeenCalled());
+  expect(document.querySelector("article")?.textContent).not.toContain(
+    "unsent",
+  );
+});
+
+it("reattaches an active turn and refreshes persisted messages on terminal event", async () => {
+  const original = mocks.get.getMockImplementation();
+  if (!original) throw new Error("Missing mock implementation");
+  let sessionReads = 0;
+  mocks.get.mockImplementation(async (path: string, options: unknown) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "",
+          active_turn_id: ++sessionReads === 1 ? "active" : null,
+        },
+      };
+    return original(path, options);
+  });
+  mocks.stream.mockImplementation(
+    async (options: { onFrame: (frame: object) => boolean }) => {
+      options.onFrame({
+        id: "1",
+        data: JSON.stringify({
+          type: "turn.finished",
+          turn: {
+            id: "active",
+            session_id: "s1",
+            status: "finished",
+            started_at: "2026-01-01T00:00:00Z",
+          },
+        }),
+      });
+    },
+  );
+  renderChat();
+  await waitFor(() => expect(mocks.stream).toHaveBeenCalledOnce());
+  await waitFor(() =>
+    expect(
+      mocks.get.mock.calls.filter(([path]) => path.endsWith("/messages"))
+        .length,
+    ).toBeGreaterThan(2),
+  );
+  expect(await screen.findByText("Assistant reply completed.")).toBeTruthy();
+});
+
+it("polls and refreshes when replay events have expired", async () => {
+  const original = mocks.get.getMockImplementation();
+  if (!original) throw new Error("Missing mock implementation");
+  mocks.get.mockImplementation(async (path: string, options: unknown) => {
+    if (path === "/sessions/{session_id}")
+      return { data: { id: "s1", title: "", active_turn_id: "active" } };
+    if (path.endsWith("/{turn_id}"))
+      return {
+        data: {
+          id: "active",
+          session_id: "s1",
+          status: "failed",
+          reason: "backend_error",
+          detail: "failed",
+          started_at: "2026-01-01T00:00:00Z",
+        },
+      };
+    return original(path, options);
+  });
+  mocks.stream.mockImplementation(
+    async (options: { onExpired: () => Promise<void> }) => {
+      await options.onExpired();
+    },
+  );
+  renderChat();
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "backend_error",
+  );
+  expect(
+    mocks.get.mock.calls.some(([path]) => path.endsWith("/{turn_id}")),
+  ).toBe(true);
+});
+
+it("shows reconnecting after a dropped event stream", async () => {
+  const original = mocks.get.getMockImplementation();
+  if (!original) throw new Error("Missing mock implementation");
+  mocks.get.mockImplementation(async (path: string, options: unknown) =>
+    path === "/sessions/{session_id}"
+      ? { data: { id: "s1", title: "", active_turn_id: "active" } }
+      : original(path, options),
+  );
+  mocks.stream.mockImplementation(
+    async (options: { onDisconnect: () => void }) => options.onDisconnect(),
+  );
+  renderChat();
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Reconnecting",
+  );
+});

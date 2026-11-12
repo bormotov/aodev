@@ -1,0 +1,70 @@
+"""Checks for role restrictions and forward-compatible content parts."""
+
+import json
+from pathlib import Path
+
+import jsonschema
+import pytest
+import yaml
+
+SCHEMA = json.loads((Path(__file__).parents[2] / "api/schemas/message.json").read_text())
+OPENAPI = yaml.safe_load((Path(__file__).parents[2] / "api/openapi.yaml").read_text())
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"id": "u1", "role": "user", "content": [{"type": "text", "text": "hello"}]},
+        {"id": "a1", "role": "assistant", "content": [{"type": "reasoning", "text": "why"}]},
+        {"id": "t1", "role": "tool", "tool_call_id": "c1", "content": []},
+        {"id": "a2", "role": "assistant", "content": [{"type": "future", "data": {"v": 1}}]},
+    ],
+)
+def test_valid_messages(message):
+    jsonschema.validate(message, SCHEMA)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"id": "u1", "role": "user", "content": [{"type": "reasoning", "text": "why"}]},
+        {"id": "u1", "role": "user", "content": [], "tool_calls": []},
+        {"id": "t1", "role": "tool", "content": []},
+        {"id": "a1", "role": "assistant", "content": [{"type": "text"}]},
+    ],
+)
+def test_invalid_messages(message):
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(message, SCHEMA)
+
+
+def test_turn_input_allows_only_one_text_form():
+    operation = OPENAPI["paths"]["/sessions/{session_id}/turns"]["post"]
+    schema = operation["requestBody"]["content"]["application/json"]["schema"]
+    validator = jsonschema.Draft202012Validator(
+        {
+            **OPENAPI,
+            "$ref": (
+                "#/paths/~1sessions~1{session_id}~1turns/post/"
+                "requestBody/content/application~1json/schema"
+            ),
+        }
+    )
+    assert schema["additionalProperties"] is False
+    assert validator.is_valid({"content": [{"type": "text", "text": "hi"}]})
+    assert not validator.is_valid({"text": "hi", "content": []})
+    assert not validator.is_valid({"content": [{"type": "reasoning", "text": "private"}]})
+
+
+def test_reasoning_fixture_and_generation_validate():
+    message = {
+        "id": "assistant1",
+        "role": "assistant",
+        "content": [{"type": "reasoning", "text": "private"}, {"type": "text", "text": "reply"}],
+        "generation": {"backend_id": "conformance"},
+    }
+    jsonschema.validate(message, SCHEMA)
+    event_schema = json.loads((Path(__file__).parents[2] / "api/schemas/event.json").read_text())
+    jsonschema.validate(
+        {"type": "model.delta", "part": "reasoning", "text": "private"}, event_schema
+    )

@@ -4,29 +4,33 @@ import pytest
 from aodev_core.domain import (
     ROLES,
     AgentConfig,
+    AssistantMessage,
     BackendConfig,
     BackendStatus,
     Completion,
     CompletionRequest,
     Done,
     MemoryRecord,
-    Message,
     Session,
+    SystemMessage,
     TextDelta,
+    TextPart,
     ToolCall,
     ToolCallChunk,
+    ToolMessage,
     ToolResult,
     ToolSpec,
     Usage,
+    UserMessage,
 )
 
 DOMAIN_OBJECTS = [
     ToolCall(id="call-1", name="echo"),
-    Message(id="msg-1", role="user", content="hello"),
+    UserMessage(id="msg-1", content=(TextPart("hello"),)),
     ToolSpec(name="echo"),
     ToolResult(tool_call_id="call-1", content="done"),
     Usage(prompt_tokens=1, completion_tokens=2),
-    Completion(content="reply"),
+    Completion(content=(TextPart("reply"),)),
     CompletionRequest(messages=()),
     TextDelta(text="hello"),
     ToolCallChunk(call=ToolCall(id="call-1", name="echo")),
@@ -50,10 +54,14 @@ def test_domain_objects_are_frozen_and_slotted(obj: object) -> None:
 
 def test_messages_support_four_roles() -> None:
     assert ROLES == ("system", "user", "assistant", "tool")
-    for role in ROLES:
-        message = Message(id="msg", role=role, content="text")
-        assert message.role == role
-        assert message.content == "text"
+    messages = (
+        SystemMessage("msg", (TextPart("text"),)),
+        UserMessage("msg", (TextPart("text"),)),
+        AssistantMessage("msg", (TextPart("text"),)),
+        ToolMessage("msg", "call", (TextPart("text"),)),
+    )
+    assert tuple(message.role for message in messages) == ROLES
+    assert all(message.text == "text" for message in messages)
 
 
 def test_agent_config_defaults_to_eight_steps() -> None:
@@ -65,7 +73,7 @@ def test_agent_config_defaults_to_the_stub_backend() -> None:
 
 
 def test_completion_and_request_metadata_defaults() -> None:
-    completion = Completion(content="reply")
+    completion = Completion(content=(TextPart("reply"),))
     request = CompletionRequest(messages=())
 
     assert completion.finish_reason == "stop"

@@ -32,6 +32,30 @@ conformance-py:
 api-lint:
     uv run --package aodev-tools aodev-tools api lint
 
+web-install:
+    cd web && pnpm install --frozen-lockfile
+
+web-gen:
+    cd web && pnpm gen
+
+web-gen-check:
+    cd web && pnpm gen:check
+
+web-dev:
+    cd web && pnpm dev
+
+web-build:
+    cd web && pnpm build
+
+web-test:
+    cd web && pnpm test
+
+web-lint:
+    cd web && pnpm lint
+
+web-e2e:
+    cd web && pnpm e2e
+
 rs-test:
     cargo test --workspace
 

@@ -9,7 +9,7 @@ does not deep-freeze their contents.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from typing import Any, Literal
 
 Role = Literal["system", "user", "assistant", "tool"]
@@ -27,15 +27,140 @@ class ToolCall:
 
 
 @dataclass(frozen=True, slots=True)
-class Message:
-    """A single message in a session history or a backend prompt."""
+class TextPart:
+    text: str
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.text, str):
+            raise ValueError("text must be a string")
+
+
+@dataclass(frozen=True, slots=True)
+class ReasoningPart:
+    text: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.text, str):
+            raise ValueError("reasoning must be a string")
+
+
+@dataclass(frozen=True, slots=True)
+class UnknownPart:
+    type: str
+    data: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        if not self.type or self.type in {"text", "reasoning"}:
+            raise ValueError("unknown part must have an unrecognized type")
+        if self.data.get("type") != self.type:
+            raise ValueError("unknown part data must carry the same type")
+
+
+ContentPart = TextPart | ReasoningPart | UnknownPart
+
+
+def _validate_parts(content: tuple[ContentPart, ...], *, reasoning: bool, unknown: bool) -> None:
+    if not isinstance(content, tuple):
+        raise ValueError("content must be a tuple of parts")
+    for part in content:
+        if isinstance(part, TextPart):
+            continue
+        if isinstance(part, ReasoningPart) and reasoning:
+            continue
+        if isinstance(part, UnknownPart) and unknown:
+            continue
+        raise ValueError("content part is not valid for this message")
+
+
+class _MessageText:
+    __slots__ = ()
+    content: tuple[ContentPart, ...]
+
+    @property
+    def text(self) -> str:
+        return "".join(part.text for part in self.content if isinstance(part, TextPart))
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationInfo:
+    backend_id: str
+    model: str | None = None
+    finish_reason: str | None = None
+    usage: Usage | None = None
+    duration_ms: int | None = None
+
+    def __post_init__(self) -> None:
+        if not self.backend_id:
+            raise ValueError("backend_id is required")
+        if self.duration_ms is not None and self.duration_ms < 0:
+            raise ValueError("duration_ms must be nonnegative")
+
+
+@dataclass(frozen=True, slots=True)
+class UserMessage(_MessageText):
     id: str
-    role: Role
-    content: str
-    tool_calls: tuple[ToolCall, ...] = ()
-    tool_call_id: str | None = None
+    content: tuple[ContentPart, ...]
     created_at: str | None = None
+    allow_unknown: InitVar[bool] = False
+    role: Literal["user"] = field(default="user", init=False)
+
+    def __post_init__(self, allow_unknown: bool) -> None:
+        if not self.id:
+            raise ValueError("message id is required")
+        _validate_parts(self.content, reasoning=False, unknown=allow_unknown)
+
+
+@dataclass(frozen=True, slots=True)
+class AssistantMessage(_MessageText):
+    id: str
+    content: tuple[ContentPart, ...]
+    tool_calls: tuple[ToolCall, ...] = ()
+    generation: GenerationInfo | None = None
+    created_at: str | None = None
+    allow_unknown: InitVar[bool] = False
+    role: Literal["assistant"] = field(default="assistant", init=False)
+
+    def __post_init__(self, allow_unknown: bool) -> None:
+        if not self.id:
+            raise ValueError("message id is required")
+        _validate_parts(self.content, reasoning=True, unknown=allow_unknown)
+        if not isinstance(self.tool_calls, tuple) or not all(
+            isinstance(c, ToolCall) for c in self.tool_calls
+        ):
+            raise ValueError("tool_calls must be a tuple of tool calls")
+
+
+@dataclass(frozen=True, slots=True)
+class ToolMessage(_MessageText):
+    id: str
+    tool_call_id: str
+    content: tuple[ContentPart, ...]
+    created_at: str | None = None
+    allow_unknown: InitVar[bool] = False
+    role: Literal["tool"] = field(default="tool", init=False)
+
+    def __post_init__(self, allow_unknown: bool) -> None:
+        if not self.id:
+            raise ValueError("message id is required")
+        if not self.tool_call_id:
+            raise ValueError("tool_call_id is required")
+        _validate_parts(self.content, reasoning=False, unknown=allow_unknown)
+
+
+@dataclass(frozen=True, slots=True)
+class SystemMessage(_MessageText):
+    id: str
+    content: tuple[ContentPart, ...]
+    created_at: str | None = None
+    role: Literal["system"] = field(default="system", init=False)
+
+    def __post_init__(self) -> None:
+        if not self.id:
+            raise ValueError("message id is required")
+        _validate_parts(self.content, reasoning=False, unknown=False)
+
+
+Message = UserMessage | AssistantMessage | ToolMessage | SystemMessage
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,18 +184,30 @@ class ToolResult:
 class Usage:
     """Token counts reported by an inference backend."""
 
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+
+    def __post_init__(self) -> None:
+        if any(
+            value is not None and value < 0
+            for value in (self.prompt_tokens, self.completion_tokens)
+        ):
+            raise ValueError("token counts must be nonnegative")
 
 
 @dataclass(frozen=True, slots=True)
 class Completion:
     """A backend response: either text, tool calls, or both."""
 
-    content: str | None = None
+    content: tuple[TextPart | ReasoningPart, ...] = ()
     tool_calls: tuple[ToolCall, ...] = ()
     finish_reason: str = "stop"
     usage: Usage | None = None
+    model: str | None = None
+
+    @property
+    def text(self) -> str:
+        return "".join(part.text for part in self.content if isinstance(part, TextPart))
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +228,13 @@ class TextDelta:
 
 
 @dataclass(frozen=True, slots=True)
+class ReasoningDelta:
+    """A fragment of model reasoning, not replayed in prompts."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class ToolCallChunk:
     """A complete tool call produced by a backend."""
 
@@ -103,9 +247,10 @@ class Done:
 
     finish_reason: str = "stop"
     usage: Usage | None = None
+    model: str | None = None
 
 
-CompletionChunk = TextDelta | ToolCallChunk | Done
+CompletionChunk = TextDelta | ReasoningDelta | ToolCallChunk | Done
 
 
 @dataclass(frozen=True, slots=True)

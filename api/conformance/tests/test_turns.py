@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import jsonschema
+import pytest
 from conftest import auth_headers
 
 
@@ -37,6 +38,55 @@ def _load_schema(name: str) -> dict:
 
 TURN_SCHEMA = _load_schema("turn.json")
 SESSION_SCHEMA = _load_schema("session.json")
+
+
+def _terminal_event(base_url: str, session_id: str, turn_id: str) -> dict:
+    import json
+
+    import httpx
+
+    response = httpx.get(
+        f"{base_url}/sessions/{session_id}/turns/{turn_id}/events",
+        headers=auth_headers(),
+        timeout=10.0,
+    )
+    assert response.status_code == 200, response.text
+    events = [
+        json.loads(line[5:].strip())
+        for line in response.text.splitlines()
+        if line.startswith("data:")
+    ]
+    terminal = [
+        event
+        for event in events
+        if event["type"] in {"turn.finished", "turn.failed", "turn.cancelled"}
+    ]
+    assert len(terminal) == 1
+    return terminal[0]
+
+
+@pytest.mark.parametrize(
+    "text,status", [("hello", "finished"), ("/fail", "failed"), ("/slow", "cancelled")]
+)
+def test_terminal_event_matches_persisted_turn(base_url: str, text: str, status: str) -> None:
+    backends = _get(base_url, "/backends")["backends"]
+    if not any(backend["id"] == "conformance" for backend in backends):
+        pytest.skip("requires deterministic conformance backend")
+    session = _post(base_url, "/sessions", {"system_prompt": "", "backend_id": "conformance"})
+    turn = _post(base_url, f"/sessions/{session['id']}/turns", {"text": text})
+    path = f"/sessions/{session['id']}/turns/{turn['id']}"
+    if status == "cancelled":
+        _post(base_url, path + "/cancel", {})
+    event = _terminal_event(base_url, session["id"], turn["id"])
+    stored = _get(base_url, path)
+    assert event["type"] == f"turn.{status}"
+    assert event["turn"]["id"] == stored["id"]
+    assert event["turn"]["status"] == stored["status"] == status
+    assert event["turn"]["user_message_id"] == stored["user_message_id"]
+    if status == "failed":
+        assert event["turn"]["reason"] == stored["reason"] == "backend_error"
+        assert event["turn"]["detail"] == stored["detail"]
+        assert stored["detail"]
 
 
 def _create_session(base_url: str) -> dict:

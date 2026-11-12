@@ -13,9 +13,12 @@ from aodev_core.domain import (
     MemoryRecord,
     Message,
     Page,
+    ReasoningDelta,
+    ReasoningPart,
     Session,
     SessionSummary,
     TextDelta,
+    TextPart,
     ToolCall,
     ToolCallChunk,
     ToolResult,
@@ -73,11 +76,16 @@ class ScriptedBackend:
         if not self._completions:
             raise AssertionError("scripted backend ran out of completions")
         completion = self._completions.pop(0)
-        if completion.content is not None:
-            yield TextDelta(completion.content)
+        for part in completion.content:
+            if isinstance(part, TextPart):
+                yield TextDelta(part.text)
+            elif isinstance(part, ReasoningPart):
+                yield ReasoningDelta(part.text)
         for call in completion.tool_calls:
             yield ToolCallChunk(call)
-        yield Done(finish_reason=completion.finish_reason, usage=completion.usage)
+        yield Done(
+            finish_reason=completion.finish_reason, usage=completion.usage, model=completion.model
+        )
 
 
 class BlockingBackend:
@@ -120,17 +128,7 @@ class FakeStore:
         session = await self.get(session_id)
         if expected_count is not None and len(session.messages) != expected_count:
             raise SessionConflict(session_id, expected_count, len(session.messages))
-        stored = [
-            Message(
-                id=message.id,
-                role=message.role,
-                content=message.content,
-                tool_calls=message.tool_calls,
-                tool_call_id=message.tool_call_id,
-                created_at=message.created_at,
-            )
-            for message in messages
-        ]
+        stored = list(messages)
         updated = Session(
             id=session.id,
             agent=session.agent,

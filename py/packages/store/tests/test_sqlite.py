@@ -7,7 +7,7 @@ import os
 import sqlite3
 
 import pytest
-from aodev_core.domain import AgentConfig, Message
+from aodev_core.domain import AgentConfig, TextPart, UserMessage
 from aodev_core.errors import SessionConflict, SessionNotFound, StorageError
 from aodev_store import SqliteSessionStore
 
@@ -23,13 +23,13 @@ async def test_data_survives_close_and_reopen(db_path: str) -> None:
     store = SqliteSessionStore(db_path)
     session = await store.create(AGENT, title="T")
     await store.append(
-        session.id, [Message(id="m1", role="user", content="hello")], expected_count=0
+        session.id, [UserMessage(id="m1", content=(TextPart("hello"),))], expected_count=0
     )
     await store.aclose()
 
     reopened = SqliteSessionStore(db_path)
     got = await reopened.get(session.id)
-    assert [m.content for m in got.messages] == ["hello"]
+    assert [m.text for m in got.messages] == ["hello"]
     assert got.title == "T"
     await reopened.aclose()
 
@@ -44,7 +44,7 @@ async def test_fresh_database_gets_current_version(db_path: str) -> None:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert version == 2
+    assert version == 3
 
 
 async def test_newer_schema_is_refused(db_path: str) -> None:
@@ -74,7 +74,7 @@ async def test_concurrent_appends_conflict_instead_of_interleaving(db_path: str)
     async def first_writer() -> None:
         await store.append(
             session.id,
-            [Message(id="m-1", role="user", content="first")],
+            [UserMessage(id="m-1", content=(TextPart("first"),))],
             expected_count=0,
         )
         first_done.set()
@@ -84,7 +84,7 @@ async def test_concurrent_appends_conflict_instead_of_interleaving(db_path: str)
         try:
             await store.append(
                 session.id,
-                [Message(id="m-2", role="user", content="second")],
+                [UserMessage(id="m-2", content=(TextPart("second"),))],
                 expected_count=0,
             )
         except BaseException as exc:

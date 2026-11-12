@@ -11,7 +11,15 @@ import asyncio
 import os
 
 import pytest
-from aodev_core.domain import AgentConfig, Message, SessionSummary, Turn
+from aodev_core.domain import (
+    AgentConfig,
+    AssistantMessage,
+    SessionSummary,
+    TextPart,
+    ToolMessage,
+    Turn,
+    UserMessage,
+)
 from aodev_core.errors import AmbiguousSessionId, SessionConflict, SessionNotFound
 from aodev_core.protocols import SessionStore, TurnStore
 from aodev_store import InMemorySessionStore, SqliteSessionStore
@@ -64,8 +72,8 @@ async def test_create_then_get_returns_the_same_session(session_store: SessionSt
 async def test_append_preserves_order(session_store: SessionStore) -> None:
     session = await _create(session_store)
     messages = [
-        Message(id="message-1", role="user", content="one"),
-        Message(id="message-2", role="assistant", content="two"),
+        UserMessage(id="message-1", content=(TextPart("one"),)),
+        AssistantMessage(id="message-2", content=(TextPart("two"),)),
     ]
 
     await session_store.append(session.id, messages[:1], expected_count=0)
@@ -81,7 +89,7 @@ async def test_append_rejects_stale_expected_count(session_store: SessionStore) 
     with pytest.raises(SessionConflict):
         await session_store.append(
             session.id,
-            [Message(id="m", role="user", content="x")],
+            [UserMessage(id="m", content=(TextPart("x"),))],
             expected_count=99,
         )
 
@@ -97,7 +105,7 @@ async def test_append_to_unknown_session_raises_session_not_found(
     with pytest.raises(SessionNotFound):
         await session_store.append(
             "missing",
-            [Message(id="m", role="user", content="x")],
+            [UserMessage(id="m", content=(TextPart("x"),))],
         )
 
 
@@ -202,8 +210,8 @@ async def test_close_is_idempotent(session_store: SessionStore) -> None:
 async def test_atomic_append(session_store: SessionStore) -> None:
     session = await _create(session_store)
     messages = [
-        Message(id="m-1", role="user", content="one"),
-        Message(id="m-2", role="assistant", content="two"),
+        UserMessage(id="m-1", content=(TextPart("one"),)),
+        AssistantMessage(id="m-2", content=(TextPart("two"),)),
     ]
     await session_store.append(session.id, messages, expected_count=0)
     stored = await session_store.get(session.id)
@@ -213,9 +221,9 @@ async def test_atomic_append(session_store: SessionStore) -> None:
 async def test_list_messages_returns_messages_in_order(session_store: SessionStore) -> None:
     session = await _create(session_store)
     messages = [
-        Message(id="m-1", role="user", content="one"),
-        Message(id="m-2", role="assistant", content="two"),
-        Message(id="m-3", role="tool", content="three"),
+        UserMessage(id="m-1", content=(TextPart("one"),)),
+        AssistantMessage(id="m-2", content=(TextPart("two"),)),
+        ToolMessage(id="m-3", content=(TextPart("three"),), tool_call_id="call-1"),
     ]
     await session_store.append(session.id, messages[:1], expected_count=0)
     await session_store.append(session.id, messages[1:], expected_count=1)
@@ -227,7 +235,7 @@ async def test_list_messages_returns_messages_in_order(session_store: SessionSto
 
 async def test_list_messages_is_cursor_paginated(session_store: SessionStore) -> None:
     session = await _create(session_store)
-    messages = [Message(id=f"m-{i}", role="user", content=str(i)) for i in range(6)]
+    messages = [UserMessage(id=f"m-{i}", content=(TextPart(str(i)),)) for i in range(6)]
     await session_store.append(session.id, messages, expected_count=0)
 
     all_ids: list[str] = []
@@ -248,7 +256,7 @@ async def test_list_messages_cursor_resumes_after_last_page_item(
     session = await _create(session_store)
     await session_store.append(
         session.id,
-        [Message(id=f"m-{i}", role="user", content=str(i)) for i in range(4)],
+        [UserMessage(id=f"m-{i}", content=(TextPart(str(i)),)) for i in range(4)],
         expected_count=0,
     )
     first = await session_store.list_messages(session.id, limit=2)
@@ -267,7 +275,7 @@ async def test_append_returns_stored_messages_with_ids_and_timestamps(
     session_store: SessionStore,
 ) -> None:
     session = await _create(session_store)
-    messages = [Message(id="m-1", role="user", content="one")]
+    messages = [UserMessage(id="m-1", content=(TextPart("one"),))]
     stored = await session_store.append(session.id, messages, expected_count=0)
     assert [m.id for m in stored] == ["m-1"]
     assert stored[0].created_at is not None
@@ -359,7 +367,7 @@ async def test_store_supports_concurrent_appends(session_store: SessionStore) ->
     async def append_one(message_id: str, expected_count: int) -> None:
         await session_store.append(
             session.id,
-            [Message(id=message_id, role="user", content=message_id)],
+            [UserMessage(id=message_id, content=(TextPart(message_id),))],
             expected_count=expected_count,
         )
 
