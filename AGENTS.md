@@ -77,7 +77,7 @@ the tree without `cd`. The root holds only manifests and config; all code lives 
 ├── rs/                       # Rust cluster (cargo workspace members)
 │   ├── crates/{core,inference,store,server}/
 │   └── xtask/                # Rust-specific dev tooling
-├── tools/                    # Python dev tooling (uv member, not part of the product)
+├── devtools/                 # Python dev tooling (uv member, not part of the product)
 ├── scripts/                  # one-off scripts, bootstrap.sh
 └── docs/                     # architecture notes, ADRs
 ```
@@ -122,7 +122,7 @@ Rules for changing the API contract:
 - Everything is managed with **uv from the repository root**: `uv sync`, `uv run ...`, `uv add --package <member> ...`.
   Never use bare `pip` or hand-activated virtualenvs. The Python version is pinned in `.python-version`.
 - The root `pyproject.toml` is a virtual workspace root (`package = false`). Members: `py/packages/*`,
-  `tools`, `api/conformance`. One lock, one `.venv`, shared dev dependency group
+  `devtools`, `api/conformance`. One lock, one `.venv`, shared dev dependency group
   (pytest, ruff, httpx) defined in the root.
 - Runtime dependencies belong to the member that needs them (`uv add --package aodev-server <dep>`),
   never to the root. The root only carries the dev group.
@@ -130,7 +130,7 @@ Rules for changing the API contract:
   `[tool.uv.sources] aodev-core = { workspace = true }`.
 - Dependency direction (strict): `server` -> `core`, `inference`, `store`; `inference` and `store`
   -> `core`; `core` -> nothing in this repo. `core` must not import a web framework, a DB driver,
-  or an inference SDK. `tools` may depend on any member; no member depends on `tools`.
+  or an inference SDK. `devtools` may depend on any member; no member depends on `devtools`.
 - Deploying one component: `uv sync --package aodev-server --frozen`.
 - Target: a single host, including Apple Silicon (arm64 macOS) and Linux.
 - The agent loop lives in `core` and talks to the outside world only through small interfaces
@@ -227,12 +227,18 @@ Rules for changing the API contract:
 | Need                                                              | Place                                     |
 |-------------------------------------------------------------------|-------------------------------------------|
 | Task entry points for humans and CI                               | `justfile` (thin; real logic elsewhere)   |
-| Language-neutral dev tooling (client generation, fixtures, env)   | `tools/` (Python, uv member)              |
+| Language-neutral dev tooling (client generation, fixtures, env)   | `devtools/` (Python, uv member)              |
 | Tooling that needs Rust code or is tightly bound to cargo         | `rs/xtask` (`cargo xtask <cmd>`)          |
 | Throwaway one-off scripts                                         | `scripts/` (use PEP 723 inline deps if they need packages) |
 
-Do not duplicate the same tool in Python and Rust. If it is language-neutral, it lives in `tools/`.
-Product code never imports `tools` or `xtask`.
+Do not duplicate the same tool in Python and Rust. If it is language-neutral, it lives in `devtools/`.
+Product code never imports `devtools` or `xtask`.
+
+### Terminology
+
+"tool" always means an agent tool: a function the model can call (`ToolCall`, `ToolSpec`,
+`ToolRegistry`, `StubTool`, `aodev_core.tools`). Development tooling is "devtools" and lives in
+`devtools/` (Python) or `rs/xtask` (Rust-specific). Do not use "tool" for development tooling.
 
 ## 8. WebUI (`web/`)
 
