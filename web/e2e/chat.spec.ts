@@ -2,7 +2,6 @@ import { expect, test } from "@playwright/test";
 
 test("session lifecycle and streaming recovery", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Connect" }).click();
   await expect(page.getByRole("alert")).toContainText("Unauthorized");
   await page.getByLabel("Token (optional)").fill("e2e-secret");
   await page.getByRole("button", { name: "Connect" }).click();
@@ -54,6 +53,7 @@ test("narrow layout supports keyboard drawer and dark color scheme", async ({
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto("/");
+  await expect(page.getByRole("alert")).toContainText("Unauthorized");
   await page.getByLabel("Token (optional)").fill("e2e-secret");
   await page.getByRole("button", { name: "Connect" }).click();
   const drawer = page.getByRole("button", { name: "Sessions", exact: true });

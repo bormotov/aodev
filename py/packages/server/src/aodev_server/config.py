@@ -15,6 +15,7 @@ from loguru import logger
 
 from aodev_server.backends import BackendRegistry, default_registry
 from aodev_server.errors import ConfigError
+from aodev_server.local_token import ensure_token, token_path
 
 DEFAULT_CONFIG_PATH = Path("aodev.toml")
 DEFAULT_BACKEND_ID = "stub"
@@ -24,6 +25,8 @@ DEFAULT_DB_PATH = Path("data/aodev.db")
 DEFAULT_SERVER_HOST = "127.0.0.1"
 DEFAULT_SERVER_PORT = 8000
 DEFAULT_SERVER_TOKEN_ENV = "AODEV_TOKEN"
+DEFAULT_SERVER_AUTH_ENABLED = True
+DEFAULT_SERVER_ALLOWED_HOSTS: tuple[str, ...] = ()
 DEFAULT_SERVER_CORS_ORIGINS: tuple[str, ...] = ()
 DEFAULT_SERVER_EVENT_RETENTION_SECONDS = 300
 DEFAULT_SERVER_MAX_RETAINED_TURNS = 1000
@@ -37,6 +40,8 @@ __all__ = [
     "DEFAULT_BACKEND_ID",
     "DEFAULT_CONFIG_PATH",
     "DEFAULT_DB_PATH",
+    "DEFAULT_SERVER_ALLOWED_HOSTS",
+    "DEFAULT_SERVER_AUTH_ENABLED",
     "DEFAULT_SERVER_CANCEL_WAIT_SECONDS",
     "DEFAULT_SERVER_CORS_ORIGINS",
     "DEFAULT_SERVER_EVENT_RETENTION_SECONDS",
@@ -217,6 +222,9 @@ class ServerSettings:
     host: str
     port: int
     token_env: str | None
+    auth_enabled: bool
+    allowed_hosts: tuple[str, ...]
+    token: str | None
     cors_origins: tuple[str, ...]
     event_retention_seconds: int
     max_retained_turns: int
@@ -225,6 +233,7 @@ class ServerSettings:
     cancel_wait_seconds: int
     shutdown_grace_seconds: int
     web_dir: str | None = None
+    token_file: Path | None = None
 
 
 def _env(name: str) -> str | None:
@@ -249,8 +258,8 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
-def validate_bind_address(host: str, port: int, token_env: str | None) -> None:
-    """Refuse to bind a non-loopback address when no bearer token is configured.
+def validate_bind_address(host: str, port: int, auth_enabled: bool) -> None:
+    """Refuse to bind a non-loopback address when authentication is disabled.
 
     Exits the process with code 2 without binding the socket. The check is
     intentionally strict: a token is cheap and exposes the API to the network
@@ -259,11 +268,11 @@ def validate_bind_address(host: str, port: int, token_env: str | None) -> None:
 
     if _is_loopback(host):
         return
-    if token_env and _env(token_env):
+    if auth_enabled:
         return
     raise ConfigError(
         f"refusing to bind non-loopback address {host}:{port} without a bearer token "
-        f"(set {token_env or 'AODEV_TOKEN'})"
+        f"(set {DEFAULT_SERVER_TOKEN_ENV} or disable authentication only on loopback)"
     )
 
 
@@ -273,6 +282,8 @@ def load_server_settings(
     host: str | None = None,
     port: int | None = None,
     token_env: str | None = None,
+    no_auth: bool = False,
+    db_path: str | Path | None = None,
     cors_origins: tuple[str, ...] | None = None,
     event_retention_seconds: int | None = None,
     max_retained_turns: int | None = None,
@@ -282,7 +293,13 @@ def load_server_settings(
     shutdown_grace_seconds: int | None = None,
     web_dir: str | None = None,
 ) -> ServerSettings:
-    """Resolve server settings from option, environment, file, default."""
+    """Resolve server settings from option, environment, file, default.
+
+    Authentication is on by default. The expected bearer token is resolved from
+    the environment variable named by ``token_env``, otherwise from the local
+    token file next to the database (created on first start). ``no_auth``
+    disables authentication entirely.
+    """
 
     file = data.get("server") if isinstance(data, Mapping) else None
     file = file if isinstance(file, Mapping) else {}
@@ -315,14 +332,41 @@ def load_server_settings(
     else:
         cors = _parse_csv(cors_raw)
 
+    allowed_hosts_raw = resolved(
+        None,
+        DEFAULT_SERVER_ALLOWED_HOSTS,
+        "AODEV_SERVER_ALLOWED_HOSTS",
+    )
+    if isinstance(allowed_hosts_raw, (list, tuple)):
+        allowed_hosts = tuple(str(part) for part in allowed_hosts_raw)
+    else:
+        allowed_hosts = _parse_csv(allowed_hosts_raw)
+
     resolved_web_dir = resolved(web_dir, None, "AODEV_SERVER_WEB_DIR")
     if resolved_web_dir is not None and not Path(resolved_web_dir).is_dir():
         raise ConfigError(f"web directory does not exist or is not a directory: {resolved_web_dir}")
 
+    resolved_token_env = resolved(token_env, DEFAULT_SERVER_TOKEN_ENV, "AODEV_SERVER_TOKEN_ENV")
+
+    auth_enabled = not no_auth
+    token: str | None = None
+    local_token_file: Path | None = None
+    if auth_enabled:
+        env_token = _env(resolved_token_env)
+        if env_token:
+            token = env_token
+        elif db_path is not None:
+            local_token_file = token_path(db_path)
+            token = ensure_token(local_token_file)
+
     return ServerSettings(
         host=resolved(host, DEFAULT_SERVER_HOST, "AODEV_SERVER_HOST"),
         port=resolved(port, DEFAULT_SERVER_PORT, "AODEV_SERVER_PORT", cast=int),
-        token_env=resolved(token_env, DEFAULT_SERVER_TOKEN_ENV, "AODEV_SERVER_TOKEN_ENV"),
+        token_env=resolved_token_env,
+        auth_enabled=auth_enabled,
+        allowed_hosts=allowed_hosts,
+        token=token,
+        token_file=local_token_file,
         cors_origins=cors,
         event_retention_seconds=resolved(
             event_retention_seconds,
@@ -366,6 +410,9 @@ def load_server_settings(
 
 def load_server_settings_from_toml(
     config: str | Path | None = None,
+    *,
+    no_auth: bool = False,
+    db_path: str | Path | None = None,
     **overrides: Any,
 ) -> ServerSettings:
     """Load ``[server]`` settings from the config file plus CLI/env overrides.
@@ -381,4 +428,4 @@ def load_server_settings_from_toml(
             data = tomllib.loads(path.read_text(encoding="utf-8")) or {}
         except (OSError, tomllib.TOMLDecodeError):
             data = {}
-    return load_server_settings(data, **overrides)
+    return load_server_settings(data, no_auth=no_auth, db_path=db_path, **overrides)

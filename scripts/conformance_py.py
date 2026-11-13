@@ -7,8 +7,9 @@ is shut down when the suite finishes (or on failure).
 
 Usage::
 
-    python scripts/conformance_py.py                 # default port/token
-    CONFORMANCE_BASE_URL=http://127.0.0.1:9000/v1 python scripts/conformance_py.py
+    uv run python scripts/conformance_py.py
+    CONFORMANCE_TOKEN=test-token uv run python scripts/conformance_py.py
+    CONFORMANCE_BASE_URL=http://127.0.0.1:9000/v1 uv run python scripts/conformance_py.py
 
 Exits with the conformance suite's exit code.
 """
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -42,20 +44,52 @@ def _wait_for_server(base_url: str, timeout: float = 30.0) -> None:
     raise TimeoutError(f"server did not become ready at {info_url}: {last_error}")
 
 
+def _serve_authenticated() -> None:
+    """Compose the test backend with normal bearer authentication."""
+    import uvicorn
+    from aodev_core.domain import BackendConfig
+    from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+    from aodev_server.api.app import create_app
+    from aodev_server.config import load_server_settings
+    from aodev_server.conformance_backend import ConformanceBackend, PermissiveToolRegistry
+    from aodev_store import InMemorySessionStore
+
+    port = int(sys.argv[2])
+    settings = load_server_settings(
+        None, host="127.0.0.1", port=port, token_env="CONFORMANCE_TOKEN"
+    )
+    store = InMemorySessionStore()
+    app = create_app(
+        settings=settings,
+        backends={"conformance": ConformanceBackend()},
+        backend_configs={"conformance": BackendConfig(id="conformance", kind="stub")},
+        store=store,
+        turn_store=store,
+        tools=PermissiveToolRegistry(),
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+    uvicorn.run(app, host=settings.host, port=port, log_level="warning")
+
+
 def main() -> int:
     base_url = os.environ.get("CONFORMANCE_BASE_URL", "http://127.0.0.1:8000/v1")
-    port = base_url.split(":")[-1].split("/")[0]
+    address = urlsplit(base_url)
+    if address.scheme != "http" or address.hostname != "127.0.0.1" or address.port is None:
+        raise ValueError("CONFORMANCE_BASE_URL must use http://127.0.0.1 with an explicit port")
+    port = str(address.port)
 
     env = dict(os.environ)
     env["AODEV_LOG_FILE"] = env.get("AODEV_LOG_FILE", "logs/aodev-conformance.log")
     env["AODEV_LOG_LEVEL"] = env.get("AODEV_LOG_LEVEL", "INFO")
 
-    server = subprocess.Popen(
-        [
-            "uv",
-            "run",
+    if env.get("CONFORMANCE_TOKEN"):
+        command = ["python", __file__, "--serve-authenticated", port]
+    else:
+        command = [
             "aodev",
             "serve",
+            "--conformance",
             "--host",
             "127.0.0.1",
             "--port",
@@ -65,12 +99,10 @@ def main() -> int:
             "--log-level",
             env["AODEV_LOG_LEVEL"],
         ]
-        + (["--token-env", "CONFORMANCE_TOKEN"] if env.get("CONFORMANCE_TOKEN") else []),
+    server = subprocess.Popen(
+        ["uv", "run", *command],
         cwd=ROOT,
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
     )
 
     try:
@@ -101,4 +133,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if sys.argv[1:2] == ["--serve-authenticated"]:
+        _serve_authenticated()
+    else:
+        sys.exit(main())

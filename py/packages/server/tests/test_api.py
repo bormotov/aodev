@@ -89,6 +89,9 @@ def _settings(**overrides) -> ServerSettings:
         host="127.0.0.1",
         port=8000,
         token_env=None,
+        auth_enabled=False,
+        allowed_hosts=("testserver",),
+        token=None,
         cors_origins=(),
         event_retention_seconds=300,
         max_retained_turns=1000,
@@ -133,7 +136,14 @@ def test_static_hosting_is_public_confined_and_keeps_api_auth(tmp_path, monkeypa
     (root / "link.txt").symlink_to(outside)
     monkeypatch.setenv("TEST_WEB_TOKEN", "secret-token")
     client = TestClient(
-        _build_app(settings=_settings(web_dir=str(root), token_env="TEST_WEB_TOKEN"))
+        _build_app(
+            settings=_settings(
+                web_dir=str(root),
+                token_env="TEST_WEB_TOKEN",
+                auth_enabled=True,
+                token="secret-token",
+            )
+        )
     )
     response = client.get("/")
     assert response.status_code == 200 and response.text == "hello"
@@ -423,7 +433,7 @@ def test_validation_and_limits(client_and_store):
 
 def test_bearer_auth():
     store = InMemorySessionStore()
-    settings = _settings(token_env="AODEV_TEST_TOKEN")
+    settings = _settings(token_env="AODEV_TEST_TOKEN", auth_enabled=True, token="secret-token")
     os.environ["AODEV_TEST_TOKEN"] = "secret-token"
     try:
         backend = FakeBackend()
@@ -446,6 +456,67 @@ def test_bearer_auth():
         assert response.status_code == 200
     finally:
         del os.environ["AODEV_TEST_TOKEN"]
+
+
+def test_bearer_auth_uses_resolved_token(monkeypatch):
+    monkeypatch.delenv("AODEV_RESOLVED_TOKEN", raising=False)
+    client = TestClient(_build_app(settings=_settings(auth_enabled=True, token="local-token")))
+    assert client.get("/v1/sessions").status_code == 401
+    assert (
+        client.get("/v1/sessions", headers={"Authorization": "Bearer local-token"}).status_code
+        == 200
+    )
+
+
+def test_local_token_rotation_takes_effect_without_restart(tmp_path):
+    from aodev_server.local_token import create_token, rotate_token
+
+    path = tmp_path / "server.token"
+    old = create_token(path)
+    client = TestClient(
+        _build_app(settings=_settings(auth_enabled=True, token=old, token_file=path))
+    )
+    assert client.get("/v1/sessions", headers={"Authorization": f"Bearer {old}"}).status_code == 200
+    new = rotate_token(path)
+    assert client.get("/v1/sessions", headers={"Authorization": f"Bearer {old}"}).status_code == 401
+    assert client.get("/v1/sessions", headers={"Authorization": f"Bearer {new}"}).status_code == 200
+
+
+def test_loopback_host_validation():
+    client = TestClient(_build_app(settings=_settings(auth_enabled=False)))
+    assert client.get("/v1/info", headers={"Host": "localhost:8000"}).status_code == 200
+    response = client.get("/v1/info", headers={"Host": "attacker.example"})
+    assert response.status_code == 400
+    assert response.json()["code"] == "invalid_host"
+
+
+def test_loopback_host_allowlist():
+    client = TestClient(
+        _build_app(settings=_settings(auth_enabled=False, allowed_hosts=("dev.example",)))
+    )
+    assert client.get("/v1/info", headers={"Host": "dev.example"}).status_code == 200
+
+
+def test_ipv6_host_and_loopback_bind():
+    client = TestClient(_build_app(settings=_settings(host="127.0.0.2")))
+    assert client.get("/v1/info", headers={"Host": "[::1]:9001"}).status_code == 200
+    assert client.get("/v1/info", headers={"Host": "attacker.example"}).status_code == 400
+
+
+def test_route_errors_negotiate_before_authentication():
+    client = TestClient(_build_app(settings=_settings(auth_enabled=True, token="secret")))
+    html = client.get("/missing", headers={"Accept": "text/html, application/json;q=0.5"})
+    assert html.status_code == 404
+    assert html.headers["content-type"].startswith("text/html")
+    assert "default-src 'none'" in html.headers["content-security-policy"]
+    assert "This is an API server" in html.text
+    problem = client.delete(
+        "/v1/sessions", headers={"Accept": "text/html;q=0.1, application/*;q=0.9"}
+    )
+    assert problem.status_code == 405
+    assert problem.json()["code"] == "method_not_allowed"
+    assert {"GET", "HEAD", "POST"} == set(problem.headers["allow"].split(", "))
+    assert client.get("/v1/sessions/missing").status_code == 401
 
 
 def test_cors_preflight():

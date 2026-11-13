@@ -93,7 +93,7 @@ def _create_session(base_url: str) -> dict:
     return _post(
         base_url,
         "/sessions",
-        {"system_prompt": "", "backend_id": "stub", "max_steps": 8},
+        {"system_prompt": "", "backend_id": "conformance", "max_steps": 8},
     )
 
 
@@ -135,7 +135,7 @@ def test_cancel_turn(base_url: str) -> None:
 def test_busy_session_409(base_url: str) -> None:
     """createTurn on a session with an active turn returns 409 session_busy."""
     session = _create_session(base_url)
-    _post(base_url, f"/sessions/{session['id']}/turns", {"text": "hello"})
+    _post(base_url, f"/sessions/{session['id']}/turns", {"text": "/slow"})
 
     import httpx
 

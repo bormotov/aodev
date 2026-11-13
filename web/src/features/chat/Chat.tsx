@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { createApi, type Problem } from "../../api/client";
+import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { streamTurn } from "../../api/stream";
 import { ProblemNotice } from "../../components/ProblemNotice";
@@ -116,10 +116,12 @@ export function Chat({
   connection,
   sessionId,
   onUnauthorized,
+  onMissing,
 }: {
   connection: ConnectionInfo;
   sessionId: string;
   onUnauthorized: () => void;
+  onMissing?: (id: string) => void;
 }) {
   const api = useMemo(
     () => createApi(connection.baseUrl, connection.token, onUnauthorized),
@@ -142,7 +144,7 @@ export function Chat({
       const r = await api.GET("/sessions/{session_id}", {
         params: { path: { session_id: sessionId } },
       });
-      if (!r.data) throw new Error(ui.loadSessionError);
+      if (!r.data) throw new ApiError(r.response.status, r.error);
       return r.data;
     },
   });
@@ -172,6 +174,14 @@ export function Chat({
       return r.data?.backends || [];
     },
   });
+  useEffect(() => {
+    if (
+      session.error instanceof ApiError &&
+      session.error.problem?.code === "session_not_found"
+    )
+      onMissing?.(sessionId);
+    else if (session.data) onMissing?.("");
+  }, [session.error, session.data, sessionId, onMissing]);
   useEffect(() => {
     if (session.data?.active_turn_id && !turnId)
       setTurnId(session.data.active_turn_id);
@@ -302,6 +312,17 @@ export function Chat({
     }
   }
   const shown = messages.data || [];
+  if (
+    session.error instanceof ApiError &&
+    session.error.problem?.code === "session_not_found"
+  ) {
+    return (
+      <main className="empty">
+        <h2>{ui.sessionNotFound}</h2>
+        <a href="#/">{ui.backToSessions}</a>
+      </main>
+    );
+  }
   return (
     <section className="chat">
       <h2>{session.data?.title || ui.conversation}</h2>

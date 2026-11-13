@@ -28,15 +28,17 @@ n_gpu_layers = -1
 # api_key_env is not applicable for llamacpp
 
 # HTTP API server settings. The server binds loopback by default and refuses a
-# non-loopback bind unless a bearer token is configured.
+# non-loopback bind when authentication is disabled.
 [server]
 # Optional: serve a built WebUI from this directory.
 # web_dir = "web/dist"
 host = "127.0.0.1"
 port = 8000
-# Bearer token is read from this environment variable; when unset the API is
-# reachable only on loopback. Never store the secret itself here.
+# When this environment variable is unset, use a private .token file beside
+# the database. Never store the secret itself here.
 token_env = "AODEV_TOKEN"
+# Optional additional Host names accepted on a loopback bind.
+# allowed_hosts = ["dev.example"]
 # Cross-origin access is disabled by default. Uncomment to allow specific origins.
 # cors_origins = ["http://localhost:3000"]
 event_retention_seconds = 300

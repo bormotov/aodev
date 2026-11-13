@@ -8,44 +8,31 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 class Agent(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    system_prompt: str = Field(
-        ..., description='System prompt prepended to every turn.'
-    )
+    system_prompt: str = Field(..., description="System prompt prepended to every turn.")
     backend_id: str = Field(
         ...,
-        description='Backend id used for turns in this session.',
-        pattern='^[A-Za-z0-9_-]{1,128}$',
+        description=("Backend id used for turns in this session."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
     )
-    max_steps: int = Field(
-        ..., description='Maximum number of backend calls per turn.', ge=1
-    )
+    max_steps: int = Field(..., description="Maximum number of backend calls per turn.", ge=1)
 
 
 class Session(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    id: str = Field(
-        ..., description='Opaque session identifier.', pattern='^[A-Za-z0-9_-]{1,128}$'
-    )
+    id: str = Field(..., description="Opaque session identifier.", pattern="^[A-Za-z0-9_-]{1,128}$")
     agent: Agent | None = Field(
-        None,
-        description='Immutable agent configuration snapshot used to create the session.',
+        None, description=("Immutable agent configuration snapshot used to create the session.")
     )
-    title: str = Field(..., description='User-facing session title.')
+    title: str = Field(..., description="User-facing session title.")
     active_turn_id: str | None = Field(
         None,
-        description='Id of the currently active turn, if any.',
-        pattern='^[A-Za-z0-9_-]{1,128}$',
+        description=("Id of the currently active turn, if any."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
     )
-    created_at: AwareDatetime = Field(
-        ..., description='Session creation time, RFC 3339 UTC.'
-    )
-    updated_at: AwareDatetime = Field(
-        ..., description='Last update time, RFC 3339 UTC.'
-    )
-    message_count: int = Field(
-        ..., description='Number of messages in the session history.', ge=0
-    )
+    created_at: AwareDatetime = Field(..., description="Session creation time, RFC 3339 UTC.")
+    updated_at: AwareDatetime = Field(..., description="Last update time, RFC 3339 UTC.")
+    message_count: int = Field(..., description="Number of messages in the session history.", ge=0)

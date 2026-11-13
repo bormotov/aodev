@@ -482,22 +482,62 @@ def test_server_settings_cors_from_file_array_and_env_csv(tmp_path, monkeypatch)
 
 def test_validate_bind_address_allows_loopback_without_token() -> None:
     for host in ("127.0.0.1", "::1", "localhost"):
-        validate_bind_address(host, 8000, None)
+        validate_bind_address(host, 8000, True)
 
 
 def test_validate_bind_address_refuses_non_loopback_without_token() -> None:
     with pytest.raises(ConfigError):
-        validate_bind_address("0.0.0.0", 8000, None)
+        validate_bind_address("0.0.0.0", 8000, False)
     with pytest.raises(ConfigError):
-        validate_bind_address("192.168.1.5", 8000, None)
+        validate_bind_address("192.168.1.5", 8000, False)
 
 
 def test_validate_bind_address_allows_non_loopback_with_token(monkeypatch) -> None:
     monkeypatch.setenv("AODEV_TOKEN", "secret")
-    validate_bind_address("0.0.0.0", 8000, "AODEV_TOKEN")
+    validate_bind_address("0.0.0.0", 8000, True)
 
 
 def test_validate_bind_address_refuses_non_loopback_when_token_env_unset(monkeypatch) -> None:
     monkeypatch.delenv("AODEV_TOKEN", raising=False)
     with pytest.raises(ConfigError):
-        validate_bind_address("0.0.0.0", 8000, "AODEV_TOKEN")
+        validate_bind_address("0.0.0.0", 8000, False)
+
+
+def test_server_settings_auth_enabled_by_default() -> None:
+    settings = load_server_settings(None)
+    assert settings.auth_enabled is True
+    assert settings.allowed_hosts == ()
+
+
+def test_server_settings_no_auth_disables_auth() -> None:
+    settings = load_server_settings(None, no_auth=True)
+    assert settings.auth_enabled is False
+    assert settings.token is None
+
+
+def test_server_settings_token_from_environment(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AODEV_TOKEN", "env-secret")
+    settings = load_server_settings(None, db_path=tmp_path / "aodev.db")
+    assert settings.auth_enabled is True
+    assert settings.token == "env-secret"
+
+
+def test_server_settings_token_from_local_file(tmp_path) -> None:
+    settings = load_server_settings(None, db_path=tmp_path / "aodev.db")
+    assert settings.auth_enabled is True
+    assert settings.token is not None
+    assert (tmp_path / "aodev.token").is_file()
+
+
+def test_server_settings_allowed_hosts_from_file(tmp_path) -> None:
+    path = tmp_path / "aodev.toml"
+    path.write_text('[server]\nallowed_hosts = ["127.0.0.1", "myhost"]\n', encoding="utf-8")
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    settings = load_server_settings(data)
+    assert settings.allowed_hosts == ("127.0.0.1", "myhost")
+
+
+def test_server_settings_allowed_hosts_from_env(monkeypatch) -> None:
+    monkeypatch.setenv("AODEV_SERVER_ALLOWED_HOSTS", "a.com, b.com")
+    settings = load_server_settings({})
+    assert settings.allowed_hosts == ("a.com", "b.com")

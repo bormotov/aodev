@@ -10,73 +10,69 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
 
 class Type(Enum):
-    turn_started = 'turn.started'
-    memory_recalled = 'memory.recalled'
-    model_requested = 'model.requested'
-    model_delta = 'model.delta'
-    model_responded = 'model.responded'
-    tool_called = 'tool.called'
-    tool_returned = 'tool.returned'
-    turn_finished = 'turn.finished'
-    turn_failed = 'turn.failed'
-    turn_cancelled = 'turn.cancelled'
+    turn_started = "turn.started"
+    memory_recalled = "memory.recalled"
+    model_requested = "model.requested"
+    model_delta = "model.delta"
+    model_responded = "model.responded"
+    tool_called = "tool.called"
+    tool_returned = "tool.returned"
+    turn_finished = "turn.finished"
+    turn_failed = "turn.failed"
+    turn_cancelled = "turn.cancelled"
 
 
 class Part(Enum):
-    text = 'text'
-    reasoning = 'reasoning'
+    text = "text"
+    reasoning = "reasoning"
 
 
 class ToolCall(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     id: str = Field(
-        ...,
-        description='Opaque tool call identifier.',
-        pattern='^[A-Za-z0-9_-]{1,128}$',
+        ..., description="Opaque tool call identifier.", pattern="^[A-Za-z0-9_-]{1,128}$"
     )
-    name: str = Field(..., description='Tool name.')
-    arguments: dict[str, Any] | None = Field(
-        None, description='Tool arguments as a JSON object.'
-    )
+    name: str = Field(..., description="Tool name.")
+    arguments: dict[str, Any] | None = Field(None, description="Tool arguments as a JSON object.")
 
 
 class TextPart(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    type: Literal['text']
+    type: Literal["text"]
     text: str
 
 
 class ReasoningPart(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    type: Literal['reasoning']
+    type: Literal["reasoning"]
     text: str
 
 
 class UnknownPart(BaseModel):
     model_config = ConfigDict(
-        extra='allow',
+        extra="allow",
     )
     type: str
 
 
 class ToolCall1(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     name: str
     arguments: dict[str, Any] | None = None
 
 
 class Usage(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     prompt_tokens: int | None = Field(None, ge=0)
     completion_tokens: int | None = Field(None, ge=0)
@@ -84,9 +80,9 @@ class Usage(BaseModel):
 
 class GenerationInfo(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    backend_id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
+    backend_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     model: str | None = None
     finish_reason: str | None = None
     usage: Usage | None = None
@@ -95,20 +91,20 @@ class GenerationInfo(BaseModel):
 
 class UserMessage(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
-    role: Literal['user']
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["user"]
     content: list[TextPart | UnknownPart]
     created_at: AwareDatetime | None = None
 
 
 class AssistantMessage(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
-    role: Literal['assistant']
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["assistant"]
     content: list[TextPart | ReasoningPart | UnknownPart]
     created_at: AwareDatetime | None = None
     tool_calls: list[ToolCall1] | None = None
@@ -117,109 +113,95 @@ class AssistantMessage(BaseModel):
 
 class ToolMessage(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
-    role: Literal['tool']
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["tool"]
     content: list[TextPart | UnknownPart]
     created_at: AwareDatetime | None = None
-    tool_call_id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
+    tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
 class Status(Enum):
-    running = 'running'
-    finished = 'finished'
-    failed = 'failed'
-    cancelled = 'cancelled'
+    running = "running"
+    finished = "finished"
+    failed = "failed"
+    cancelled = "cancelled"
 
 
 class Overrides(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     backend_id: str | None = Field(
-        None,
-        description='Backend id for this turn only.',
-        pattern='^[A-Za-z0-9_-]{1,128}$',
+        None, description="Backend id for this turn only.", pattern="^[A-Za-z0-9_-]{1,128}$"
     )
     max_steps: int | None = Field(
-        None, description='Maximum number of backend calls for this turn only.', ge=1
+        None, description=("Maximum number of backend calls for this turn only."), ge=1
     )
 
 
 class Turn(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    id: str = Field(
-        ..., description='Opaque turn identifier.', pattern='^[A-Za-z0-9_-]{1,128}$'
-    )
+    id: str = Field(..., description="Opaque turn identifier.", pattern="^[A-Za-z0-9_-]{1,128}$")
     session_id: str = Field(
         ...,
-        description='Id of the session this turn belongs to.',
-        pattern='^[A-Za-z0-9_-]{1,128}$',
+        description=("Id of the session this turn belongs to."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
     )
     status: Status = Field(
-        ..., description='Turn status. Exactly one terminal status when not running.'
+        ..., description=("Turn status. Exactly one terminal status when not running.")
     )
     reason: str | None = Field(
-        None, description='Machine-readable failure reason (failed turns only).'
+        None, description=("Machine-readable failure reason (failed turns only).")
     )
     error_kind: str | None = Field(
-        None, description='Machine-readable backend error kind (failed turns only).'
+        None, description=("Machine-readable backend error kind (failed turns only).")
     )
     detail: str | None = Field(
-        None, description='Human-readable failure detail (failed turns only).'
+        None, description=("Human-readable failure detail (failed turns only).")
     )
-    started_at: AwareDatetime = Field(..., description='Turn start time, RFC 3339 UTC.')
-    finished_at: AwareDatetime | None = Field(
-        None, description='Turn finish time, RFC 3339 UTC.'
-    )
+    started_at: AwareDatetime = Field(..., description="Turn start time, RFC 3339 UTC.")
+    finished_at: AwareDatetime | None = Field(None, description="Turn finish time, RFC 3339 UTC.")
     user_message_id: str | None = Field(
         None,
-        description='Id of the user message appended for this turn.',
-        pattern='^[A-Za-z0-9_-]{1,128}$',
+        description=("Id of the user message appended for this turn."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
     )
     overrides: Overrides | None = Field(
-        None, description='Per-turn overrides applied to this turn only.'
+        None, description=("Per-turn overrides applied to this turn only.")
     )
 
 
 class Message(RootModel[UserMessage | AssistantMessage | ToolMessage]):
-    root: UserMessage | AssistantMessage | ToolMessage = Field(..., title='Message')
+    root: UserMessage | AssistantMessage | ToolMessage = Field(..., title="Message")
 
 
 class TurnEvent(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    type: Type = Field(..., description='Event type.')
+    type: Type = Field(..., description="Event type.")
     turn_id: str | None = Field(
         None,
-        description='Id of the turn this event belongs to.',
-        pattern='^[A-Za-z0-9_-]{1,128}$',
+        description=("Id of the turn this event belongs to."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
     )
     step: int | None = Field(
         None,
-        description='Backend step number (model.requested, model.delta, model.responded).',
+        description=("Backend step number (model.requested, model.delta, model.responded)."),
         ge=1,
     )
-    part: Part | None = Field(None, description='Content part type (model.delta only).')
-    text: str | None = Field(None, description='Text delta (model.delta only).')
-    message: Message | None = Field(
-        None, description='Assistant or tool message for the event.'
-    )
-    tool_call: ToolCall | None = Field(
-        None, description='The tool call (tool.called only).'
-    )
+    part: Part | None = Field(None, description="Content part type (model.delta only).")
+    text: str | None = Field(None, description="Text delta (model.delta only).")
+    message: Message | None = Field(None, description="Assistant or tool message for the event.")
+    tool_call: ToolCall | None = Field(None, description="The tool call (tool.called only).")
     tool_call_id: str | None = Field(
         None,
-        description='Id of the tool call being returned (tool.returned only).',
-        pattern='^[A-Za-z0-9_-]{1,128}$',
+        description=("Id of the tool call being returned (tool.returned only)."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
     )
-    tool_result: str | None = Field(
-        None, description='Tool result text (tool.returned only).'
-    )
-    turn: Turn | None = Field(
-        None, description='The Turn resource (terminal events only).'
-    )
+    tool_result: str | None = Field(None, description="Tool result text (tool.returned only).")
+    turn: Turn | None = Field(None, description="The Turn resource (terminal events only).")

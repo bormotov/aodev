@@ -551,6 +551,7 @@ components:
             - method_not_allowed
             - payload_too_large
             - unsupported_media_type
+            - invalid_host
         errors:
           type: array
           description: Optional list of offending field names or locations when validation fails.

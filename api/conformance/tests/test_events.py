@@ -35,7 +35,7 @@ def _create_session(base_url: str) -> dict:
     headers = auth_headers()
     response = httpx.post(
         f"{base_url}/sessions",
-        json={"system_prompt": "", "backend_id": "stub", "max_steps": 8},
+        json={"system_prompt": "", "backend_id": "conformance", "max_steps": 8},
         headers=headers,
         timeout=10.0,
     )

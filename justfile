@@ -4,6 +4,12 @@ default:
 sync:
     uv sync
 
+up *args:
+    uv run aodev-devtools up {{args}}
+
+dev *args:
+    uv run aodev-devtools dev {{args}}
+
 py-test:
     uv run pytest
 

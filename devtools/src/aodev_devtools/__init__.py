@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import ast
+import io
 import json
 import pathlib
+import subprocess
 import sys
+import tokenize
 
 import jsonschema
 import yaml
@@ -17,6 +21,72 @@ OPENAPI_PATH = API_DIR / "openapi.yaml"
 SCHEMAS_DIR = API_DIR / "schemas"
 EXAMPLES_DIR = API_DIR / "examples"
 CONFORMANCE_DIR = ROOT / "api" / "conformance"
+MODEL_FLAGS = [
+    "datamodel-codegen",
+    "--output-model-type",
+    "pydantic_v2.BaseModel",
+    "--field-constraints",
+    "--use-standard-collections",
+    "--use-union-operator",
+    "--disable-timestamp",
+    "--no-formatters",
+]
+
+
+def _generate_model(schema_path: pathlib.Path, output_path: pathlib.Path) -> None:
+    """Generate and format a model identically for generation and drift checks."""
+    subprocess.run(
+        [*MODEL_FLAGS, "--input", str(schema_path), "--output", str(output_path)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    source = output_path.read_text(encoding="utf-8")
+    lines = source.splitlines(keepends=True)
+    # Ruff does not wrap long string literals. Split them into adjacent literals,
+    # preserving the exact schema description while making each line formattable.
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    replacements = []
+    for token in tokens:
+        if (
+            token.type != tokenize.STRING
+            or token.start[0] != token.end[0]
+            or len(lines[token.start[0] - 1].rstrip("\n")) <= 100
+        ):
+            continue
+        value = ast.literal_eval(token.string)
+        if isinstance(value, str) and len(value) > 32:
+            chunks = [repr(value[i : i + 32]) for i in range(0, len(value), 32)]
+            replacements.append((token.start, token.end, "(\n" + "\n".join(chunks) + "\n)"))
+    for start, end, replacement in reversed(replacements):
+        line = lines[start[0] - 1]
+        lines[start[0] - 1] = line[: start[1]] + replacement + line[end[1] :]
+    if replacements:
+        output_path.write_text("".join(lines), encoding="utf-8")
+    subprocess.run(
+        [
+            "ruff",
+            "check",
+            "--select",
+            "I",
+            "--fix",
+            "--config",
+            str(ROOT / "pyproject.toml"),
+            str(output_path),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    subprocess.run(
+        ["ruff", "format", "--config", str(ROOT / "pyproject.toml"), str(output_path)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
 
 
 def _load_yaml(path: pathlib.Path):
@@ -123,7 +193,6 @@ def cmd_api_lint(args: argparse.Namespace) -> int:
 
 def _dto_staleness_errors() -> list[str]:
     import filecmp
-    import subprocess
     import tempfile
 
     errors: list[str] = []
@@ -136,28 +205,16 @@ def _dto_staleness_errors() -> list[str]:
     if not schema_files:
         return []
 
-    flags = [
-        "datamodel-codegen",
-        "--output-model-type",
-        "pydantic_v2.BaseModel",
-        "--field-constraints",
-        "--use-standard-collections",
-        "--use-union-operator",
-        "--disable-timestamp",
-    ]
-
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = pathlib.Path(tmp)
         for schema_path in schema_files:
             output_path = tmp_path / f"{schema_path.stem}.py"
-            result = subprocess.run(
-                [*flags, "--input", str(schema_path), "--output", str(output_path)],
-                capture_output=True,
-                text=True,
-            )
-            if result.returncode != 0:
-                detail = result.stderr.strip()
-                errors.append(f"datamodel-codegen failed for {schema_path.name}: {detail}")
+            try:
+                _generate_model(schema_path, output_path)
+            except subprocess.CalledProcessError as exc:
+                errors.append(
+                    f"model generation failed for {schema_path.name}: {exc.stderr.strip()}"
+                )
                 continue
             committed = models_dir / f"{schema_path.stem}.py"
             if not committed.exists():
@@ -171,8 +228,6 @@ def _dto_staleness_errors() -> list[str]:
 
 
 def cmd_api_gen_models(args: argparse.Namespace) -> int:
-    import subprocess
-
     models_dir = ROOT / "py" / "packages" / "server" / "src" / "aodev_server" / "api" / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
 
@@ -181,26 +236,13 @@ def cmd_api_gen_models(args: argparse.Namespace) -> int:
         print("ERROR: no schema files found in api/schemas/")
         return 1
 
-    flags = [
-        "datamodel-codegen",
-        "--output-model-type",
-        "pydantic_v2.BaseModel",
-        "--field-constraints",
-        "--use-standard-collections",
-        "--use-union-operator",
-        "--disable-timestamp",
-    ]
-
     for schema_path in schema_files:
         output_path = models_dir / f"{schema_path.stem}.py"
-        result = subprocess.run(
-            [*flags, "--input", str(schema_path), "--output", str(output_path)],
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            print(f"ERROR: datamodel-codegen failed for {schema_path.name}:")
-            print(result.stderr)
+        try:
+            _generate_model(schema_path, output_path)
+        except subprocess.CalledProcessError as exc:
+            print(f"ERROR: model generation failed for {schema_path.name}:")
+            print(exc.stderr)
             return 1
 
     print(f"Generated {len(schema_files)} models into {models_dir}")
@@ -208,6 +250,13 @@ def cmd_api_gen_models(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from aodev_devtools.launcher import launch
+
+    argv = list(sys.argv[1:] if argv is None else argv)
+    forwarded: list[str] = []
+    if "--" in argv:
+        index = argv.index("--")
+        forwarded, argv = argv[index + 1 :], argv[:index]
     parser = argparse.ArgumentParser(prog="aodev-devtools")
     sub = parser.add_subparsers(dest="command")
 
@@ -218,7 +267,20 @@ def main(argv: list[str] | None = None) -> int:
     gen_parser = api_sub.add_parser("gen-models", help="Generate pydantic DTOs from api/schemas/")
     gen_parser.set_defaults(func=cmd_api_gen_models)
 
+    for command in ("up", "dev"):
+        launcher = sub.add_parser(command, help=f"Launch the application ({command})")
+        launcher.add_argument("--no-open", action="store_true")
+        launcher.add_argument("--port", type=int)
+        launcher.add_argument("--config")
+        launcher.add_argument("--db")
+        if command == "up":
+            launcher.add_argument("--rebuild", action="store_true")
+
     args = parser.parse_args(argv)
+    if args.command in ("up", "dev"):
+        return launch(args, ROOT, forwarded)
+    if forwarded:
+        parser.error("arguments after -- are only supported by up and dev")
     if not getattr(args, "func", None):
         parser.print_help()
         return 1

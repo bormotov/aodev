@@ -63,6 +63,7 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `session_busy` | 409 | A turn is already running on the session |
 | `session_conflict` | 409 | Concurrent write conflict on the session |
 | `events_expired` | 410 | Requested event stream events are no longer retained |
+| `invalid_host` | 400 | `Host` header not accepted on this bind |
 | `internal_error` | 500 | Unexpected server failure |
 
 Failures of a turn that is already running are not HTTP errors; they are part

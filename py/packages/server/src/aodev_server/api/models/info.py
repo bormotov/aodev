@@ -9,20 +9,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class Capability(Enum):
-    sessions = 'sessions'
-    turns = 'turns'
-    turn_events_resume = 'turn-events-resume'
-    backends = 'backends'
+    sessions = "sessions"
+    turns = "turns"
+    turn_events_resume = "turn-events-resume"
+    backends = "backends"
 
 
 class Info(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    version: str = Field(..., description='API version string.')
+    version: str = Field(..., description="API version string.")
     implementation: str = Field(
-        ..., description='Implementation name (e.g. python-mvp, rust-cluster).'
+        ..., description=("Implementation name (e.g. python-mvp, rust-cluster).")
     )
-    capabilities: list[Capability] = Field(
-        ..., description='Set of supported capability names.'
-    )
+    capabilities: list[Capability] = Field(..., description="Set of supported capability names.")

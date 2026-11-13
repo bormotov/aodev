@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hmac
 import json
-import os
 import re
 import time
 import uuid
@@ -27,8 +26,14 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from starlette.routing import Route
+from starlette.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
+from starlette.routing import Match, Route
 
 from aodev_server.api.mappers import (
     info_dto,
@@ -37,10 +42,9 @@ from aodev_server.api.mappers import (
     session_to_dto,
     turn_to_dto,
 )
-from aodev_server.config import ServerSettings
+from aodev_server.config import ServerSettings, _is_loopback
+from aodev_server.local_token import TokenError, read_token
 from aodev_server.runtime.turn_runner import TurnRunner
-
-PUBLIC_PATH_PREFIXES = ("/v1/info", "/v1/backends")
 
 
 def _request_id(request: Request) -> str:
@@ -74,7 +78,7 @@ def _problem_response(
     }
     if headers:
         response_headers.update(headers)
-    dump_kwargs: dict[str, Any] = {"mode": "json"}
+    dump_kwargs: dict[str, Any] = {"mode": "json", "exclude_none": True}
     if errors is None:
         dump_kwargs["exclude"] = {"errors"}
     return JSONResponse(
@@ -108,7 +112,7 @@ def _heartbeat_frame() -> str:
 
 
 def _is_public_path(path: str) -> bool:
-    return any(path.startswith(prefix) for prefix in PUBLIC_PATH_PREFIXES)
+    return path == "/v1/info" or path == "/v1/backends" or path.startswith("/v1/backends/")
 
 
 def _web_file(web_dir: str | None, path: str) -> Path | None:
@@ -122,14 +126,137 @@ def _web_file(web_dir: str | None, path: str) -> Path | None:
         return None
 
 
+def _valid_loopback_host(value: str, allowed_hosts: tuple[str, ...]) -> bool:
+    """Validate a Host value without trusting forwarded headers."""
+    import ipaddress
+
+    host = value.strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        if end < 0:
+            return False
+        suffix = host[end + 1 :]
+        if suffix and (not suffix.startswith(":") or not suffix[1:].isdigit()):
+            return False
+        host = host[1:end]
+    elif host.count(":") == 1:
+        host, port = host.rsplit(":", 1)
+        if not port.isdigit():
+            return False
+    if host in {"localhost", "localhost.localdomain"}:
+        return True
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return True
+    except ValueError:
+        pass
+    return host in {item.lower() for item in allowed_hosts}
+
+
+def _prefers_html(accept: str) -> bool:
+    qualities = {}
+    for item in accept.split(","):
+        parts = [part.strip() for part in item.split(";")]
+        quality = 1.0
+        for parameter in parts[1:]:
+            if parameter.startswith("q="):
+                try:
+                    quality = float(parameter[2:])
+                except ValueError:
+                    quality = 0.0
+        if 0 <= quality <= 1:
+            qualities[parts[0].lower()] = quality
+    wildcard = qualities.get("*/*", 0)
+    application = qualities.get("application/*", wildcard)
+    html = qualities.get("text/html", qualities.get("text/*", wildcard))
+    other = max(
+        qualities.get("application/json", application),
+        qualities.get("application/problem+json", application),
+    )
+    return html > 0 and html > other
+
+
 class _AuthMiddleware:
     """Bearer authentication for non-public paths when a token is configured."""
 
-    def __init__(self, app, settings: ServerSettings) -> None:
+    def __init__(self, app, settings: ServerSettings, routes: list[Route]) -> None:
         self._app = app
         self._settings = settings
+        self._routes = routes
 
     async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and _is_loopback(self._settings.host):
+            request = Request(scope, receive)
+            hosts = request.headers.getlist("host")
+            if len(hosts) != 1 or not _valid_loopback_host(hosts[0], self._settings.allowed_hosts):
+                await _problem_response(
+                    request,
+                    typ="https://aodev.dev/problems/invalid-host",
+                    title="Invalid Host",
+                    status=400,
+                    code="invalid_host",
+                )(scope, receive, send)
+                return
+        if scope["type"] == "http":
+            request = Request(scope, receive)
+            if (
+                request.method == "OPTIONS"
+                and self._settings.cors_origins
+                and "origin" in request.headers
+                and "access-control-request-method" in request.headers
+            ):
+                await self._app(scope, receive, send)
+                return
+            routes = [
+                route
+                for route in self._routes
+                if route.path != "/{path:path}"
+                or _web_file(self._settings.web_dir, scope["path"]) is not None
+            ]
+            matches = [route.matches(scope)[0] for route in routes]
+            if Match.FULL not in matches:
+                request = Request(scope, receive)
+                status = 405 if Match.PARTIAL in matches else 404
+                code = "method_not_allowed" if status == 405 else "not_found"
+                allowed = sorted(
+                    {
+                        method
+                        for route, match in zip(routes, matches, strict=True)
+                        if match == Match.PARTIAL
+                        for method in (route.methods or set())
+                    }
+                )
+                headers = {"Vary": "Accept"}
+                if allowed:
+                    headers["Allow"] = ", ".join(allowed)
+                if _prefers_html(request.headers.get("accept", "")):
+                    message = "Method not allowed" if status == 405 else "Page not found"
+                    link = (
+                        '<a href="/">Return to the application</a>'
+                        if self._settings.web_dir
+                        else "This is an API server."
+                    )
+                    response = HTMLResponse(
+                        f"<!doctype html><title>{message}</title><h1>{message}</h1><p>{link}</p>",
+                        status_code=status,
+                        headers={
+                            **headers,
+                            "Content-Security-Policy": (
+                                "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+                            ),
+                        },
+                    )
+                else:
+                    response = _problem_response(
+                        request,
+                        typ=f"https://aodev.dev/problems/{code.replace('_', '-')}",
+                        title="Method not allowed" if status == 405 else "Not found",
+                        status=status,
+                        code=code,
+                        headers=headers,
+                    )
+                await response(scope, receive, send)
+                return
         if (
             scope["type"] != "http"
             or _is_public_path(scope["path"])
@@ -141,15 +268,17 @@ class _AuthMiddleware:
             await self._app(scope, receive, send)
             return
         request = Request(scope, receive)
-        token_env = self._settings.token_env
-        if token_env is None:
+        if not self._settings.auth_enabled:
             await self._app(scope, receive, send)
             return
-        expected = os.environ.get(token_env)
-        if expected is None:
-            # No token configured: authentication is disabled.
-            await self._app(scope, receive, send)
-            return
+        try:
+            expected = (
+                read_token(self._settings.token_file)
+                if self._settings.token_file is not None
+                else self._settings.token
+            )
+        except TokenError:
+            expected = None
         provided = request.headers.get("authorization", "")
         if not provided.startswith("Bearer "):
             await _problem_response(
@@ -163,7 +292,7 @@ class _AuthMiddleware:
             )(scope, receive, send)
             return
         token = provided[len("Bearer ") :]
-        if not hmac.compare_digest(token, expected or ""):
+        if not expected or not hmac.compare_digest(token.encode(), expected.encode()):
             await _problem_response(
                 request,
                 typ="https://aodev.dev/problems/unauthorized",
@@ -773,7 +902,7 @@ def create_app(
     middleware = [
         Middleware(_RequestLoggingMiddleware),
         Middleware(_RequestSizeMiddleware, max_bytes=settings.max_request_bytes),
-        Middleware(_AuthMiddleware, settings=settings),
+        Middleware(_AuthMiddleware, settings=settings, routes=routes),
     ]
     if settings.cors_origins:
         middleware.append(

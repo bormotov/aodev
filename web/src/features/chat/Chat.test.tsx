@@ -73,6 +73,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("shows a missing session view with a link back", async () => {
+  const original = mocks.get.getMockImplementation();
+  if (!original) throw new Error("Missing mock implementation");
+  mocks.get.mockImplementation(async (path: string, options: unknown) =>
+    path === "/sessions/{session_id}"
+      ? {
+          response: { status: 404 },
+          error: { code: "session_not_found", title: "Not found" },
+        }
+      : original(path, options),
+  );
+  renderChat();
+  expect(await screen.findByText("Session not found")).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "Back to sessions" }).getAttribute("href"),
+  ).toBe("#/");
+  expect(screen.queryByLabelText("Message")).toBeNull();
+});
+
 it("loads all transcript pages and sends on Enter but not Shift+Enter", async () => {
   renderChat();
   expect(await screen.findByText("Second page")).toBeTruthy();

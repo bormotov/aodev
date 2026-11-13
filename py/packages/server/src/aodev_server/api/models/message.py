@@ -10,39 +10,39 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
 class TextPart(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    type: Literal['text']
+    type: Literal["text"]
     text: str
 
 
 class ReasoningPart(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    type: Literal['reasoning']
+    type: Literal["reasoning"]
     text: str
 
 
 class UnknownPart(BaseModel):
     model_config = ConfigDict(
-        extra='allow',
+        extra="allow",
     )
     type: str
 
 
 class ToolCall(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     name: str
     arguments: dict[str, Any] | None = None
 
 
 class Usage(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     prompt_tokens: int | None = Field(None, ge=0)
     completion_tokens: int | None = Field(None, ge=0)
@@ -50,9 +50,9 @@ class Usage(BaseModel):
 
 class GenerationInfo(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    backend_id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
+    backend_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     model: str | None = None
     finish_reason: str | None = None
     usage: Usage | None = None
@@ -61,20 +61,20 @@ class GenerationInfo(BaseModel):
 
 class UserMessage(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
-    role: Literal['user']
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["user"]
     content: list[TextPart | UnknownPart]
     created_at: AwareDatetime | None = None
 
 
 class AssistantMessage(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
-    role: Literal['assistant']
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["assistant"]
     content: list[TextPart | ReasoningPart | UnknownPart]
     created_at: AwareDatetime | None = None
     tool_calls: list[ToolCall] | None = None
@@ -83,14 +83,14 @@ class AssistantMessage(BaseModel):
 
 class ToolMessage(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
-    role: Literal['tool']
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["tool"]
     content: list[TextPart | UnknownPart]
     created_at: AwareDatetime | None = None
-    tool_call_id: str = Field(..., pattern='^[A-Za-z0-9_-]{1,128}$')
+    tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
 class Message(RootModel[UserMessage | AssistantMessage | ToolMessage]):
-    root: UserMessage | AssistantMessage | ToolMessage = Field(..., title='Message')
+    root: UserMessage | AssistantMessage | ToolMessage = Field(..., title="Message")

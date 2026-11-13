@@ -170,10 +170,12 @@ Rules for changing the API contract:
   `event_retention_seconds`, `max_retained_turns`, `max_events_per_turn`, `max_request_bytes`,
   `cancel_wait_seconds`, `shutdown_grace_seconds` and optional `web_dir` (also `--web-dir` or
   `AODEV_SERVER_WEB_DIR`), which serves a built UI from `/`. The default bind is loopback (`127.0.0.1`);
-  binding a non-loopback address refuses to start unless the bearer token env var named by
-  `token_env` is set. Bearer auth (constant-time compare, `WWW-Authenticate: Bearer`) protects all
-  non-public paths (`/v1/info` and `/v1/backends/*` stay public) when a token is configured. CORS is
-  opt-in via `cors_origins`.
+  bearer auth is enabled by default. The environment variable named by `token_env` takes precedence
+  over the private `.token` file beside the database. `aodev token` prints the credential,
+  `--url` prints the login URL, and `--rotate` replaces a file token without a restart.
+  `aodev serve --open` opens the login URL after startup. `--no-auth` and `--conformance` require
+  a loopback bind. Loopback requests accept loopback Host values plus `allowed_hosts`. Public
+  operations and static assets are accessible without a token. CORS is opt-in via `cors_origins`.
 - `llama-cpp-python` is a required dependency of `aodev-inference`, installed by default with
   `uv sync`. It is imported lazily, only when a `llamacpp` backend is created.
 - Keep the MVP minimal. Do not build abstractions for cluster concerns in Python.
@@ -250,6 +252,10 @@ Product code never imports `devtools` or `xtask`.
   `api/openapi.yaml`; never edit them by hand. Fix contract gaps in `api/` first.
 - `just web-install`, `web-gen`, `web-gen-check`, `web-dev`, `web-build`, `web-test`,
   `web-lint` and `web-e2e` are the web workflow entry points.
+- The UI consumes `#token=` login links before hash routing, persists the server URL and token in
+  local storage, and verifies credentials with a protected request. A 401 returns to sign-in;
+  sign-out clears stored credentials. `aodev token --url` prints a login link and `--rotate`
+  rotates a file token. Unknown routes and missing sessions have separate not-found views.
 
 ## 9. Commands
 
@@ -257,6 +263,8 @@ Run from the repository root. Keep this list current.
 
 ```
 just sync          # uv sync
+just up            # build and serve the UI and API
+just dev           # run the API and Vite development server
 just py-test       # uv run pytest
 just py-test-integration  # uv run pytest -m integration
 just py-lint       # uv run ruff check . && uv run ruff format --check .
@@ -273,7 +281,7 @@ uv run pytest -m integration -m llamacpp  # llama.cpp integration test (defaults
 uv run pytest -m integration -m ollama    # ollama integration test (defaults to http://localhost:11434 and model gemma4:12b; override with AODEV_OLLAMA_URL / AODEV_OLLAMA_MODEL)
 ```
 
-Add a `dev` recipe (start the Python server) once the server exists, and `web-*` recipes when `web/` is initialised.
+`just up` and `just dev` accept `--no-open`, `--port`, `--config`, `--db` and server arguments after `--`; `up` also accepts `--rebuild`. Set `AODEV_VITE_PORT` to change the Vite port.
 
 ## 10. Working agreements for agents
 

@@ -12,14 +12,31 @@ export interface ConnectionInfo {
 const TOKEN_KEY = "aodev.token";
 const URL_KEY = "aodev.url";
 
+export function clearConnection() {
+  window.localStorage.removeItem(URL_KEY);
+  window.localStorage.removeItem(TOKEN_KEY);
+  window.sessionStorage.removeItem(TOKEN_KEY);
+}
+
+export function consumeLoginFragment() {
+  if (!window.location.hash.startsWith("#token=")) return;
+  const token = new URLSearchParams(window.location.hash.slice(1)).get("token");
+  window.history.replaceState(
+    null,
+    "",
+    window.location.pathname + window.location.search,
+  );
+  if (token !== null) {
+    window.localStorage.setItem(URL_KEY, window.location.origin);
+    window.localStorage.setItem(TOKEN_KEY, token);
+    window.sessionStorage.removeItem(TOKEN_KEY);
+  }
+}
+
 export function savedConnection() {
   return {
     url: window.localStorage.getItem(URL_KEY) || window.location.origin,
-    token:
-      window.sessionStorage.getItem(TOKEN_KEY) ||
-      window.localStorage.getItem(TOKEN_KEY) ||
-      "",
-    remember: window.localStorage.getItem(TOKEN_KEY) !== null,
+    token: window.localStorage.getItem(TOKEN_KEY) || "",
   };
 }
 
@@ -35,7 +52,6 @@ export function Connection({
   const initial = savedConnection();
   const [url, setUrl] = useState(initial.url);
   const [token, setToken] = useState(initial.token);
-  const [remember, setRemember] = useState(initial.remember);
   const [error, setError] = useState(initialError);
   const [loading, setLoading] = useState(false);
 
@@ -60,11 +76,7 @@ export function Connection({
       window.localStorage.setItem(URL_KEY, url);
       window.localStorage.removeItem(TOKEN_KEY);
       window.sessionStorage.removeItem(TOKEN_KEY);
-      if (token)
-        (remember ? window.localStorage : window.sessionStorage).setItem(
-          TOKEN_KEY,
-          token,
-        );
+      if (token) window.localStorage.setItem(TOKEN_KEY, token);
       onConnect({ baseUrl, token, ...result.data });
     } catch (e) {
       setError(
@@ -83,8 +95,7 @@ export function Connection({
     void connect();
   };
   useEffect(() => {
-    if (autoConnect && window.localStorage.getItem(URL_KEY))
-      initialSubmit.current();
+    if (autoConnect) initialSubmit.current();
   }, [autoConnect]);
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -104,7 +115,6 @@ export function Connection({
               setUrl(e.target.value);
               if (e.target.value !== initial.url) {
                 setToken("");
-                setRemember(false);
                 window.localStorage.removeItem(TOKEN_KEY);
                 window.sessionStorage.removeItem(TOKEN_KEY);
               }
@@ -121,17 +131,9 @@ export function Connection({
             autoComplete="off"
           />
         </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={remember}
-            onChange={(e) => {
-              setRemember(e.target.checked);
-              if (!e.target.checked) window.localStorage.removeItem(TOKEN_KEY);
-            }}
-          />{" "}
-          Remember on this device
-        </label>
+        <p>
+          Find your token with <code>aodev token</code>.
+        </p>
         {error && <p role="alert">{error}</p>}
         <button type="submit" disabled={loading}>
           {loading ? ui.connecting : ui.connect}

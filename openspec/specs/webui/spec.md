@@ -7,7 +7,7 @@ Provide a contract-only browser interface for sessions and conversations, includ
 ## Requirements
 
 ### Requirement: Connect to a compatible API
-The UI SHALL offer an API base URL defaulting to the page origin and an optional bearer token. It SHALL show the implementation, version and capabilities returned by `getInfo`, and distinguish unreachable servers, unauthorized responses and unsupported API versions.
+The UI SHALL attempt the same-origin API on startup and offer an API base URL and bearer token when connection needs intervention. It SHALL show the implementation, version and capabilities returned by `getInfo`, and distinguish unreachable servers, unauthorized responses and unsupported API versions.
 
 #### Scenario: Connect to a compatible server
 - **WHEN** a user connects to a reachable supported API
@@ -15,15 +15,22 @@ The UI SHALL offer an API base URL defaulting to the page origin and an optional
 
 #### Scenario: Public info does not authenticate
 - **WHEN** `getInfo` succeeds but a protected operation returns 401
-- **THEN** the UI returns to the connection screen and requests valid credentials
+- **THEN** the UI returns to sign-in and requests valid credentials
+
+#### Scenario: Server unreachable
+- **WHEN** startup cannot reach the API
+- **THEN** the UI offers retry and explains how to start the server
 
 ### Requirement: Browser credentials have explicit persistence
-The token SHALL be stored in session storage by default and in local storage only when the user chooses to remember it on the device. A 401 from any operation SHALL return the user to the connection screen.
+The token and base URL SHALL persist in local storage. A 401 from any operation SHALL return the user to sign-in. Sign-out SHALL clear saved credentials. The sign-in view SHALL provide a token field and point to `aodev token`.
 
 #### Scenario: Remember choice changes persistence
-- **WHEN** a user connects without selecting remember
-- **THEN** the token is not persisted in local storage
-- **AND** selecting remember stores it in local storage
+- **WHEN** a user signs in successfully
+- **THEN** the token persists in local storage for subsequent visits
+
+#### Scenario: Sign out
+- **WHEN** the user signs out
+- **THEN** saved credentials are removed and sign-in is offered
 
 ### Requirement: Browse and manage sessions
 The UI SHALL list sessions newest-updated first with cursor-based load more, title or Untitled and short id, message count and active-turn indicator. Users SHALL be able to create a session with backend, system prompt and maximum steps, rename it, and delete it after confirmation.
@@ -105,3 +112,17 @@ The UI SHALL render the refined role and part union, keep reasoning in a collaps
 #### Scenario: Reasoning and metadata
 - **WHEN** a stored assistant reply includes reasoning and generation metadata
 - **THEN** reasoning is collapsed by default and available generation details are displayed
+
+### Requirement: Fragment login
+The UI SHALL read a `#token=` login fragment, save the token and remove the fragment with history replacement before routing begins.
+
+#### Scenario: Login link and reload
+- **WHEN** a valid login link is opened and the page is reloaded
+- **THEN** the application opens without a sign-in prompt and the token is absent from the address bar
+
+### Requirement: Useful not-found views
+An unknown app route SHALL show a page-not-found view; a `session_not_found` response SHALL show a session-not-found view. Each SHALL link to the session list when signed in and offer sign-in when signed out.
+
+#### Scenario: Missing session
+- **WHEN** a signed-in user opens a nonexistent session
+- **THEN** the UI explains that it was not found and links to the session list

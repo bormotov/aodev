@@ -9,59 +9,53 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
 class Status(Enum):
-    running = 'running'
-    finished = 'finished'
-    failed = 'failed'
-    cancelled = 'cancelled'
+    running = "running"
+    finished = "finished"
+    failed = "failed"
+    cancelled = "cancelled"
 
 
 class Overrides(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     backend_id: str | None = Field(
-        None,
-        description='Backend id for this turn only.',
-        pattern='^[A-Za-z0-9_-]{1,128}$',
+        None, description="Backend id for this turn only.", pattern="^[A-Za-z0-9_-]{1,128}$"
     )
     max_steps: int | None = Field(
-        None, description='Maximum number of backend calls for this turn only.', ge=1
+        None, description=("Maximum number of backend calls for this turn only."), ge=1
     )
 
 
 class Turn(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
-    id: str = Field(
-        ..., description='Opaque turn identifier.', pattern='^[A-Za-z0-9_-]{1,128}$'
-    )
+    id: str = Field(..., description="Opaque turn identifier.", pattern="^[A-Za-z0-9_-]{1,128}$")
     session_id: str = Field(
         ...,
-        description='Id of the session this turn belongs to.',
-        pattern='^[A-Za-z0-9_-]{1,128}$',
+        description=("Id of the session this turn belongs to."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
     )
     status: Status = Field(
-        ..., description='Turn status. Exactly one terminal status when not running.'
+        ..., description=("Turn status. Exactly one terminal status when not running.")
     )
     reason: str | None = Field(
-        None, description='Machine-readable failure reason (failed turns only).'
+        None, description=("Machine-readable failure reason (failed turns only).")
     )
     error_kind: str | None = Field(
-        None, description='Machine-readable backend error kind (failed turns only).'
+        None, description=("Machine-readable backend error kind (failed turns only).")
     )
     detail: str | None = Field(
-        None, description='Human-readable failure detail (failed turns only).'
+        None, description=("Human-readable failure detail (failed turns only).")
     )
-    started_at: AwareDatetime = Field(..., description='Turn start time, RFC 3339 UTC.')
-    finished_at: AwareDatetime | None = Field(
-        None, description='Turn finish time, RFC 3339 UTC.'
-    )
+    started_at: AwareDatetime = Field(..., description="Turn start time, RFC 3339 UTC.")
+    finished_at: AwareDatetime | None = Field(None, description="Turn finish time, RFC 3339 UTC.")
     user_message_id: str | None = Field(
         None,
-        description='Id of the user message appended for this turn.',
-        pattern='^[A-Za-z0-9_-]{1,128}$',
+        description=("Id of the user message appended for this turn."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
     )
     overrides: Overrides | None = Field(
-        None, description='Per-turn overrides applied to this turn only.'
+        None, description=("Per-turn overrides applied to this turn only.")
     )

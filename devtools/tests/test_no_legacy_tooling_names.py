@@ -70,9 +70,8 @@ def test_no_legacy_dev_tooling_names() -> None:
     """Fail if any tracked file outside the allowlist still uses legacy dev-tooling names."""
     paths = _tracked_files()
     hits = find_legacy_references(paths)
-    assert not hits, (
-        "Legacy dev-tooling names found outside the allowlist:\n"
-        + "\n".join(f"  {path}: {', '.join(matches)}" for path, matches in sorted(hits.items()))
+    assert not hits, "Legacy dev-tooling names found outside the allowlist:\n" + "\n".join(
+        f"  {path}: {', '.join(matches)}" for path, matches in sorted(hits.items())
     )
 
 

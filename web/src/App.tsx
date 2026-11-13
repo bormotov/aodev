@@ -4,6 +4,8 @@ import { Chat } from "./features/chat/Chat";
 import {
   Connection,
   type ConnectionInfo,
+  clearConnection,
+  consumeLoginFragment,
 } from "./features/connection/Connection";
 import { Sessions } from "./features/sessions/Sessions";
 import { text as ui } from "./strings";
@@ -11,14 +13,27 @@ import { text as ui } from "./strings";
 const client = new QueryClient({
   defaultOptions: { queries: { retry: false } },
 });
-function currentSession() {
-  return decodeURIComponent(
-    location.hash.match(/^#\/sessions\/(.+)$/)?.[1] || "",
-  );
+function currentRoute(): { session: string; unknown: boolean } {
+  const hash = window.location.hash;
+  if (hash === "" || hash === "#/" || hash === "#/sessions")
+    return { session: "", unknown: false };
+  const match = hash.match(/^#\/sessions\/([^/]+)$/);
+  try {
+    return match
+      ? { session: decodeURIComponent(match[1]), unknown: false }
+      : { session: "", unknown: true };
+  } catch {
+    return { session: "", unknown: true };
+  }
 }
 export function App() {
   const [connection, setConnection] = useState<ConnectionInfo | null>(null);
-  const [session, setSession] = useState(currentSession);
+  const [route, setRoute] = useState(() => {
+    consumeLoginFragment();
+    return currentRoute();
+  });
+  const session = route.session;
+  const [missingSession, setMissingSession] = useState("");
   const [authError, setAuthError] = useState("");
   const [drawer, setDrawer] = useState(false);
   const [autoConnect, setAutoConnect] = useState(true);
@@ -30,7 +45,7 @@ export function App() {
     client.clear();
   }, []);
   useEffect(() => {
-    const handler = () => setSession(currentSession());
+    const handler = () => setRoute(currentRoute());
     window.addEventListener("hashchange", handler);
     return () => window.removeEventListener("hashchange", handler);
   }, []);
@@ -48,18 +63,26 @@ export function App() {
   }, [drawer]);
   if (!connection)
     return (
-      <Connection
-        autoConnect={autoConnect && !authError}
-        onConnect={(info) => {
-          setAuthError("");
-          setConnection(info);
-        }}
-        initialError={authError}
-      />
+      <>
+        {(route.unknown || (session && session === missingSession)) && (
+          <main className="empty">
+            <h1>{route.unknown ? ui.pageNotFound : ui.sessionNotFound}</h1>
+            <p>{ui.signInToContinue}</p>
+          </main>
+        )}
+        <Connection
+          autoConnect={autoConnect && !authError}
+          onConnect={(info) => {
+            setAuthError("");
+            setConnection(info);
+          }}
+          initialError={authError}
+        />
+      </>
     );
   const select = (id: string) => {
     location.hash = id ? `/sessions/${encodeURIComponent(id)}` : "";
-    setSession(id);
+    setRoute({ session: id, unknown: false });
     setDrawer(false);
   };
   return (
@@ -84,10 +107,13 @@ export function App() {
           type="button"
           onClick={() => {
             setAutoConnect(false);
+            setAuthError("");
+            clearConnection();
+            client.clear();
             setConnection(null);
           }}
         >
-          {ui.connection}
+          {ui.signOut}
         </button>
       </header>
       <div className="panes">
@@ -103,12 +129,18 @@ export function App() {
             onUnauthorized={unauthorized}
           />
         </div>
-        {session ? (
+        {route.unknown ? (
+          <main className="empty">
+            <h2>{ui.pageNotFound}</h2>
+            <a href="#/">{ui.backToSessions}</a>
+          </main>
+        ) : session ? (
           <Chat
             key={session}
             connection={connection}
             sessionId={session}
             onUnauthorized={unauthorized}
+            onMissing={setMissingSession}
           />
         ) : (
           <main className="empty">

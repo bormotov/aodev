@@ -8,9 +8,11 @@ import json
 import logging
 import os
 import sys
+import webbrowser
 from pathlib import Path
 from time import monotonic
 from typing import Annotated
+from urllib.parse import urlencode
 
 import typer
 import uvicorn
@@ -36,9 +38,8 @@ from aodev_server.api.app import create_app
 from aodev_server.composition import build_services
 from aodev_server.config import (
     DEFAULT_BACKEND_ID,
-    DEFAULT_SERVER_HOST,
-    DEFAULT_SERVER_PORT,
     ConfigError,
+    ServerSettings,
     load_backends,
     load_server_settings_from_toml,
     resolve_db_path,
@@ -48,6 +49,7 @@ from aodev_server.conformance_backend import (
     ConformanceBackend,
     PermissiveToolRegistry,
 )
+from aodev_server.local_token import TokenError, rotate_token
 from aodev_server.wiring import build_graph
 
 app = typer.Typer(
@@ -55,6 +57,66 @@ app = typer.Typer(
     no_args_is_help=True,
     help="Run agent turns against the configured backend composition.",
 )
+
+
+def _login_url(settings: ServerSettings, port: int) -> str:
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(settings.host, settings.host)
+    if ":" in host:
+        host = f"[{host}]"
+    fragment = "#" + urlencode({"token": settings.token}) if settings.token else ""
+    return f"http://{host}:{port}/{fragment}"
+
+
+async def _serve_with_login(
+    server: uvicorn.Server, settings: ServerSettings, open_browser: bool
+) -> None:
+    task = asyncio.create_task(server.serve())
+    try:
+        while not server.started and not task.done():
+            await asyncio.wait({task}, timeout=0.05)
+        if server.started:
+            port = settings.port or server.servers[0].sockets[0].getsockname()[1]
+            url = _login_url(settings, port)
+            _echo_service(url)
+            if open_browser:
+                try:
+                    opened = await asyncio.to_thread(webbrowser.open, url)
+                except (OSError, webbrowser.Error):
+                    opened = False
+                if not opened:
+                    _echo_error("Could not open the browser. Open the printed URL manually.")
+        await task
+    finally:
+        if not task.done():
+            server.should_exit = True
+            await task
+
+
+@app.command("token")
+def token_command(
+    config: ConfigPath = None,
+    db: DbPath = None,
+    url: bool = typer.Option(False, "--url"),
+    rotate: bool = typer.Option(False, "--rotate"),
+) -> None:
+    """Print the current local credential or its login URL."""
+    try:
+        db_path = resolve_db_path(db, config)
+        settings = load_server_settings_from_toml(config, db_path=db_path)
+        value = settings.token
+        if rotate:
+            if settings.token_file is None:
+                raise ConfigError(
+                    "environment token cannot be rotated; update its environment variable"
+                )
+            value = rotate_token(settings.token_file)
+    except (ConfigError, TokenError) as exc:
+        _echo_error(str(exc))
+        raise typer.Exit(2) from None
+    if url:
+        settings = dataclasses.replace(settings, token=value)
+    typer.echo(_login_url(settings, settings.port) if url else value)
+
 
 backends_app = typer.Typer(
     add_completion=False,
@@ -776,12 +838,10 @@ def check(
 @app.command()
 def serve(
     host: Annotated[
-        str,
+        str | None,
         typer.Option("--host", help="Bind address (defaults to loopback 127.0.0.1)."),
-    ] = DEFAULT_SERVER_HOST,
-    port: Annotated[
-        int, typer.Option("--port", help="Bind port (default 8000).")
-    ] = DEFAULT_SERVER_PORT,
+    ] = None,
+    port: Annotated[int | None, typer.Option("--port", help="Bind port (default 8000).")] = None,
     token_env: Annotated[
         str | None,
         typer.Option(
@@ -790,6 +850,16 @@ def serve(
             help="Environment variable name holding the bearer token.",
         ),
     ] = None,
+    no_auth: Annotated[
+        bool,
+        typer.Option(
+            "--no-auth",
+            help="Disable bearer authentication (loopback only).",
+        ),
+    ] = False,
+    open_browser: Annotated[
+        bool, typer.Option("--open", help="Open the login URL in a browser.")
+    ] = False,
     config: ConfigPath = None,
     web_dir: Annotated[
         str | None, typer.Option("--web-dir", help="Directory containing the built WebUI.")
@@ -816,22 +886,26 @@ def serve(
         _echo_error(f"configuration error: {exc}")
         raise typer.Exit(2) from None
 
+    store = (
+        InMemorySessionStore() if conformance else SqliteSessionStore(resolve_db_path(db, config))
+    )
+    services = build_services(loaded, store)
+    turn_store = store
+
     try:
         settings = load_server_settings_from_toml(
             config,
             host=host,
             port=port,
             token_env=token_env,
+            no_auth=no_auth or conformance,
+            db_path=resolve_db_path(db, config),
             web_dir=web_dir,
         )
-        validate_bind_address(settings.host, settings.port, settings.token_env)
-    except ConfigError as exc:
+        validate_bind_address(settings.host, settings.port, settings.auth_enabled)
+    except (ConfigError, TokenError) as exc:
         _echo_error(str(exc))
         raise typer.Exit(2) from None
-
-    store = SqliteSessionStore(resolve_db_path(db, config))
-    services = build_services(loaded, store)
-    turn_store = store
 
     if conformance:
         backends_map: dict[str, InferenceBackend] = {
@@ -860,7 +934,7 @@ def serve(
     _route_uvicorn_logging_to_loguru()
 
     _echo_service(f"serving on {settings.host}:{settings.port}")
-    if settings.token_env and os.environ.get(settings.token_env):
+    if settings.auth_enabled:
         _echo_service("bearer auth required on non-public paths")
 
     uvicorn_config = uvicorn.Config(
@@ -870,4 +944,4 @@ def serve(
         log_config=None,
     )
     server = uvicorn.Server(uvicorn_config)
-    asyncio.run(server.serve())
+    asyncio.run(_serve_with_login(server, settings, open_browser))

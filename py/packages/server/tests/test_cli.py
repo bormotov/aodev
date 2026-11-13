@@ -13,6 +13,21 @@ from typer.testing import CliRunner
 runner = CliRunner()
 
 
+def test_token_command_persists_and_rotates(tmp_path, monkeypatch):
+    monkeypatch.delenv("AODEV_TOKEN", raising=False)
+    db = str(tmp_path / "sessions.db")
+    first = runner.invoke(cli.app, ["token", "--db", db])
+    assert first.exit_code == 0, first.output
+    old = first.stdout.strip()
+    again = runner.invoke(cli.app, ["token", "--db", db])
+    assert again.stdout.strip() == old
+    rotated = runner.invoke(cli.app, ["token", "--db", db, "--rotate"])
+    assert rotated.exit_code == 0, rotated.output
+    assert rotated.stdout.strip() != old
+    link = runner.invoke(cli.app, ["token", "--db", db, "--url"])
+    assert f"#token={rotated.stdout.strip()}" in link.stdout
+
+
 def test_serve_rejects_missing_web_directory(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "load_backends", lambda _config: None)
     result = runner.invoke(
@@ -27,6 +42,78 @@ def test_serve_rejects_missing_web_directory(tmp_path, monkeypatch):
     )
     assert result.exit_code == 2
     assert "web directory" in result.stderr
+
+
+def test_serve_opens_browser_after_startup(tmp_path, monkeypatch):
+    opened = []
+
+    class Server:
+        started = False
+
+        def __init__(self, config):
+            self.config = config
+
+        async def serve(self):
+            assert opened == []
+            self.started = True
+
+    monkeypatch.setattr(cli.uvicorn, "Server", Server)
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened.append(url) or True)
+    db = tmp_path / "sessions.db"
+    result = runner.invoke(
+        cli.app,
+        [
+            "serve",
+            "--conformance",
+            "--open",
+            "--db",
+            str(db),
+            "--port",
+            "8123",
+            "--log-file",
+            str(tmp_path / "server.log"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert opened == ["http://127.0.0.1:8123/"]
+    assert opened[0] in result.stderr
+    assert not db.exists()
+
+
+def test_token_uses_config_and_refuses_environment_rotation(tmp_path, monkeypatch):
+    config = tmp_path / "aodev.toml"
+    config.write_text('[server]\nhost = "::1"\nport = 8123\ntoken_env = "TEST_TOKEN"\n')
+    monkeypatch.setenv("TEST_TOKEN", "value+value")
+    args = ["token", "--config", str(config)]
+    result = runner.invoke(cli.app, [*args, "--url"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == "http://[::1]:8123/#token=value%2Bvalue"
+    result = runner.invoke(cli.app, [*args, "--rotate"])
+    assert result.exit_code == 2
+    assert "environment" in result.stderr
+
+
+def test_serve_rejects_external_bind_without_auth(tmp_path, monkeypatch):
+    def unexpected_server(*args, **kwargs):
+        raise AssertionError("server must not start")
+
+    monkeypatch.setattr(cli.uvicorn, "Server", unexpected_server)
+    for flag in ("--no-auth", "--conformance"):
+        result = runner.invoke(
+            cli.app,
+            [
+                "serve",
+                flag,
+                "--host",
+                "0.0.0.0",
+                "--db",
+                str(tmp_path / "sessions.db"),
+                "--log-file",
+                str(tmp_path / "server.log"),
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert "non-loopback" in result.stderr
 
 
 class FailingLoop:

@@ -8,7 +8,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import info from "../../../../api/examples/info.example.json";
-import { Connection } from "./Connection";
+import {
+  Connection,
+  clearConnection,
+  consumeLoginFragment,
+} from "./Connection";
 
 beforeEach(() => {
   for (const key of ["localStorage", "sessionStorage"]) {
@@ -29,7 +33,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("stores a token for this session after a protected request succeeds", async () => {
+it("persists a token after a protected request succeeds", async () => {
   vi.stubGlobal(
     "fetch",
     vi
@@ -52,8 +56,8 @@ it("stores a token for this session after a protected request succeeds", async (
   });
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
   await waitFor(() => expect(onConnect).toHaveBeenCalledOnce());
-  expect(window.sessionStorage.getItem("aodev.token")).toBe("secret");
-  expect(window.localStorage.getItem("aodev.token")).toBeNull();
+  expect(window.sessionStorage.getItem("aodev.token")).toBeNull();
+  expect(window.localStorage.getItem("aodev.token")).toBe("secret");
 });
 
 it("reports unauthorized even if public info succeeds", async () => {
@@ -80,11 +84,29 @@ it("reports unauthorized even if public info succeeds", async () => {
   );
 });
 
-it("persists a token only when remember is checked", async () => {
+it("reuses saved credentials on startup", async () => {
+  window.localStorage.setItem("aodev.url", "http://localhost");
+  window.localStorage.setItem("aodev.token", "persisted");
+  const fetcher = vi.fn().mockImplementation(async (request: Request) => {
+    expect(request.headers.get("Authorization")).toBe("Bearer persisted");
+    return new Response(
+      JSON.stringify(request.url.endsWith("/info") ? info : { items: [] }),
+      { headers: { "content-type": "application/json" } },
+    );
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const connected = vi.fn();
+  render(<Connection onConnect={connected} autoConnect />);
+  await waitFor(() => expect(connected).toHaveBeenCalledOnce());
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("automatically connects to the same origin and retries after an outage", async () => {
   vi.stubGlobal(
     "fetch",
     vi
       .fn()
+      .mockRejectedValueOnce(new TypeError("offline"))
       .mockResolvedValueOnce(
         new Response(JSON.stringify(info), {
           headers: { "content-type": "application/json" },
@@ -97,15 +119,29 @@ it("persists a token only when remember is checked", async () => {
       ),
   );
   const connected = vi.fn();
-  render(<Connection onConnect={connected} />);
-  fireEvent.change(screen.getByLabelText("Token (optional)"), {
-    target: { value: "secret" },
-  });
-  fireEvent.click(screen.getByLabelText("Remember on this device"));
+  render(<Connection onConnect={connected} autoConnect />);
+  expect((await screen.findByRole("alert")).textContent).toContain("just up");
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
   await waitFor(() => expect(connected).toHaveBeenCalledOnce());
-  expect(window.localStorage.getItem("aodev.token")).toBe("secret");
+});
+
+it("replaces stale credentials from a fragment before routing and retains them on reload", () => {
+  window.localStorage.setItem("aodev.url", "http://old.example");
+  window.localStorage.setItem("aodev.token", "stale");
+  window.sessionStorage.setItem("aodev.token", "older");
+  window.history.replaceState(null, "", "/?x=1#token=new%2Btoken");
+  consumeLoginFragment();
+  expect(window.location.hash).toBe("");
+  expect(window.location.search).toBe("?x=1");
+  expect(window.localStorage.getItem("aodev.url")).toBe(window.location.origin);
+  expect(window.localStorage.getItem("aodev.token")).toBe("new+token");
   expect(window.sessionStorage.getItem("aodev.token")).toBeNull();
+  consumeLoginFragment();
+  expect(window.localStorage.getItem("aodev.token")).toBe("new+token");
+  clearConnection();
+  expect(window.localStorage.getItem("aodev.token")).toBeNull();
+  expect(window.localStorage.getItem("aodev.url")).toBeNull();
+  window.history.replaceState(null, "", "/");
 });
 
 it("rejects a server without mandatory capabilities", async () => {

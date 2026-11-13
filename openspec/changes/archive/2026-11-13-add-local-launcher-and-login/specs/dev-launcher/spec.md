@@ -1,0 +1,47 @@
+# Spec Delta
+
+## Purpose
+
+Provide one-command local startup and development supervision for the application.
+
+## ADDED Requirements
+
+### Requirement: Launch the built application
+`just up` and `aodev-devtools up` SHALL make the UI build current, start the server serving it, await API readiness, print the login URL and open it unless `--no-open` is supplied.
+
+#### Scenario: Current build is reused
+- **WHEN** the UI inputs match the build stamp and `--rebuild` is absent
+- **THEN** the existing build is served without rebuilding
+
+#### Scenario: Inputs change
+- **WHEN** UI source, package metadata, lockfile or OpenAPI contract changes, or `--rebuild` is supplied
+- **THEN** API types are regenerated and the UI is built before the server starts
+
+#### Scenario: Dependencies need installation
+- **WHEN** node_modules is missing or the lockfile changed
+- **THEN** dependencies are installed using the frozen lockfile before rebuilding
+
+### Requirement: Launch development services
+`just dev` and `aodev-devtools dev` SHALL start the API and Vite with the API proxy configured, await both services, print the Vite login URL and open it unless `--no-open` is supplied.
+
+#### Scenario: Both services become ready
+- **WHEN** the API responds and Vite listens
+- **THEN** the launcher presents the Vite URL
+
+### Requirement: Supervise child processes
+The launcher SHALL prefix child output by process, use terminal-aware color, bound readiness waits, and stop all children on SIGINT, SIGTERM or unexpected child exit, escalating to kill after a timeout. Unexpected exit or startup failure SHALL produce a nonzero status and leave no children behind.
+
+#### Scenario: A child crashes
+- **WHEN** one child exits unexpectedly
+- **THEN** the other children are stopped and the launcher exits nonzero
+
+#### Scenario: Port is busy
+- **WHEN** a requested port cannot be bound
+- **THEN** the launcher reports the busy port and the option to change it
+
+### Requirement: Launcher options
+Both launchers SHALL accept `--no-open`, `--port`, `--config`, `--db` and server arguments after `--`; `up` SHALL also accept `--rebuild`. Linux and macOS SHALL be supported.
+
+#### Scenario: Server arguments are forwarded
+- **WHEN** arguments follow `--`
+- **THEN** they are passed to `aodev serve`

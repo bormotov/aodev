@@ -40,7 +40,7 @@ MESSAGE_SCHEMA = _load_schema("message.json")
 
 def test_messages_listed_ascending(base_url: str) -> None:
     """GET /v1/sessions/{id}/messages returns messages in ascending order."""
-    session = _post(base_url, "/sessions", {"system_prompt": "", "backend_id": "stub"})
+    session = _post(base_url, "/sessions", {"system_prompt": "", "backend_id": "conformance"})
 
     # Create a turn which appends at least a user message.
     _post(base_url, f"/sessions/{session['id']}/turns", {"text": "first"})

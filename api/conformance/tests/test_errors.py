@@ -51,6 +51,21 @@ def _assert_problem(response: object, expected_code: str | None = None) -> dict:
     return body
 
 
+@pytest.mark.parametrize(
+    ("method", "path", "status", "code"),
+    [
+        ("GET", "/no-such-route", 404, "not_found"),
+        ("DELETE", "/sessions", 405, "method_not_allowed"),
+    ],
+)
+def test_routing_errors_without_credentials(base_url, method, path, status, code):
+    import httpx
+
+    response = httpx.request(method, f"{base_url}{path}", headers={"Accept": "application/json"})
+    assert response.status_code == status
+    _assert_problem(response, code)
+
+
 def test_unknown_session_404(base_url: str) -> None:
     """Unknown session id returns 404 session_not_found."""
     response = _get(base_url, "/sessions/does-not-exist")

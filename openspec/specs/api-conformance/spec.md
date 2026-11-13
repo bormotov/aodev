@@ -154,3 +154,10 @@ The black-box suite SHALL validate typed message shapes, assistant backend metad
 #### Scenario: Reasoning and validation
 - **WHEN** the suite invokes `/think` and submits a reasoning input part
 - **THEN** it verifies the reasoning stream and stored part and the `400 validation_error`
+
+### Requirement: Routing errors remain available without credentials
+The black-box suite SHALL check JSON routing errors without credentials, including an unknown path and a disallowed method, regardless of whether a bearer token is configured.
+
+#### Scenario: Protected deployment routing errors
+- **WHEN** the suite requests an unknown path or disallowed method without credentials
+- **THEN** it observes the corresponding 404 or 405 problem response
