@@ -2,16 +2,100 @@
 
 Agent platform exposed as an HTTP API.
 
-For local use, install `uv`, `just`, the Node version in `web/.node-version`, and
-the pnpm version in `web/package.json`. From the repository root:
+Run these workflows from the repository root. For Python, install `uv` and
+`just`, then run `just sync`. For the WebUI, also install the Node version in
+`web/.node-version` and the pnpm version in `web/package.json`.
+
+## Try the project
 
 ```sh
-uv sync
+just sync
 just up
 ```
 
-The launcher builds the UI, starts the API and opens a login link. Use
-`just up --no-open` to open the printed link yourself, or `just dev` to run
-the API with Vite. Run `uv run aodev token --url` to print a login link again;
-see [the WebUI guide](web/README.md) for options, sign-out and token rotation.
-See [AGENTS.md](AGENTS.md) for layout, rules and commands.
+The launcher builds the UI, starts the API and opens a login link. Create a
+session and send a message. Use `just up --no-open` to open the printed link
+manually. See the [WebUI guide](web/README.md) for launcher and login options.
+
+## Understand an existing behavior
+
+Start with a concrete example, such as the server information endpoint:
+
+```sh
+rg -n 'getInfo|/v1/info' api/ py/packages/server/ web/src/
+```
+
+Follow the operation from the contract through the server route and its tests.
+See [AGENTS.md](AGENTS.md) for the repository layout.
+
+## Reproduce and diagnose a problem
+
+For a WebUI problem, run `just web-install` on a fresh clone, then `just dev`.
+For an API-only problem, run `just serve`. With the server running, check the
+API and watch its logs in a second terminal:
+
+```sh
+curl -i http://127.0.0.1:8000/v1/info
+tail -f logs/aodev.log
+```
+
+Repeat the failing action and record the shortest sequence that triggers it,
+along with the expected and actual results.
+
+## Fix a bug
+
+Reproduce the bug and add or update a regression test. For example, for an API
+server bug, run:
+
+```sh
+uv run pytest py/packages/server/tests/test_api.py
+```
+
+Change the code. Rerun the focused test, then run `just py-test` and
+`just py-lint`. For a WebUI bug, use `just web-test` and `just web-lint`.
+
+## Add or change behavior
+
+Start an OpenSpec change with `openspec new change my-feature`. Write the
+proposal, spec and tasks. If the HTTP API changes, update `api/openapi.yaml`,
+the affected schemas and the conformance tests first.
+
+Change the code. For an HTTP API change, regenerate the affected models and
+types and verify the contract:
+
+```sh
+uv run aodev-devtools api gen-models
+just web-gen
+just api-lint
+just conformance-py
+```
+
+Run the checks for the components you changed as described below.
+
+## Connect to your own environment
+
+Copy `docs/aodev.example.toml` to `aodev.toml` and keep and configure the
+backends you want to use. For example, with the `ollama` backend configured
+and Ollama running:
+
+```sh
+uv run aodev backends list --config aodev.toml
+uv run aodev backends check ollama --config aodev.toml
+just up --config aodev.toml
+```
+
+Select the backend in the WebUI and send a message to verify the connection.
+
+## Prepare a change for review
+
+Review the patch with `git status`, `git diff` and `git diff --check`. Run
+`just web-install` if you need to check the WebUI on a fresh clone. Choose
+the checks that match the files you changed:
+
+- Python: `just py-test`, then `just py-lint`.
+- HTTP API: `just api-lint`, then `just conformance-py`.
+- WebUI: `just web-test`, `just web-lint`, then `just web-build`.
+- Rust: `just rs-test`, then `just rs-lint`.
+
+Stage the intended files with `git add`, review them with `git diff --cached`,
+and create the commit with `git commit`.
