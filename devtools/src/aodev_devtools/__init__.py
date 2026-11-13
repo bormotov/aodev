@@ -1,4 +1,4 @@
-"""aodev-tools: development tooling for the aodev project."""
+"""aodev-devtools: development tooling for the aodev project."""
 
 from __future__ import annotations
 
@@ -164,7 +164,7 @@ def _dto_staleness_errors() -> list[str]:
                 errors.append(f"committed model missing: {committed}")
             elif not filecmp.cmp(output_path, committed, shallow=False):
                 errors.append(
-                    f"committed model stale: {committed.name} (run aodev-tools api gen-models)"
+                    f"committed model stale: {committed.name} (run aodev-devtools api gen-models)"
                 )
 
     return errors
@@ -208,7 +208,7 @@ def cmd_api_gen_models(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="aodev-tools")
+    parser = argparse.ArgumentParser(prog="aodev-devtools")
     sub = parser.add_subparsers(dest="command")
 
     api_parser = sub.add_parser("api", help="API contract tooling")

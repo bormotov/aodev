@@ -30,7 +30,7 @@ conformance-py:
 
 # Lint the API contract (openapi.yaml, schemas, examples).
 api-lint:
-    uv run --package aodev-tools aodev-tools api lint
+    uv run --package aodev-devtools aodev-devtools api lint
 
 web-install:
     cd web && pnpm install --frozen-lockfile

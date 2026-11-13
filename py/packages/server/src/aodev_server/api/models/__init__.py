@@ -1,7 +1,7 @@
 """Generated pydantic v2 DTOs from ``api/schemas/``.
 
-Regenerate with ``aodev-tools api gen-models``. Committed models are checked for
-staleness by ``aodev-tools api lint``.
+Regenerate with ``aodev-devtools api gen-models``. Committed models are checked for
+staleness by ``aodev-devtools api lint``.
 """
 
 from aodev_server.api.models.backend import Backend
