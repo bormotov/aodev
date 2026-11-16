@@ -40,6 +40,9 @@ export function savedConnection() {
   };
 }
 
+export type { RequestStatus } from "./requestStatus";
+export { useRequestStatus } from "./useRequestStatus";
+
 export function Connection({
   onConnect,
   initialError = "",

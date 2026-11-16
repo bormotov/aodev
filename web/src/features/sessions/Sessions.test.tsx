@@ -13,7 +13,6 @@ import { Sessions } from "./Sessions";
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
-  post: vi.fn(),
   patch: vi.fn(),
   del: vi.fn(),
 }));
@@ -21,7 +20,6 @@ vi.mock("../../api/client", async (original) => ({
   ...(await original()),
   createApi: () => ({
     GET: mocks.get,
-    POST: mocks.post,
     PATCH: mocks.patch,
     DELETE: mocks.del,
   }),
@@ -74,18 +72,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("loads subsequent pages and creates a session", async () => {
-  const { onSelect } = renderSessions();
+it("loads subsequent pages and links to new chat", async () => {
+  renderSessions();
   expect(await screen.findByText(session.title)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Load more" }));
   expect(await screen.findByText("Second")).toBeTruthy();
-  fireEvent.click(screen.getByText("New session"));
-  mocks.post.mockResolvedValue({ data: session, response: { ok: true } });
-  const create = screen.getByRole("button", { name: "Create" });
-  create.focus();
-  expect(document.activeElement).toBe(create);
-  fireEvent.click(create);
-  await waitFor(() => expect(onSelect).toHaveBeenCalledWith(session.id));
+  expect(
+    screen.getByRole("link", { name: "New chat" }).getAttribute("href"),
+  ).toBe("#/new");
 });
 
 it("renames and explains busy deletion", async () => {
@@ -104,19 +98,48 @@ it("renames and explains busy deletion", async () => {
 });
 
 it("shows an empty state", async () => {
-  mocks.get.mockImplementation(async (path: string) =>
-    path === "/backends"
-      ? { data: { backends: [] } }
-      : { data: { items: [], next_cursor: null } },
-  );
+  mocks.get.mockImplementation(async () => ({
+    data: { items: [], next_cursor: null },
+  }));
   renderSessions();
   expect(await screen.findByText("No sessions yet.")).toBeTruthy();
 });
 
+it("groups loaded sessions by local date and filters with a limitation notice", async () => {
+  const now = new Date();
+  const today = {
+    ...session,
+    id: "today",
+    title: "Today chat",
+    updated_at: now.toISOString(),
+  };
+  const earlier = {
+    ...session,
+    id: "earlier",
+    title: "Earlier chat",
+    updated_at: new Date(now.getTime() - 3 * 86_400_000).toISOString(),
+  };
+  mocks.get.mockImplementation(async () => ({
+    data: { items: [today, earlier], next_cursor: null },
+  }));
+  renderSessions();
+  expect(await screen.findByText("Today chat")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Today" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Previous 7 days" })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Filter sessions"), {
+    target: { value: "earlier" },
+  });
+  expect(screen.getByText("Earlier chat")).toBeTruthy();
+  expect(screen.queryByText("Today chat")).toBeNull();
+  expect(screen.getByText(/Only loaded sessions are searched/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Filter sessions"), {
+    target: { value: "no such session" },
+  });
+  expect(screen.getByText("No loaded sessions match.")).toBeTruthy();
+});
+
 it("shows a loading state while sessions are pending", () => {
-  mocks.get.mockImplementation(async (path: string) =>
-    path === "/backends" ? { data: { backends: [] } } : new Promise(() => {}),
-  );
+  mocks.get.mockImplementation(async () => new Promise(() => {}));
   renderSessions();
   expect(screen.getByText("Loading sessions…")).toBeTruthy();
 });

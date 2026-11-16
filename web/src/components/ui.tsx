@@ -1,0 +1,133 @@
+import type { ComponentPropsWithRef, ReactNode } from "react";
+
+/**
+ * Shared visual primitives for the WebUI shell.
+ *
+ * These components only own presentation and accessible semantics; layout and
+ * navigation belong to the shell and page composition.
+ */
+
+type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+type ButtonSize = "sm" | "md";
+
+function classes(...values: (string | false | undefined)[]) {
+  return values.filter(Boolean).join(" ");
+}
+
+export function Button({
+  variant = "secondary",
+  size = "md",
+  className,
+  type = "button",
+  ...rest
+}: ComponentPropsWithRef<"button"> & {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+}) {
+  return (
+    <button
+      type={type}
+      className={classes("btn", `btn-${variant}`, `btn-${size}`, className)}
+      {...rest}
+    />
+  );
+}
+
+export function IconButton({
+  label,
+  className,
+  type = "button",
+  ...rest
+}: Omit<ComponentPropsWithRef<"button">, "aria-label"> & { label: string }) {
+  return (
+    <button
+      type={type}
+      aria-label={label}
+      title={label}
+      className={classes("icon-btn", className)}
+      {...rest}
+    />
+  );
+}
+
+export function Card({ className, ...rest }: ComponentPropsWithRef<"section">) {
+  return <section className={classes("card", className)} {...rest} />;
+}
+
+export type Status = "ok" | "error" | "unknown" | "pending";
+
+export function StatusDot({
+  status,
+  label,
+  className,
+}: {
+  status: Status;
+  label: string;
+  className?: string;
+}) {
+  return (
+    <span className={classes("status-dot", `status-dot-${status}`, className)}>
+      <span className="status-dot-mark" aria-hidden="true" />
+      <span className="sr-only">{label}</span>
+    </span>
+  );
+}
+
+type BadgeTone = "neutral" | "info" | "success" | "warning" | "danger";
+
+export function Badge({
+  tone = "neutral",
+  className,
+  ...rest
+}: ComponentPropsWithRef<"span"> & { tone?: BadgeTone }) {
+  return (
+    <span className={classes("badge", `badge-${tone}`, className)} {...rest} />
+  );
+}
+
+export interface KeyValue {
+  label: string;
+  value: ReactNode;
+}
+
+export function KeyValueList({
+  items,
+  className,
+}: {
+  items: readonly KeyValue[];
+  className?: string;
+}) {
+  return (
+    <dl className={classes("kv", className)}>
+      {items.map((item) => (
+        <div className="kv-row" key={item.label}>
+          <dt>{item.label}</dt>
+          <dd>{item.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export function EmptyState({
+  title,
+  description,
+  action,
+  headingLevel = 2,
+  className,
+}: {
+  title: string;
+  description?: ReactNode;
+  action?: ReactNode;
+  headingLevel?: 2 | 3;
+  className?: string;
+}) {
+  const Heading = `h${headingLevel}` as "h2" | "h3";
+  return (
+    <div className={classes("empty-state", className)}>
+      <Heading>{title}</Heading>
+      {description && <p>{description}</p>}
+      {action}
+    </div>
+  );
+}

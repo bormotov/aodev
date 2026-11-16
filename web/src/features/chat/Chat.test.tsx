@@ -32,11 +32,13 @@ function renderChat() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  render(
+  const tree = (
     <QueryClientProvider client={client}>
       <Chat connection={connection} sessionId="s1" onUnauthorized={() => {}} />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(tree);
+  return { ...view, rerenderChat: () => view.rerender(tree) };
 }
 beforeEach(() => {
   vi.clearAllMocks();
@@ -90,6 +92,42 @@ it("shows a missing session view with a link back", async () => {
     screen.getByRole("link", { name: "Back to sessions" }).getAttribute("href"),
   ).toBe("#/");
   expect(screen.queryByLabelText("Message")).toBeNull();
+});
+
+it("renders the composer in the page footer and keeps its draft", async () => {
+  const { container, rerenderChat } = renderChat();
+  await screen.findByText("Second page");
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Conversation" }),
+  ).toBeTruthy();
+  const composer = screen.getByLabelText("Message");
+  expect(container.querySelector(".page-footer")?.contains(composer)).toBe(
+    true,
+  );
+  fireEvent.change(composer, { target: { value: "unfinished draft" } });
+  rerenderChat();
+  expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe(
+    "unfinished draft",
+  );
+});
+
+it("scrolls the page content when the transcript grows", async () => {
+  const { container } = renderChat();
+  await screen.findByText("Second page");
+  const content = container.querySelector(".page-content") as HTMLElement;
+  Object.defineProperty(content, "scrollHeight", {
+    configurable: true,
+    value: 640,
+  });
+  mocks.post.mockResolvedValue({
+    data: { id: "t1", user_message_id: "new" },
+    response: { ok: true },
+  });
+  const composer = screen.getByLabelText("Message");
+  fireEvent.change(composer, { target: { value: "hello" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+  await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(content.scrollTop).toBe(640));
 });
 
 it("loads all transcript pages and sends on Enter but not Shift+Enter", async () => {

@@ -1,79 +1,124 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createApi } from "./api/client";
+import { Page } from "./app/Page";
+import {
+  pushRoute,
+  type Route,
+  replaceRoute,
+  resolveRoute,
+} from "./app/routes";
+import { Shell } from "./app/Shell";
 import { Chat } from "./features/chat/Chat";
 import {
   Connection,
   type ConnectionInfo,
   clearConnection,
   consumeLoginFragment,
+  useRequestStatus,
 } from "./features/connection/Connection";
+import { NewChat } from "./features/sessions/NewChat";
 import { Sessions } from "./features/sessions/Sessions";
+import { BackendDetail } from "./features/system/BackendDetail";
+import { System } from "./features/system/System";
 import { text as ui } from "./strings";
 
 const client = new QueryClient({
   defaultOptions: { queries: { retry: false } },
 });
-function currentRoute(): { session: string; unknown: boolean } {
-  const hash = window.location.hash;
-  if (hash === "" || hash === "#/" || hash === "#/sessions")
-    return { session: "", unknown: false };
-  const match = hash.match(/^#\/sessions\/([^/]+)$/);
-  try {
-    return match
-      ? { session: decodeURIComponent(match[1]), unknown: false }
-      : { session: "", unknown: true };
-  } catch {
-    return { session: "", unknown: true };
-  }
-}
+
+type LandingStatus = "idle" | "resolving" | "failed";
+
 export function App() {
   const [connection, setConnection] = useState<ConnectionInfo | null>(null);
-  const [route, setRoute] = useState(() => {
+  const [route, setRoute] = useState<Route>(() => {
     consumeLoginFragment();
-    return currentRoute();
+    return resolveRoute(window.location.hash);
   });
-  const session = route.session;
   const [missingSession, setMissingSession] = useState("");
   const [authError, setAuthError] = useState("");
-  const [drawer, setDrawer] = useState(false);
   const [autoConnect, setAutoConnect] = useState(true);
-  const menuButton = useRef<HTMLButtonElement>(null);
-  const sidebar = useRef<HTMLDivElement>(null);
+  const [landingStatus, setLandingStatus] = useState<LandingStatus>("idle");
+  const landingRequest = useRef(0);
+  const connectionState = useRequestStatus();
   const unauthorized = useCallback(() => {
     setAuthError(ui.unauthorized);
     setConnection(null);
+    setLandingStatus("idle");
     client.clear();
   }, []);
+  const api = useMemo(
+    () =>
+      connection
+        ? createApi(connection.baseUrl, connection.token, unauthorized)
+        : null,
+    [connection, unauthorized],
+  );
   useEffect(() => {
-    const handler = () => setRoute(currentRoute());
+    const handler = () => setRoute(resolveRoute(window.location.hash));
     window.addEventListener("hashchange", handler);
     return () => window.removeEventListener("hashchange", handler);
   }, []);
-  useEffect(() => {
-    if (!drawer) return;
-    sidebar.current?.querySelector<HTMLElement>("summary, button")?.focus();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setDrawer(false);
-        menuButton.current?.focus();
+  // Resolve the startup landing route to the most recently updated session, or
+  // to new chat. Generation counting keeps a slow lookup from redirecting after
+  // the user navigated or the connection changed.
+  const resolveLanding = useCallback(async () => {
+    if (!api) return;
+    const generation = ++landingRequest.current;
+    setLandingStatus("resolving");
+    try {
+      const result = await api.GET("/sessions", {
+        params: { query: { limit: 1 } },
+      });
+      if (generation !== landingRequest.current) return;
+      if (result.data) {
+        const latest = result.data.items[0];
+        const next: Route = latest
+          ? { name: "session", sessionId: latest.id }
+          : { name: "new" };
+        replaceRoute(next);
+        setRoute(next);
+        setLandingStatus("idle");
+      } else if (result.response.status === 401) {
+        // The global unauthorized handler has already returned to sign-in.
+        setLandingStatus("idle");
+      } else {
+        setLandingStatus("failed");
       }
+    } catch {
+      if (generation === landingRequest.current) setLandingStatus("failed");
+    }
+  }, [api]);
+  useEffect(() => {
+    if (!connection || !api || route.name !== "landing") {
+      setLandingStatus("idle");
+      return;
+    }
+    void resolveLanding();
+    return () => {
+      landingRequest.current += 1;
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [drawer]);
+  }, [api, connection, resolveLanding, route.name]);
   if (!connection)
     return (
       <>
-        {(route.unknown || (session && session === missingSession)) && (
-          <main className="empty">
-            <h1>{route.unknown ? ui.pageNotFound : ui.sessionNotFound}</h1>
+        {(route.name === "not-found" ||
+          (route.name === "session" && route.sessionId === missingSession)) && (
+          <div className="signed-out-notice">
+            <h1>
+              {route.name === "not-found"
+                ? ui.pageNotFound
+                : ui.sessionNotFound}
+            </h1>
             <p>{ui.signInToContinue}</p>
-          </main>
+          </div>
         )}
         <Connection
           autoConnect={autoConnect && !authError}
           onConnect={(info) => {
             setAuthError("");
+            setLandingStatus("idle");
             setConnection(info);
           }}
           initialError={authError}
@@ -81,75 +126,95 @@ export function App() {
       </>
     );
   const select = (id: string) => {
-    location.hash = id ? `/sessions/${encodeURIComponent(id)}` : "";
-    setRoute({ session: id, unknown: false });
-    setDrawer(false);
+    const next: Route = id
+      ? { name: "session", sessionId: id }
+      : { name: "new" };
+    pushRoute(next);
+    setRoute(next);
   };
-  return (
-    <div className="shell">
-      <header>
-        <button
-          type="button"
-          ref={menuButton}
-          className="menu"
-          onClick={() => setDrawer(!drawer)}
-          aria-expanded={drawer}
-          aria-controls="session-drawer"
-        >
-          {ui.sessions}
-        </button>
-        <h1>aodev</h1>
-        <small>
-          {connection.implementation} · {connection.version} ·{" "}
-          {connection.capabilities.join(", ")}
-        </small>
-        <button
-          type="button"
-          onClick={() => {
-            setAutoConnect(false);
-            setAuthError("");
-            clearConnection();
-            client.clear();
-            setConnection(null);
-          }}
-        >
-          {ui.signOut}
-        </button>
-      </header>
-      <div className="panes">
-        <div
-          ref={sidebar}
-          id="session-drawer"
-          className={`sidebar ${drawer ? "open" : ""}`}
-        >
-          <Sessions
-            connection={connection}
-            selected={session}
-            onSelect={select}
-            onUnauthorized={unauthorized}
-          />
-        </div>
-        {route.unknown ? (
-          <main className="empty">
-            <h2>{ui.pageNotFound}</h2>
+  const signOut = () => {
+    setAutoConnect(false);
+    setAuthError("");
+    setLandingStatus("idle");
+    clearConnection();
+    client.clear();
+    setConnection(null);
+  };
+  let content: ReactNode;
+  switch (route.name) {
+    case "not-found":
+      content = (
+        <Page title={ui.pageNotFound}>
+          <p>
             <a href="#/">{ui.backToSessions}</a>
-          </main>
-        ) : session ? (
-          <Chat
-            key={session}
+          </p>
+        </Page>
+      );
+      break;
+    case "session":
+      content = (
+        <Chat
+          key={route.sessionId}
+          connection={connection}
+          sessionId={route.sessionId}
+          onUnauthorized={unauthorized}
+          onMissing={setMissingSession}
+        />
+      );
+      break;
+    case "new":
+      content = (
+        <NewChat
+          connection={connection}
+          onCreated={select}
+          onUnauthorized={unauthorized}
+        />
+      );
+      break;
+    case "system":
+      content = <System connection={connection} />;
+      break;
+    case "backend":
+      content = (
+        <BackendDetail connection={connection} backendId={route.backendId} />
+      );
+      break;
+    case "landing":
+      content =
+        landingStatus === "failed" ? (
+          <NewChat
             connection={connection}
-            sessionId={session}
+            onCreated={select}
             onUnauthorized={unauthorized}
-            onMissing={setMissingSession}
+            notice={ui.landingError}
+            onRetry={() => void resolveLanding()}
           />
         ) : (
-          <main className="empty">
-            <h2>{ui.conversations}</h2>
-            <p>{ui.getStarted}</p>
-          </main>
-        )}
-      </div>
-    </div>
+          <Page title={ui.conversation}>
+            <p>{ui.openingSession}</p>
+          </Page>
+        );
+      break;
+  }
+  return (
+    <Shell
+      connection={connection}
+      connectionState={connectionState}
+      onSignOut={signOut}
+      sidebar={(closeNavigation) => (
+        <Sessions
+          connection={connection}
+          selected={route.name === "session" ? route.sessionId : ""}
+          onSelect={(id) => {
+            closeNavigation();
+            select(id);
+          }}
+          onUnauthorized={unauthorized}
+        />
+      )}
+    >
+      {content}
+    </Shell>
   );
 }
 

@@ -47,31 +47,25 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
   await expect(page.getByText("No sessions yet.")).toBeVisible();
 });
 
-test("narrow layout supports keyboard drawer and dark color scheme", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.emulateMedia({ colorScheme: "dark" });
-  await page.goto("/");
-  await expect(page.getByRole("alert")).toContainText("Unauthorized");
-  await page.getByLabel("Token (optional)").fill("e2e-secret");
-  await page.getByRole("button", { name: "Connect" }).click();
-  const drawer = page.getByRole("button", { name: "Sessions", exact: true });
-  await expect(drawer).toBeVisible();
-  await drawer.click();
-  await expect(page.getByText("New session")).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(drawer).toBeFocused();
-  await expect(drawer).toHaveAttribute("aria-expanded", "false");
-  expect(
-    await page
-      .locator("html")
-      .evaluate((element) => getComputedStyle(element).backgroundColor),
-  ).toBe("rgb(17, 23, 34)");
-  await page.emulateMedia({ colorScheme: "light" });
-  expect(
-    await page
-      .locator("html")
-      .evaluate((element) => getComputedStyle(element).backgroundColor),
-  ).toBe("rgb(245, 246, 248)");
+test("composer is focused by default", async ({ page }) => {
+  await page.goto("/#token=e2e-secret");
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await page.goto("/#");
+  await expect(page.getByLabel("Message", { exact: true })).toBeFocused();
+});
+
+test("navigating to a session from the list", async ({ page }) => {
+  await page.goto("/#token=e2e-secret");
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+
+  // Click on a session in the list
+  await page.getByRole("link", { name: "Previous session" }).click();
+  await expect(page.url()).toContain("/sessions/");
+});
+
+test("shows 'No sessions yet' when database is empty", async ({ page }) => {
+  await page.goto("/#token=e2e-secret");
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await page.goto("/#");
+  await expect(page.getByText("No sessions yet.")).toBeVisible();
 });

@@ -1,0 +1,162 @@
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { type Status, StatusDot } from "../components/ui";
+import type { ConnectionInfo } from "../features/connection/Connection";
+import { text as ui } from "../strings";
+import { routeHref } from "./routes";
+
+export const SIDEBAR_KEY = "aodev.sidebar";
+
+function readCollapsed(): boolean {
+  try {
+    return window.localStorage?.getItem(SIDEBAR_KEY) === "collapsed";
+  } catch {
+    return false;
+  }
+}
+
+function saveCollapsed(collapsed: boolean): void {
+  try {
+    window.localStorage?.setItem(
+      SIDEBAR_KEY,
+      collapsed ? "collapsed" : "expanded",
+    );
+  } catch {
+    // Preferences are optional; a blocked storage API must not break the shell.
+  }
+}
+
+const statusLabel: Record<Status, string> = {
+  ok: ui.connectionOk,
+  error: ui.connectionError,
+  pending: ui.connectionPending,
+  unknown: ui.connectionUnknown,
+};
+
+/**
+ * Authenticated application frame.
+ *
+ * Owns the banner header, navigation landmark, skip link and main landmark.
+ * The sidebar can be collapsed on wide screens (persisted) and opens as an
+ * overlay drawer on narrow screens (dismissed by Escape, the overlay or a
+ * navigation action, restoring focus to the opening control).
+ */
+export function Shell({
+  connection,
+  onSignOut,
+  sidebar,
+  connectionState = "unknown",
+  children,
+}: {
+  connection: ConnectionInfo;
+  onSignOut: () => void;
+  sidebar: (closeNavigation: () => void) => ReactNode;
+  connectionState?: Status;
+  children: ReactNode;
+}) {
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const navigation = useRef<HTMLElement>(null);
+  const closeNavigation = useCallback(() => setDrawerOpen(false), []);
+  useEffect(() => saveCollapsed(collapsed), [collapsed]);
+  useEffect(() => {
+    if (!drawerOpen) return;
+    navigation.current
+      ?.querySelector<HTMLElement>(
+        "a[href], button:not([disabled]), input, select, textarea, summary",
+      )
+      ?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setDrawerOpen(false);
+      menuButton.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawerOpen]);
+  return (
+    <div className={collapsed ? "shell sidebar-collapsed" : "shell"}>
+      <a className="skip-link" href="#main-content">
+        {ui.skipToContent}
+      </a>
+      <header className="app-header">
+        <button
+          type="button"
+          ref={menuButton}
+          className="menu"
+          onClick={() => setDrawerOpen((open) => !open)}
+          aria-expanded={drawerOpen}
+          aria-controls="primary-navigation"
+        >
+          {ui.sessions}
+        </button>
+        <button
+          type="button"
+          className="collapse"
+          onClick={() => setCollapsed((value) => !value)}
+          aria-expanded={!collapsed}
+          aria-controls="primary-navigation"
+          aria-label={collapsed ? ui.expandSidebar : ui.collapseSidebar}
+          title={collapsed ? ui.expandSidebar : ui.collapseSidebar}
+        >
+          <span aria-hidden="true">{collapsed ? "»" : "«"}</span>
+        </button>
+        <h1>aodev</h1>
+        <small className="connection-summary">
+          {connection.implementation} · {connection.version} ·{" "}
+          {connection.capabilities.join(", ")}
+        </small>
+      </header>
+      <div className="shell-body">
+        <nav
+          ref={navigation}
+          id="primary-navigation"
+          className={drawerOpen ? "sidebar open" : "sidebar"}
+          aria-label={ui.primaryNavigation}
+        >
+          <div className="sidebar-inner">
+            {sidebar(closeNavigation)}
+            <div className="sidebar-footer">
+              <a
+                className="nav-link"
+                href={routeHref({ name: "system" })}
+                onClick={closeNavigation}
+              >
+                <StatusDot
+                  status={connectionState}
+                  label={statusLabel[connectionState]}
+                />
+                {ui.system}
+              </a>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={onSignOut}
+              >
+                {ui.signOut}
+              </button>
+            </div>
+          </div>
+        </nav>
+        {drawerOpen && (
+          <button
+            type="button"
+            className="drawer-overlay"
+            aria-label={ui.closeNavigation}
+            tabIndex={-1}
+            onClick={closeNavigation}
+          />
+        )}
+        <main id="main-content" className="page-main" tabIndex={-1}>
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+}

@@ -1,4 +1,9 @@
 import createClient from "openapi-fetch";
+import {
+  requestFailed,
+  requestStarted,
+  requestSucceeded,
+} from "../features/connection/requestStatus";
 import { text as ui } from "../strings";
 import type { components, paths } from "./schema";
 
@@ -63,9 +68,24 @@ export function createApi(
     ? { Authorization: `Bearer ${token}` }
     : {};
   const fetchApi: typeof fetch = async (request, init) => {
-    const response = await fetch(request, init);
-    if (response.status === 401) onUnauthorized();
-    return response;
+    requestStarted();
+    try {
+      const response = await fetch(request, init);
+      if (response.status === 401) {
+        onUnauthorized();
+        requestFailed();
+        return response;
+      }
+      if (!response.ok) {
+        requestFailed();
+        return response;
+      }
+      requestSucceeded();
+      return response;
+    } catch (e) {
+      requestFailed();
+      throw e;
+    }
   };
   return createClient<paths>({ baseUrl, headers, fetch: fetchApi });
 }

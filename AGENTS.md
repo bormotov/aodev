@@ -256,6 +256,28 @@ Product code never imports `devtools` or `xtask`.
   local storage, and verifies credentials with a protected request. A 401 returns to sign-in;
   sign-out clears stored credentials. `aodev token --url` prints a login link and `--rotate`
   rotates a file token. Unknown routes and missing sessions have separate not-found views.
+- Hash routes have one source of truth in `web/src/app/routes.ts`: a declarative `ROUTE_TABLE`
+  (first match wins), `resolveRoute(hash)` into the typed `Route` union, `routeHref(route)`, and
+  `pushRoute`/`replaceRoute`. Add or change a route there instead of parsing hashes in components;
+  `#/sessions` remains an alias for the landing route. Startup and landing redirects use
+  `replaceRoute` so Back does not revisit a redirecting entry.
+- Everything authenticated renders inside `web/src/app/Shell.tsx`. The shell owns the skip link,
+  banner header, navigation and main landmarks, the fixed header and the responsive sidebar.
+  Wide-screen collapse persists in `localStorage` under `aodev.sidebar`; on narrow screens the
+  sidebar is an overlay drawer that closes on Escape, overlay activation or navigation and restores
+  focus to the menu button. Connection and sign-in screens stay outside the shell.
+- Pages use `web/src/app/Page.tsx`, which provides the title, optional breadcrumbs and actions, the
+  scrollable `.page-content`, and an optional `.page-footer` that is omitted entirely when absent.
+  Focus moves to the first `[data-autofocus]` element (for example the chat composer), otherwise the
+  page title; pass `focusKey` when a mounted page changes destination. Keep the chat composer in the
+  footer, and auto-scroll `.page-content` rather than the window.
+- Shared visual primitives live in `web/src/components/ui.tsx` (`Button`, `IconButton`, `Card`,
+  `StatusDot`, `Badge`, `KeyValueList`, `EmptyState`) and are styled with the CSS custom properties
+  at the top of `web/src/style.css`. Add tokens there rather than hard-coded light/dark colours, and
+  keep all UI copy in `web/src/strings.ts`.
+- Sidebar sessions are grouped by local calendar date (Today, Yesterday, Previous 7 days, Older) via
+  `web/src/features/sessions/groupSessions.ts`, and filtering searches only already-loaded pages and
+  says so; it is not server-side search. Keep paging, rename and delete working alongside them.
 
 ## 9. Commands
 

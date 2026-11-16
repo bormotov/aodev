@@ -4,6 +4,7 @@ import ReactMarkdown from "react-markdown";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { streamTurn } from "../../api/stream";
+import { Page } from "../../app/Page";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
@@ -137,6 +138,7 @@ export function Chat({
   const [problem, setProblem] = useState<Problem>();
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [announcement, setAnnouncement] = useState("");
   const session = useQuery({
     queryKey: ["session", sessionId],
@@ -312,20 +314,83 @@ export function Chat({
     }
   }
   const shown = messages.data || [];
+  const title = session.data?.title || ui.conversation;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Scrolling depends on rendered transcript content, not on the ref.
+  useEffect(() => {
+    const element = contentRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [shown.length, pending, draft.order.length, turnId]);
   if (
     session.error instanceof ApiError &&
     session.error.problem?.code === "session_not_found"
   ) {
     return (
-      <main className="empty">
-        <h2>{ui.sessionNotFound}</h2>
-        <a href="#/">{ui.backToSessions}</a>
-      </main>
+      <Page title={ui.sessionNotFound} focusKey={sessionId}>
+        <p>
+          <a href="#/">{ui.backToSessions}</a>
+        </p>
+      </Page>
     );
   }
   return (
-    <section className="chat">
-      <h2>{session.data?.title || ui.conversation}</h2>
+    <Page
+      title={title}
+      focusKey={sessionId}
+      contentRef={contentRef}
+      footer={
+        <div className="composer">
+          <label>
+            {ui.message}
+            <textarea
+              data-autofocus
+              value={input}
+              disabled={!!turnId || sending}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+            />
+          </label>
+          <details>
+            <summary>{ui.advanced}</summary>
+            <label>
+              {ui.turnBackend}
+              <select
+                value={backend}
+                onChange={(e) => setBackend(e.target.value)}
+              >
+                <option value="">{ui.sessionDefault}</option>
+                {backends.data?.map((item) => (
+                  <option value={item.id} key={item.id}>
+                    {item.id}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </details>
+          {turnId ? (
+            <button type="button" onClick={stop}>
+              {ui.stop}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={send}
+              disabled={!input.trim() || sending}
+            >
+              {ui.send}
+            </button>
+          )}
+        </div>
+      }
+    >
       <span className="sr-only" aria-live="polite">
         {announcement}
       </span>
@@ -408,56 +473,6 @@ export function Chat({
         )}
         {draft.terminal?.status === "cancelled" && <p>{ui.cancelled}</p>}
       </div>
-      <div className="composer">
-        <label>
-          {ui.message}
-          <textarea
-            value={input}
-            disabled={!!turnId || sending}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing
-              ) {
-                e.preventDefault();
-                void send();
-              }
-            }}
-          />
-        </label>
-        <details>
-          <summary>{ui.advanced}</summary>
-          <label>
-            {ui.turnBackend}
-            <select
-              value={backend}
-              onChange={(e) => setBackend(e.target.value)}
-            >
-              <option value="">{ui.sessionDefault}</option>
-              {backends.data?.map((item) => (
-                <option value={item.id} key={item.id}>
-                  {item.id}
-                </option>
-              ))}
-            </select>
-          </label>
-        </details>
-        {turnId ? (
-          <button type="button" onClick={stop}>
-            {ui.stop}
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={send}
-            disabled={!input.trim() || sending}
-          >
-            {ui.send}
-          </button>
-        )}
-      </div>
-    </section>
+    </Page>
   );
 }

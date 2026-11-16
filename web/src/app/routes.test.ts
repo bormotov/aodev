@@ -1,0 +1,63 @@
+import { expect, it } from "vitest";
+import { ROUTE_TABLE, resolveRoute, routeHref } from "./routes";
+
+it.each([
+  ["", { name: "landing" }],
+  ["#", { name: "landing" }],
+  ["#/", { name: "landing" }],
+  ["#/sessions", { name: "landing" }],
+  ["#/sessions/", { name: "landing" }],
+  ["#/new", { name: "new" }],
+  ["#/system", { name: "system" }],
+  ["#/sessions/abc-123", { name: "session", sessionId: "abc-123" }],
+  ["#/sessions/abc%2D123?_=1", { name: "session", sessionId: "abc-123" }],
+  ["#/system/backends/stub", { name: "backend", backendId: "stub" }],
+] as const)("resolves %s", (hash, route) => {
+  expect(resolveRoute(hash)).toEqual(route);
+});
+
+it.each([
+  "#/unknown",
+  "#/sessions/a/b",
+  "#/sessions/%E0%A4%A",
+  "#/sessions/not%20an%20id",
+  "#/system/backends/",
+  "#/system/backends/a/b",
+])("treats %s as not found", (hash) => {
+  expect(resolveRoute(hash).name).toBe("not-found");
+});
+
+it("keeps the route table and href builder in sync", () => {
+  const names = new Set(ROUTE_TABLE.map((definition) => definition.name));
+  expect(names).toEqual(
+    new Set(["landing", "new", "session", "system", "backend"]),
+  );
+});
+
+it.each([
+  [{ name: "landing" } as const, "#/"],
+  [{ name: "new" } as const, "#/new"],
+  [{ name: "session", sessionId: "a b" } as const, "#/sessions/a%20b"],
+  [{ name: "system" } as const, "#/system"],
+  [{ name: "backend", backendId: "stub" } as const, "#/system/backends/stub"],
+] as const)("builds the href for %o", (route, href) => {
+  expect(routeHref(route)).toBe(href);
+});
+
+it("round-trips every canonical href", () => {
+  for (const definition of ROUTE_TABLE) {
+    const sample =
+      definition.name === "session"
+        ? ({ name: "session", sessionId: "s-1" } as const)
+        : definition.name === "backend"
+          ? ({ name: "backend", backendId: "b-1" } as const)
+          : ({ name: definition.name } as const);
+    expect(resolveRoute(routeHref(sample))).toEqual(sample);
+  }
+});
+
+it("retains a destination when the hash is read again on reload", () => {
+  const first = resolveRoute("#/system/backends/stub");
+  const reloaded = resolveRoute("#/system/backends/stub");
+  expect(reloaded).toEqual(first);
+});

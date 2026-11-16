@@ -1,0 +1,125 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Shell, SIDEBAR_KEY } from "./Shell";
+
+const connection = {
+  baseUrl: "http://localhost/v1",
+  token: "",
+  implementation: "test",
+  version: "1.0.0",
+  capabilities: ["sessions"],
+};
+
+beforeEach(() => {
+  const data = new Map<string, string>();
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (name: string) => data.get(name) ?? null,
+      setItem: (name: string, value: string) => data.set(name, value),
+      removeItem: (name: string) => data.delete(name),
+      clear: () => data.clear(),
+    },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function renderShell(
+  overrides: Partial<Parameters<typeof Shell>[0]> = {},
+  sidebar = (close: () => void) => (
+    <button type="button" onClick={close}>
+      New chat
+    </button>
+  ),
+) {
+  const onSignOut = vi.fn();
+  const view = render(
+    <Shell
+      connection={connection}
+      onSignOut={onSignOut}
+      sidebar={sidebar}
+      {...overrides}
+    >
+      <p>Page content</p>
+    </Shell>,
+  );
+  return { ...view, onSignOut };
+}
+
+it("provides banner, navigation, main and skip-link landmarks", () => {
+  renderShell();
+  expect(screen.getByRole("banner")).toBeTruthy();
+  expect(
+    screen.getByRole("navigation", { name: "Primary navigation" }),
+  ).toBeTruthy();
+  const main = screen.getByRole("main");
+  expect(main.id).toBe("main-content");
+  expect(main.getAttribute("tabindex")).toBe("-1");
+  expect(
+    screen.getByRole("link", { name: "Skip to content" }).getAttribute("href"),
+  ).toBe("#main-content");
+  expect(screen.getByText("Page content")).toBeTruthy();
+  expect(screen.getByText("test · 1.0.0 · sessions")).toBeTruthy();
+});
+
+it("links to System and signs out from the sidebar", () => {
+  const { onSignOut } = renderShell();
+  expect(
+    screen.getByRole("link", { name: /System/ }).getAttribute("href"),
+  ).toBe("#/system");
+  expect(screen.getByText("No request has completed yet")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+  expect(onSignOut).toHaveBeenCalledOnce();
+});
+
+it("persists a collapsed sidebar across remounts", () => {
+  const first = renderShell();
+  fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+  expect(document.querySelector(".shell")?.className).toContain(
+    "sidebar-collapsed",
+  );
+  expect(window.localStorage.getItem(SIDEBAR_KEY)).toBe("collapsed");
+  first.unmount();
+  renderShell();
+  const shell = document.querySelector(".shell");
+  expect(shell?.className).toContain("sidebar-collapsed");
+  expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeTruthy();
+});
+
+it("opens the narrow drawer with focus and restores focus on Escape", () => {
+  renderShell();
+  const menu = screen.getByRole("button", { name: "Sessions" });
+  const navigation = screen.getByRole("navigation", {
+    name: "Primary navigation",
+  });
+  fireEvent.click(menu);
+  expect(menu.getAttribute("aria-expanded")).toBe("true");
+  expect(navigation.className).toContain("open");
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "New chat" }),
+  );
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(menu.getAttribute("aria-expanded")).toBe("false");
+  expect(navigation.className).not.toContain("open");
+  expect(document.activeElement).toBe(menu);
+});
+
+it("closes the drawer on overlay activation and on navigation", () => {
+  renderShell({}, (closeNavigation) => (
+    <button type="button" onClick={closeNavigation}>
+      Navigate
+    </button>
+  ));
+  const menu = screen.getByRole("button", { name: "Sessions" });
+  fireEvent.click(menu);
+  fireEvent.click(screen.getByRole("button", { name: "Close navigation" }));
+  expect(menu.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(menu);
+  fireEvent.click(screen.getByRole("button", { name: "Navigate" }));
+  expect(menu.getAttribute("aria-expanded")).toBe("false");
+});

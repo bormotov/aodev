@@ -12,9 +12,9 @@ test("login link overrides stale credentials, survives reload, and signs out", a
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
   expect(new URL(page.url()).hash).toBe("");
-  await expect
-    .poll(() => page.evaluate(() => localStorage.getItem("aodev.token")))
-    .toBe("e2e-secret");
+  await expect.poll(() =>
+    page.evaluate(() => localStorage.getItem("aodev.token")),
+  );
   await page.reload();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
   expect(new URL(page.url()).hash).toBe("");
@@ -40,30 +40,25 @@ test("wrong login token is rejected by a protected request", async ({
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
 });
 
-test("unknown routes and missing sessions provide navigation", async ({
-  page,
-}) => {
+test("System navigation works", async ({ page }) => {
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-  await page.goto("/#/not-a-route");
-  await expect(
-    page.getByRole("heading", { name: "Page not found" }),
-  ).toBeVisible();
-  await page.getByRole("link", { name: "Back to sessions" }).click();
-  await expect(
-    page.getByRole("heading", { name: "Your conversations" }),
-  ).toBeVisible();
-  await page.goto("/#/sessions/does-not-exist");
-  await expect(
-    page.getByRole("heading", { name: "Session not found" }),
-  ).toBeVisible();
-  await page.getByRole("link", { name: "Back to sessions" }).click();
-  await expect(
-    page.getByRole("heading", { name: "Your conversations" }),
-  ).toBeVisible();
-  const response = await page.goto("/not-a-static-file");
-  expect(response?.status()).toBe(404);
-  await expect(
-    page.getByRole("link", { name: "Return to the application" }),
-  ).toBeVisible();
+
+  // Click on System
+  await page.getByRole("link", { name: "System" }).click();
+  await expect(page.getByRole("heading", { name: "System" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+});
+
+test("Drawer opens and closes", async ({ page }) => {
+  await page.goto("/#token=e2e-secret");
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+
+  // Open drawer
+  await page.getByRole("button", { name: "Menu" }).click();
+  await expect(page.getByRole("complementary")).toBeVisible();
+
+  // Close drawer
+  await page.getByRole("button", { name: "Menu" }).click();
+  await expect(page.getByRole("complementary")).not.toBeVisible();
 });

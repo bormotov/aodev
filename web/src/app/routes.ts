@@ -1,0 +1,119 @@
+/**
+ * Single source of truth for WebUI hash routes.
+ *
+ * Every route lives in one declarative table and is resolved into a typed
+ * object. Navigation helpers build hrefs from the same table so links, the
+ * address bar and the router cannot drift apart.
+ */
+
+export const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+export type Route =
+  | { name: "landing" }
+  | { name: "new" }
+  | { name: "session"; sessionId: string }
+  | { name: "system" }
+  | { name: "backend"; backendId: string }
+  | { name: "not-found"; path: string };
+
+interface RouteDefinition {
+  name: Exclude<Route["name"], "not-found">;
+  match: (path: string) => Route | null;
+}
+
+function idAfter(path: string, prefix: string): string | null {
+  if (!path.startsWith(prefix)) return null;
+  const raw = path.slice(prefix.length);
+  if (raw === "" || raw.includes("/")) return null;
+  let id: string;
+  try {
+    id = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  return ID_PATTERN.test(id) ? id : null;
+}
+
+function sessionRoute(path: string): Route | null {
+  const id = idAfter(path, "/sessions/");
+  return id === null ? null : { name: "session", sessionId: id };
+}
+
+function backendRoute(path: string): Route | null {
+  const id = idAfter(path, "/system/backends/");
+  return id === null ? null : { name: "backend", backendId: id };
+}
+
+/** Routes in resolution order; the first match wins. */
+export const ROUTE_TABLE: readonly RouteDefinition[] = [
+  {
+    name: "landing",
+    match: (path) => (path === "/" ? { name: "landing" } : null),
+  },
+  {
+    name: "new",
+    match: (path) => (path === "/new" ? { name: "new" } : null),
+  },
+  // `#/sessions` was the previous session navigation entry point. Keep it as
+  // an alias for the landing route so old links and bookmarks still work.
+  {
+    name: "landing",
+    match: (path) => (path === "/sessions" ? { name: "landing" } : null),
+  },
+  { name: "session", match: sessionRoute },
+  {
+    name: "system",
+    match: (path) => (path === "/system" ? { name: "system" } : null),
+  },
+  { name: "backend", match: backendRoute },
+];
+
+function normalize(hash: string): string {
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  const path = raw.split("?")[0];
+  if (path === "" || path === "/") return "/";
+  return path.replace(/\/+$/, "") || "/";
+}
+
+/** Resolve the current hash (with or without `#`) into a typed route. */
+export function resolveRoute(hash: string): Route {
+  const path = normalize(hash);
+  for (const definition of ROUTE_TABLE) {
+    const route = definition.match(path);
+    if (route) return route;
+  }
+  return { name: "not-found", path };
+}
+
+/** Build the hash href for a route. */
+export function routeHref(route: Route): string {
+  switch (route.name) {
+    case "landing":
+      return "#/";
+    case "new":
+      return "#/new";
+    case "session":
+      return `#/sessions/${encodeURIComponent(route.sessionId)}`;
+    case "system":
+      return "#/system";
+    case "backend":
+      return `#/system/backends/${encodeURIComponent(route.backendId)}`;
+    case "not-found":
+      return "#/";
+  }
+}
+
+/**
+ * Replace the current history entry with a route.
+ *
+ * Starts and landing redirects must not create an extra entry, otherwise Back
+ * would return to the route that immediately redirects again.
+ */
+export function replaceRoute(route: Route): void {
+  window.history.replaceState(null, "", routeHref(route));
+}
+
+/** Push a route so Back returns to the previous destination. */
+export function pushRoute(route: Route): void {
+  window.location.hash = routeHref(route);
+}

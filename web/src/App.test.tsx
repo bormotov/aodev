@@ -1,13 +1,35 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Root } from "./App";
 
+const mocks = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock("./api/client", async (original) => ({
+  ...(await original()),
+  createApi: (
+    _baseUrl: string,
+    _token: string,
+    onUnauthorized: () => void,
+  ) => ({
+    GET: async (...args: unknown[]) => {
+      const result = await mocks.get(...args);
+      if (result?.response?.status === 401) onUnauthorized();
+      return result;
+    },
+  }),
+}));
 const clearConnection = vi.hoisted(() => vi.fn());
 vi.mock("./features/connection/Connection", () => ({
   consumeLoginFragment: () => {},
   clearConnection,
+  useRequestStatus: () => "unknown",
   Connection: ({ onConnect }: { onConnect: (value: object) => void }) => (
     <button
       type="button"
@@ -28,8 +50,23 @@ vi.mock("./features/connection/Connection", () => ({
 vi.mock("./features/sessions/Sessions", () => ({
   Sessions: () => (
     <details>
-      <summary>New session</summary>
+      <summary>Session navigation</summary>
     </details>
+  ),
+}));
+vi.mock("./features/sessions/NewChat", () => ({
+  NewChat: ({ notice, onRetry }: { notice?: string; onRetry?: () => void }) => (
+    <main>
+      <h2>New chat</h2>
+      {notice && (
+        <p role="alert">
+          {notice}
+          <button type="button" onClick={onRetry}>
+            Retry
+          </button>
+        </p>
+      )}
+    </main>
   ),
 }));
 vi.mock("./features/chat/Chat", () => ({
@@ -45,8 +82,17 @@ vi.mock("./features/chat/Chat", () => ({
     </button>
   ),
 }));
+beforeEach(() => {
+  window.history.replaceState(null, "", "/");
+  mocks.get.mockReset();
+  mocks.get.mockResolvedValue({
+    data: { items: [] },
+    response: { status: 200 },
+  });
+});
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   window.history.replaceState(null, "", "/");
 });
 
@@ -72,15 +118,16 @@ it("offers sign-in with a missing-session view after signing out", () => {
   expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
 });
 
-it("opens the narrow drawer with focus and returns focus on Escape", () => {
+it("opens the narrow drawer with focus and returns focus on Escape", async () => {
   render(<Root />);
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
   const button = screen.getByRole("button", { name: "Sessions" });
   fireEvent.click(button);
-  expect(document.activeElement?.textContent).toBe("New session");
+  expect(document.activeElement?.textContent).toBe("Session navigation");
   fireEvent.keyDown(window, { key: "Escape" });
   expect(document.activeElement).toBe(button);
   expect(button.getAttribute("aria-expanded")).toBe("false");
+  await waitFor(() => expect(mocks.get).toHaveBeenCalled());
 });
 
 it("clears credentials and returns to sign-in on sign-out", () => {
@@ -89,4 +136,91 @@ it("clears credentials and returns to sign-in on sign-out", () => {
   fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
   expect(clearConnection).toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+});
+
+it("resolves the landing route to the latest session without a new history entry", async () => {
+  mocks.get.mockResolvedValue({
+    data: { items: [{ id: "latest" }] },
+    response: { status: 200 },
+  });
+  const replace = vi.spyOn(window.history, "replaceState");
+  const push = vi.spyOn(window.history, "pushState");
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(window.location.hash).toBe("#/sessions/latest"));
+  expect(replace).toHaveBeenCalledWith(null, "", "#/sessions/latest");
+  expect(push).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Mark missing" })).toBeTruthy();
+});
+
+it("opens new chat when the server has no sessions", async () => {
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(await screen.findByRole("heading", { name: "New chat" })).toBeTruthy();
+  expect(window.location.hash).toBe("#/new");
+  expect(mocks.get).toHaveBeenCalledWith("/sessions", {
+    params: { query: { limit: 1 } },
+  });
+});
+
+it("keeps new chat usable with a retry banner when the lookup fails", async () => {
+  mocks.get
+    .mockResolvedValueOnce({ data: undefined, response: { status: 500 } })
+    .mockResolvedValueOnce({ data: { items: [] }, response: { status: 200 } });
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Could not open your latest session.",
+  );
+  expect(window.location.hash).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(window.location.hash).toBe("#/new"));
+});
+
+it("treats a network failure like any other lookup failure", async () => {
+  mocks.get.mockRejectedValue(new TypeError("offline"));
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Could not open your latest session.",
+  );
+});
+
+it("returns to sign-in when the landing lookup is unauthorized", async () => {
+  mocks.get.mockResolvedValue({ data: undefined, response: { status: 401 } });
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy(),
+  );
+  expect(screen.queryByText("Could not open your latest session.")).toBeNull();
+});
+
+it("does not redirect after navigating away during the landing lookup", async () => {
+  let release: (value: unknown) => void = () => {};
+  mocks.get.mockReturnValue(
+    new Promise((resolve) => {
+      release = resolve;
+    }),
+  );
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(mocks.get).toHaveBeenCalledOnce());
+  window.history.replaceState(null, "", "#/system");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  expect(await screen.findByRole("heading", { name: "System" })).toBeTruthy();
+  release({ data: { items: [{ id: "late" }] }, response: { status: 200 } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(window.location.hash).toBe("#/system");
+  expect(screen.queryByRole("button", { name: "Mark missing" })).toBeNull();
+});
+
+it("does not resolve the landing route on a deep link", async () => {
+  window.history.replaceState(null, "", "/#/sessions/deep");
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(
+    await screen.findByRole("button", { name: "Mark missing" }),
+  ).toBeTruthy();
+  expect(mocks.get).not.toHaveBeenCalled();
 });
