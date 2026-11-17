@@ -1015,3 +1015,65 @@ async def test_native_segment_storage_error_ends_the_turn() -> None:
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.STORAGE_ERROR
+
+
+async def test_generation_metadata_accompanies_tool_calls_and_is_reproducible() -> None:
+    """Spec scenario: generation metadata accompanies a tool call."""
+    call = ToolCall(id="call-1", name="echo", arguments={"raw": "hi"})
+    usage = Usage(prompt_tokens=12, completion_tokens=24)
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    async def run_turn() -> Sequence[Message]:
+        backend = ScriptedBackend(
+            Completion(
+                content=(TextPart("Let me check."),),
+                tool_calls=(call,),
+                finish_reason="stop",
+                usage=usage,
+                model="model-1",
+            ),
+            Completion(
+                content=(TextPart("Done."),),
+                finish_reason="stop",
+                usage=usage,
+                model="model-1",
+            ),
+        )
+        store = FakeStore()
+        loop = build_loop(backend, store=store, tools=FakeToolRegistry(RecordingTool("echo")))
+        session_id = (await store.create(agent)).id
+
+        async for _ in loop.run(agent, session_id, user_input="hi"):
+            pass
+
+        session = await store.get(session_id)
+        return tuple(message for message in session.messages if message.role == "assistant")
+
+    first = await run_turn()
+    second = await run_turn()
+
+    assert len(first) == 2
+    with_tool, reply = first
+    assert with_tool.tool_calls == (call,)
+    assert reply.tool_calls == ()
+
+    # A reply and a tool-call message carry the same complete generation metadata.
+    for message in first:
+        assert message.generation.backend_id == agent.backend_id
+        assert message.generation.model == "model-1"
+        assert message.generation.finish_reason == "stop"
+        assert message.generation.usage == usage
+
+    # ...identical to a repeated run of the same turn.
+    def metadata(messages: Sequence[Message]) -> list[tuple[object, ...]]:
+        return [
+            (
+                m.generation.backend_id,
+                m.generation.model,
+                m.generation.finish_reason,
+                m.generation.usage,
+            )
+            for m in messages
+        ]
+
+    assert metadata(first) == metadata(second)

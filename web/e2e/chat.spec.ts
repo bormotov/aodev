@@ -30,8 +30,17 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
     .first();
   await expect(thinking).toBeVisible();
   await expect(thinking).not.toHaveAttribute("open", "");
+  // The generation label reports more than the backend id: the model and the
+  // token usage the stub reports (finish_reason is covered by the data-level
+  // tests in py/ — the label shows backend, model and usage).
   await expect(
-    page.locator("article small").filter({ hasText: "conformance" }).first(),
+    page
+      .locator("article small")
+      .filter({
+        hasText:
+          "conformance · stub-1 · stop · 12 input tokens · 24 output tokens",
+      })
+      .first(),
   ).toBeVisible();
 
   await composer.fill("/tool echo hello");

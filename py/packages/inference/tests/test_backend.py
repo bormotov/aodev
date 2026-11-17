@@ -9,6 +9,7 @@ from aodev_core.domain import (
     ToolCall,
     ToolCallChunk,
     ToolMessage,
+    Usage,
     UserMessage,
 )
 from aodev_core.inference import collect_completion
@@ -135,3 +136,42 @@ async def test_thinking_directive_precedes_normal_reply() -> None:
     assert type(chunks[0]).__name__ == "ReasoningDelta"
     assert chunks[0].text == "private"
     assert any(isinstance(chunk, TextDelta) for chunk in chunks[1:])
+
+
+async def test_reply_reports_generation_metadata() -> None:
+    """Spec scenario: generation metadata is present on a reply."""
+    backend = StubInferenceBackend("test-backend")
+    request = request_with(UserMessage(id="m1", content=(TextPart("hello"),)))
+
+    completion = await collect(backend, request)
+
+    assert completion.model == "stub-1"
+    assert completion.finish_reason == "stop"
+    assert completion.usage == Usage(prompt_tokens=12, completion_tokens=24)
+
+
+async def test_generation_metadata_is_reproducible() -> None:
+    """Spec scenario: generation metadata is deterministic."""
+    backend = StubInferenceBackend("test-backend")
+    request = request_with(UserMessage(id="m1", content=(TextPart("hello"),)))
+
+    first = await collect(backend, request)
+    second = await collect(backend, request)
+
+    assert (first.model, first.finish_reason, first.usage) == (
+        second.model,
+        second.finish_reason,
+        second.usage,
+    )
+
+
+async def test_tool_call_stream_reports_generation_metadata() -> None:
+    backend = StubInferenceBackend()
+    request = request_with(UserMessage(id="m1", content=(TextPart("/tool echo hi"),)))
+
+    completion = await collect(backend, request)
+
+    assert completion.tool_calls
+    assert completion.model == "stub-1"
+    assert completion.finish_reason == "stop"
+    assert completion.usage == Usage(prompt_tokens=12, completion_tokens=24)

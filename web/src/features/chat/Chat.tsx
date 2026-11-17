@@ -153,6 +153,7 @@ export function TranscriptMessage({ message }: { message: Message }) {
           {[
             generation.backend_id,
             generation.model,
+            generation.finish_reason,
             generation.usage?.prompt_tokens != null
               ? `${generation.usage.prompt_tokens} ${ui.inputTokens}`
               : undefined,

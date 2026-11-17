@@ -19,6 +19,8 @@ name, and tool-call turns report even less than text turns.
   carry the same complete generation metadata.
 - Strengthen the chat e2e to assert the richer generation label (model/finish reason),
   not just the backend id.
+- Show the finish reason in the conversation generation label alongside backend, model
+  and token usage (`webui` requirement update).
 
 No migration work remains here: the base and edge scenarios already run against the
 real server in `simplify-webui-look-and-feel`.
@@ -34,6 +36,8 @@ real server in `simplify-webui-look-and-feel`.
 - `stub-components`: the stub backend reports deterministic generation metadata
   (model, finish reason, usage) so base e2e can assert it without a real model, and
   this metadata accompanies both reply and tool-call turns.
+- `webui`: the conversation generation label shows the finish reason alongside the
+  backend, model and token usage.
 
 ## Impact
 
@@ -41,5 +45,9 @@ real server in `simplify-webui-look-and-feel`.
   (`ConformanceBackend`): emit `model`/`finish_reason`/`usage` in the completion.
 - `py/packages/core` (`loop.py`): assemble `GenerationInfo` consistently for text and
   tool-call turns.
-- `web/e2e/chat.spec.ts`: assert the richer generation label.
+- `web/src/features/chat/Chat.tsx`: include the finish reason in the generation label.
+- `web/e2e/chat.spec.ts` and `web/src/features/chat/Transcript.test.tsx`: assert the
+  richer generation label.
+- `openspec/specs/webui`: `WebUI presents typed reasoning and generation` extended with
+  the finish reason.
 - No API contract change: `GenerationInfo` already exists in the v1 contract.

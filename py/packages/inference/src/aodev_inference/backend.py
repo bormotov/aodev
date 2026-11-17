@@ -17,9 +17,20 @@ from aodev_core.domain import (
     ToolCall,
     ToolCallChunk,
     ToolMode,
+    Usage,
 )
 
 _TOOL_PREFIX = "/tool "
+
+# Deterministic generation metadata reported on every completion so e2e can
+# assert generation without a real model (see the stub-components spec).
+_STUB_MODEL = "stub-1"
+_STUB_USAGE = Usage(prompt_tokens=12, completion_tokens=24)
+
+
+def _done() -> Done:
+    """Terminate a stream with stable generation metadata."""
+    return Done(model=_STUB_MODEL, finish_reason="stop", usage=_STUB_USAGE)
 
 
 class StubInferenceBackend:
@@ -44,11 +55,11 @@ class StubInferenceBackend:
             tool_call = _parse_tool_directive(last)
             if tool_call is not None:
                 yield ToolCallChunk(tool_call)
-                yield Done()
+                yield _done()
                 return
         for line in self._reply(request.messages).splitlines(keepends=True):
             yield TextDelta(line)
-        yield Done()
+        yield _done()
 
     async def check(self, load: bool = False) -> BackendStatus:
         return BackendStatus(ok=True, detail=f"stub backend {self.name!r} is ready")

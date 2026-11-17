@@ -124,11 +124,12 @@ The UI SHALL show problem title and detail with code in a details section, netwo
 - **THEN** the session list is available in a keyboard-operable drawer and the conversation remains usable
 
 ### Requirement: WebUI presents typed reasoning and generation
-The UI SHALL render the refined role and part union, keep reasoning in a collapsed thinking block by default, and show available backend, model and token usage on assistant messages. Streamed deltas SHALL be rendered according to their part type.
+The UI SHALL render the refined role and part union, keep reasoning in a collapsed thinking block by default, and show available backend, model, finish reason and token usage on assistant messages. Streamed deltas SHALL be rendered according to their part type.
 
 #### Scenario: Reasoning and metadata
 - **WHEN** a stored assistant reply includes reasoning and generation metadata
-- **THEN** reasoning is collapsed by default and available generation details are displayed
+- **THEN** reasoning is collapsed by default
+- **AND** the available backend, model, finish reason and token usage are displayed
 
 ### Requirement: Fragment login
 The UI SHALL read a `#token=` login fragment, save the token and remove the fragment with history replacement before routing begins.

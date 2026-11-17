@@ -5,7 +5,14 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from aodev_core.domain import CompletionRequest, TextPart, ToolCall, UserMessage
+from aodev_core.domain import (
+    CompletionRequest,
+    Done,
+    TextPart,
+    ToolCall,
+    Usage,
+    UserMessage,
+)
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_server.conformance_backend import ConformanceBackend, PermissiveToolRegistry
 
@@ -78,3 +85,18 @@ def test_permissive_tool_registry_resolves_any_name() -> None:
     assert tool.spec.name == "any-name"
     result = asyncio.run(tool.invoke(ToolCall(id="c-1", name="any-name", arguments={"x": 1})))
     assert result.content == "[tool result]any-name={'x': 1}"
+
+
+def test_conformance_reports_deterministic_generation_metadata() -> None:
+    """The conformance backend reports generation metadata like the stub family."""
+
+    def terminal(text: str) -> Done:
+        chunks = asyncio.run(_chunks(ConformanceBackend(), text))
+        return next(chunk for chunk in reversed(chunks) if isinstance(chunk, Done))
+
+    expected = ("stub-1", "stop", Usage(prompt_tokens=12, completion_tokens=24))
+    for text in ("hello", "/tool echo hi"):
+        first = terminal(text)
+        assert (first.model, first.finish_reason, first.usage) == expected
+        second = terminal(text)
+        assert (second.model, second.finish_reason, second.usage) == expected

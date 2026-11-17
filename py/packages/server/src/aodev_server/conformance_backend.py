@@ -26,6 +26,7 @@ from aodev_core.domain import (
     ToolCallChunk,
     ToolMode,
     ToolResult,
+    Usage,
 )
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.protocols import Tool
@@ -34,6 +35,16 @@ TOOL_PREFIX = "/tool "
 FAIL_MESSAGE = "/fail"
 SLOW_MESSAGE = "/slow"
 TOOL_RESULT_PREFIX = "[tool result]"
+
+# Deterministic generation metadata reported on every completion so e2e can
+# assert generation without a real model (see the stub-components spec).
+_STUB_MODEL = "stub-1"
+_STUB_USAGE = Usage(prompt_tokens=12, completion_tokens=24)
+
+
+def _done() -> Done:
+    """Terminate a stream with stable generation metadata."""
+    return Done(model=_STUB_MODEL, finish_reason="stop", usage=_STUB_USAGE)
 
 
 class ConformanceBackend:
@@ -49,7 +60,7 @@ class ConformanceBackend:
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
         last = request.messages[-1] if request.messages else None
         if last is None or last.role != "user":
-            yield Done()
+            yield _done()
             return
 
         text = last.text
@@ -74,14 +85,14 @@ class ConformanceBackend:
             yield ToolCallChunk(
                 ToolCall(id="conformance-call-1", name=name, arguments={"raw": rest})
             )
-            yield Done()
+            yield _done()
             return
 
         # Normal message: echo the last user text in at least two deltas.
         half = (len(text) + 1) // 2
         yield TextDelta(text[:half])
         yield TextDelta(text[half:])
-        yield Done()
+        yield _done()
 
     async def check(self, load: bool = False) -> BackendStatus:
         return BackendStatus(ok=True, detail="conformance backend is ready")

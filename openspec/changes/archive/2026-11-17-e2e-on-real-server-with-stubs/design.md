@@ -42,6 +42,13 @@ tool-call path sets even less than the text path. See `proposal.md` — Why.
   assertion and avoid coupling to real tokenizers. _Alternative:_ real counts — rejected
   as non-deterministic and out of scope.
 
+- **The generation label shows the finish reason with the rest of the metadata.** The
+  `webui` requirement is extended (delta in this change) so the visible label renders
+  backend, model, finish reason and token usage together, which lets the e2e assert the
+  whole label instead of the backend id alone. _Alternative:_ assert `finish_reason` only
+  at the data level — rejected once the task wording and the `webui` requirement were
+  reconciled: the label is the visible surface of the metadata the task targets.
+
 ## Risks / Trade-offs
 
 - [Stub and conformance backends both emit completions and could drift] → keep the

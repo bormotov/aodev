@@ -49,6 +49,7 @@ it("collapses reasoning, ignores unknown parts and displays generation metadata"
         generation: {
           backend_id: "stub",
           model: "model-x",
+          finish_reason: "stop",
           usage: { prompt_tokens: 3, completion_tokens: 2 },
         },
       }}
@@ -57,7 +58,9 @@ it("collapses reasoning, ignores unknown parts and displays generation metadata"
   expect(container.querySelector("details")?.open).toBe(false);
   expect(screen.getByText("private thought")).toBeTruthy();
   expect(screen.getByText("answer")).toBeTruthy();
-  expect(container.textContent).toContain("model-x");
+  expect(container.textContent).toContain(
+    "stub · model-x · stop · 3 input tokens · 2 output tokens",
+  );
   expect(container.textContent).not.toContain("ignored");
 });
 it("joins adjacent legacy text parts into a single paragraph", () => {
