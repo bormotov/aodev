@@ -8,6 +8,8 @@ from collections.abc import Callable
 from aodev_core.domain import BackendConfig
 from aodev_core.protocols import InferenceBackend
 from aodev_inference import StubInferenceBackend
+from aodev_inference.apple_fm import AppleFmBackend
+from aodev_inference.apple_fm.config import AppleFmParams, apple_fm_allowed_keys
 from aodev_inference.llamacpp import LlamaCppBackend
 from aodev_inference.llamacpp.config import LlamaCppParams
 from aodev_inference.ollama import OllamaBackend
@@ -44,6 +46,7 @@ _LLAMACPP_KEYS = frozenset(
         "verbose",
     }
 )
+_APPLE_FM_KEYS = frozenset({"model", "max_sessions"})
 
 
 class BackendRegistry:
@@ -153,6 +156,27 @@ def llamacpp_factory(config: BackendConfig) -> InferenceBackend:
     )
 
 
+def apple_fm_factory(config: BackendConfig) -> InferenceBackend:
+    """Build an Apple Foundation Models backend from its configuration."""
+
+    _reject_unknown_keys(config, apple_fm_allowed_keys())
+
+    params = dict(config.params)
+    model = params.get("model")
+    max_sessions = params.get("max_sessions", 16)
+
+    try:
+        apple_params = AppleFmParams(model=model, max_sessions=max_sessions)
+    except ValueError as exc:
+        raise ConfigError(f"backend {config.id!r}: {exc}") from None
+
+    return AppleFmBackend(
+        backend_id=config.id,
+        model=apple_params.model,
+        max_sessions=apple_params.max_sessions,
+    )
+
+
 def default_registry() -> BackendRegistry:
     """Return a registry with every built-in backend kind."""
 
@@ -160,4 +184,5 @@ def default_registry() -> BackendRegistry:
     registry.register("stub", stub_factory)
     registry.register("ollama", ollama_factory)
     registry.register("llamacpp", llamacpp_factory)
+    registry.register("apple-fm", apple_fm_factory)
     return registry

@@ -12,10 +12,12 @@ import os
 import pytest
 from aodev_core.domain import (
     BackendStatus,
+    Capabilities,
     Completion,
     Done,
     TextDelta,
     TextPart,
+    ToolMode,
     UserMessage,
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
@@ -27,6 +29,8 @@ from starlette.testclient import TestClient
 
 class FakeBackend:
     """Deterministic backend for in-process API tests."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
 
     def __init__(
         self,
@@ -59,6 +63,8 @@ class FakeBackend:
 
 class BlockingBackend:
     """Blocks inside ``stream`` until released."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
 
     def __init__(self) -> None:
         self.started = asyncio.Event()

@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from aodev_core.domain import (
     AgentConfig,
+    Capabilities,
     Completion,
     CompletionChunk,
     CompletionRequest,
@@ -21,6 +22,7 @@ from aodev_core.domain import (
     TextPart,
     ToolCall,
     ToolCallChunk,
+    ToolMode,
     ToolResult,
     ToolSpec,
 )
@@ -64,6 +66,8 @@ class SequentialIds:
 class ScriptedBackend:
     """Streams chunks derived from scripted completions in order and records requests."""
 
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
     def __init__(self, *completions: Completion, error: BaseException | None = None) -> None:
         self._completions = list(completions)
         self._error = error
@@ -90,6 +94,8 @@ class ScriptedBackend:
 
 class BlockingBackend:
     """Blocks inside ``stream`` until the surrounding task is cancelled."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
 
     def __init__(self) -> None:
         self.started = asyncio.Event()

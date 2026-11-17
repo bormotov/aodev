@@ -49,3 +49,12 @@ cancel_wait_seconds = 5
 shutdown_grace_seconds = 10
 
 # Ollama reasoning can be requested per backend: think = true (or a model-supported level such as "high").
+
+# The apple-fm backend needs the optional SDK extra:
+#   uv sync --all-packages --extra apple-fm
+
+[[backends]]
+id = "apple-fm"
+kind = "apple-fm"
+# model = "my-apple-model"  # optional; label for reporting only (no model selection exists)
+# max_sessions = 16  # optional; bounded LRU session cache, must be positive

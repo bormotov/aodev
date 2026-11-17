@@ -7,10 +7,12 @@ from aodev_core.domain import (
     AgentConfig,
     BackendConfig,
     BackendStatus,
+    Capabilities,
     CompletionChunk,
     CompletionRequest,
     Done,
     TextDelta,
+    ToolMode,
 )
 from aodev_core.events import TurnFinished
 from aodev_inference import StubInferenceBackend
@@ -23,6 +25,8 @@ class NoToolsBackend:
     """A backend that rejects requests carrying tool specs, like llama.cpp."""
 
     supports_tools = False
+
+    capabilities = Capabilities(tool_mode=ToolMode.none, stateful=False, reports_usage=False)
 
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
         if request.tools:

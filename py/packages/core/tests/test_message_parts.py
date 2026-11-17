@@ -2,6 +2,7 @@ import pytest
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
+    Capabilities,
     Done,
     GenerationInfo,
     ReasoningDelta,
@@ -10,6 +11,7 @@ from aodev_core.domain import (
     TextDelta,
     TextPart,
     ToolMessage,
+    ToolMode,
     UnknownPart,
     UserMessage,
 )
@@ -69,6 +71,8 @@ def test_accumulator_merges_ordered_parts_and_carries_model():
 
 async def test_loop_stores_reasoning_but_never_replays_it():
     class Backend:
+        capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
         requests = []
 
         async def stream(self, request):

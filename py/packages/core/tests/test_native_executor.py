@@ -1,0 +1,114 @@
+"""Tests for the loop-owned native tool executor (task 2.3)."""
+
+from __future__ import annotations
+
+import threading
+
+from aodev_core.domain import ToolCall
+from aodev_core.tools import NativeToolExecutor
+from helpers import FakeToolRegistry, RecordingTool
+
+
+def _run_in_thread(target) -> threading.Thread:
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    return thread
+
+
+async def test_submit_blocks_until_execute_delivers_the_result() -> None:
+    tool = RecordingTool("echo")
+    executor = NativeToolExecutor(FakeToolRegistry(tool))
+    call = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
+
+    results: list = []
+    thread = _run_in_thread(lambda: results.append(executor.submit(call)))
+    thread.join(timeout=0.05)
+    assert thread.is_alive(), "submit should block until the loop executes the call"
+
+    result = await executor.execute(call)
+    thread.join(timeout=1.0)
+    assert not thread.is_alive()
+    assert result.content == "result for echo"
+    assert results == [result]
+
+
+async def test_execute_before_submit_is_delivered_to_the_late_submitter() -> None:
+    tool = RecordingTool("echo")
+    executor = NativeToolExecutor(FakeToolRegistry(tool))
+    call = ToolCall(id="call-1", name="echo")
+
+    result = await executor.execute(call)
+
+    results: list = []
+    thread = _run_in_thread(lambda: results.append(executor.submit(call)))
+    thread.join(timeout=1.0)
+    assert not thread.is_alive()
+    assert results == [result]
+
+
+async def test_reject_releases_the_submitter_with_error_text() -> None:
+    executor = NativeToolExecutor(FakeToolRegistry(RecordingTool("echo")))
+    call = ToolCall(id="call-1", name="echo")
+
+    results: list = []
+    thread = _run_in_thread(lambda: results.append(executor.submit(call)))
+    thread.join(timeout=0.05)
+    assert thread.is_alive()
+
+    executor.reject(call, "no budget")
+    thread.join(timeout=1.0)
+    assert not thread.is_alive()
+    assert results[0].tool_call_id == "call-1"
+    assert results[0].content == "[tool error] no budget"
+
+
+async def test_abort_releases_every_blocked_submitter() -> None:
+    executor = NativeToolExecutor(FakeToolRegistry(RecordingTool("echo")))
+    first = ToolCall(id="call-1", name="echo")
+    second = ToolCall(id="call-2", name="echo")
+
+    results: list = []
+    threads = [
+        _run_in_thread(lambda c=call: results.append(executor.submit(c)))
+        for call in (first, second)
+    ]
+    threads[0].join(timeout=0.05)
+    assert all(thread.is_alive() for thread in threads)
+
+    executor.abort("turn ended")
+    for thread in threads:
+        thread.join(timeout=1.0)
+        assert not thread.is_alive()
+    assert {result.tool_call_id for result in results} == {"call-1", "call-2"}
+    assert all(result.content.startswith("[aborted] turn ended") for result in results)
+
+
+async def test_submit_after_abort_returns_error_text_without_blocking() -> None:
+    executor = NativeToolExecutor(FakeToolRegistry(RecordingTool("echo")))
+    executor.abort("turn ended")
+
+    results: list = []
+    thread = _run_in_thread(
+        lambda: results.append(executor.submit(ToolCall(id="call-1", name="echo")))
+    )
+    thread.join(timeout=1.0)
+    assert not thread.is_alive()
+    assert results[0].content == "[aborted] turn ended"
+
+
+async def test_execute_with_unknown_tool_returns_error_text() -> None:
+    executor = NativeToolExecutor(FakeToolRegistry(RecordingTool("echo")))
+    result = await executor.execute(ToolCall(id="call-1", name="missing"))
+
+    assert result.tool_call_id == "call-1"
+    assert result.content.startswith("[tool error]")
+
+
+async def test_execute_with_failing_tool_returns_error_text() -> None:
+    tool = RecordingTool("echo", error=RuntimeError("boom"))
+    executor = NativeToolExecutor(FakeToolRegistry(tool))
+
+    result = await executor.execute(ToolCall(id="call-1", name="echo"))
+
+    assert result.tool_call_id == "call-1"
+    assert result.content == "[tool error] RuntimeError: boom"

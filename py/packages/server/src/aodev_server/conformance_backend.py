@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator
 
 from aodev_core.domain import (
     BackendStatus,
+    Capabilities,
     CompletionChunk,
     CompletionRequest,
     Done,
@@ -23,6 +24,7 @@ from aodev_core.domain import (
     TextDelta,
     ToolCall,
     ToolCallChunk,
+    ToolMode,
     ToolResult,
 )
 from aodev_core.errors import BackendError, BackendErrorKind
@@ -38,6 +40,8 @@ class ConformanceBackend:
     """Deterministic backend for conformance testing."""
 
     supports_tools = True
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
 
     def __init__(self, backend_id: str = "conformance") -> None:
         self.backend_id = backend_id

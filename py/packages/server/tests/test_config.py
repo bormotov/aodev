@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from aodev_core.domain import BackendConfig
 from aodev_inference import StubInferenceBackend
+from aodev_inference.apple_fm import AppleFmBackend
 from aodev_inference.llamacpp import LlamaCppBackend
 from aodev_inference.ollama import OllamaBackend
 from aodev_server.backends import (
@@ -228,10 +229,11 @@ def test_select_unknown_id_is_an_error(tmp_path, monkeypatch) -> None:
 def test_loads_example_config_file() -> None:
     loaded = load_backends("docs/aodev.example.toml")
 
-    assert [b.id for b in loaded.list()] == ["stub", "ollama", "llamacpp"]
+    assert [b.id for b in loaded.list()] == ["stub", "ollama", "llamacpp", "apple-fm"]
     assert isinstance(loaded.select("stub"), StubInferenceBackend)
     assert isinstance(loaded.select("ollama"), OllamaBackend)
     assert isinstance(loaded.select("llamacpp"), LlamaCppBackend)
+    assert isinstance(loaded.select("apple-fm"), AppleFmBackend)
 
 
 def test_config_logging_records_source_and_ids(tmp_path, monkeypatch) -> None:

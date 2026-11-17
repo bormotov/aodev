@@ -10,12 +10,14 @@ from typing import Any
 
 from aodev_core.domain import (
     BackendStatus,
+    Capabilities,
     CompletionChunk,
     CompletionRequest,
     Done,
     TextDelta,
     ToolCall,
     ToolCallChunk,
+    ToolMode,
 )
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.protocols import IdGenerator
@@ -135,6 +137,14 @@ class LlamaCppBackend:
         """Whether the model can be asked to emit tool calls."""
 
         return self._supports_tools
+
+    @property
+    def capabilities(self) -> Capabilities:
+        return Capabilities(
+            tool_mode=ToolMode.client if self._supports_tools else ToolMode.none,
+            stateful=False,
+            reports_usage=False,
+        )
 
     def _resolved_model_path(self) -> str:
         """Return the local GGUF path, resolving a Hugging Face model id if needed."""

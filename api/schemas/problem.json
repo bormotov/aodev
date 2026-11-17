@@ -45,7 +45,10 @@
         "method_not_allowed",
         "payload_too_large",
         "unsupported_media_type",
-        "invalid_host"
+        "invalid_host",
+        "rate_limited",
+        "refused",
+        "unsupported_language"
       ]
     },
     "errors": {

@@ -5,6 +5,7 @@ from datetime import UTC, timedelta
 from aodev_core.domain import (
     AgentConfig,
     BackendStatus,
+    Capabilities,
     CompletionChunk,
     CompletionRequest,
     Done,
@@ -15,6 +16,7 @@ from aodev_core.domain import (
     SessionSummary,
     TextDelta,
     ToolCall,
+    ToolMode,
     ToolResult,
     ToolSpec,
 )
@@ -39,6 +41,8 @@ from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 
 
 class FakeBackend:
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
         yield TextDelta("ok")
         yield Done()

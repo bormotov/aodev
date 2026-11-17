@@ -15,10 +15,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from aodev_core.domain import (
     AgentConfig,
+    Capabilities,
     Completion,
     Done,
     TextDelta,
     TextPart,
+    ToolMode,
     Turn,
     UserMessage,
 )
@@ -32,6 +34,8 @@ from aodev_store import InMemorySessionStore
 
 class ScriptedBackend:
     """Yields scripted completions, recording how many times stream was called."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
 
     def __init__(self, *completions: Completion, error: BaseException | None = None) -> None:
         self._completions = list(completions)
@@ -53,6 +57,8 @@ class ScriptedBackend:
 class BlockingBackend:
     """Blocks inside ``stream`` until released or the task is cancelled."""
 
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
     def __init__(self) -> None:
         self.started = asyncio.Event()
         self._released = asyncio.Event()
@@ -69,6 +75,8 @@ class BlockingBackend:
 
 class StubbornBackend:
     """Ignores cancellation and keeps blocking until released."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
 
     def __init__(self) -> None:
         self.started = asyncio.Event()

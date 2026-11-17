@@ -23,6 +23,26 @@
       "type": ["string", "null"],
       "pattern": "^[A-Za-z0-9_-]{1,128}$",
       "description": "Optional node hosting the backend; omitted when not applicable."
+    },
+    "capabilities": {
+      "type": "object",
+      "description": "Optional capability metadata (tool_mode, stateful, reports_usage).",
+      "properties": {
+        "tool_mode": {
+          "type": "string",
+          "description": "Tool mode (none, client, native).",
+          "enum": ["none", "client", "native"]
+        },
+        "stateful": {
+          "type": "boolean",
+          "description": "Whether the backend retains conversation state."
+        },
+        "reports_usage": {
+          "type": "boolean",
+          "description": "Whether the backend reports usage metadata."
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

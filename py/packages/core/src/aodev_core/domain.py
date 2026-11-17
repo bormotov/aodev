@@ -10,9 +10,31 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import InitVar, dataclass, field
-from typing import Any, Literal
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from aodev_core.protocols import ToolExecutor
 
 Role = Literal["system", "user", "assistant", "tool"]
+
+
+class ToolMode(StrEnum):
+    """How an inference backend handles advertised tools."""
+
+    none = "none"
+    client = "client"
+    native = "native"
+
+
+@dataclass(frozen=True, slots=True)
+class Capabilities:
+    """Static capability metadata declared by an inference backend."""
+
+    tool_mode: ToolMode | None = None
+    stateful: bool | None = None
+    reports_usage: bool | None = None
+
 
 ROLES: tuple[Role, ...] = ("system", "user", "assistant", "tool")
 
@@ -212,12 +234,18 @@ class Completion:
 
 @dataclass(frozen=True, slots=True)
 class CompletionRequest:
-    """A prompt sent to an inference backend."""
+    """A prompt sent to an inference backend.
+
+    ``tool_executor`` is the loop-owned executor handed to native-mode
+    backends; it is ``None`` for client and none tool modes.
+    """
 
     messages: tuple[Message, ...] = ()
     tools: tuple[ToolSpec, ...] = ()
     temperature: float | None = None
     max_tokens: int | None = None
+    conversation_id: str | None = None
+    tool_executor: ToolExecutor | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,6 +276,7 @@ class Done:
     finish_reason: str = "stop"
     usage: Usage | None = None
     model: str | None = None
+    duration_ms: int | None = None
 
 
 CompletionChunk = TextDelta | ReasoningDelta | ToolCallChunk | Done

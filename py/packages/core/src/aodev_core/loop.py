@@ -12,15 +12,20 @@ from loguru import logger
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
+    Completion,
     CompletionRequest,
+    Done,
     GenerationInfo,
     MemoryRecord,
     Message,
     ReasoningDelta,
+    ReasoningPart,
     SystemMessage,
     TextDelta,
     TextPart,
+    ToolCallChunk,
     ToolMessage,
+    ToolMode,
     UserMessage,
 )
 from aodev_core.errors import (
@@ -53,6 +58,7 @@ from aodev_core.protocols import (
     ToolRegistry,
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+from aodev_core.tools import NativeToolExecutor
 
 MEMORY_RECALL_LIMIT = 3
 
@@ -147,6 +153,7 @@ class AgentLoop:
         yield MemoryRecalled(records=records)
         log.info("memory recalled records={}", len(records))
 
+        native = self._backend.capabilities.tool_mode is ToolMode.native
         steps = 0
         while True:
             if steps >= agent.max_steps:
@@ -162,7 +169,29 @@ class AgentLoop:
             yield ModelRequested(step=steps, message_count=len(prompt))
             log.info("model requested step={} message_count={}", steps, len(prompt))
 
+            if self._backend.capabilities.tool_mode is ToolMode.none and self._tools.specs():
+                yield self._failure(
+                    log,
+                    TurnFailureReason.BACKEND_ERROR,
+                    "backend tool mode is none but tools are advertised",
+                    error_kind=BackendErrorKind.REJECTED,
+                )
+                return
+
             started = self._clock.now()
+            if native:
+                async for event in self._run_native_turn(
+                    log=log,
+                    agent=agent,
+                    session_id=session_id,
+                    prompt=prompt,
+                    steps=steps,
+                    started=started,
+                    expected_count=expected_count,
+                ):
+                    yield event
+                return
+
             accumulator = CompletionAccumulator()
             try:
                 async with aclosing(
@@ -170,6 +199,7 @@ class AgentLoop:
                         CompletionRequest(
                             messages=prompt,
                             tools=tuple(self._tools.specs()),
+                            conversation_id=session_id,
                         )
                     )
                 ) as chunks:
@@ -246,6 +276,15 @@ class AgentLoop:
                 return
 
             for call in completion.tool_calls:
+                if steps >= agent.max_steps:
+                    yield self._failure(
+                        log,
+                        TurnFailureReason.MAX_STEPS_EXCEEDED,
+                        f"reached max_steps={agent.max_steps}",
+                    )
+                    return
+                steps += 1
+                log.info("tool step step={}", steps)
                 yield ToolCalled(call=call)
                 log.info("tool called name={} call_id={}", call.name, call.id)
 
@@ -277,6 +316,167 @@ class AgentLoop:
                 log.info("tool returned name={} call_id={}", call.name, call.id)
                 messages.append(stored_tool[0])
                 expected_count += 1
+
+    async def _run_native_turn(
+        self,
+        *,
+        log,
+        agent: AgentConfig,
+        session_id: str,
+        prompt: Sequence[Message],
+        steps: int,
+        started: datetime,
+        expected_count: int,
+    ) -> AsyncIterator[AgentEvent]:
+        """Run one native backend call with inline tool execution.
+
+        A native backend surfaces each tool call as a ``ToolCallChunk`` while
+        its SDK blocks inside the tool callback. The loop flushes the assistant
+        segment carrying the call, executes the call through the loop-owned
+        executor (releasing the blocked callback with the result), and persists
+        the tool message, so history keeps pre-call text before the call and the
+        model receives the real result inline. The initial backend call consumes
+        one step and each tool call one further step before execution.
+        """
+
+        executor = NativeToolExecutor(self._tools)
+        done: Done | None = None
+        segment: list[TextPart | ReasoningPart] = []
+        try:
+            async with aclosing(
+                self._backend.stream(
+                    CompletionRequest(
+                        messages=prompt,
+                        tools=tuple(self._tools.specs()),
+                        conversation_id=session_id,
+                        tool_executor=executor,
+                    )
+                )
+            ) as chunks:
+                try:
+                    async for chunk in chunks:
+                        if done is not None:
+                            raise BackendError(
+                                BackendErrorKind.BAD_RESPONSE,
+                                "received a chunk after the final Done",
+                            )
+                        if isinstance(chunk, Done):
+                            done = chunk
+                            continue
+                        if isinstance(chunk, (TextDelta, ReasoningDelta)):
+                            is_reasoning = isinstance(chunk, ReasoningDelta)
+                            segment.append(
+                                ReasoningPart(chunk.text) if is_reasoning else TextPart(chunk.text)
+                            )
+                            yield ModelDelta(
+                                step=steps,
+                                text=chunk.text,
+                                part="reasoning" if is_reasoning else "text",
+                            )
+                            continue
+                        if not isinstance(chunk, ToolCallChunk):
+                            raise BackendError(
+                                BackendErrorKind.BAD_RESPONSE,
+                                f"unexpected chunk type {type(chunk).__name__}",
+                            )
+                        call = chunk.call
+                        assistant = AssistantMessage(
+                            id=self._ids.new_id(),
+                            content=tuple(segment),
+                            tool_calls=(call,),
+                            generation=GenerationInfo(backend_id=agent.backend_id),
+                        )
+                        stored = await self._sessions.append(
+                            session_id, [assistant], expected_count=expected_count
+                        )
+                        expected_count += 1
+                        segment = []
+                        yield ModelResponded(
+                            step=steps,
+                            completion=Completion(content=assistant.content, tool_calls=(call,)),
+                            duration_ms=self._elapsed_ms(started),
+                            message=stored[0],
+                        )
+                        if steps >= agent.max_steps:
+                            executor.reject(call, f"reached max_steps={agent.max_steps}")
+                            yield self._failure(
+                                log,
+                                TurnFailureReason.MAX_STEPS_EXCEEDED,
+                                f"reached max_steps={agent.max_steps}",
+                            )
+                            return
+                        steps += 1
+                        yield ToolCalled(call=call)
+                        log.info("tool called name={} call_id={}", call.name, call.id)
+                        result = await executor.execute(call)
+                        tool_message = ToolMessage(
+                            id=self._ids.new_id(),
+                            content=(TextPart(result.content),),
+                            tool_call_id=result.tool_call_id,
+                        )
+                        stored_tool = await self._sessions.append(
+                            session_id, [tool_message], expected_count=expected_count
+                        )
+                        expected_count += 1
+                        yield ToolReturned(result=result, message=stored_tool[0])
+                        log.info("tool returned name={} call_id={}", call.name, call.id)
+                finally:
+                    # Release callbacks blocked in the SDK worker before the
+                    # backend stream is torn down (its cleanup joins that worker).
+                    executor.abort("turn ended")
+            if done is None:
+                raise BackendError(BackendErrorKind.BAD_RESPONSE, "stream ended without Done")
+        except BackendError as exc:
+            yield self._failure(
+                log,
+                TurnFailureReason.BACKEND_ERROR,
+                _failure_detail(exc),
+                error_kind=exc.kind,
+            )
+            return
+        except SessionConflict as exc:
+            yield self._failure(log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc))
+            return
+        except StorageError as exc:
+            yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
+            return
+        except Exception as exc:
+            yield self._failure(log, TurnFailureReason.BACKEND_ERROR, _failure_detail(exc))
+            return
+
+        duration_ms = self._elapsed_ms(started)
+        final = AssistantMessage(
+            id=self._ids.new_id(),
+            content=tuple(segment),
+            generation=GenerationInfo(
+                backend_id=agent.backend_id,
+                model=done.model,
+                finish_reason=done.finish_reason,
+                usage=done.usage,
+                duration_ms=duration_ms,
+            ),
+        )
+        try:
+            stored = await self._sessions.append(session_id, [final], expected_count=expected_count)
+        except SessionConflict as exc:
+            yield self._failure(log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc))
+            return
+        except StorageError as exc:
+            yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
+            return
+        yield ModelResponded(
+            step=steps,
+            completion=Completion(
+                content=final.content,
+                finish_reason=done.finish_reason,
+                usage=done.usage,
+                model=done.model,
+            ),
+            duration_ms=duration_ms,
+            message=stored[0],
+        )
+        yield TurnFinished(message=stored[0])
+        log.info("turn finished steps={}", steps)
 
     def _build_prompt(
         self,

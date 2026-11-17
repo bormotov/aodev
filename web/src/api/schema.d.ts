@@ -282,7 +282,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host";
+            code: "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language";
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
         };
@@ -295,6 +295,22 @@ export interface components {
             model?: string;
             /** @description Optional node hosting the backend; omitted when not applicable. */
             node?: string | null;
+            /**
+             * @description Optional capability metadata describing how the backend handles
+             *     tools, state and usage. Additive: existing implementations may
+             *     omit it entirely.
+             */
+            capabilities?: {
+                /**
+                 * @description Tool mode (none, client, native).
+                 * @enum {string}
+                 */
+                tool_mode?: "none" | "client" | "native";
+                /** @description Whether the backend retains conversation state. */
+                stateful?: boolean;
+                /** @description Whether the backend reports usage metadata. */
+                reports_usage?: boolean;
+            };
         };
         Session: {
             /** @description Opaque session identifier. */
@@ -434,7 +450,13 @@ export interface components {
         TurnOverrides: {
             /** @description Backend id for this turn only. */
             backend_id?: string | null;
-            /** @description Maximum number of backend calls for this turn only. */
+            /**
+             * @description Maximum number of backend calls for this turn only. Defaults to 8
+             *     when omitted. In native mode the initial call consumes one step
+             *     and each attempted native tool call reserves one further step
+             *     before execution; the first over-budget call aborts generation
+             *     with `max_steps_exceeded`.
+             */
             max_steps?: number | null;
         };
         Event: {
@@ -659,8 +681,12 @@ export interface operations {
                     /** @description Backend id used for turns in this session. */
                     backend_id: string;
                     /**
-                     * @description Maximum number of backend calls per turn.
-                     *     Defaults to 8 when omitted.
+                     * @description Maximum number of backend calls per turn. Defaults to 8
+                     *     when omitted. In client mode this is the per-turn call
+                     *     limit. In native mode the initial call consumes one step
+                     *     and each attempted native tool call reserves one further
+                     *     step before execution; the first over-budget call aborts
+                     *     generation with `max_steps_exceeded`.
                      * @default 8
                      */
                     max_steps?: number;

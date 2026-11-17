@@ -48,10 +48,10 @@ history in order.
 
 ### Requirement: Tool calls are executed until a text reply is produced
 
-When a completion contains tool calls, the loop SHALL execute each call, append the assistant message
-and the resulting tool messages, and request another completion. A turn MUST make at most
-`max_steps` backend calls, defaulting to eight, and each backend call and tool execution MUST appear
-in the event stream.
+In client tool mode, when a completion contains tool calls, the loop SHALL execute each call, append
+the assistant message and the resulting tool messages, and request another completion. A client-mode
+turn MUST make at most `max_steps` backend calls, defaulting to eight, and each backend call and tool
+execution MUST appear in the event stream.
 
 #### Scenario: Tool step
 
@@ -231,8 +231,8 @@ Between `ModelRequested` and `ModelResponded`, a turn MUST emit one `ModelDelta`
 ### Requirement: Backend failures expose a machine-readable kind
 
 A backend error MUST carry one of the kinds `unavailable`, `timeout`, `model_not_found`, `rejected`,
-`server_error`, `bad_response`, `load_failed` or `context_length_exceeded`, so callers can react
-without parsing message text.
+`server_error`, `bad_response`, `load_failed`, `context_length_exceeded`, `rate_limited`, `refused`
+or `unsupported_language`, so callers can react without parsing message text.
 
 #### Scenario: Error kind is available
 
@@ -324,3 +324,47 @@ Each completed model call SHALL attach generation metadata to its assistant mess
 #### Scenario: Tool turn has multiple calls
 - **WHEN** a turn invokes a tool and then calls the model again
 - **THEN** each resulting assistant message has its own generation metadata
+
+### Requirement: Backend capabilities govern tool execution
+
+Backends SHALL declare tool mode `none`, `client`, or `native`, statefulness and whether they report
+usage. The loop SHALL reject a request with advertised tools and mode `none` as backend error
+`rejected` before generation. Native mode receives a loop-owned executor; client mode does not.
+
+#### Scenario: Unsupported tools
+- **WHEN** an agent advertises tools to a backend with tool mode `none`
+- **THEN** the turn ends with backend error kind `rejected` before calling the backend
+
+### Requirement: Conversation affinity is optional
+
+Completion requests SHALL carry the opaque session id as an optional conversation id while retaining
+the complete authoritative message list.
+
+#### Scenario: Stateless backend
+- **WHEN** a stateless backend receives a conversation id
+- **THEN** it can ignore that id and process the complete messages
+
+### Requirement: Native tool execution is visible and bounded
+
+The loop SHALL execute native callbacks through its registry and emit and persist assistant tool
+calls and tool results in chronological order, interleaved with streamed text. The initial backend
+call consumes one step; each native tool call consumes one further step before execution. A call
+without budget SHALL end the turn as `max_steps_exceeded`.
+
+#### Scenario: Native tool call
+- **WHEN** a native backend invokes a tool
+- **THEN** the loop emits `ToolCalled` and `ToolReturned` and persists the corresponding assistant
+  and tool messages before the final assistant message
+
+#### Scenario: Budget exhausted
+- **WHEN** a native tool call would exceed `max_steps`
+- **THEN** the call is not executed and the turn ends with `max_steps_exceeded`
+
+### Requirement: Extended backend error vocabulary
+
+Backend errors SHALL additionally support `rate_limited`, `refused` and `unsupported_language`. They
+SHALL end turns with `backend_error` and the corresponding error kind.
+
+#### Scenario: Refusal
+- **WHEN** a backend declines a request on safety grounds
+- **THEN** the turn fails with `backend_error` and kind `refused`

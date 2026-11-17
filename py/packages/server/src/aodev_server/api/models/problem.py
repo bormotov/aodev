@@ -23,6 +23,9 @@ class Code(Enum):
     payload_too_large = "payload_too_large"
     unsupported_media_type = "unsupported_media_type"
     invalid_host = "invalid_host"
+    rate_limited = "rate_limited"
+    refused = "refused"
+    unsupported_language = "unsupported_language"
 
 
 class Problem(BaseModel):

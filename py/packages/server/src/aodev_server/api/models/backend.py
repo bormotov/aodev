@@ -3,7 +3,28 @@
 
 from __future__ import annotations
 
+from enum import Enum
+
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class ToolMode(Enum):
+    none = "none"
+    client = "client"
+    native = "native"
+
+
+class Capabilities(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    tool_mode: ToolMode | None = Field(None, description="Tool mode (none, client, native).")
+    stateful: bool | None = Field(
+        None, description=("Whether the backend retains conversation state.")
+    )
+    reports_usage: bool | None = Field(
+        None, description=("Whether the backend reports usage metadata.")
+    )
 
 
 class Backend(BaseModel):
@@ -17,4 +38,7 @@ class Backend(BaseModel):
         None,
         description=("Optional node hosting the backend; omitted when not applicable."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    capabilities: Capabilities | None = Field(
+        None, description=("Optional capability metadata (tool_mode, stateful, reports_usage).")
     )

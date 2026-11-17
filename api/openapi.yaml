@@ -193,8 +193,12 @@ paths:
                   minimum: 1
                   default: 8
                   description: |
-                    Maximum number of backend calls per turn.
-                    Defaults to 8 when omitted.
+                    Maximum number of backend calls per turn. Defaults to 8
+                    when omitted. In client mode this is the per-turn call
+                    limit. In native mode the initial call consumes one step
+                    and each attempted native tool call reserves one further
+                    step before execution; the first over-budget call aborts
+                    generation with `max_steps_exceeded`.
               additionalProperties: false
       responses:
         '201':
@@ -552,6 +556,9 @@ components:
             - payload_too_large
             - unsupported_media_type
             - invalid_host
+            - rate_limited
+            - refused
+            - unsupported_language
         errors:
           type: array
           description: Optional list of offending field names or locations when validation fails.
@@ -577,6 +584,24 @@ components:
           type: ["string", "null"]
           pattern: ^[A-Za-z0-9_-]{1,128}$
           description: Optional node hosting the backend; omitted when not applicable.
+        capabilities:
+          type: object
+          description: |
+            Optional capability metadata describing how the backend handles
+            tools, state and usage. Additive: existing implementations may
+            omit it entirely.
+          properties:
+            tool_mode:
+              type: string
+              description: Tool mode (none, client, native).
+              enum: [none, client, native]
+            stateful:
+              type: boolean
+              description: Whether the backend retains conversation state.
+            reports_usage:
+              type: boolean
+              description: Whether the backend reports usage metadata.
+          additionalProperties: false
       additionalProperties: false
 
     Session:
@@ -867,7 +892,12 @@ components:
         max_steps:
           type: ["integer", "null"]
           minimum: 1
-          description: Maximum number of backend calls for this turn only.
+          description: |
+            Maximum number of backend calls for this turn only. Defaults to 8
+            when omitted. In native mode the initial call consumes one step
+            and each attempted native tool call reserves one further step
+            before execution; the first over-budget call aborts generation
+            with `max_steps_exceeded`.
       additionalProperties: false
 
     Event:

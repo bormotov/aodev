@@ -13,6 +13,7 @@ from typing import Protocol, runtime_checkable
 from aodev_core.domain import (
     AgentConfig,
     BackendStatus,
+    Capabilities,
     CompletionChunk,
     CompletionRequest,
     MemoryRecord,
@@ -35,12 +36,42 @@ class InferenceBackend(Protocol):
 
     async def aclose(self) -> None: ...
 
+    @property
+    def capabilities(self) -> Capabilities: ...
+
 
 @runtime_checkable
 class BackendHealth(Protocol):
     """Reports whether a backend is ready to serve requests."""
 
     async def check(self, load: bool = False) -> BackendStatus: ...
+
+
+@runtime_checkable
+class ToolExecutor(Protocol):
+    """Executes native tool calls on behalf of a backend.
+
+    The loop owns the executor and hands it to native-mode backends on the
+    completion request.  A backend's tool callbacks call :meth:`submit` from a
+    worker thread and block until the loop has run the call through
+    :meth:`execute`, so the model receives the real tool result inline.
+    """
+
+    def submit(self, call: ToolCall) -> ToolResult:
+        """Submit a call and block the calling thread until it is resolved."""
+        ...
+
+    async def execute(self, call: ToolCall) -> ToolResult:
+        """Run a submitted call through the registry and release its submitter."""
+        ...
+
+    def reject(self, call: ToolCall, detail: str) -> None:
+        """Release a submitter without executing its call."""
+        ...
+
+    def abort(self, detail: str) -> None:
+        """Release every blocked submitter (turn failed or stream closed)."""
+        ...
 
 
 @runtime_checkable

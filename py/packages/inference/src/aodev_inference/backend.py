@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 
 from aodev_core.domain import (
     BackendStatus,
+    Capabilities,
     CompletionChunk,
     CompletionRequest,
     Done,
@@ -15,6 +16,7 @@ from aodev_core.domain import (
     TextDelta,
     ToolCall,
     ToolCallChunk,
+    ToolMode,
 )
 
 _TOOL_PREFIX = "/tool "
@@ -24,6 +26,8 @@ class StubInferenceBackend:
     """A backend that echoes the prompt instead of performing inference."""
 
     supports_tools = True
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
 
     def __init__(self, name: str = "stub") -> None:
         self.name = name

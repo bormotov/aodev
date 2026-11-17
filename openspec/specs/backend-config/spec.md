@@ -137,3 +137,13 @@ The `model` parameter accepts a Hugging Face Hub model ID (e.g. `meta-llama/Llam
 
 - **WHEN** `llama-cpp-python` is not installed
 - **THEN** startup fails with a clear message naming the dependency and install documentation, with exit code 2
+
+### Requirement: Apple backend configuration
+
+The backend registry SHALL accept `apple-fm` with optional supported model options and a positive
+`max_sessions`, defaulting to 16. The SDK SHALL be a platform-marked optional extra and imported
+lazily.
+
+#### Scenario: Missing optional dependency
+- **WHEN** an Apple backend is selected without its SDK installed
+- **THEN** startup or the backend check reports the missing extra and installation guidance

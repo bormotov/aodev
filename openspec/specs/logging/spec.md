@@ -221,3 +221,14 @@ Server-side turn records at `INFO` SHALL carry the session id and turn id, and t
 - **WHEN** a turn fails while served over HTTP
 - **THEN** the log names the session id, turn id, failure reason and error kind
 - **AND** no prompt text appears at `INFO`
+
+### Requirement: Native backend diagnostics omit content
+
+Apple backend errors SHALL be logged once at WARNING with SDK error class and status when available;
+message content SHALL be DEBUG-only. Session reuse or rebuild and its reason SHALL be logged at INFO
+without content.
+
+#### Scenario: SDK failure
+- **WHEN** an SDK error occurs
+- **THEN** the warning identifies its class and available status without prompt, response or tool
+  content

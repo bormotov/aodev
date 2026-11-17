@@ -276,6 +276,10 @@ def main(argv: list[str] | None = None) -> int:
         if command == "up":
             launcher.add_argument("--rebuild", action="store_true")
 
+    from aodev_devtools.apple_fm import add_apple_fm_subparsers
+
+    add_apple_fm_subparsers(sub)
+
     args = parser.parse_args(argv)
     if args.command in ("up", "dev"):
         return launch(args, ROOT, forwarded)

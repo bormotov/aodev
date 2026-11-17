@@ -178,6 +178,15 @@ Rules for changing the API contract:
   operations and static assets are accessible without a token. CORS is opt-in via `cors_origins`.
 - `llama-cpp-python` is a required dependency of `aodev-inference`, installed by default with
   `uv sync`. It is imported lazily, only when a `llamacpp` backend is created.
+- Backend capabilities and error policy: every `InferenceBackend` declares a `Capabilities`
+  value (`tool_mode` = none/client/native, `stateful`, `reports_usage`). The loop rejects a
+  tool-mode `none` backend that is advertised tools with `BackendErrorKind.REJECTED` before
+  generation. Backend errors carry one of `unavailable`, `timeout`, `model_not_found`,
+  `rejected`, `server_error`, `bad_response`, `load_failed`, `context_length_exceeded`,
+  `rate_limited`, `refused` or `unsupported_language`; `rate_limited`, `refused` and
+  `unsupported_language` are generic additive kinds. Client-mode tool errors are reported as
+  `tool_error`; backend errors as `backend_error` with the error's kind. Message, prompt and
+  tool-argument text is `DEBUG`-only in logs.
 - Keep the MVP minimal. Do not build abstractions for cluster concerns in Python.
 
 - Messages have role-specific typed content parts. Reasoning and unknown parts are retained in history

@@ -9,8 +9,10 @@ from time import monotonic
 import httpx
 from aodev_core.domain import (
     BackendStatus,
+    Capabilities,
     CompletionChunk,
     CompletionRequest,
+    ToolMode,
 )
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.protocols import IdGenerator
@@ -29,6 +31,8 @@ class OllamaBackend:
     """Streams completions from Ollama's ``/api/chat`` endpoint."""
 
     supports_tools = True
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
 
     def __init__(
         self,

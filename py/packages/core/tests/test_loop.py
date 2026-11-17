@@ -1,9 +1,11 @@
 import asyncio
+import threading
 from collections.abc import AsyncIterator, Sequence
 
 import pytest
 from aodev_core.domain import (
     AgentConfig,
+    Capabilities,
     Completion,
     CompletionChunk,
     CompletionRequest,
@@ -16,6 +18,9 @@ from aodev_core.domain import (
     TextDelta,
     TextPart,
     ToolCall,
+    ToolCallChunk,
+    ToolMode,
+    ToolResult,
     Usage,
 )
 from aodev_core.errors import (
@@ -73,6 +78,8 @@ def build_loop(
 class ChunkBackend:
     """Streams an explicit chunk sequence and records requests."""
 
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
     def __init__(self, *chunks: CompletionChunk) -> None:
         self._chunks = chunks
         self.requests: list[CompletionRequest] = []
@@ -86,6 +93,8 @@ class ChunkBackend:
 class SlowBackend:
     """Emits one delta, then blocks until its stream is closed."""
 
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
     def __init__(self) -> None:
         self.started = asyncio.Event()
         self.closed = False
@@ -97,6 +106,21 @@ class SlowBackend:
             await asyncio.Event().wait()
         finally:
             self.closed = True
+
+
+class NoneModeBackend:
+    """A backend that declares tool mode none but cannot serve tool requests."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.none, stateful=False, reports_usage=False)
+
+    def __init__(self) -> None:
+        self.requests: list = []
+
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        self.requests.append(request)
+        yield Done()
+
+    async def aclose(self) -> None: ...
 
 
 class ConflictStore:
@@ -590,3 +614,404 @@ async def test_storage_error_ends_the_turn() -> None:
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.STORAGE_ERROR
     assert [type(event) for event in events].count(TurnFailed) == 1
+
+
+async def test_none_mode_backend_is_rejected_before_generation() -> None:
+    backend = NoneModeBackend()
+    store = FakeStore()
+    loop = build_loop(
+        backend,
+        store=store,
+        tools=FakeToolRegistry(RecordingTool("echo")),
+    )
+    agent = AgentConfig(id="agent-1", name="aodev", max_steps=8)
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
+    assert events[-1].error_kind is BackendErrorKind.REJECTED
+    assert [type(event) for event in events].count(TurnFailed) == 1
+    assert backend.requests == []  # type: ignore[attr-defined]
+
+
+async def test_conversation_id_is_passed_to_backend() -> None:
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="hello")]
+
+    assert isinstance(events[-1], TurnFinished)
+    request = backend.requests[0]
+    assert request.conversation_id == session_id
+
+
+async def test_budget_check_before_tool_call_prevents_execution() -> None:
+    call = ToolCall(id="call-1", name="echo")
+    tool = RecordingTool("echo")
+    backend = ScriptedBackend(
+        Completion(tool_calls=(call,)),
+    )
+    store = FakeStore()
+    loop = build_loop(
+        backend,
+        store=store,
+        tools=FakeToolRegistry(tool),
+    )
+    agent = AgentConfig(id="agent-1", name="aodev", max_steps=1)
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.MAX_STEPS_EXCEEDED
+    assert [type(event) for event in events].count(TurnFailed) == 1
+    assert len(backend.requests) == 1
+    assert tool.calls == []  # tool call was not executed due to budget
+
+
+async def test_refused_error_kind_propagates_through_turn_failed() -> None:
+    backend = ScriptedBackend(
+        error=BackendError(BackendErrorKind.REFUSED, "safety refusal"),
+    )
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="hello")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
+    assert events[-1].error_kind is BackendErrorKind.REFUSED
+    assert "safety refusal" in events[-1].detail
+
+
+async def test_rate_limited_error_kind_propagates_through_turn_failed() -> None:
+    backend = ScriptedBackend(
+        error=BackendError(BackendErrorKind.RATE_LIMITED, "too many requests"),
+    )
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="hello")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
+    assert events[-1].error_kind is BackendErrorKind.RATE_LIMITED
+
+
+async def test_unsupported_language_error_kind_propagates_through_turn_failed() -> None:
+    backend = ScriptedBackend(
+        error=BackendError(BackendErrorKind.UNSUPPORTED_LANGUAGE, "language not supported"),
+    )
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="hello")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
+    assert events[-1].error_kind is BackendErrorKind.UNSUPPORTED_LANGUAGE
+
+
+# -- native tool mode ------------------------------------------------------
+
+
+class NativeChunkBackend:
+    """Streams an explicit chunk sequence in native tool mode."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.native, stateful=False, reports_usage=False)
+
+    def __init__(self, *chunks: CompletionChunk) -> None:
+        self._chunks = chunks
+        self.requests: list[CompletionRequest] = []
+
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        self.requests.append(request)
+        for chunk in self._chunks:
+            yield chunk
+
+
+class SubmittingNativeBackend:
+    """Submits each call from a worker thread before surfacing it.
+
+    Mirrors an SDK tool callback: the worker thread blocks in ``submit`` while
+    the stream surfaces the call and receives the real result before streaming
+    continues.
+    """
+
+    capabilities = Capabilities(tool_mode=ToolMode.native, stateful=False, reports_usage=False)
+
+    def __init__(self, *calls: ToolCall) -> None:
+        self._calls = calls
+        self.results: list[ToolResult] = []
+        self.requests: list[CompletionRequest] = []
+
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        self.requests.append(request)
+        executor = request.tool_executor
+        assert executor is not None
+        for index, call in enumerate(self._calls):
+            yield TextDelta(f"before {index}")
+            thread = threading.Thread(target=lambda c=call: self.results.append(executor.submit(c)))
+            thread.start()
+            yield ToolCallChunk(call)
+            await asyncio.to_thread(thread.join)
+            yield TextDelta(f"after {index}")
+        yield Done()
+
+
+async def test_native_turn_interleaves_text_calls_and_results() -> None:
+    call = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
+    backend = NativeChunkBackend(
+        TextDelta("Let me check."),
+        ToolCallChunk(call),
+        TextDelta("It is 22C."),
+        Done(model="model-1"),
+    )
+    tool = RecordingTool("echo")
+    store = FakeStore()
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(tool))
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="weather?")]
+
+    assert [type(event) for event in events] == [
+        TurnStarted,
+        MemoryRecalled,
+        ModelRequested,
+        ModelDelta,
+        ModelResponded,
+        ToolCalled,
+        ToolReturned,
+        ModelDelta,
+        ModelResponded,
+        TurnFinished,
+    ]
+    assert [called.id for called in tool.calls] == ["call-1"]
+    assert backend.requests[0].tool_executor is not None
+
+    session = await store.get(session_id)
+    assert [message.role for message in session.messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    first, tool_message, final = session.messages[1:]
+    assert first.text == "Let me check."
+    assert first.tool_calls == (call,)
+    assert tool_message.tool_call_id == "call-1"
+    assert tool_message.text == "result for echo"
+    assert final.text == "It is 22C."
+    assert final.tool_calls == ()
+    assert final.generation.model == "model-1"
+
+
+async def test_native_tool_submission_blocks_the_caller_until_executed() -> None:
+    call = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
+    backend = SubmittingNativeBackend(call)
+    tool = RecordingTool("echo")
+    store = FakeStore()
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(tool))
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFinished)
+    # the blocked caller received the real tool result
+    assert backend.results == [ToolResult(tool_call_id="call-1", content="result for echo")]
+    session = await store.get(session_id)
+    assert [message.role for message in session.messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    assert session.messages[1].text == "before 0"
+    assert session.messages[3].text == "after 0"
+
+
+async def test_native_call_without_budget_is_rejected_and_fails_the_turn() -> None:
+    call = ToolCall(id="call-1", name="echo")
+    backend = NativeChunkBackend(TextDelta("thinking"), ToolCallChunk(call), Done())
+    tool = RecordingTool("echo")
+    store = FakeStore()
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(tool))
+    agent = AgentConfig(id="agent-1", name="aodev", max_steps=1)
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.MAX_STEPS_EXCEEDED
+    assert ToolCalled not in [type(event) for event in events]
+    assert tool.calls == []  # the call is not executed
+
+    session = await store.get(session_id)
+    assert [message.role for message in session.messages] == ["user", "assistant"]
+    assert session.messages[1].tool_calls == (call,)
+
+
+async def test_multiple_native_calls_persist_in_order() -> None:
+    first = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
+    second = ToolCall(id="call-2", name="echo", arguments={"raw": "b"})
+    backend = NativeChunkBackend(
+        ToolCallChunk(first),
+        ToolCallChunk(second),
+        TextDelta("done"),
+        Done(),
+    )
+    tool = RecordingTool("echo")
+    store = FakeStore()
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(tool))
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFinished)
+    session = await store.get(session_id)
+    assert [message.role for message in session.messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    assert [called.id for called in tool.calls] == ["call-1", "call-2"]
+    assert session.messages[1].tool_calls == (first,)
+    assert session.messages[3].tool_calls == (second,)
+    assert session.messages[-1].text == "done"
+
+
+async def test_native_tool_failure_becomes_an_error_text_result() -> None:
+    call = ToolCall(id="call-1", name="echo")
+    backend = NativeChunkBackend(ToolCallChunk(call), TextDelta("ok"), Done())
+    tool = RecordingTool("echo", error=RuntimeError("boom"))
+    store = FakeStore()
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(tool))
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFinished)
+    session = await store.get(session_id)
+    assert session.messages[2].text == "[tool error] RuntimeError: boom"
+
+
+async def test_native_unknown_tool_becomes_an_error_text_result() -> None:
+    call = ToolCall(id="call-1", name="missing")
+    backend = NativeChunkBackend(ToolCallChunk(call), TextDelta("ok"), Done())
+    store = FakeStore()
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(RecordingTool("echo")))
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFinished)
+    session = await store.get(session_id)
+    assert session.messages[2].text.startswith("[tool error]")
+
+
+async def test_native_stream_without_done_fails_as_bad_response() -> None:
+    backend = NativeChunkBackend(TextDelta("partial"))
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
+    assert events[-1].error_kind is BackendErrorKind.BAD_RESPONSE
+
+
+async def test_native_chunk_after_done_fails_as_bad_response() -> None:
+    backend = NativeChunkBackend(Done(), TextDelta("late"))
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
+    assert events[-1].error_kind is BackendErrorKind.BAD_RESPONSE
+
+
+async def test_native_turn_failure_releases_blocked_submitters() -> None:
+    call = ToolCall(id="call-1", name="echo")
+    results: list[ToolResult] = []
+    threads: list[threading.Thread] = []
+
+    class FailingSubmitBackend:
+        capabilities = Capabilities(tool_mode=ToolMode.native, stateful=False, reports_usage=False)
+
+        async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+            executor = request.tool_executor
+            assert executor is not None
+            thread = threading.Thread(target=lambda: results.append(executor.submit(call)))
+            thread.start()
+            threads.append(thread)
+            await asyncio.sleep(0)  # let the worker reach submit
+            raise BackendError(BackendErrorKind.SERVER_ERROR, "generation died")
+            yield  # pragma: no cover - makes stream an async generator
+
+    store = FakeStore()
+    loop = build_loop(
+        FailingSubmitBackend(), store=store, tools=FakeToolRegistry(RecordingTool("echo"))
+    )
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    for thread in threads:
+        thread.join(timeout=1.0)
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
+    assert len(results) == 1
+    assert results[0].content.startswith("[aborted]")
+
+
+async def test_native_segment_conflict_ends_the_turn() -> None:
+    call = ToolCall(id="call-1", name="echo")
+    backend = NativeChunkBackend(ToolCallChunk(call), Done())
+    store = ConflictStore()
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(RecordingTool("echo")))
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    events = [event async for event in loop.run(agent, "session-1", user_input="go")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.SESSION_CONFLICT
+
+
+async def test_native_segment_storage_error_ends_the_turn() -> None:
+    call = ToolCall(id="call-1", name="echo")
+    backend = NativeChunkBackend(ToolCallChunk(call), Done())
+    store = StorageErrorStore()
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(RecordingTool("echo")))
+    agent = AgentConfig(id="agent-1", name="aodev")
+
+    events = [event async for event in loop.run(agent, "session-1", user_input="go")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.STORAGE_ERROR
