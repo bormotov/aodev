@@ -28,7 +28,7 @@ export function Page({
   className,
   children,
 }: {
-  title: string;
+  title: string | ReactNode;
   breadcrumbs?: readonly Breadcrumb[];
   actions?: ReactNode;
   footer?: ReactNode;

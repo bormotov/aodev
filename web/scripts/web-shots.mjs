@@ -1,0 +1,268 @@
+#!/usr/bin/env node
+import { mkdir, readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { extname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+/**
+ * Deterministic UI screenshots for visual review (`just web-shots`).
+ *
+ * - Serves the built WebUI from `web/dist`.
+ * - Serves fixed API fixtures (fixed timestamps) so the output is reproducible.
+ * - Fixes the browser clock, locale and time zone so dates render identically.
+ * - Captures eight images (four subjects across both themes) into `web/screenshots/`
+ *   with stable names. The output directory is git-ignored.
+ */
+import { chromium } from "@playwright/test";
+
+const HERE = fileURLToPath(new URL(".", import.meta.url));
+const WEB = join(HERE, "..");
+const DIST = join(WEB, "dist");
+const OUT = join(WEB, "screenshots");
+const PORT = Number(process.env.AODEV_SHOTS_PORT ?? 18797);
+const BASE = `http://127.0.0.1:${PORT}`;
+
+const NOW = new Date("2026-01-15T12:00:00.000Z");
+const CONTEXT = { locale: "en-US", timezoneId: "UTC" };
+
+// --- deterministic API fixtures -------------------------------------------
+const T = (iso) => iso;
+const info = {
+  version: "1.0.0",
+  implementation: "python-mvp",
+  capabilities: ["sessions", "turns", "turn-events-resume", "backends"],
+};
+const agent = {
+  system_prompt: "",
+  backend_id: "conformance",
+  max_steps: 8,
+};
+const convSession = {
+  id: "sess-conv",
+  agent,
+  title: "Refactor the API client",
+  active_turn_id: null,
+  created_at: T("2026-01-15T09:00:00Z"),
+  updated_at: T("2026-01-15T11:45:00Z"),
+  message_count: 5,
+};
+const emptySession = {
+  id: "sess-empty",
+  agent,
+  title: "",
+  active_turn_id: null,
+  created_at: T("2026-01-15T10:00:00Z"),
+  updated_at: T("2026-01-15T10:00:00Z"),
+  message_count: 0,
+};
+const sessions = { items: [convSession, emptySession], next_cursor: null };
+const generation = {
+  backend_id: "conformance",
+  model: "stub-1",
+  finish_reason: "stop",
+  usage: { prompt_tokens: 12, completion_tokens: 24 },
+  duration_ms: 420,
+};
+const convMessages = {
+  items: [
+    {
+      id: "m1",
+      role: "user",
+      content: [
+        { type: "text", text: "How should we structure the API client?" },
+      ],
+      created_at: T("2026-01-15T09:00:00Z"),
+    },
+    {
+      id: "m2",
+      role: "assistant",
+      content: [
+        {
+          type: "reasoning",
+          text: "Weigh a thin contract-typed client against a heavy one.",
+        },
+        {
+          type: "text",
+          text: "Keep the client thin and typed from the contract.",
+        },
+      ],
+      created_at: T("2026-01-15T09:00:05Z"),
+      tool_calls: null,
+      generation,
+    },
+    {
+      id: "m3",
+      role: "assistant",
+      content: [{ type: "text", text: "Let me look up the schema." }],
+      created_at: T("2026-01-15T09:00:10Z"),
+      tool_calls: [
+        {
+          id: "call-1",
+          name: "lookup_schema",
+          arguments: { target: "openapi" },
+        },
+      ],
+      generation,
+    },
+    {
+      id: "m4",
+      role: "tool",
+      content: [{ type: "text", text: "Schema resolved: 37 operations." }],
+      created_at: T("2026-01-15T09:00:11Z"),
+      tool_call_id: "call-1",
+    },
+    {
+      id: "m5",
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: "Generate the types from the contract, never by hand.",
+        },
+      ],
+      created_at: T("2026-01-15T09:00:15Z"),
+      tool_calls: null,
+      generation,
+    },
+  ],
+  next_cursor: null,
+};
+const emptyMessages = { items: [], next_cursor: null };
+const backends = {
+  backends: [
+    {
+      id: "conformance",
+      kind: "stub",
+      model: "stub-1",
+      capabilities: {
+        tool_mode: "client",
+        stateful: false,
+        reports_usage: false,
+      },
+    },
+  ],
+};
+
+function fixtures(url) {
+  const path = url.pathname;
+  if (path === "/v1/info") return info;
+  if (path === "/v1/backends") return backends;
+  if (path === "/v1/sessions") return sessions;
+  const msg = path.match(/^\/v1\/sessions\/([^/]+)\/messages$/);
+  if (msg) return msg[1] === "sess-conv" ? convMessages : emptyMessages;
+  const one = path.match(/^\/v1\/sessions\/([^/]+)$/);
+  if (one) return one[1] === "sess-conv" ? convSession : emptySession;
+  return null;
+}
+
+// --- static server for web/dist -------------------------------------------
+const MIME = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".json": "application/json",
+};
+
+function serveStatic(req, res) {
+  const url = new URL(req.url ?? "/", BASE);
+  let rel = normalize(decodeURIComponent(url.pathname)).replace(
+    /^([/\\])+/,
+    "",
+  );
+  if (rel === "" || rel === ".") rel = "index.html";
+  const file = join(DIST, rel);
+  readFile(file)
+    .then((buf) => {
+      res.writeHead(200, {
+        "content-type": MIME[extname(file)] ?? "application/octet-stream",
+      });
+      res.end(buf);
+    })
+    .catch(() => {
+      // SPA fallback: anything unknown serves the app shell.
+      readFile(join(DIST, "index.html"))
+        .then((buf) => {
+          res.writeHead(200, { "content-type": "text/html" });
+          res.end(buf);
+        })
+        .catch(() => {
+          res.writeHead(404).end("not found");
+        });
+    });
+}
+
+// --- subjects -------------------------------------------------------------
+const SUBJECTS = [
+  {
+    name: "conversation",
+    hash: "#/sessions/sess-conv",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "empty-chat",
+    hash: "#/sessions/sess-empty",
+    viewport: { width: 1280, height: 800 },
+  },
+  { name: "system", hash: "#/system", viewport: { width: 1280, height: 800 } },
+  {
+    name: "narrow",
+    hash: "#/sessions/sess-conv",
+    viewport: { width: 600, height: 800 },
+  },
+];
+
+async function main() {
+  await mkdir(OUT, { recursive: true });
+  const server = createServer(serveStatic);
+  await new Promise((resolve) => server.listen(PORT, "127.0.0.1", resolve));
+
+  const browser = await chromium.launch();
+  try {
+    for (const subject of SUBJECTS) {
+      for (const theme of ["light", "dark"]) {
+        const context = await browser.newContext({
+          ...CONTEXT,
+          viewport: subject.viewport,
+          colorScheme: theme,
+        });
+        const page = await context.newPage();
+        await page.clock.install({ time: NOW });
+        await page.addInitScript(
+          ([url, token]) => {
+            localStorage.setItem("aodev.url", url);
+            localStorage.setItem("aodev.token", token);
+          },
+          [BASE, "shots-token"],
+        );
+        await page.route("**/v1/**", (route) => {
+          const url = new URL(route.request().url());
+          const body = fixtures(url);
+          if (body === null) return route.fulfill({ status: 404, body: "{}" });
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify(body),
+          });
+        });
+        await page.goto(`${BASE}/${subject.hash}`, { waitUntil: "load" });
+        // Wait for the app shell to render, then let layout settle (fonts).
+        await page.waitForSelector("main", { timeout: 10_000 });
+        await page.waitForTimeout(250);
+        const name = `${subject.name}-${theme}.png`;
+        await page.screenshot({ path: join(OUT, name) });
+        console.log(`web-shots: wrote ${name}`);
+        await context.close();
+      }
+    }
+  } finally {
+    await browser.close();
+    server.close();
+  }
+  console.log(`web-shots: 8 images in ${OUT}`);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

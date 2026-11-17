@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createApi, type Info } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
@@ -12,7 +12,12 @@ declare const __BUILD_TIME__: string | undefined;
 declare const __COMMIT__: string | undefined;
 
 export function System({ connection }: { connection: ConnectionInfo }) {
-  const api = createApi(connection.baseUrl, connection.token, () => {});
+  // Memoize the client so `load` stays stable; otherwise the effect below
+  // re-runs every render and the page never settles out of its refreshing state.
+  const api = useMemo(
+    () => createApi(connection.baseUrl, connection.token, () => {}),
+    [connection.baseUrl, connection.token],
+  );
   const [info, setInfo] = useState<Info | null>(null);
   const [backends, setBackends] = useState<
     readonly components["schemas"]["Backend"][]

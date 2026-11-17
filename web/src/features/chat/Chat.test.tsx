@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import example from "../../../../api/examples/message.example.json";
 import { Chat } from "./Chat";
@@ -14,11 +16,18 @@ import { Chat } from "./Chat";
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
+  patch: vi.fn(),
+  del: vi.fn(),
   stream: vi.fn(),
 }));
 vi.mock("../../api/client", async (original) => ({
   ...(await original()),
-  createApi: () => ({ GET: mocks.get, POST: mocks.post }),
+  createApi: () => ({
+    GET: mocks.get,
+    POST: mocks.post,
+    PATCH: mocks.patch,
+    DELETE: mocks.del,
+  }),
 }));
 vi.mock("../../api/stream", () => ({ streamTurn: mocks.stream }));
 const connection = {
@@ -97,9 +106,7 @@ it("shows a missing session view with a link back", async () => {
 it("renders the composer in the page footer and keeps its draft", async () => {
   const { container, rerenderChat } = renderChat();
   await screen.findByText("Second page");
-  expect(
-    screen.getByRole("heading", { level: 1, name: "Conversation" }),
-  ).toBeTruthy();
+  expect(screen.getByRole("heading", { level: 1 })).toBeTruthy();
   const composer = screen.getByLabelText("Message");
   expect(container.querySelector(".page-footer")?.contains(composer)).toBe(
     true,
@@ -128,6 +135,58 @@ it("scrolls the page content when the transcript grows", async () => {
   fireEvent.keyDown(composer, { key: "Enter" });
   await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(content.scrollTop).toBe(640));
+});
+
+it("keeps the transcript pinned to the bottom as a reply grows within a step", async () => {
+  let streamOptions: {
+    onFrame: (frame: object) => boolean;
+  } | null = null;
+  const original = mocks.get.getMockImplementation();
+  if (!original) throw new Error("Missing mock implementation");
+  mocks.get.mockImplementation(async (path: string, options: unknown) =>
+    path === "/sessions/{session_id}"
+      ? { data: { id: "s1", title: "", active_turn_id: "active" } }
+      : original(path, options),
+  );
+  mocks.stream.mockImplementation(async (options: object) => {
+    streamOptions = options as { onFrame: (frame: object) => boolean };
+  });
+  const { container } = renderChat();
+  await waitFor(() => expect(streamOptions).not.toBeNull());
+  await screen.findByText("Second page");
+  const content = container.querySelector(".page-content") as HTMLElement;
+  Object.defineProperty(content, "scrollHeight", {
+    configurable: true,
+    value: 800,
+  });
+  // A first delta for the step scrolls the region.
+  content.scrollTop = 0;
+  await act(async () => {
+    streamOptions?.onFrame({
+      id: "1",
+      data: JSON.stringify({
+        type: "model.delta",
+        step: 1,
+        part: "text",
+        text: "Hello",
+      }),
+    });
+  });
+  expect(content.scrollTop).toBe(800);
+  // Further text growth within the same step keeps it pinned to the bottom.
+  content.scrollTop = 0;
+  await act(async () => {
+    streamOptions?.onFrame({
+      id: "2",
+      data: JSON.stringify({
+        type: "model.delta",
+        step: 1,
+        part: "text",
+        text: " world",
+      }),
+    });
+  });
+  expect(content.scrollTop).toBe(800);
 });
 
 it("loads all transcript pages and sends on Enter but not Shift+Enter", async () => {
@@ -274,4 +333,69 @@ it("shows reconnecting after a dropped event stream", async () => {
   expect((await screen.findByRole("alert")).textContent).toContain(
     "Reconnecting",
   );
+});
+
+it("deletes the session through the header overflow confirmation", async () => {
+  const user = userEvent.setup();
+  mocks.del.mockResolvedValue({ response: { ok: true } });
+  renderChat();
+  await user.click(await screen.findByRole("button", { name: /More actions/ }));
+  await screen.findByRole("menuitem", { name: "Delete" });
+  await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+  await user.click(screen.getByRole("button", { name: "Delete" }));
+  await waitFor(() => expect(mocks.del).toHaveBeenCalled());
+  expect(
+    mocks.del.mock.calls.some(([path]) => path === "/sessions/{session_id}"),
+  ).toBe(true);
+});
+
+it("applies the backend override once and clears it after acceptance", async () => {
+  const user = userEvent.setup();
+  let sends = 0;
+  mocks.post.mockImplementation(async () => ({
+    data: { id: `t${++sends}`, user_message_id: `u${sends}` },
+    response: { ok: true },
+  }));
+  // Finish each turn immediately so the composer re-enables between sends.
+  mocks.stream.mockImplementation(
+    async (options: { onFrame: (frame: object) => boolean }) => {
+      options.onFrame({
+        id: "1",
+        data: JSON.stringify({
+          type: "turn.finished",
+          turn: {
+            id: "t1",
+            session_id: "s1",
+            status: "finished",
+            started_at: "2026-01-01T00:00:00Z",
+          },
+        }),
+      });
+      return true;
+    },
+  );
+  renderChat();
+  await screen.findByText("Second page");
+  // Pick an explicit backend for this turn from the composer chip.
+  await user.click(
+    await screen.findByRole("button", { name: /Session default/ }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "stub" }));
+  // First send carries the override.
+  const composer = screen.getByLabelText("Message");
+  await user.type(composer, "first");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
+  expect(mocks.post.mock.calls[0][1].body.overrides).toEqual({
+    backend_id: "stub",
+  });
+  // The override is cleared after acceptance, so the second send has none.
+  // Wait for the turn to finish so the Send button returns (not Stop).
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy(),
+  );
+  await user.type(screen.getByLabelText("Message"), "second");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(2));
+  expect(mocks.post.mock.calls[1][1].body.overrides).toBeUndefined();
 });

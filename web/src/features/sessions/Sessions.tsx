@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import { routeHref } from "../../app/routes";
+import { ConfirmDialog, Menu } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
@@ -11,6 +12,7 @@ import {
   groupSessions,
   type SessionGroupKey,
 } from "./groupSessions";
+import { formatLastActivity, formatMessageCount } from "./sessionFormat";
 
 const groupLabel: Record<SessionGroupKey, string> = {
   today: ui.groupToday,
@@ -18,6 +20,21 @@ const groupLabel: Record<SessionGroupKey, string> = {
   previous7: ui.groupPrevious7,
   older: ui.groupOlder,
 };
+
+function sessionAccessibleName(item: {
+  id: string;
+  title: string;
+  message_count: number;
+  updated_at: string;
+}): string {
+  const parts = [
+    item.title || ui.untitled,
+    formatMessageCount(item.message_count),
+  ];
+  const activity = formatLastActivity(item.updated_at);
+  if (activity) parts.push(activity);
+  return parts.join(", ");
+}
 
 export function Sessions({
   connection,
@@ -35,6 +52,8 @@ export function Sessions({
   const [filter, setFilter] = useState("");
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [deletingId, setDeletingId] = useState("");
   const sessions = useInfiniteQuery({
     queryKey: ["sessions", connection.baseUrl],
     initialPageParam: "",
@@ -68,7 +87,6 @@ export function Sessions({
   async function remove(id: string) {
     setError("");
     setProblem(undefined);
-    if (!window.confirm(ui.deleteConfirm)) return;
     try {
       const result = await api.DELETE("/sessions/{session_id}", {
         params: { path: { session_id: id } },
@@ -86,6 +104,10 @@ export function Sessions({
     } catch {
       setError(ui.deleteError);
     }
+  }
+  function requestDelete(id: string) {
+    setDeletingId(id);
+    setConfirmOpen(true);
   }
   const loaded = sessions.data?.pages.flatMap((page) => page.items) ?? [];
   const filtered = filterSessions(loaded, filter);
@@ -132,35 +154,58 @@ export function Sessions({
             <h3 id={`group-${group.key}`}>{groupLabel[group.key]}</h3>
             <ul>
               {group.items.map((item) => (
-                <li key={item.id}>
-                  <Button
-                    variant="ghost"
+                <li key={item.id} className="session-row">
+                  <a
+                    href={routeHref({ name: "session", sessionId: item.id })}
                     className="session-open"
                     aria-current={selected === item.id ? "page" : undefined}
-                    onClick={() => onSelect(item.id)}
+                    aria-label={sessionAccessibleName(item)}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      onSelect(item.id);
+                    }}
                   >
-                    {item.title || `${ui.untitled} · ${item.id.slice(0, 8)}`}{" "}
-                    <small>
-                      {item.message_count} {ui.messages}{" "}
-                      {item.active_turn_id ? `· ${ui.running}` : ""}
-                    </small>
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`${ui.rename} ${item.title || item.id}`}
-                    onClick={() => rename(item.id, item.title)}
-                  >
-                    {ui.rename}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`${ui.delete} ${item.title || item.id}`}
-                    onClick={() => remove(item.id)}
-                  >
-                    {ui.delete}
-                  </Button>
+                    <span className="session-title">
+                      {item.title || ui.dash}
+                    </span>
+                    <span className="session-meta">
+                      {formatLastActivity(item.updated_at)}
+                      {item.message_count > 0 && (
+                        <>
+                          {" · "}
+                          {formatMessageCount(item.message_count)}
+                        </>
+                      )}
+                      {item.active_turn_id && (
+                        <>
+                          {" · "}
+                          <span className="running" aria-hidden="true" />
+                          <span className="sr-only">{ui.running}</span>
+                        </>
+                      )}
+                    </span>
+                  </a>
+                  <div className="session-overflow">
+                    <Menu.Root>
+                      <Menu.Trigger asChild>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`${ui.moreActions} ${item.title || item.id}`}
+                        >
+                          <span aria-hidden="true">···</span>
+                        </button>
+                      </Menu.Trigger>
+                      <Menu.Content>
+                        <Menu.Item onSelect={() => rename(item.id, item.title)}>
+                          {ui.rename}
+                        </Menu.Item>
+                        <Menu.Item onSelect={() => requestDelete(item.id)}>
+                          {ui.delete}
+                        </Menu.Item>
+                      </Menu.Content>
+                    </Menu.Root>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -175,6 +220,20 @@ export function Sessions({
           {ui.loadMore}
         </Button>
       )}
+      <ConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        title={ui.deleteConfirm}
+        description={ui.deleteConversation}
+        cancelLabel={ui.cancel}
+        confirmLabel={ui.delete}
+        onConfirm={() => {
+          if (deletingId) {
+            remove(deletingId);
+            setDeletingId("");
+          }
+        }}
+      />
     </div>
   );
 }

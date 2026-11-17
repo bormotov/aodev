@@ -36,12 +36,15 @@ export function Button({
 export function IconButton({
   label,
   className,
-  type = "button",
+  variant = "ghost",
   ...rest
-}: Omit<ComponentPropsWithRef<"button">, "aria-label"> & { label: string }) {
+}: Omit<ComponentPropsWithRef<"button">, "aria-label"> & {
+  label: string;
+  variant?: ButtonVariant;
+}) {
   return (
-    <button
-      type={type}
+    <Button
+      variant={variant}
       aria-label={label}
       title={label}
       className={classes("icon-btn", className)}

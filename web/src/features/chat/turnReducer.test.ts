@@ -77,4 +77,34 @@ describe("turn reducer", () => {
       }).terminal?.reason,
     ).toBe("backend_error");
   });
+  it("assembles multiple text deltas into one text part", () => {
+    let state = reduceTurn(emptyTurn, 1, {
+      type: "model.delta",
+      step: 1,
+      part: "text",
+      text: "Hello",
+    });
+    state = reduceTurn(state, 2, {
+      type: "model.delta",
+      step: 1,
+      part: "text",
+      text: " world",
+    });
+    expect(state.steps[0].text).toBe("Hello world");
+    // The authoritative message replaces the draft with one joined text part.
+    state = reduceTurn(state, 3, {
+      type: "model.responded",
+      step: 1,
+      message: {
+        id: "m1",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Hello " },
+          { type: "text", text: "world!" },
+        ],
+      },
+    });
+    expect(state.steps[0].text).toBe("Hello world!");
+    expect(state.steps[0].message?.content).toHaveLength(2);
+  });
 });

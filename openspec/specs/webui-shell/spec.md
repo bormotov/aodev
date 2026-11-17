@@ -1,0 +1,82 @@
+# webui-shell Specification
+
+## Purpose
+
+Provide a consistent, accessible frame and navigation for authenticated WebUI pages and a useful startup destination.
+
+## Requirements
+
+### Requirement: Authenticated page shell
+Authenticated routes SHALL share a sidebar, a single page header, main content and an optional page-defined footer. The page content SHALL scroll independently of its header and footer. Chat transcript auto-scroll SHALL use that region. Connection and sign-in screens SHALL remain outside the shell.
+
+#### Scenario: Chat and non-chat pages
+- **WHEN** a user navigates between a chat and System
+- **THEN** the chat composer appears in the footer and the footer collapses on System
+
+### Requirement: Compact page header
+The page header SHALL contain the page title, breadcrumbs for nested pages and any page actions. The product mark and wide-screen collapse control SHALL appear in the sidebar. At narrow widths the drawer opener SHALL be available in the page header.
+
+#### Scenario: Desktop header height
+- **WHEN** an authenticated page is viewed at 1280 × 800 CSS pixels with default browser text settings
+- **THEN** there is one page header of at most 48 CSS pixels and no global top bar above it
+
+### Requirement: Responsive navigation
+The sidebar SHALL offer New chat, a session filter, grouped sessions, System with a connection indicator, and Sign out. Its collapsed state SHALL persist on wide screens. On narrow screens it SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
+
+#### Scenario: Drawer keyboard dismissal
+- **WHEN** a user opens the narrow-screen drawer and presses Escape
+- **THEN** the drawer closes and focus returns to its opening control
+
+#### Scenario: Persistent collapse
+- **WHEN** a user collapses the wide sidebar and reloads
+- **THEN** the sidebar remains collapsed
+
+### Requirement: Compact sidebar layout
+The expanded desktop sidebar SHALL default to 260 CSS pixels. It SHALL show a compact primary New chat link, an accessible filter with a visible placeholder, and sticky date headings. Active, hovered and focused sessions SHALL have distinguishable states.
+
+#### Scenario: Session list density
+- **WHEN** the expanded sidebar is unfiltered at 1280 × 800 CSS pixels with default browser text settings and at least 14 loaded sessions in Today
+- **THEN** at least 14 complete rows are visible without scrolling and each row is at most 44 CSS pixels tall
+
+### Requirement: Accessible page navigation
+The shell SHALL provide navigation, banner and main landmarks, a skip link, keyboard-operable navigation and visible focus styles. Route changes SHALL move focus to the page title, except that landing on a session SHALL focus its composer.
+
+#### Scenario: Navigate to System
+- **WHEN** a user navigates to System
+- **THEN** focus moves to the System page title
+
+### Requirement: Group and filter loaded sessions
+The sidebar SHALL group loaded sessions by local calendar date derived from `updated_at`: Today, Yesterday, Previous 7 days (the seven calendar dates preceding Yesterday), and Older. Filtering SHALL apply only to loaded sessions and communicate that limitation.
+
+#### Scenario: Date boundary
+- **WHEN** a session was updated before local midnight on the preceding calendar day
+- **THEN** it appears under Yesterday regardless of UTC date
+
+#### Scenario: Filter loaded sessions
+- **WHEN** a user enters a filter
+- **THEN** matching loaded sessions are shown within their date groups and unloaded sessions are not searched
+
+### Requirement: Resolve startup landing
+After authentication, `#/` SHALL request the newest updated session from the server with limit 1. If one exists, the UI SHALL replace the history entry with its session route and focus the composer. If none exists, it SHALL replace the entry with `#/new` and preselect the last used backend when available.
+
+#### Scenario: Existing session
+- **WHEN** the root route resolves to a session
+- **THEN** the most recently updated session opens and Back does not revisit the landing route
+
+#### Scenario: No sessions
+- **WHEN** the lookup returns no sessions
+- **THEN** the new-chat page opens with the last used backend selected if still available
+
+### Requirement: Recover landing lookup failure
+A non-authentication failure of the landing lookup SHALL open the new-chat page inside the shell and display a retry banner. A 401 SHALL follow the existing sign-in behavior.
+
+#### Scenario: Lookup fails
+- **WHEN** the session lookup fails due to a network or server error
+- **THEN** new chat remains usable and retry repeats the lookup
+
+### Requirement: Hash routes
+The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/system` and `#/system/backends/<id>` through a shared route table and render unknown routes inside the authenticated shell. Reloading a route SHALL retain that destination.
+
+#### Scenario: Unknown route
+- **WHEN** an authenticated user opens an unrecognized hash route
+- **THEN** a page-not-found view appears inside the shell

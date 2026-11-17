@@ -255,12 +255,17 @@ Product code never imports `devtools` or `xtask`.
 
 - A pure client of the HTTP API. No server-side coupling to `py/` or `rs/`.
 - Must work unchanged against a single-host server and a cluster.
+- Follow [the WebUI guidelines](docs/ui-guidelines.md) for new pages and shared controls.
 - Do not show or require node-level concepts unless the API exposes the optional node dimension.
 - TypeScript, React, Vite and pnpm live in `web/`, with Node pinned in `.node-version`.
   Use Biome, Vitest/Testing Library and Playwright for checks. Generate API types from
   `api/openapi.yaml`; never edit them by hand. Fix contract gaps in `api/` first.
 - `just web-install`, `web-gen`, `web-gen-check`, `web-dev`, `web-build`, `web-test`,
-  `web-lint` and `web-e2e` are the web workflow entry points.
+  `web-lint`, `web-e2e` and `web-shots` are the web workflow entry points.
+- `just web-shots` writes eight deterministic review screenshots (conversation, empty chat,
+  System and a narrow viewport, in both themes) to the git-ignored `web/screenshots/`. It serves
+  the built UI over fixed API fixtures with a fixed browser clock, locale and time zone so the
+  images are reproducible. Use it for visual review; see [the WebUI guidelines](docs/ui-guidelines.md).
 - The UI consumes `#token=` login links before hash routing, persists the server URL and token in
   local storage, and verifies credentials with a protected request. A 401 returns to sign-in;
   sign-out clears stored credentials. `aodev token --url` prints a login link and `--rotate`
@@ -281,9 +286,9 @@ Product code never imports `devtools` or `xtask`.
   page title; pass `focusKey` when a mounted page changes destination. Keep the chat composer in the
   footer, and auto-scroll `.page-content` rather than the window.
 - Shared visual primitives live in `web/src/components/ui.tsx` (`Button`, `IconButton`, `Card`,
-  `StatusDot`, `Badge`, `KeyValueList`, `EmptyState`) and are styled with the CSS custom properties
-  at the top of `web/src/style.css`. Add tokens there rather than hard-coded light/dark colours, and
-  keep all UI copy in `web/src/strings.ts`.
+  `StatusDot`, `Badge`, `KeyValueList`, `EmptyState`). Menus, popovers, tooltips and confirmation
+  dialogs live in `web/src/components/overlays.tsx`. Style shared controls with the CSS custom
+  properties in `web/src/style.css` and keep UI copy in `web/src/strings.ts`.
 - Sidebar sessions are grouped by local calendar date (Today, Yesterday, Previous 7 days, Older) via
   `web/src/features/sessions/groupSessions.ts`, and filtering searches only already-loaded pages and
   says so; it is not server-side search. Keep paging, rename and delete working alongside them.

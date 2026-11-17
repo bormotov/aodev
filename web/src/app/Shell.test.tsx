@@ -3,14 +3,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Shell, SIDEBAR_KEY } from "./Shell";
 
-const connection = {
-  baseUrl: "http://localhost/v1",
-  token: "",
-  implementation: "test",
-  version: "1.0.0",
-  capabilities: ["sessions"],
-};
-
 beforeEach(() => {
   const data = new Map<string, string>();
   Object.defineProperty(window, "localStorage", {
@@ -39,12 +31,7 @@ function renderShell(
 ) {
   const onSignOut = vi.fn();
   const view = render(
-    <Shell
-      connection={connection}
-      onSignOut={onSignOut}
-      sidebar={sidebar}
-      {...overrides}
-    >
+    <Shell onSignOut={onSignOut} sidebar={sidebar} {...overrides}>
       <p>Page content</p>
     </Shell>,
   );
@@ -64,7 +51,6 @@ it("provides banner, navigation, main and skip-link landmarks", () => {
     screen.getByRole("link", { name: "Skip to content" }).getAttribute("href"),
   ).toBe("#main-content");
   expect(screen.getByText("Page content")).toBeTruthy();
-  expect(screen.getByText("test · 1.0.0 · sessions")).toBeTruthy();
 });
 
 it("links to System and signs out from the sidebar", () => {

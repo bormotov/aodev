@@ -198,7 +198,6 @@ export function App() {
   }
   return (
     <Shell
-      connection={connection}
       connectionState={connectionState}
       onSignOut={signOut}
       sidebar={(closeNavigation) => (

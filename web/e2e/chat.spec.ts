@@ -1,16 +1,27 @@
 import { expect, test } from "@playwright/test";
 
+import { resetSessions, seedSession } from "./helpers";
+
+test.beforeEach(async ({ request }) => {
+  await resetSessions(request);
+});
+
 test("session lifecycle and streaming recovery", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("alert")).toContainText("Unauthorized");
   await page.getByLabel("Token (optional)").fill("e2e-secret");
   await page.getByRole("button", { name: "Connect" }).click();
-  await page.getByText("New session").click();
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+
+  // Empty database: the landing route opens the new-chat composer form.
+  const create = page.getByRole("button", { name: "Create", exact: true });
+  await expect(create).toBeEnabled();
+  await create.click();
+
   const composer = page.getByLabel("Message", { exact: true });
   await composer.fill("hello");
   await page.keyboard.press("Enter");
   await expect(page.getByText("hello", { exact: true })).toHaveCount(2);
+
   await composer.fill("/think private");
   await page.keyboard.press("Enter");
   const thinking = page
@@ -22,12 +33,17 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
   await expect(
     page.locator("article small").filter({ hasText: "conformance" }).first(),
   ).toBeVisible();
+
   await composer.fill("/tool echo hello");
   await page.keyboard.press("Enter");
   await expect(page.getByText("Tool: echo").first()).toBeVisible();
+
   await composer.fill("/fail");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("alert")).toContainText("backend_error");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "backend_error" }),
+  ).toBeVisible();
+
   await composer.fill("/slow");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
@@ -37,29 +53,34 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
   await expect(
     page.getByRole("paragraph").filter({ hasText: "Turn cancelled." }),
   ).toBeVisible();
-  page.once("dialog", (dialog) => dialog.accept("Named session"));
-  await page.getByRole("button", { name: /^Rename / }).click();
-  await expect(
-    page.getByRole("button", { name: /Named session/ }).first(),
-  ).toBeVisible();
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: /^Delete / }).click();
+
+  // Rename via the inline title editor in the conversation header.
+  await page.locator("h1 button").click();
+  await page.locator("h1 input").fill("Named session");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("h1 button")).toHaveText("Named session");
+
+  // Delete via the header overflow menu and the in-page confirmation dialog.
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await page.getByRole("button", { name: "Delete" }).click();
   await expect(page.getByText("No sessions yet.")).toBeVisible();
 });
 
-test("composer is focused by default", async ({ page }) => {
+test("composer is focused by default", async ({ page, request }) => {
+  await seedSession(request);
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  // Landing resolves to the newest session, whose composer is auto-focused.
   await page.goto("/#");
   await expect(page.getByLabel("Message", { exact: true })).toBeFocused();
 });
 
-test("navigating to a session from the list", async ({ page }) => {
+test("navigating to a session from the list", async ({ page, request }) => {
+  await seedSession(request);
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-
-  // Click on a session in the list
-  await page.getByRole("link", { name: "Previous session" }).click();
+  await page.getByRole("link", { name: /Untitled/ }).click();
   await expect(page.url()).toContain("/sessions/");
 });
 

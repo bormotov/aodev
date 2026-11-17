@@ -11,13 +11,13 @@ test("login link overrides stale credentials, survives reload, and signs out", a
   await page.goto("about:blank");
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-  expect(new URL(page.url()).hash).toBe("");
-  await expect.poll(() =>
-    page.evaluate(() => localStorage.getItem("aodev.token")),
-  );
+  expect(page.url()).not.toContain("token=");
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem("aodev.token")))
+    .toBe("e2e-secret");
   await page.reload();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-  expect(new URL(page.url()).hash).toBe("");
+  expect(page.url()).not.toContain("token=");
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("button", { name: "Connect" })).toBeVisible();
   expect(
@@ -43,22 +43,24 @@ test("wrong login token is rejected by a protected request", async ({
 test("System navigation works", async ({ page }) => {
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-
-  // Click on System
-  await page.getByRole("link", { name: "System" }).click();
+  await page
+    .getByRole("navigation", { name: "Primary navigation" })
+    .getByRole("link", { name: /System/ })
+    .click();
   await expect(page.getByRole("heading", { name: "System" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
 });
 
-test("Drawer opens and closes", async ({ page }) => {
+test("Drawer opens and closes on a narrow viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 800 });
   await page.goto("/#token=e2e-secret");
-  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-
-  // Open drawer
-  await page.getByRole("button", { name: "Menu" }).click();
-  await expect(page.getByRole("complementary")).toBeVisible();
-
-  // Close drawer
-  await page.getByRole("button", { name: "Menu" }).click();
-  await expect(page.getByRole("complementary")).not.toBeVisible();
+  const trigger = page.getByRole("button", { name: "Sessions" });
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    page.getByRole("button", { name: "Close navigation" }),
+  ).toBeVisible();
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
 });

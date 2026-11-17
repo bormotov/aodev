@@ -62,6 +62,9 @@ web-lint:
 web-e2e:
     cd web && pnpm e2e
 
+web-shots:
+    cd web && node scripts/web-shots.mjs
+
 rs-test:
     cargo test --workspace
 

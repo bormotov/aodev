@@ -60,3 +60,58 @@ it("collapses reasoning, ignores unknown parts and displays generation metadata"
   expect(container.textContent).toContain("model-x");
   expect(container.textContent).not.toContain("ignored");
 });
+it("joins adjacent legacy text parts into a single paragraph", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "m",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Hello " },
+          { type: "text", text: "world" },
+        ],
+      }}
+    />,
+  );
+  const paras = container.querySelectorAll("article p");
+  expect(paras).toHaveLength(1);
+  expect(paras[0].textContent).toBe("Hello world");
+});
+it("preserves authored Markdown paragraph breaks when joining fragments", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "m",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Para one\n\n" },
+          { type: "text", text: "Para two" },
+        ],
+      }}
+    />,
+  );
+  const paras = container.querySelectorAll("article p");
+  expect(paras).toHaveLength(2);
+  expect(paras[0].textContent).toBe("Para one");
+  expect(paras[1].textContent).toBe("Para two");
+});
+it("does not join text across a reasoning boundary", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "m",
+        role: "assistant",
+        content: [
+          { type: "text", text: "Before" },
+          { type: "reasoning", text: "private" },
+          { type: "text", text: "After" },
+        ],
+      }}
+    />,
+  );
+  const paras = container.querySelectorAll("article p");
+  expect(paras).toHaveLength(2);
+  expect(paras[0].textContent).toBe("Before");
+  expect(paras[1].textContent).toBe("After");
+  expect(container.querySelector("details")?.open).toBe(false);
+});

@@ -6,7 +6,6 @@ import {
   useState,
 } from "react";
 import { type Status, StatusDot } from "../components/ui";
-import type { ConnectionInfo } from "../features/connection/Connection";
 import { text as ui } from "../strings";
 import { routeHref } from "./routes";
 
@@ -41,19 +40,21 @@ const statusLabel: Record<Status, string> = {
 /**
  * Authenticated application frame.
  *
- * Owns the banner header, navigation landmark, skip link and main landmark.
- * The sidebar can be collapsed on wide screens (persisted) and opens as an
- * overlay drawer on narrow screens (dismissed by Escape, the overlay or a
- * navigation action, restoring focus to the opening control).
+ * Owns the skip link, banner header, navigation landmark and main landmark.
+ * The banner is the single global header: it holds the product mark, the
+ * narrow-screen drawer opener and the wide-screen collapse control. Server
+ * metadata (implementation, version, capabilities) is rendered on System
+ * alone, not in the banner. The sidebar can be collapsed on wide screens
+ * (persisted) and opens as an overlay drawer on narrow screens (dismissed by
+ * Escape, the overlay or a navigation action, restoring focus to the opening
+ * control).
  */
 export function Shell({
-  connection,
   onSignOut,
   sidebar,
   connectionState = "unknown",
   children,
 }: {
-  connection: ConnectionInfo;
   onSignOut: () => void;
   sidebar: (closeNavigation: () => void) => ReactNode;
   connectionState?: Status;
@@ -107,11 +108,9 @@ export function Shell({
         >
           <span aria-hidden="true">{collapsed ? "»" : "«"}</span>
         </button>
-        <h1>aodev</h1>
-        <small className="connection-summary">
-          {connection.implementation} · {connection.version} ·{" "}
-          {connection.capabilities.join(", ")}
-        </small>
+        <a className="product-mark" href={routeHref({ name: "landing" })}>
+          aodev
+        </a>
       </header>
       <div className="shell-body">
         <nav

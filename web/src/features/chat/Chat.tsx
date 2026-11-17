@@ -1,13 +1,27 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, Copy } from "lucide-react";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import ReactMarkdown from "react-markdown";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { streamTurn } from "../../api/stream";
 import { Page } from "../../app/Page";
+import { ConfirmDialog, Menu, Popover } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
+import { IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import {
+  formatLastActivity,
+  formatMessageCount,
+} from "../sessions/sessionFormat";
 import {
   type Event,
   emptyTurn,
@@ -16,6 +30,7 @@ import {
 } from "./turnReducer";
 
 type Message = components["schemas"]["Message"];
+
 function formatToolResult(text: string): string {
   try {
     return JSON.stringify(JSON.parse(text), null, 2);
@@ -23,6 +38,7 @@ function formatToolResult(text: string): string {
     return text;
   }
 }
+
 function MarkdownText({ value }: { value: string }) {
   return (
     <ReactMarkdown
@@ -55,6 +71,45 @@ function MarkdownText({ value }: { value: string }) {
     </ReactMarkdown>
   );
 }
+
+type ContentBlock =
+  | { kind: "text"; text: string }
+  | { kind: "reasoning"; text: string };
+
+/**
+ * Group message content into renderable blocks.
+ *
+ * Consecutive text parts are joined into one block without inserting
+ * whitespace, so a reply that arrived in fragments renders as a single
+ * paragraph rather than a run of separate ones. Explicit Markdown paragraph
+ * breaks inside the joined text are preserved. Reasoning and any non-text
+ * typed part are boundaries: text runs never join across them, keeping
+ * reasoning disclosures and typed structure intact.
+ */
+function contentBlocks(content: Message["content"]): ContentBlock[] {
+  const blocks: ContentBlock[] = [];
+  let textRun = "";
+  const flush = () => {
+    if (textRun) {
+      blocks.push({ kind: "text", text: textRun });
+      textRun = "";
+    }
+  };
+  for (const part of content) {
+    if (part.type === "text" && typeof part.text === "string") {
+      textRun += part.text;
+    } else if (part.type === "reasoning" && typeof part.text === "string") {
+      flush();
+      blocks.push({ kind: "reasoning", text: part.text });
+    } else {
+      // Unknown/other typed parts are boundaries but are not rendered.
+      flush();
+    }
+  }
+  flush();
+  return blocks;
+}
+
 export function TranscriptMessage({ message }: { message: Message }) {
   const text = message.content
     .filter((p) => p.type === "text" && typeof p.text === "string")
@@ -66,17 +121,17 @@ export function TranscriptMessage({ message }: { message: Message }) {
     <article>
       <strong>{message.role}</strong>
       {message.role === "assistant" ? (
-        message.content.map((part, i) =>
-          part.type === "reasoning" && typeof part.text === "string" ? (
-            // biome-ignore lint/suspicious/noArrayIndexKey: Parts are immutable and have no contract identifiers.
+        contentBlocks(message.content).map((block, i) =>
+          block.kind === "reasoning" ? (
+            // biome-ignore lint/suspicious/noArrayIndexKey: Blocks are immutable and have no contract identifiers.
             <details key={`${message.id}-${i}`}>
               <summary>{ui.thinking}</summary>
-              {part.text}
+              {block.text}
             </details>
-          ) : part.type === "text" && typeof part.text === "string" ? (
-            // biome-ignore lint/suspicious/noArrayIndexKey: Parts are immutable and have no contract identifiers.
-            <MarkdownText key={`${message.id}-${i}`} value={part.text} />
-          ) : null,
+          ) : (
+            // biome-ignore lint/suspicious/noArrayIndexKey: Blocks are immutable and have no contract identifiers.
+            <MarkdownText key={`${message.id}-${i}`} value={block.text} />
+          ),
         )
       ) : message.role === "tool" ? (
         <details>
@@ -113,6 +168,152 @@ export function TranscriptMessage({ message }: { message: Message }) {
   );
 }
 
+/**
+ * Inline conversation title editor.
+ *
+ * Clicking the title (or pressing Enter/Space on it) opens an input. Enter
+ * saves via PATCH, Escape or blurring cancels. A `startEditing` handle is
+ * exposed through a ref so the header overflow menu can open the editor too
+ * (the second rename entry point). A successful save invalidates both the
+ * session detail and the session list so the header and the sidebar stay in
+ * sync.
+ */
+const EditableTitle = forwardRef<
+  { startEditing: () => void },
+  {
+    session: components["schemas"]["Session"] | null | undefined;
+    api: ReturnType<typeof createApi>;
+    client: ReturnType<typeof useQueryClient>;
+    onSave: (title: string) => void;
+  }
+>((props, ref) => {
+  const { session, api, client, onSave } = props;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(session?.title || "");
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (editing) inputRef.current?.focus();
+  }, [editing]);
+  useImperativeHandle(
+    ref,
+    () => ({
+      startEditing: () => {
+        setDraft(session?.title || "");
+        setEditing(true);
+      },
+    }),
+    [session?.title],
+  );
+  async function save() {
+    const value = draft.trim();
+    setEditing(false);
+    if (!session || !value || value === session.title) return;
+    try {
+      const result = await api.PATCH("/sessions/{session_id}", {
+        params: { path: { session_id: session.id } },
+        headers: { "Content-Type": "application/merge-patch+json" },
+        body: { title: value },
+      });
+      if (result.response.ok) {
+        client.invalidateQueries({ queryKey: ["session", session.id] });
+        client.invalidateQueries({ queryKey: ["sessions"] });
+        onSave(value);
+      }
+    } catch {
+      /* Keep editing closed; the title reverts to the server value on refetch. */
+    }
+  }
+  const title = session?.title || ui.dash;
+  if (editing) {
+    return (
+      <input
+        ref={inputRef}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            save();
+          } else if (event.key === "Escape") {
+            setEditing(false);
+          }
+        }}
+        onBlur={save}
+        className="title-input"
+      />
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        setDraft(session?.title || "");
+        setEditing(true);
+      }}
+      className="session-title"
+    >
+      {title}
+    </button>
+  );
+});
+EditableTitle.displayName = "EditableTitle";
+
+function ConversationDetails({
+  session,
+  onCopySessionId,
+}: {
+  session: components["schemas"]["Session"] | null | undefined;
+  onCopySessionId: (id: string) => void;
+}) {
+  if (!session) return null;
+  return (
+    <section>
+      <dl className="kv">
+        <div className="kv-row">
+          <dt>{ui.sessionId}</dt>
+          <dd>
+            {session.id}
+            <IconButton
+              label={ui.copySessionId}
+              onClick={() => void onCopySessionId(session.id)}
+            >
+              <Copy aria-hidden="true" />
+            </IconButton>
+          </dd>
+        </div>
+        <div className="kv-row">
+          <dt>{ui.createdAt}</dt>
+          <dd>{session.created_at}</dd>
+        </div>
+        <div className="kv-row">
+          <dt>{ui.lastActivity}</dt>
+          <dd>{session.updated_at}</dd>
+        </div>
+        {session.agent && (
+          <>
+            <div className="kv-row">
+              <dt>{ui.backend}</dt>
+              <dd>{session.agent.backend_id}</dd>
+            </div>
+            <div className="kv-row">
+              <dt>{ui.systemPrompt}</dt>
+              <dd>{session.agent.system_prompt}</dd>
+            </div>
+            <div className="kv-row">
+              <dt>{ui.maxSteps}</dt>
+              <dd>{session.agent.max_steps}</dd>
+            </div>
+          </>
+        )}
+        <div className="kv-row">
+          <dt>{ui.participants}</dt>
+          <dd>{ui.notAvailable}</dd>
+        </div>
+      </dl>
+    </section>
+  );
+}
+
 export function Chat({
   connection,
   sessionId,
@@ -139,7 +340,11 @@ export function Chat({
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const [announcement, setAnnouncement] = useState("");
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const titleEditor = useRef<{ startEditing: () => void } | null>(null);
   const session = useQuery({
     queryKey: ["session", sessionId],
     queryFn: async () => {
@@ -256,6 +461,37 @@ export function Chat({
     connection.token,
     onUnauthorized,
   ]);
+  async function removeSession(id: string) {
+    setError("");
+    setProblem(undefined);
+    try {
+      const result = await api.DELETE("/sessions/{session_id}", {
+        params: { path: { session_id: id } },
+      });
+      if (!result.response.ok)
+        result.response.status === 409
+          ? setError(ui.busyDelete)
+          : result.error
+            ? setProblem(result.error)
+            : setError(ui.deleteError);
+      else {
+        cache.invalidateQueries({ queryKey: ["sessions"] });
+      }
+    } catch {
+      setError(ui.deleteError);
+    }
+  }
+  function requestDelete() {
+    setConfirmOpen(true);
+  }
+  async function copySessionId(id: string) {
+    try {
+      await navigator.clipboard.writeText(id);
+      setAnnouncement(ui.copied);
+    } catch {
+      /* Clipboard access is optional; the ID remains visible in Details. */
+    }
+  }
   async function send() {
     if (!input.trim() || turnId || sendingRef.current) return;
     sendingRef.current = true;
@@ -274,6 +510,7 @@ export function Chat({
       });
       if (r.data) {
         setInput("");
+        setBackend("");
         setDraft(emptyTurn);
         if (r.data.user_message_id)
           setPending({
@@ -314,12 +551,29 @@ export function Chat({
     }
   }
   const shown = messages.data || [];
-  const title = session.data?.title || ui.conversation;
+  const sessionData = session.data;
+  const backendId = sessionData?.agent?.backend_id;
+  // Track rendered transcript growth so auto-scroll follows a live reply as its
+  // text accumulates within a step, not only when new blocks appear.
+  const transcriptSize =
+    shown.length +
+    (pending ? 1 : 0) +
+    draft.order.length +
+    draft.steps.reduce((n, s) => n + s.text.length + s.reasoning.length, 0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Scrolling depends on rendered transcript content, not on the ref.
   useEffect(() => {
     const element = contentRef.current;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [shown.length, pending, draft.order.length, turnId]);
+  }, [transcriptSize, turnId]);
+  // Auto-grow the composer from one line up to the shared maximum, then let
+  // the textarea scroll internally so the footer never pushes the page.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Re-measure whenever the composer text changes.
+  useEffect(() => {
+    const element = composerRef.current;
+    if (!element || element.disabled) return;
+    element.style.height = "auto";
+    element.style.height = `${element.scrollHeight}px`;
+  }, [input]);
   if (
     session.error instanceof ApiError &&
     session.error.problem?.code === "session_not_found"
@@ -332,17 +586,94 @@ export function Chat({
       </Page>
     );
   }
+  const headerActions = (
+    <div className="page-actions">
+      {backendId && (
+        <span className="chip" title={`${ui.backend}: ${backendId}`}>
+          {ui.backend} {backendId}
+        </span>
+      )}
+      {sessionData && (
+        <>
+          <span>{formatMessageCount(sessionData.message_count)}</span>
+          <span>{formatLastActivity(sessionData.updated_at)}</span>
+        </>
+      )}
+      <Menu.Root>
+        <Menu.Trigger asChild>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={ui.moreActions}
+          >
+            <span aria-hidden="true">···</span>
+          </button>
+        </Menu.Trigger>
+        <Menu.Content>
+          <Menu.Item onSelect={() => titleEditor.current?.startEditing()}>
+            {ui.rename}
+          </Menu.Item>
+          {sessionData && (
+            <Menu.Item onSelect={() => void copySessionId(sessionData.id)}>
+              {ui.copySessionId}
+            </Menu.Item>
+          )}
+          <Menu.Item onSelect={() => setDetailsOpen(true)}>
+            {ui.details}
+          </Menu.Item>
+          {sessionData && (
+            <Menu.Item onSelect={() => requestDelete()}>{ui.delete}</Menu.Item>
+          )}
+        </Menu.Content>
+      </Menu.Root>
+      <Popover.Root open={detailsOpen} onOpenChange={setDetailsOpen}>
+        <Popover.Content label={ui.details} className="ui-popover">
+          <ConversationDetails
+            session={sessionData}
+            onCopySessionId={copySessionId}
+          />
+        </Popover.Content>
+      </Popover.Root>
+      <ConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        title={ui.deleteConfirm}
+        description={ui.deleteConversation}
+        cancelLabel={ui.cancel}
+        confirmLabel={ui.delete}
+        onConfirm={() => {
+          if (sessionData) {
+            removeSession(sessionData.id);
+            setConfirmOpen(false);
+          }
+        }}
+      />
+    </div>
+  );
   return (
     <Page
-      title={title}
+      title={
+        <EditableTitle
+          ref={titleEditor}
+          session={sessionData}
+          api={api}
+          client={cache}
+          onSave={() => {
+            /* Title saved by the editor; header derives from session query. */
+          }}
+        />
+      }
+      actions={headerActions}
       focusKey={sessionId}
       contentRef={contentRef}
       footer={
         <div className="composer">
-          <label>
-            {ui.message}
+          <div className="composer-input">
             <textarea
+              ref={composerRef}
+              rows={1}
               data-autofocus
+              aria-label={ui.message}
               value={input}
               disabled={!!turnId || sending}
               onChange={(e) => setInput(e.target.value)}
@@ -357,37 +688,51 @@ export function Chat({
                 }
               }}
             />
-          </label>
-          <details>
-            <summary>{ui.advanced}</summary>
-            <label>
-              {ui.turnBackend}
-              <select
-                value={backend}
-                onChange={(e) => setBackend(e.target.value)}
+            {turnId ? (
+              <button
+                type="button"
+                className="composer-action composer-action-text"
+                onClick={stop}
               >
-                <option value="">{ui.sessionDefault}</option>
+                {ui.stop}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="composer-action composer-action-icon"
+                onClick={send}
+                disabled={!input.trim() || sending}
+                aria-label={ui.send}
+              >
+                {input.trim() ? (
+                  <ArrowUp size={16} strokeWidth={1.5} aria-hidden="true" />
+                ) : null}
+              </button>
+            )}
+          </div>
+          <div className="composer-chip">
+            <Menu.Root>
+              <Menu.Trigger asChild>
+                <button
+                  type="button"
+                  className="chip"
+                  aria-label={`${ui.turnBackend}: ${backend || ui.sessionDefault}`}
+                >
+                  {backend || ui.sessionDefault}
+                </button>
+              </Menu.Trigger>
+              <Menu.Content>
+                <Menu.Item onSelect={() => setBackend("")}>
+                  {ui.sessionDefault}
+                </Menu.Item>
                 {backends.data?.map((item) => (
-                  <option value={item.id} key={item.id}>
+                  <Menu.Item key={item.id} onSelect={() => setBackend(item.id)}>
                     {item.id}
-                  </option>
+                  </Menu.Item>
                 ))}
-              </select>
-            </label>
-          </details>
-          {turnId ? (
-            <button type="button" onClick={stop}>
-              {ui.stop}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={send}
-              disabled={!input.trim() || sending}
-            >
-              {ui.send}
-            </button>
-          )}
+              </Menu.Content>
+            </Menu.Root>
+          </div>
         </div>
       }
     >

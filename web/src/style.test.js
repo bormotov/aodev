@@ -17,6 +17,11 @@ it("defines design tokens with light and dark values", () => {
     "--accent: #315bce",
     "--radius-md",
     "--space-3",
+    "--text-secondary: 0.8125rem",
+    "--text-ui: 0.875rem",
+    "--text-prose: 0.9375rem",
+    "--text-title: 1rem",
+    "--measure: 120ch",
     "--shadow-1",
   ])
     expect(css).toContain(token);
@@ -48,6 +53,10 @@ it("styles the shared primitives", () => {
     ".badge",
     ".kv-row",
     ".empty-state",
+    ".ui-menu",
+    ".ui-popover",
+    ".ui-tooltip",
+    ".ui-dialog",
   ])
     expect(css).toContain(selector);
 });
