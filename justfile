@@ -4,6 +4,11 @@ default:
 sync:
     uv sync
 
+# Install the optional Apple Foundation Models SDK (macOS, Apple Silicon).
+# Plain `uv sync` drops this extra again; re-run it after syncing.
+sync-apple-fm:
+    uv sync --all-packages --extra apple-fm
+
 up *args:
     uv run aodev-devtools up {{args}}
 

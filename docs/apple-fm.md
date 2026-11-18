@@ -18,10 +18,12 @@ The SDK is a platform-marked optional dependency: it is only installed on
 
 ```bash
 uv sync --all-packages --extra apple-fm
+# or, equivalently:
+just sync-apple-fm
 ```
 
-Note: a plain `uv sync` drops optional extras again; re-run the command above
-after syncing. To use the SDK for a single invocation without syncing, pass the
+Note: a plain `uv sync` (including `just sync`) drops optional extras again; re-run one of the
+commands above after syncing. To use the SDK for a single invocation without syncing, pass the
 extra to `uv run`: `uv run --extra apple-fm aodev ...`.
 
 On non-macOS platforms, the optional dependency is not installed and the

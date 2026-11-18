@@ -310,6 +310,7 @@ Run from the repository root. Keep this list current.
 
 ```
 just sync          # uv sync
+just sync-apple-fm # uv sync --all-packages --extra apple-fm (Apple Foundation Models SDK)
 just up            # build and serve the UI and API
 just dev           # run the API and Vite development server
 just py-test       # uv run pytest
