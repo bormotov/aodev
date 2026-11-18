@@ -48,3 +48,46 @@ The output should include `GPU offload: n_gpu_layers=<N>` with a non-negative la
 
 - An arm64-native Python is required. An x86_64 Python running under Rosetta 2 will produce a slow,
   non-Metal build even if `GGML_METAL=on` is set.
+
+## Tool calling
+
+Tool calling for the `llamacpp` backend is opt-in via `supports_tools = true` in
+`aodev.toml`. With that setting the backend advertises the registered tools to
+the model; with it unset (the default) a request that carries tools is rejected
+before generation, and the reply is always plain assistant text.
+
+Two model reply representations are recognized:
+
+- **Structured tool-call deltas** — streamed call fragments carrying a provider
+  `index`, with `function.name` and `function.arguments` as either a JSON object
+  or JSON text split across deltas. Fragments are assembled per index and
+  validated at the end of the completion; a malformed completion fails with
+  `bad_response` and dispatches no tool.
+- **Gemma 4 tool-call frames** — when the active chat template is the model's
+  embedded Gemma 4 template (or `chat_format = "gemma"`/`"gemma-4"`), or the
+  configured model name contains `gemma-4`, and the request advertises tools,
+  frames in the response content are decoded as calls and kept out of the
+  displayed assistant text. The format follows the model's canonical chat
+  template:
+
+  ```
+  <|tool_call>call:cd{path:<|"|>src<|"|>}<tool_call|>
+  ```
+
+  The frame body is the tool name followed by its arguments in the template's
+  `format_argument` grammar: keys are bare, strings are delimited by `<|"|>`
+  (so quotes and newlines inside strings need no escaping), and objects, arrays
+  and bare number/boolean/null tokens nest. A response that ends inside a frame
+  is malformed and fails with `bad_response`.
+
+When both representations describe the same ordered calls, the structured form
+takes precedence (it carries the provider's call ids). Outside the supported
+template or without advertised tools, marker text stays ordinary assistant
+content. Each result is returned to the model for the next completion, so a
+workspace call continues the turn to its final reply.
+
+Supported model/template combinations for frame decoding: a Gemma 4 GGUF model
+(for example `google/gemma-4-12B-it-qat-q4_0-gguf`) using the model's embedded
+chat template (the default, `chat_format` unset), or a `chat_format` of `gemma`
+or `gemma-4`. Use the embedded template for tool round trips: llama.cpp's legacy
+`gemma` formatter does not render tool declarations into the prompt.

@@ -60,7 +60,12 @@ async def test_llamacpp_live_stream():
     from aodev_core.domain import CompletionRequest
 
     request = CompletionRequest(messages=(UserMessage(id="m1", content=(TextPart("hello"),)),))
-    chunks = [chunk async for chunk in backend.stream(request)]
+    try:
+        chunks = [chunk async for chunk in backend.stream(request)]
+    finally:
+        # Free the model deterministically so later llama.cpp tests do not race
+        # llama.cpp's global teardown during their own generation.
+        await backend.aclose()
     assert chunks
     done = chunks[-1]
     from aodev_core.domain import Done

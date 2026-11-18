@@ -25,9 +25,15 @@ from aodev_core.runtime import Uuid4IdGenerator
 from loguru import logger
 
 from aodev_inference.llamacpp.mapping import (
+    GemmaFrameDecoder,
+    ToolCallAssembler,
     messages_to_llamacpp,
+    reconcile_calls,
     tools_to_llamacpp,
 )
+
+# Chat templates whose model output carries Gemma 4 tool-call frames in content.
+_GEMMA_FRAME_TEMPLATES = frozenset({"gemma", "gemma-4"})
 
 # llama_cpp and huggingface_hub are imported lazily inside _ensure_loaded,
 # never at module level, so that aodev-inference can be imported without
@@ -200,6 +206,21 @@ class LlamaCppBackend:
             body["tools"] = tools
         return body
 
+    def _frame_decoding_enabled(self, request: CompletionRequest) -> bool:
+        """Whether response content may carry Gemma 4 tool-call frames.
+
+        Decoding requires a recognized Gemma template (or a Gemma 4 model
+        identity) and a request that actually advertises tools; markers outside
+        that context stay plain assistant text.
+        """
+
+        if not request.tools:
+            return False
+        if self._chat_format in _GEMMA_FRAME_TEMPLATES:
+            return True
+        model_ref = (self._model_path or self._model or "").lower()
+        return "gemma-4" in model_ref
+
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
         if not self._supports_tools and request.tools:
             raise BackendError(
@@ -254,6 +275,10 @@ class LlamaCppBackend:
                     max_tokens=body.get("max_tokens"),
                     tools=body.get("tools"),
                 )
+                assembler = ToolCallAssembler(self._ids)
+                decoder = (
+                    GemmaFrameDecoder(self._ids) if self._frame_decoding_enabled(request) else None
+                )
                 for chunk in stream:
                     if cancel.is_set():
                         return
@@ -264,30 +289,28 @@ class LlamaCppBackend:
                     delta = data.get("delta", {})
                     content = delta.get("content")
                     if isinstance(content, str) and content:
-                        _enqueue(TextDelta(content))
+                        if decoder is None:
+                            _enqueue(TextDelta(content))
+                        else:
+                            visible = decoder.feed(content)
+                            if visible:
+                                _enqueue(TextDelta(visible))
                     raw_calls = delta.get("tool_calls")
                     if raw_calls:
                         for raw_call in raw_calls:
-                            try:
-                                call_id = raw_call.get("id")
-                                if not isinstance(call_id, str) or not call_id:
-                                    call_id = self._ids.new_id()
-                                function = raw_call.get("function", {})
-                                name = function.get("name", "")
-                                arguments = function.get("arguments", {})
-                                _enqueue(
-                                    ToolCallChunk(
-                                        ToolCall(
-                                            id=call_id,
-                                            name=name,
-                                            arguments=dict(arguments),
-                                        )
-                                    )
-                                )
-                            except Exception:
-                                continue
+                            assembler.add(raw_call)
                     finish_reason = data.get("finish_reason")
                     if isinstance(finish_reason, str) and finish_reason:
+                        # Validate the complete set before emitting any call,
+                        # then emit the calls in order before the terminal chunk.
+                        structured = assembler.complete()
+                        framed: list[ToolCall] = []
+                        if decoder is not None:
+                            tail, framed = decoder.complete()
+                            if tail:
+                                _enqueue(TextDelta(tail))
+                        for call in reconcile_calls(structured, framed):
+                            _enqueue(ToolCallChunk(call))
                         _enqueue(
                             Done(
                                 finish_reason=finish_reason,
@@ -313,6 +336,9 @@ class LlamaCppBackend:
                 except TimeoutError:
                     continue
                 if isinstance(chunk, Exception):
+                    if isinstance(chunk, BackendError):
+                        await self._log_failure(started, chunk.kind, str(chunk))
+                        raise chunk
                     await self._log_failure(started, BackendErrorKind.LOAD_FAILED, str(chunk))
                     raise BackendError(
                         BackendErrorKind.LOAD_FAILED,

@@ -6,6 +6,7 @@ import pytest
 from aodev_core.domain import (
     CompletionRequest,
     Done,
+    TextDelta,
     TextPart,
     ToolCallChunk,
     UserMessage,
@@ -295,3 +296,491 @@ async def test_resolve_model_from_hub_cache_hit(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     result = _resolve_model_from_hub("meta-llama/Llama-2-7b-chat-hf")
     assert result == str(model_dir / "model.gguf")
+
+
+def fragmented_tool_chunks() -> list[dict[str, Any]]:
+    """One call streamed as index-keyed name and JSON argument fragments."""
+    return [
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call-1",
+                                "function": {"name": "echo", "arguments": '{"raw": '},
+                            }
+                        ]
+                    },
+                    "finish_reason": None,
+                }
+            ]
+        },
+        {
+            "choices": [
+                {
+                    "delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"a"}'}}]},
+                    "finish_reason": None,
+                }
+            ]
+        },
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    ]
+
+
+async def test_fragmented_tool_calls_are_assembled_before_done() -> None:
+    model = FakeModel(fragmented_tool_chunks())
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model_path="/models/llama.gguf",
+        supports_tools=True,
+        model_factory=lambda: model,
+        ids=SequentialIds(),
+    )
+    chunks = await collect(backend, text_request())
+
+    assert len(chunks) == 2
+    assert isinstance(chunks[0], ToolCallChunk)
+    assert chunks[0].call.id == "call-1"
+    assert chunks[0].call.name == "echo"
+    assert chunks[0].call.arguments == {"raw": "a"}
+    assert isinstance(chunks[-1], Done)
+    assert chunks[-1].finish_reason == "tool_calls"
+
+
+async def test_json_argument_strings_are_parsed() -> None:
+    model = FakeModel(
+        [
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "function": {"name": "echo", "arguments": '{"raw": "z"}'},
+                                }
+                            ]
+                        },
+                        "finish_reason": None,
+                    }
+                ]
+            },
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ]
+    )
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model_path="/models/llama.gguf",
+        supports_tools=True,
+        model_factory=lambda: model,
+        ids=SequentialIds(),
+    )
+    chunks = await collect(backend, text_request())
+
+    assert chunks[0].call.arguments == {"raw": "z"}
+
+
+async def test_interleaved_indices_are_emitted_in_index_order() -> None:
+    model = FakeModel(
+        [
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {"index": 1, "function": {"name": "ls", "arguments": "{}"}},
+                            ]
+                        },
+                        "finish_reason": None,
+                    }
+                ]
+            },
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "first",
+                                    "function": {"name": "cd", "arguments": '{"path": "."}'},
+                                },
+                            ]
+                        },
+                        "finish_reason": None,
+                    }
+                ]
+            },
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ]
+    )
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model_path="/models/llama.gguf",
+        supports_tools=True,
+        model_factory=lambda: model,
+        ids=SequentialIds(prefix="gen"),
+    )
+    chunks = await collect(backend, text_request())
+
+    calls = [chunk.call for chunk in chunks if isinstance(chunk, ToolCallChunk)]
+    assert [(c.id, c.name) for c in calls] == [("first", "cd"), ("gen-1", "ls")]
+    assert isinstance(chunks[-1], Done)
+
+
+async def test_malformed_completion_fails_without_dispatch() -> None:
+    """Invalid JSON arguments fail with bad_response and dispatch no call."""
+    model = FakeModel(
+        [
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call-1",
+                                    "function": {"name": "echo", "arguments": '{"raw": SECRET'},
+                                }
+                            ]
+                        },
+                        "finish_reason": None,
+                    }
+                ]
+            },
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ]
+    )
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model_path="/models/llama.gguf",
+        supports_tools=True,
+        model_factory=lambda: model,
+        ids=SequentialIds(),
+    )
+    seen = []
+    with pytest.raises(BackendError) as excinfo:
+        async for chunk in backend.stream(text_request()):
+            seen.append(chunk)
+
+    assert excinfo.value.kind is BackendErrorKind.BAD_RESPONSE
+    assert "SECRET" not in str(excinfo.value)
+    assert not any(isinstance(chunk, ToolCallChunk) for chunk in seen)
+
+
+async def test_incomplete_structured_arguments_fail_with_bad_response() -> None:
+    """Generation ending before the arguments finish dispatches nothing."""
+    model = FakeModel(
+        [
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call-1",
+                                    "function": {"name": "echo", "arguments": '{"raw": '},
+                                },
+                            ]
+                        },
+                        "finish_reason": None,
+                    }
+                ]
+            },
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ]
+    )
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model_path="/models/llama.gguf",
+        supports_tools=True,
+        model_factory=lambda: model,
+        ids=SequentialIds(),
+    )
+    seen = []
+    with pytest.raises(BackendError) as excinfo:
+        async for chunk in backend.stream(text_request()):
+            seen.append(chunk)
+
+    assert excinfo.value.kind is BackendErrorKind.BAD_RESPONSE
+    assert not any(isinstance(chunk, ToolCallChunk) for chunk in seen)
+
+
+async def test_cancellation_discards_pending_calls() -> None:
+    chunks_list = [
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call-1",
+                                "function": {"name": "echo", "arguments": '{"raw": '},
+                            },
+                        ]
+                    },
+                    "finish_reason": None,
+                }
+            ]
+        },
+        {"choices": [{"delta": {"content": "still streaming"}, "finish_reason": None}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    ]
+    model = FakeModel(chunks_list)
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model_path="/models/llama.gguf",
+        supports_tools=True,
+        model_factory=lambda: model,
+        ids=SequentialIds(),
+    )
+    stream = backend.stream(text_request())
+    seen = []
+    async for chunk in stream:
+        seen.append(chunk)
+        if getattr(chunk, "text", None) == "still streaming":
+            break
+    await stream.aclose()
+
+    assert not any(isinstance(chunk, ToolCallChunk) for chunk in seen)
+    assert isinstance(seen[-1], TextDelta)
+
+
+async def test_text_streaming_still_flows_alongside_tool_calls() -> None:
+    model = FakeModel(
+        [
+            {"choices": [{"delta": {"content": "thinking"}, "finish_reason": None}]},
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call-1",
+                                    "function": {"name": "echo", "arguments": "{}"},
+                                },
+                            ]
+                        },
+                        "finish_reason": None,
+                    }
+                ]
+            },
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ]
+    )
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model_path="/models/llama.gguf",
+        supports_tools=True,
+        model_factory=lambda: model,
+        ids=SequentialIds(),
+    )
+    chunks = await collect(backend, text_request())
+
+    assert [type(chunk).__name__ for chunk in chunks] == [
+        "TextDelta",
+        "ToolCallChunk",
+        "Done",
+    ]
+    assert chunks[0].text == "thinking"
+
+
+def gemma_frame_chunks(frame_text: str) -> list[dict[str, Any]]:
+    """Stream a Gemma 4 tool-call frame inside response content."""
+    return [
+        {"choices": [{"delta": {"content": frame_text}, "finish_reason": None}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    ]
+
+
+Q = '<|"|>'
+
+
+def gemma_call_frame(name: str, arguments: str) -> str:
+    """One Gemma 4 tool-call frame per the model's canonical template."""
+    return f"<|tool_call>call:{name}{{{arguments}}}<tool_call|>"
+
+
+def tools_request():
+    from aodev_core.domain import ToolSpec
+
+    return CompletionRequest(
+        messages=(UserMessage(id="m1", content=(TextPart("hello"),)),),
+        tools=(ToolSpec(name="cd"),),
+    )
+
+
+def gemma_backend(model, **kwargs):
+    return LlamaCppBackend(
+        backend_id="llamacpp",
+        model_path="/models/llama.gguf",
+        chat_format="gemma",
+        supports_tools=True,
+        model_factory=lambda: model,
+        ids=SequentialIds(prefix="gen"),
+        **kwargs,
+    )
+
+
+async def test_gemma_frame_in_content_becomes_a_typed_call() -> None:
+    frame_text = gemma_call_frame("cd", "path:" + Q + "src" + Q)
+    model = FakeModel(gemma_frame_chunks("prefix " + frame_text + " suffix"))
+    chunks = await collect(gemma_backend(model), tools_request())
+
+    text = "".join(chunk.text for chunk in chunks if isinstance(chunk, TextDelta))
+    calls = [chunk.call for chunk in chunks if isinstance(chunk, ToolCallChunk)]
+    assert text == "prefix  suffix"
+    assert [(c.name, c.arguments) for c in calls] == [("cd", {"path": "src"})]
+    assert calls[0].id == "gen-1"
+    assert isinstance(chunks[-1], Done)
+
+
+async def test_gemma_frame_split_across_content_deltas() -> None:
+    frame_text = gemma_call_frame("echo", "raw:" + Q + "a" + Q)
+    cut = len("<|tool_call>call:") + 10
+    model = FakeModel(
+        [
+            {"choices": [{"delta": {"content": frame_text[:cut]}, "finish_reason": None}]},
+            {"choices": [{"delta": {"content": frame_text[cut:]}, "finish_reason": None}]},
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ]
+    )
+    chunks = await collect(gemma_backend(model), tools_request())
+
+    calls = [chunk.call for chunk in chunks if isinstance(chunk, ToolCallChunk)]
+    assert [(c.name, c.arguments) for c in calls] == [("echo", {"raw": "a"})]
+    assert not any(isinstance(chunk, TextDelta) for chunk in chunks)
+
+
+async def test_gemma_frames_stay_text_when_no_tools_are_advertised() -> None:
+    frame_text = gemma_call_frame("cd", "path:" + Q + "src" + Q)
+    model = FakeModel(gemma_frame_chunks(frame_text))
+    backend = gemma_backend(model)
+    request = CompletionRequest(messages=(UserMessage(id="m1", content=(TextPart("hi"),)),))
+
+    chunks = await collect(backend, request)
+
+    text = "".join(chunk.text for chunk in chunks if isinstance(chunk, TextDelta))
+    assert frame_text in text
+    assert not any(isinstance(chunk, ToolCallChunk) for chunk in chunks)
+
+
+async def test_gemma_frames_stay_text_without_a_recognized_template() -> None:
+    frame_text = gemma_call_frame("cd", "path:" + Q + "src" + Q)
+    model = FakeModel(gemma_frame_chunks(frame_text))
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model_path="/models/llama.gguf",
+        chat_format="llama-3",
+        supports_tools=True,
+        model_factory=lambda: model,
+        ids=SequentialIds(prefix="gen"),
+    )
+
+    chunks = await collect(backend, tools_request())
+
+    text = "".join(chunk.text for chunk in chunks if isinstance(chunk, TextDelta))
+    assert frame_text in text
+    assert not any(isinstance(chunk, ToolCallChunk) for chunk in chunks)
+
+
+async def test_structured_calls_take_precedence_over_matching_frames() -> None:
+    frame_text = gemma_call_frame("cd", "path:" + Q + "src" + Q)
+    model = FakeModel(
+        [
+            {"choices": [{"delta": {"content": frame_text}, "finish_reason": None}]},
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "provider-1",
+                                    "function": {"name": "cd", "arguments": '{"path": "src"}'},
+                                }
+                            ]
+                        },
+                        "finish_reason": None,
+                    }
+                ]
+            },
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ]
+    )
+    chunks = await collect(gemma_backend(model), tools_request())
+
+    calls = [chunk.call for chunk in chunks if isinstance(chunk, ToolCallChunk)]
+    assert [(c.id, c.name, c.arguments) for c in calls] == [("provider-1", "cd", {"path": "src"})]
+
+
+async def test_conflicting_frame_and_structured_calls_are_ambiguous() -> None:
+    frame_text = gemma_call_frame("cd", "path:" + Q + "src" + Q)
+    model = FakeModel(
+        [
+            {"choices": [{"delta": {"content": frame_text}, "finish_reason": None}]},
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "provider-1",
+                                    "function": {"name": "cd", "arguments": '{"path": "other"}'},
+                                }
+                            ]
+                        },
+                        "finish_reason": None,
+                    }
+                ]
+            },
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ]
+    )
+    seen = []
+    with pytest.raises(BackendError) as excinfo:
+        async for chunk in gemma_backend(model).stream(tools_request()):
+            seen.append(chunk)
+
+    assert excinfo.value.kind is BackendErrorKind.BAD_RESPONSE
+    assert not any(isinstance(chunk, ToolCallChunk) for chunk in seen)
+
+
+async def test_incomplete_frame_at_generation_end_fails_without_dispatch() -> None:
+    incomplete = "<|tool_call>call:cd{path:" + Q + "x" + Q
+    model = FakeModel(
+        [
+            {"choices": [{"delta": {"content": incomplete}, "finish_reason": None}]},
+            {"choices": [{"delta": {}, "finish_reason": "length"}]},
+        ]
+    )
+    seen = []
+    with pytest.raises(BackendError) as excinfo:
+        async for chunk in gemma_backend(model).stream(tools_request()):
+            seen.append(chunk)
+
+    assert excinfo.value.kind is BackendErrorKind.BAD_RESPONSE
+    assert not any(isinstance(chunk, ToolCallChunk) for chunk in seen)
+
+
+async def test_gemma_model_identity_enables_frame_decoding_without_chat_format() -> None:
+    frame_text = gemma_call_frame("cd", "path:" + Q + "src" + Q)
+    model = FakeModel(gemma_frame_chunks(frame_text))
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model="google/gemma-4-12B-it-qat-q4_0-gguf",
+        supports_tools=True,
+        model_factory=lambda: model,
+        ids=SequentialIds(prefix="gen"),
+    )
+
+    chunks = await collect(backend, tools_request())
+
+    calls = [chunk.call for chunk in chunks if isinstance(chunk, ToolCallChunk)]
+    assert [(c.name, c.arguments) for c in calls] == [("cd", {"path": "src"})]

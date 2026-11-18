@@ -26,6 +26,12 @@ model_path = "models/llama.gguf"
 n_ctx = 4096
 n_gpu_layers = -1
 # api_key_env is not applicable for llamacpp
+# Tool calling is opt-in. With supports_tools = true the adapter assembles
+# streamed tool-call deltas and decodes Gemma 4 tool-call frames from the
+# reply when the model's embedded chat template (or "gemma"/"gemma-4") is
+# active, or the model name contains "gemma-4", and the request advertises
+# tools. See docs/llamacpp-install.md ("Tool calling").
+# supports_tools = true
 
 # HTTP API server settings. The server binds loopback by default and refuses a
 # non-loopback bind when authentication is disabled.
