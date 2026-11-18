@@ -8,6 +8,7 @@ from aodev_core.events import ModelDelta, TurnFailed, TurnFailureReason, TurnFin
 from aodev_inference import StubInferenceBackend
 from aodev_server import cli
 from aodev_server.config import ConfigError, LoadedBackends
+from aodev_store import InMemorySessionStore
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -151,19 +152,21 @@ async def load_graph_stub(
 ):
     if backend_id not in _VALID_BACKEND_IDS:
         raise ConfigError(f"unknown backend id {backend_id!r}")
-    return SimpleNamespace(
+    graph = SimpleNamespace(
         loop=ScriptedLoop(),
         agent=AgentConfig(id="agent-1", name="aodev", backend_id=backend_id),
         session_id="s",
     )
+    return graph, make_loaded_backends(), InMemorySessionStore(), None
 
 
 async def load_graph_failing(*args, **kwargs):
-    return SimpleNamespace(
+    graph = SimpleNamespace(
         loop=FailingLoop(),
         agent=AgentConfig(id="agent-1", name="aodev"),
         session_id="s",
     )
+    return graph, make_loaded_backends(), InMemorySessionStore(), None
 
 
 def make_loaded_backends():

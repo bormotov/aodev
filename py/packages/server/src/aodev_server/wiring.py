@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from aodev_core.domain import AgentConfig
 from aodev_core.loop import AgentLoop
 
-from aodev_server.composition import build_loop, build_services
+from aodev_server.composition import build_loop, build_services, build_tools
 
 DEFAULT_AGENT_ID = "agent-1"
 DEFAULT_AGENT_NAME = "aodev"
@@ -33,17 +34,28 @@ async def build_graph(
     max_steps: int = 8,
     session_id: str | None = None,
     title: str | None = None,
+    workspace_root: Path | None = None,
 ) -> Graph:
     """Build the agent graph from a resolved backend configuration.
 
     Wires the loop with the supplied session store. When ``session_id`` is
     given the stored session is continued (its agent snapshot is reused);
     otherwise a new session is created, storing the agent configuration as an
-    immutable snapshot.
+    immutable snapshot. The tool registry is built once for this turn from
+    ``build_tools`` so the backend's declared tool mode and the configured
+    workspace root drive which tools are advertised.
     """
 
     services = build_services(backends, store)
-    loop = build_loop(services, backend_id, system_prompt=system_prompt, max_steps=max_steps)
+    backend = backends.select(backend_id)
+    tools = build_tools(backend, workspace_root)
+    loop = build_loop(
+        services,
+        backend_id,
+        tools=tools,
+        system_prompt=system_prompt,
+        max_steps=max_steps,
+    )
     if session_id is not None:
         session = await store.get(session_id)
         stored_agent = session.agent

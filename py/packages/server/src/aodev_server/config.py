@@ -56,6 +56,7 @@ __all__ = [
     "ServerSettings",
     "load_backends",
     "load_server_settings",
+    "load_workspace_root",
     "resolve_config_path",
     "resolve_db_path",
     "validate_bind_address",
@@ -139,6 +140,47 @@ def resolve_db_path(option: str | Path | None, config: str | Path | None = None)
     if storage_path is not None:
         return Path(storage_path)
     return DEFAULT_DB_PATH
+
+
+def load_workspace_root(config: str | Path | None = None) -> Path | None:
+    """Resolve the optional ``[workspace].root`` from the selected configuration.
+
+    Returns ``None`` when no configuration file is selected or the key is
+    omitted, which keeps the workspace tools disabled. The root must be an
+    absolute path to an existing directory and is resolved at startup; an
+    invalid value raises :class:`ConfigError` so turn commands and the regular
+    server fail before executing a turn or accepting requests.
+    """
+
+    path = resolve_config_path(config)
+    if path is None:
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+    workspace = data.get("workspace")
+    if workspace is None:
+        return None
+    if not isinstance(workspace, Mapping):
+        raise ConfigError(f"{path}: 'workspace' must be a table")
+    root = workspace.get("root")
+    if root is None:
+        return None
+    if not isinstance(root, str):
+        raise ConfigError(f"{path}: [workspace].root must be a string")
+    candidate = Path(root)
+    if not candidate.is_absolute():
+        raise ConfigError(f"{path}: [workspace].root must be an absolute path: {root}")
+    resolved = candidate.resolve()
+    if not resolved.is_dir():
+        raise ConfigError(f"{path}: [workspace].root does not exist or is not a directory: {root}")
+    logger.info("workspace config source={} root={}", path, resolved)
+    return resolved
 
 
 def load_backends(

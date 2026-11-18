@@ -14,6 +14,7 @@ import asyncio
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 
 from aodev_core.domain import AgentConfig, Message, Session, Turn, UserMessage
 from aodev_core.errors import (
@@ -38,6 +39,7 @@ from aodev_store import StubMemory
 
 from aodev_server.api.mappers import event_from_core, turn_to_dto
 from aodev_server.api.models import event as event_models
+from aodev_server.composition import build_tools
 from aodev_server.config import ServerSettings
 
 AGENT_ID = "agent-1"
@@ -108,7 +110,8 @@ class TurnRunner:
         store: SessionStore,
         turn_store: TurnStore,
         backends: Mapping[str, InferenceBackend],
-        tools: ToolRegistry,
+        tools: ToolRegistry | None = None,
+        workspace_root: Path | None = None,
         clock,
         ids,
         settings: ServerSettings,
@@ -117,6 +120,7 @@ class TurnRunner:
         self._turn_store = turn_store
         self._backends = backends
         self._tools = tools
+        self._workspace_root = workspace_root
         self._clock = clock
         self._ids = ids
         self._settings = settings
@@ -307,11 +311,18 @@ class TurnRunner:
         user_message: Message,
         backend: InferenceBackend,
     ) -> None:
+        if self._tools is not None:
+            tools = self._tools
+        else:
+            # Build a fresh registry per turn so each turn starts at the
+            # workspace root and the backend's declared tool mode drives which
+            # tools are advertised.
+            tools = build_tools(backend, self._workspace_root)
         loop = AgentLoop(
             backend=backend,
             sessions=self._store,
             memory=StubMemory(),
-            tools=self._tools,
+            tools=tools,
             clock=self._clock,
             ids=self._ids,
         )

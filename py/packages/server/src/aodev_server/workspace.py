@@ -1,0 +1,633 @@
+"""Read-only workspace tools: turn-local navigation and bounded file inspection.
+
+The workspace root comes from operator configuration (``[workspace].root``).
+Every operation re-resolves its path from the root with directory-relative
+opens that disable symlink following on each component, so a call can never
+escape the root or traverse a link even when the filesystem changes after a
+path was checked. Synchronous filesystem work runs in a worker thread; that
+worker owns and closes every descriptor on all paths, including after the
+turn coroutine is cancelled while it is still running.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import os
+import stat
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Literal
+
+from aodev_core.domain import ToolCall, ToolResult, ToolSpec
+
+from aodev_server.tools import ToolArgumentError, checked_arguments
+
+MAX_READ_BYTES = 8 * 1024 * 1024
+MAX_ENTRIES = 10_000
+MAX_OUTPUT_BYTES = 32 * 1024
+
+DEFAULT_START_LINE = 1
+DEFAULT_LINE_COUNT = 200
+
+_TRUNCATION_MARKER = "\n[truncated]"
+_READ_CHUNK_BYTES = 65_536
+_NEWLINE = 0x0A
+
+# Every open follows no symlinks and never blocks on a special file.
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+
+class WorkspaceError(Exception):
+    """A workspace path, filesystem or limit failure reported as a tool error."""
+
+
+def _fs_error(rel: str, exc: OSError) -> WorkspaceError:
+    """Sanitize a filesystem failure so no absolute path reaches the loop."""
+
+    if exc.errno == errno.ELOOP:
+        detail = "path traverses a symbolic link"
+    elif exc.errno == errno.ENOENT:
+        detail = "no such file or directory"
+    elif exc.errno == errno.ENOTDIR:
+        detail = "not a directory"
+    elif exc.errno == errno.EACCES:
+        detail = "permission denied"
+    else:
+        detail = exc.strerror or f"errno {exc.errno}"
+    return WorkspaceError(f"{rel}: {detail}")
+
+
+def _close(fd: int) -> None:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _components(path: object) -> list[str]:
+    """Split a model-supplied relative path into normalized components."""
+
+    if not isinstance(path, str):
+        raise ToolArgumentError("path must be a string")
+    if path == "":
+        raise ToolArgumentError("path must not be empty")
+    if path.startswith("/"):
+        raise ToolArgumentError(f"absolute paths are not allowed: {path}")
+    return [part for part in path.split("/") if part not in ("", ".")]
+
+
+def _relative(components: Sequence[str]) -> str:
+    return "/".join(components) or "."
+
+
+def _open_error(parent_fd: int, part: str, path: str, exc: OSError) -> WorkspaceError:
+    """Report a symlink component as such, even where O_DIRECTORY masks ELOOP."""
+
+    if exc.errno == errno.ENOTDIR:
+        try:
+            info = os.stat(part, dir_fd=parent_fd, follow_symlinks=False)
+        except OSError:
+            info = None
+        if info is not None and stat.S_ISLNK(info.st_mode):
+            return WorkspaceError(f"{path}: path traverses a symbolic link")
+    return _fs_error(path, exc)
+
+
+def _fstat_kind(fd: int, rel: str) -> str:
+    try:
+        info = os.fstat(fd)
+    except OSError as exc:
+        raise _fs_error(rel, exc) from None
+    if stat.S_ISDIR(info.st_mode):
+        return "dir"
+    if stat.S_ISREG(info.st_mode):
+        return "file"
+    return "other"
+
+
+def _walk(
+    root: Path,
+    cwd: tuple[str, ...],
+    path: str,
+    *,
+    final: Literal["dir", "file", "any"],
+) -> tuple[int, tuple[str, ...]]:
+    """Open ``path`` from the root, returning its descriptor and components.
+
+    Components open in order with symlink following disabled, so a symlink is
+    rejected before a later ``..`` could mask it, and a ``..`` above the root
+    fails before anything is opened. The caller owns the returned descriptor.
+    """
+
+    parts = [*cwd, *_components(path)]
+    logical: list[str] = []
+    try:
+        fd = os.open(root, _DIR_FLAGS)
+    except OSError as exc:
+        raise _fs_error("workspace root", exc) from None
+    try:
+        for index, part in enumerate(parts):
+            last = index == len(parts) - 1
+            if part == "..":
+                if not logical:
+                    raise WorkspaceError("path escapes the workspace root")
+                try:
+                    next_fd = os.open("..", _DIR_FLAGS, dir_fd=fd)
+                except OSError as exc:
+                    raise _fs_error(path, exc) from None
+                logical.pop()
+            else:
+                flags = _FILE_FLAGS if last and final != "dir" else _DIR_FLAGS
+                try:
+                    next_fd = os.open(part, flags, dir_fd=fd)
+                except OSError as exc:
+                    raise _open_error(fd, part, path, exc) from None
+                logical.append(part)
+            os.close(fd)
+            fd = next_fd
+        _require_kind(fd, final, path)
+    except OSError as exc:
+        _close(fd)
+        raise _fs_error(path, exc) from None
+    except BaseException:
+        _close(fd)
+        raise
+    return fd, tuple(logical)
+
+
+def _require_kind(fd: int, final: Literal["dir", "file", "any"], path: str) -> None:
+    if final == "any":
+        return
+    kind = _fstat_kind(fd, path)
+    if final == "dir" and kind != "dir":
+        raise WorkspaceError(f"{path}: not a directory")
+    if final == "file" and kind != "file":
+        raise WorkspaceError(f"{path}: not a regular file")
+
+
+def _escape(name: str) -> str:
+    """Escape a filename so one entry can never be mistaken for two lines."""
+
+    return name.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+
+
+def _fit_output(text: str) -> str:
+    """Cap a result at the UTF-8 output limit, marking truncation explicitly."""
+
+    data = text.encode("utf-8")
+    if len(data) <= MAX_OUTPUT_BYTES:
+        return text
+    marker = _TRUNCATION_MARKER.encode()
+    head = data[: MAX_OUTPUT_BYTES - len(marker)].decode("utf-8", errors="ignore")
+    return head + _TRUNCATION_MARKER
+
+
+def _entry_type(name: str, dir_fd: int, components: Sequence[str]) -> str:
+    try:
+        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError as exc:
+        raise _fs_error(_relative([*components, name]), exc) from None
+    if stat.S_ISLNK(info.st_mode):
+        return "link"
+    if stat.S_ISDIR(info.st_mode):
+        return "dir"
+    if stat.S_ISREG(info.st_mode):
+        return "file"
+    return "other"
+
+
+def _file_size(fd: int, rel: str) -> int:
+    try:
+        return os.fstat(fd).st_size
+    except OSError as exc:
+        raise _fs_error(rel, exc) from None
+
+
+def _nth_newline(data: bytes | bytearray, nth: int) -> int:
+    """Return the offset just after the ``nth`` (1-based) newline."""
+
+    seen = 0
+    for index, byte in enumerate(data):
+        if byte == _NEWLINE:
+            seen += 1
+            if seen == nth:
+                return index + 1
+    return len(data)
+
+
+def _split_byte_lines(data: bytes) -> list[bytes]:
+    """Split raw bytes into lines, keeping each line's newline when present."""
+
+    lines: list[bytes] = []
+    start = 0
+    while True:
+        index = data.find(b"\n", start)
+        if index < 0:
+            if start < len(data):
+                lines.append(data[start:])
+            return lines
+        lines.append(data[start : index + 1])
+        start = index + 1
+
+
+def _read_line_range(fd: int, rel: str, start_line: int, line_count: int) -> str:
+    """Read the 1-based ``[start_line, start_line + line_count)`` line range.
+
+    Line endings are preserved. Bytes before the range count toward the read
+    limit and are validated as UTF-8; a start line past EOF yields empty text.
+    """
+
+    wanted_last = start_line + line_count - 1
+    size = _file_size(fd, rel)
+    data = bytearray()
+    newlines = 0
+    boundary: int | None = None
+    try:
+        while boundary is None and len(data) < size:
+            allowance = MAX_READ_BYTES - len(data)
+            if allowance <= 0:
+                raise WorkspaceError(f"{rel}: read limit of {MAX_READ_BYTES} bytes exceeded")
+            chunk = os.read(fd, min(_READ_CHUNK_BYTES, allowance))
+            if not chunk:
+                break
+            newlines += chunk.count(b"\n")
+            data.extend(chunk)
+            if newlines >= wanted_last:
+                boundary = _nth_newline(data, wanted_last)
+    except OSError as exc:
+        raise _fs_error(rel, exc) from None
+    payload = bytes(data if boundary is None else data[:boundary])
+    try:
+        payload.decode("utf-8")
+    except UnicodeDecodeError:
+        raise WorkspaceError(f"{rel}: not valid UTF-8") from None
+    selected = _split_byte_lines(payload)[start_line - 1 : start_line - 1 + line_count]
+    return b"".join(selected).decode("utf-8")
+
+
+class _Scan:
+    """Per-call budgets shared across every file and directory inspected."""
+
+    __slots__ = ("bytes_read", "entries")
+
+    def __init__(self) -> None:
+        self.bytes_read = 0
+        self.entries = 0
+
+
+def _read_whole(fd: int, rel: str, state: _Scan) -> bytes:
+    """Read a whole regular file within the shared per-call byte budget."""
+
+    size = _file_size(fd, rel)
+    if state.bytes_read + size > MAX_READ_BYTES:
+        raise WorkspaceError(f"{rel}: read limit of {MAX_READ_BYTES} bytes exceeded")
+    chunks: list[bytes] = []
+    read = 0
+    try:
+        while read < size:
+            chunk = os.read(fd, min(_READ_CHUNK_BYTES, size - read))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            read += len(chunk)
+    except OSError as exc:
+        raise _fs_error(rel, exc) from None
+    state.bytes_read += read
+    return b"".join(chunks)
+
+
+def _split_text_lines(text: str) -> list[str]:
+    """Split text into lines without their newline characters."""
+
+    lines: list[str] = []
+    start = 0
+    while True:
+        index = text.find("\n", start)
+        if index < 0:
+            if start < len(text):
+                lines.append(text[start:])
+            return lines
+        lines.append(text[start:index])
+        start = index + 1
+
+
+def _matches_in_file(
+    fd: int, rel: str, pattern: str, state: _Scan, *, strict: bool
+) -> list[tuple[str, int, str]]:
+    """Return ``(path, line number, line)`` matches of a literal pattern.
+
+    Recursive callers pass ``strict=False`` so non-UTF-8 files are skipped;
+    a direct search of a non-UTF-8 file is an error.
+    """
+
+    data = _read_whole(fd, rel, state)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        if strict:
+            raise WorkspaceError(f"{rel}: not valid UTF-8") from None
+        return []
+    return [
+        (rel, number, line)
+        for number, line in enumerate(_split_text_lines(text), start=1)
+        if pattern in line
+    ]
+
+
+def _scan_tree(
+    start_fd: int,
+    start_components: Sequence[str],
+    pattern: str,
+    state: _Scan,
+) -> list[tuple[str, int, str]]:
+    """Search a directory tree iteratively; closes start_fd and every child fd.
+
+    Symbolic links, special files and non-UTF-8 files are skipped, and both
+    the entry and byte budgets are shared with the rest of the call.
+    """
+
+    pending: list[tuple[int, tuple[str, ...]]] = [(start_fd, tuple(start_components))]
+    matches: list[tuple[str, int, str]] = []
+    try:
+        while pending:
+            fd, components = pending.pop()
+            try:
+                rel_dir = _relative(components)
+                try:
+                    names = os.listdir(fd)
+                except OSError as exc:
+                    raise _fs_error(rel_dir, exc) from None
+                state.entries += len(names)
+                if state.entries > MAX_ENTRIES:
+                    raise WorkspaceError(
+                        f"{rel_dir}: directory entry limit of {MAX_ENTRIES} exceeded"
+                    )
+                for name in sorted(names):
+                    rel = _relative([*components, name])
+                    try:
+                        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    except OSError as exc:
+                        raise _fs_error(rel, exc) from None
+                    if stat.S_ISDIR(info.st_mode):
+                        try:
+                            child = os.open(name, _DIR_FLAGS, dir_fd=fd)
+                        except OSError as exc:
+                            raise _open_error(fd, name, rel, exc) from None
+                        pending.append((child, (*components, name)))
+                    elif stat.S_ISREG(info.st_mode):
+                        try:
+                            child = os.open(name, _FILE_FLAGS, dir_fd=fd)
+                        except OSError as exc:
+                            raise _fs_error(rel, exc) from None
+                        try:
+                            matches.extend(
+                                _matches_in_file(child, rel, pattern, state, strict=False)
+                            )
+                        finally:
+                            _close(child)
+            finally:
+                _close(fd)
+    except BaseException:
+        for leftover_fd, _ in pending:
+            _close(leftover_fd)
+        raise
+    return matches
+
+
+class Workspace:
+    """A turn-local, read-only view of the configured workspace root."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = Path(root).resolve()
+        self._cwd: tuple[str, ...] = ()
+
+    @property
+    def cwd(self) -> str:
+        """The current directory as a workspace-relative path."""
+        return _relative(self._cwd)
+
+    def set_cwd(self, components: Sequence[str]) -> None:
+        """Publish a directory reached successfully by :meth:`enter_directory`."""
+        self._cwd = tuple(components)
+
+    def enter_directory(self, path: str) -> tuple[str, ...]:
+        """Resolve ``path`` and return its components without publishing them."""
+        fd, logical = _walk(self._root, self._cwd, path, final="dir")
+        _close(fd)
+        return logical
+
+    def list_directory(self, path: str) -> str:
+        """List immediate entries as ``<type> <name>`` lines in lexical order."""
+
+        fd, logical = _walk(self._root, self._cwd, path, final="dir")
+        rel = _relative(logical)
+        try:
+            names = os.listdir(fd)
+            if len(names) > MAX_ENTRIES:
+                raise WorkspaceError(f"{rel}: directory entry limit of {MAX_ENTRIES} exceeded")
+            entries = [(name, _entry_type(name, fd, logical)) for name in sorted(names)]
+        except OSError as exc:
+            raise _fs_error(rel, exc) from None
+        finally:
+            _close(fd)
+        text = "\n".join(f"{kind} {_escape(name)}" for name, kind in entries)
+        return _fit_output(text)
+
+    def read_file(self, path: str, start_line: int, line_count: int) -> str:
+        """Read a UTF-8 line range of a regular file, preserving line endings."""
+
+        fd, logical = _walk(self._root, self._cwd, path, final="file")
+        rel = _relative(logical)
+        try:
+            text = _read_line_range(fd, rel, start_line, line_count)
+        finally:
+            _close(fd)
+        return _fit_output(text)
+
+    def search(self, path: str, pattern: str) -> str:
+        """Search a file or directory tree for case-sensitive literal matches."""
+
+        fd, logical = _walk(self._root, self._cwd, path, final="any")
+        rel = _relative(logical)
+        try:
+            kind = _fstat_kind(fd, rel)
+        except Exception:
+            _close(fd)
+            raise
+        if kind == "dir":
+            # The scan owns the descriptor and closes it on every path.
+            matches = _scan_tree(fd, logical, pattern, _Scan())
+        elif kind == "file":
+            try:
+                matches = _matches_in_file(fd, rel, pattern, _Scan(), strict=True)
+            finally:
+                _close(fd)
+        else:
+            _close(fd)
+            raise WorkspaceError(f"{rel}: not a regular file or directory")
+        matches.sort(key=lambda match: (match[0], match[1]))
+        lines = [f"{_escape(match_rel)}:{number}:{text}" for match_rel, number, text in matches]
+        return _fit_output("\n".join(lines))
+
+
+class CdTool:
+    """Changes the working directory for the current turn."""
+
+    def __init__(self, workspace: Workspace) -> None:
+        self._workspace = workspace
+        self.spec = ToolSpec(
+            name="cd",
+            description=(
+                "Change the working directory for this turn; returns its "
+                "workspace-relative path ('.' for the workspace root)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Directory relative to the current working directory.",
+                    }
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+        )
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        arguments = checked_arguments(call, "path")
+        if "path" not in arguments:
+            raise ToolArgumentError("cd requires a 'path' argument")
+        components = await asyncio.to_thread(self._workspace.enter_directory, arguments["path"])
+        # Publish only after the change succeeded, so a failed cd keeps the old directory.
+        self._workspace.set_cwd(components)
+        return ToolResult(tool_call_id=call.id, content=_relative(components))
+
+
+class LsTool:
+    """Lists the immediate entries of a directory in the workspace."""
+
+    def __init__(self, workspace: Workspace) -> None:
+        self._workspace = workspace
+        self.spec = ToolSpec(
+            name="ls",
+            description=(
+                "List a directory's immediate entries in lexical order as "
+                "'<type> <name>' lines (dir, link, file or other)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Directory relative to the current working directory.",
+                    }
+                },
+                "additionalProperties": False,
+            },
+        )
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        arguments = checked_arguments(call, "path")
+        path = arguments.get("path", ".")
+        content = await asyncio.to_thread(self._workspace.list_directory, path)
+        return ToolResult(tool_call_id=call.id, content=content)
+
+
+def _positive_int(value: object, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ToolArgumentError(f"{name} must be a positive integer")
+    return value
+
+
+class ReadTool:
+    """Reads a UTF-8 line range from a regular file in the workspace."""
+
+    def __init__(self, workspace: Workspace) -> None:
+        self._workspace = workspace
+        self.spec = ToolSpec(
+            name="read",
+            description=(
+                "Read UTF-8 text from a file by 1-based line range; returns the "
+                "requested lines with their original line endings."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "File relative to the current working directory.",
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "First line to read (default 1).",
+                    },
+                    "line_count": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Number of lines to read (default 200).",
+                    },
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+        )
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        arguments = checked_arguments(call, "path", "start_line", "line_count")
+        if "path" not in arguments:
+            raise ToolArgumentError("read requires a 'path' argument")
+        start_line = _positive_int(arguments.get("start_line", DEFAULT_START_LINE), "start_line")
+        line_count = _positive_int(arguments.get("line_count", DEFAULT_LINE_COUNT), "line_count")
+        content = await asyncio.to_thread(
+            self._workspace.read_file, arguments["path"], start_line, line_count
+        )
+        return ToolResult(tool_call_id=call.id, content=content)
+
+
+class GrepTool:
+    """Searches a file or directory tree for a literal string."""
+
+    def __init__(self, workspace: Workspace) -> None:
+        self._workspace = workspace
+        self.spec = ToolSpec(
+            name="grep",
+            description=(
+                "Case-sensitive literal search of a file or directory tree; "
+                "returns 'path:line:matching line' in path and line order."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Literal text to find; must not contain line breaks.",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "File or directory relative to the working directory.",
+                    },
+                },
+                "required": ["pattern"],
+                "additionalProperties": False,
+            },
+        )
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        arguments = checked_arguments(call, "pattern", "path")
+        if "pattern" not in arguments:
+            raise ToolArgumentError("grep requires a 'pattern' argument")
+        pattern = arguments["pattern"]
+        if not isinstance(pattern, str):
+            raise ToolArgumentError("grep pattern must be a string")
+        if pattern == "":
+            raise ToolArgumentError("grep pattern must not be empty")
+        if "\n" in pattern or "\r" in pattern:
+            raise ToolArgumentError("grep pattern must not contain line breaks")
+        path = arguments.get("path", ".")
+        content = await asyncio.to_thread(self._workspace.search, path, pattern)
+        return ToolResult(tool_call_id=call.id, content=content)

@@ -42,6 +42,7 @@ from aodev_server.config import (
     ServerSettings,
     load_backends,
     load_server_settings_from_toml,
+    load_workspace_root,
     resolve_db_path,
     validate_bind_address,
 )
@@ -316,10 +317,14 @@ async def _load_graph(
     """Load backends, resolve the session store and session, and build the graph.
 
     Raises ConfigError (exit 2) for unknown or ambiguous session references.
+
+    Returns ``(graph, loaded, store, workspace_root)`` so callers that rebuild
+    the loop per input (notably ``chat``) can rebuild it with a fresh registry.
     """
 
     loaded = load_backends(config_path)
     store = _build_store(db, ephemeral, config_path)
+    workspace_root = load_workspace_root(config_path)
 
     session_id: str | None = None
     if session is not None and last:
@@ -335,7 +340,7 @@ async def _load_graph(
             raise ConfigError("no sessions to continue")
         session_id = page.items[0].id
 
-    return await build_graph(
+    graph = await build_graph(
         loaded,
         store,
         backend_id,
@@ -343,7 +348,9 @@ async def _load_graph(
         max_steps=max_steps,
         session_id=session_id,
         title=title,
+        workspace_root=workspace_root,
     )
+    return graph, loaded, store, workspace_root
 
 
 async def _run_turn(
@@ -404,7 +411,7 @@ def run(
 
     is_new = session is None and not last
     try:
-        graph = asyncio.run(
+        graph, _loaded, _store, _root = asyncio.run(
             _load_graph(
                 backend,
                 config,
@@ -451,7 +458,7 @@ def chat(
         raise typer.Exit(2)
 
     try:
-        graph = asyncio.run(
+        graph, loaded, store, workspace_root = asyncio.run(
             _load_graph(
                 backend,
                 config,
@@ -468,12 +475,29 @@ def chat(
         _echo_error(f"configuration error: {exc}")
         raise typer.Exit(2) from None
 
+    session_id = graph.session_id
+
     async def _main() -> int:
         for line in sys.stdin:
             text = line.rstrip("\n")
             if not text.strip():
                 break
-            reply = await _run_turn(graph, text, show_events=show_events)
+            turn_graph = graph
+            if workspace_root is not None:
+                # A fresh registry per input when a workspace is configured, so
+                # each turn starts at the workspace root and navigation never
+                # leaks between chat inputs. The existing session is continued.
+                turn_graph = await build_graph(
+                    loaded,
+                    store,
+                    backend,
+                    system_prompt=system_prompt,
+                    max_steps=max_steps,
+                    session_id=session_id,
+                    title=None,
+                    workspace_root=workspace_root,
+                )
+            reply = await _run_turn(turn_graph, text, show_events=show_events)
             if reply is None:
                 return 1
         return 0
@@ -891,6 +915,7 @@ def serve(
     )
     services = build_services(loaded, store)
     turn_store = store
+    workspace_root = load_workspace_root(config)
 
     try:
         settings = load_server_settings_from_toml(
@@ -914,11 +939,17 @@ def serve(
         backend_configs_map: dict[str, BackendConfig] = {
             "conformance": BackendConfig(id="conformance", kind="stub"),
         }
+        # Conformance keeps its explicit permissive registry; it is not built
+        # per turn by the workspace factory.
         tools = PermissiveToolRegistry()
+        runner_workspace_root = None
     else:
         backends_map = loaded.backends
         backend_configs_map = {c.id: c for c in loaded.configs}
-        tools = services.tools
+        # Build a fresh registry per turn in the runner so each turn starts at
+        # the workspace root; pass None to defer to the factory.
+        tools = None
+        runner_workspace_root = workspace_root
 
     app = create_app(
         settings=settings,
@@ -927,6 +958,7 @@ def serve(
         store=store,
         turn_store=turn_store,
         tools=tools,
+        workspace_root=runner_workspace_root,
         clock=services.clock,
         ids=services.ids,
     )

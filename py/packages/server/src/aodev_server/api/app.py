@@ -383,17 +383,24 @@ def create_app(
     backend_configs: Mapping[str, BackendConfig] | None = None,
     store: SessionStore,
     turn_store: TurnStore,
-    tools: ToolRegistry,
+    tools: ToolRegistry | None = None,
+    workspace_root: Path | None = None,
     clock,
     ids,
 ) -> Starlette:
-    """Build the Starlette application and the detached turn runner."""
+    """Build the Starlette application and the detached turn runner.
+
+    When ``tools`` is given (conformance/tests) it is used as-is. Otherwise the
+    runner builds a fresh registry per turn from ``build_tools`` keyed by the
+    backend's declared tool mode and the configured workspace root.
+    """
 
     runner = TurnRunner(
         store=store,
         turn_store=turn_store,
         backends=backends,
         tools=tools,
+        workspace_root=workspace_root,
         clock=clock,
         ids=ids,
         settings=settings,

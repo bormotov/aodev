@@ -19,6 +19,7 @@ from aodev_server.config import (
     ConfigError,
     load_backends,
     load_server_settings,
+    load_workspace_root,
     resolve_config_path,
     validate_bind_address,
 )
@@ -543,3 +544,83 @@ def test_server_settings_allowed_hosts_from_env(monkeypatch) -> None:
     monkeypatch.setenv("AODEV_SERVER_ALLOWED_HOSTS", "a.com, b.com")
     settings = load_server_settings({})
     assert settings.allowed_hosts == ("a.com", "b.com")
+
+
+def test_workspace_root_omitted_is_disabled(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    assert load_workspace_root(None) is None
+
+
+def test_workspace_root_without_config_file_is_disabled(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AODEV_CONFIG", str(tmp_path / "missing.toml"))
+
+    assert load_workspace_root(None) is None
+
+
+def test_workspace_root_valid_is_resolved(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "workspace"
+    root.mkdir()
+    write_config(tmp_path, f'[workspace]\nroot = "{root}"\n')
+
+    assert load_workspace_root(None) == root.resolve()
+
+
+def test_workspace_root_relative_is_an_error(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    write_config(tmp_path, '[workspace]\nroot = "relative/dir"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_workspace_root(None)
+
+    assert "absolute" in str(excinfo.value)
+
+
+def test_workspace_root_missing_is_an_error(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    write_config(tmp_path, f'[workspace]\nroot = "{tmp_path / "missing"}"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_workspace_root(None)
+
+    assert "does not exist or is not a directory" in str(excinfo.value)
+
+
+def test_workspace_root_file_is_an_error(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    file_path = tmp_path / "plain.txt"
+    file_path.write_text("not a directory", encoding="utf-8")
+    write_config(tmp_path, f'[workspace]\nroot = "{file_path}"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_workspace_root(None)
+
+    assert "does not exist or is not a directory" in str(excinfo.value)
+
+
+def test_workspace_root_non_string_is_an_error(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    write_config(tmp_path, "[workspace]\nroot = 42\n")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_workspace_root(None)
+
+    assert "must be a string" in str(excinfo.value)
+
+
+def test_workspace_table_must_be_a_table(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    write_config(tmp_path, 'workspace = "nope"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_workspace_root(None)
+
+    assert "must be a table" in str(excinfo.value)

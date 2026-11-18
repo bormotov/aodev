@@ -48,6 +48,14 @@ max_request_bytes = 1048576
 cancel_wait_seconds = 5
 shutdown_grace_seconds = 10
 
+# Optional workspace root enabling the read-only cd, ls, grep and read agent
+# tools. It must be an absolute path to an existing directory; a relative,
+# missing or non-directory value is a startup configuration error, and
+# omitting the table keeps the file tools disabled. Only point it at material
+# the model may read.
+# [workspace]
+# root = "/absolute/path/to/workspace"
+
 # Ollama reasoning can be requested per backend: think = true (or a model-supported level such as "high").
 
 # The apple-fm backend needs the optional SDK extra:

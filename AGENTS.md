@@ -165,6 +165,11 @@ Rules for changing the API contract:
   a `kind` (`stub`, `ollama` or `llamacpp`), and kind-specific parameters. Secrets are referenced by
   environment variable name (`api_key_env`) and never stored in the config or logs. With no config
   file, a built-in `stub` backend is used. Example: `docs/aodev.example.toml`.
+- Workspace tools: an optional `[workspace] root = "/absolute/path"` in the config file enables the
+  read-only `cd`, `ls`, `grep` and `read` agent tools for `run`, `chat` and the regular server. The
+  root must be an absolute path to an existing directory and is resolved at startup; a relative,
+  missing or non-directory root is a configuration error before any turn runs, and omitting the key
+  keeps the file tools disabled. Only point it at material the model may read.
 - HTTP server configuration: the `[server]` table in the config file (overridable via CLI options or
   `AODEV_SERVER_*` environment variables) sets `host`, `port`, `token_env`, `cors_origins`,
   `event_retention_seconds`, `max_retained_turns`, `max_events_per_turn`, `max_request_bytes`,
