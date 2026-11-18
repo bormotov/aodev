@@ -35,7 +35,7 @@ from loguru import logger
 
 from aodev_server import hf_cache
 from aodev_server.api.app import create_app
-from aodev_server.composition import build_services
+from aodev_server.composition import build_services, build_tools
 from aodev_server.config import (
     DEFAULT_BACKEND_ID,
     ConfigError,
@@ -46,6 +46,7 @@ from aodev_server.config import (
     resolve_db_path,
     validate_bind_address,
 )
+from aodev_server.config_snapshot import capture_config_snapshot
 from aodev_server.conformance_backend import (
     ConformanceBackend,
     PermissiveToolRegistry,
@@ -942,6 +943,7 @@ def serve(
         # Conformance keeps its explicit permissive registry; it is not built
         # per turn by the workspace factory.
         tools = PermissiveToolRegistry()
+        inventory_tools = PermissiveToolRegistry()
         runner_workspace_root = None
     else:
         backends_map = loaded.backends
@@ -949,7 +951,11 @@ def serve(
         # Build a fresh registry per turn in the runner so each turn starts at
         # the workspace root; pass None to defer to the factory.
         tools = None
+        # A stable registry snapshot is used only for the inventory endpoint.
+        inventory_tools = build_tools(loaded.select(DEFAULT_BACKEND_ID), workspace_root)
         runner_workspace_root = workspace_root
+
+    config_snapshot = capture_config_snapshot(config)
 
     app = create_app(
         settings=settings,
@@ -958,7 +964,10 @@ def serve(
         store=store,
         turn_store=turn_store,
         tools=tools,
+        inventory_tools=inventory_tools,
         workspace_root=runner_workspace_root,
+        memory_obj=services.memory,
+        config_snapshot=config_snapshot,
         clock=services.clock,
         ids=services.ids,
     )

@@ -18,12 +18,15 @@ from aodev_core.domain import (
     TextDelta,
     TextPart,
     ToolMode,
+    ToolSpec,
     UserMessage,
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+from aodev_core.tools import ToolRegistry
 from aodev_server.api.app import create_app
 from aodev_server.config import ServerSettings
-from aodev_store import InMemorySessionStore
+from aodev_server.config_snapshot import capture_config_snapshot
+from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
 from starlette.testclient import TestClient
 
 
@@ -191,7 +194,158 @@ def test_get_info(client_and_store):
     body = response.json()
     assert body["version"] == "1.0.0"
     assert body["implementation"] == "python-mvp"
-    assert set(body["capabilities"]) == {"sessions", "turns", "turn-events-resume", "backends"}
+    assert set(body["capabilities"]) == {
+        "sessions",
+        "turns",
+        "turn-events-resume",
+        "backends",
+        "system-inventory",
+    }
+
+
+def _inventory_app(**overrides):
+    settings = _settings(**overrides)
+    store = InMemorySessionStore()
+    backend = FakeBackend()
+    return create_app(
+        settings=settings,
+        backends={"stub": backend},
+        store=store,
+        turn_store=store,
+        tools=FakeTools(),
+        memory_obj=StubMemory(),
+        config_snapshot=capture_config_snapshot(None),
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+
+
+def _inventory_client(**overrides):
+    return TestClient(_inventory_app(**overrides))
+
+
+class _EchoTool:
+    spec = ToolSpec(name="echo", description="deterministic echo")
+
+    async def invoke(self, call):
+        from aodev_core.domain import ToolResult
+
+        return ToolResult(tool_call_id=call.id, content="")
+
+
+def test_inventory_requires_authentication():
+    settings = _settings(auth_enabled=True, token="secret-token", token_env="TEST_WEB_TOKEN")
+    client = TestClient(
+        create_app(
+            settings=settings,
+            backends={"stub": FakeBackend()},
+            store=InMemorySessionStore(),
+            turn_store=InMemorySessionStore(),
+            tools=FakeTools(),
+            memory_obj=StubMemory(),
+            config_snapshot=capture_config_snapshot(None),
+            clock=SystemClock(),
+            ids=Uuid4IdGenerator(),
+        )
+    )
+    response = client.get("/v1/inventory")
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"
+
+    response = client.get("/v1/inventory", headers={"Authorization": "Bearer secret-token"})
+    assert response.status_code == 200
+
+
+def test_inventory_in_memory_store():
+    client = _inventory_client()
+    response = client.get("/v1/inventory")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["storage"]["type"] == "in-memory"
+    assert body["storage"]["path"] is None
+    assert body["memory"]["implementation"] == "in-memory"
+
+
+def test_inventory_sqlite_store(tmp_path):
+    db_path = tmp_path / "sessions.db"
+    store = SqliteSessionStore(db_path)
+    client = TestClient(
+        create_app(
+            settings=_settings(),
+            backends={"stub": FakeBackend()},
+            store=store,
+            turn_store=store,
+            tools=FakeTools(),
+            memory_obj=StubMemory(),
+            config_snapshot=capture_config_snapshot(None),
+            clock=SystemClock(),
+            ids=Uuid4IdGenerator(),
+        )
+    )
+    response = client.get("/v1/inventory")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["storage"]["type"] == "sqlite"
+    assert body["storage"]["path"] == str(db_path)
+
+
+def test_inventory_backends_and_tools():
+    registry = ToolRegistry([_EchoTool()])
+    client = TestClient(
+        create_app(
+            settings=_settings(),
+            backends={"stub": FakeBackend(), "ollama": FakeBackend(backend_id="ollama")},
+            store=InMemorySessionStore(),
+            turn_store=InMemorySessionStore(),
+            tools=registry,
+            memory_obj=StubMemory(),
+            config_snapshot=capture_config_snapshot(None),
+            clock=SystemClock(),
+            ids=Uuid4IdGenerator(),
+        )
+    )
+    response = client.get("/v1/inventory")
+    assert response.status_code == 200
+    body = response.json()
+    ids = {backend["id"] for backend in body["backends"]}
+    assert ids == {"stub", "ollama"}
+    assert any(
+        tool["name"] == "echo" and tool["availability"] == "available" for tool in body["tools"]
+    )
+
+
+def test_inventory_config_defaults_when_no_snapshot():
+    client = TestClient(
+        create_app(
+            settings=_settings(),
+            backends={"stub": FakeBackend()},
+            store=InMemorySessionStore(),
+            turn_store=InMemorySessionStore(),
+            tools=FakeTools(),
+            memory_obj=StubMemory(),
+            config_snapshot=None,
+            clock=SystemClock(),
+            ids=Uuid4IdGenerator(),
+        )
+    )
+    response = client.get("/v1/inventory")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["config"]["source"] == "unavailable"
+    assert body["config"]["file"] is None
+    assert body["config"]["contents"] is None
+
+
+def test_inventory_response_shape():
+    client = _inventory_client()
+    response = client.get("/v1/inventory")
+    assert response.status_code == 200
+    body = response.json()
+    for key in ("storage", "memory", "backends", "tools", "config"):
+        assert key in body
+    assert set(body["storage"]) == {"type", "path", "details"}
+    assert set(body["memory"]) == {"implementation", "details"}
+    assert set(body["config"]) == {"source", "file", "contents"}
 
 
 def test_backends(client_and_store):

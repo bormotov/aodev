@@ -181,6 +181,12 @@ Rules for changing the API contract:
   `aodev serve --open` opens the login URL after startup. `--no-auth` and `--conformance` require
   a loopback bind. Loopback requests accept loopback Host values plus `allowed_hosts`. Public
   operations and static assets are accessible without a token. CORS is opt-in via `cors_origins`.
+- System inventory: the authenticated `GET /v1/inventory` operation reports the running storage
+  type and path, memory implementation, configured backends, registered tools with availability,
+  and a sanitized startup configuration snapshot (secrets redacted, environment variable names
+  preserved). It is advertised as the `system-inventory` capability in `GET /v1/info` and requires
+  a bearer token when authentication is enabled. The configuration file is captured once at startup
+  and never reread on refresh.
 - `llama-cpp-python` is a required dependency of `aodev-inference`, installed by default with
   `uv sync`. It is imported lazily, only when a `llamacpp` backend is created.
 - Backend capabilities and error policy: every `InferenceBackend` declares a `Capabilities`

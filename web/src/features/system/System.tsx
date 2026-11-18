@@ -5,7 +5,7 @@ import { Page } from "../../app/Page";
 import { Button, EmptyState, KeyValueList } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
-import { BackendCard } from "./BackendCard";
+import { BackendRow } from "./BackendRow";
 
 declare const __UI_VERSION__: string;
 declare const __BUILD_TIME__: string | undefined;
@@ -22,6 +22,9 @@ export function System({ connection }: { connection: ConnectionInfo }) {
   const [backends, setBackends] = useState<
     readonly components["schemas"]["Backend"][]
   >([]);
+  const [inventory, setInventory] = useState<
+    components["schemas"]["Inventory"] | null
+  >(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
 
@@ -33,8 +36,17 @@ export function System({ connection }: { connection: ConnectionInfo }) {
         api.GET("/info"),
         api.GET("/backends"),
       ]);
-      if (infoResult.data) setInfo(infoResult.data);
-      if (backendsResult.data) setBackends(backendsResult.data.backends ?? []);
+      if (infoResult.data) {
+        setInfo(infoResult.data);
+        if (backendsResult.data)
+          setBackends(backendsResult.data.backends ?? []);
+        if (infoResult.data.capabilities?.includes("system-inventory")) {
+          const inventoryResult = await api.GET("/inventory");
+          if (inventoryResult.data) setInventory(inventoryResult.data);
+        }
+      } else if (backendsResult.data) {
+        setBackends(backendsResult.data.backends ?? []);
+      }
     } catch {
       setError(ui.infoLoadError);
     } finally {
@@ -83,9 +95,9 @@ export function System({ connection }: { connection: ConnectionInfo }) {
           {backends.length === 0 && (
             <EmptyState title={ui.noSessions} headingLevel={3} />
           )}
-          <div className="system-backends">
+          <ul className="system-backends">
             {backends.map((backend) => (
-              <BackendCard
+              <BackendRow
                 key={backend.id}
                 connection={connection}
                 backend={backend}
@@ -94,7 +106,7 @@ export function System({ connection }: { connection: ConnectionInfo }) {
                 }}
               />
             ))}
-          </div>
+          </ul>
         </section>
         <section className="system-section">
           <h2>{ui.connectionInfo}</h2>
@@ -105,6 +117,74 @@ export function System({ connection }: { connection: ConnectionInfo }) {
             ]}
           />
         </section>
+        {info?.capabilities?.includes("system-inventory") ? (
+          <section className="system-section">
+            <h2>{ui.inventory}</h2>
+            <KeyValueList
+              items={[
+                {
+                  label: ui.storage,
+                  value: inventory?.storage.type ?? ui.notAvailable,
+                },
+                {
+                  label: ui.storagePath,
+                  value: inventory?.storage.path ?? ui.notAvailable,
+                },
+                {
+                  label: ui.memory,
+                  value: inventory?.memory.implementation ?? ui.notAvailable,
+                },
+                {
+                  label: ui.configFile,
+                  value: inventory?.config.file ?? ui.notAvailable,
+                },
+                {
+                  label: ui.configSource,
+                  value:
+                    {
+                      file: ui.configSourceFile,
+                      defaults: ui.configSourceDefaults,
+                      unavailable: ui.configSourceUnavailable,
+                    }[inventory?.config.source ?? "unavailable"] ??
+                    ui.configSourceUnavailable,
+                },
+              ]}
+            />
+            {inventory?.config.contents ? (
+              <div className="system-section">
+                <h3>{ui.configContents}</h3>
+                <pre>{inventory.config.contents}</pre>
+              </div>
+            ) : (
+              inventory?.config.source === "defaults" && (
+                <p>{ui.configContentsPlaceholder}</p>
+              )
+            )}
+            <div className="system-section">
+              <h3>{ui.tools}</h3>
+              {inventory && inventory.tools.length > 0 ? (
+                <ul>
+                  {inventory.tools.map((tool) => (
+                    <li key={tool.name}>
+                      {tool.name}{" "}
+                      <span className="tag">
+                        {{
+                          available: ui.toolAvailable,
+                          unavailable: ui.toolUnavailable,
+                          unknown: ui.toolUnknown,
+                        }[tool.availability] ?? ui.toolUnknown}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p>{ui.configContentsPlaceholder}</p>
+              )}
+            </div>
+          </section>
+        ) : info ? (
+          <p>{ui.inventoryUnsupported}</p>
+        ) : null}
       </div>
     </Page>
   );

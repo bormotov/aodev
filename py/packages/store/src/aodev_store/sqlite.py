@@ -201,6 +201,11 @@ class SqliteSessionStore:
         self._clock = clock or SystemClock()
         self._ids = ids or Uuid4IdGenerator()
 
+    @property
+    def db_path(self) -> Path:
+        """The session database file path."""
+        return self._path
+
     @asynccontextmanager
     async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
         self._ensure_permissions()

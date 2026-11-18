@@ -13,6 +13,7 @@ class Capability(Enum):
     turns = "turns"
     turn_events_resume = "turn-events-resume"
     backends = "backends"
+    system_inventory = "system-inventory"
 
 
 class Info(BaseModel):

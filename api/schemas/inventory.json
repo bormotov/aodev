@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/inventory.json",
+  "title": "Inventory",
+  "description": "Runtime component inventory and sanitized startup configuration snapshot reported by getInventory.",
+  "type": "object",
+  "required": ["storage", "memory", "backends", "tools", "config"],
+  "properties": {
+    "storage": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["sqlite", "in-memory", "unavailable", "unknown"],
+          "description": "Storage implementation type."
+        },
+        "path": {
+          "type": ["string", "null"],
+          "description": "Database file path for SQLite storage, null when not applicable."
+        },
+        "details": {
+          "type": "object",
+          "description": "Implementation-specific storage details."
+        }
+      },
+      "additionalProperties": false
+    },
+    "memory": {
+      "type": "object",
+      "required": ["implementation"],
+      "properties": {
+        "implementation": {
+          "type": "string",
+          "enum": ["sqlite", "in-memory", "unavailable", "unknown"],
+          "description": "Memory implementation type."
+        },
+        "details": {
+          "type": "object",
+          "description": "Implementation-specific memory details."
+        }
+      },
+      "additionalProperties": false
+    },
+    "backends": {
+      "type": "array",
+      "description": "Configured inference backends with identity and model.",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Opaque backend identifier."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Backend kind (e.g. stub, ollama, llamacpp)."
+          },
+          "model": {
+            "type": ["string", "null"],
+            "description": "The model id the backend serves, if any."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "tools": {
+      "type": "array",
+      "description": "Registered tools with their availability.",
+      "items": {
+        "type": "object",
+        "required": ["name", "availability"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Tool name."
+          },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "unavailable", "unknown"],
+            "description": "Whether the tool is registered and enabled for use."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "config": {
+      "type": "object",
+      "required": ["source"],
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": ["file", "defaults", "unavailable"],
+          "description": "Origin of the startup configuration: a loaded file, built-in defaults, or unavailable."
+        },
+        "file": {
+          "type": ["string", "null"],
+          "description": "Configuration file path selected at startup, null when not applicable."
+        },
+        "contents": {
+          "type": ["string", "null"],
+          "description": "Sanitized startup configuration contents (TOML), null when unavailable or defaults."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

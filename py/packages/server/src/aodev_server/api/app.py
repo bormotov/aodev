@@ -21,6 +21,7 @@ from typing import Any
 from aodev_core.domain import AgentConfig, BackendConfig, SessionSummary, TextPart, UserMessage
 from aodev_core.errors import SessionConflict, SessionNotFound
 from aodev_core.protocols import SessionStore, ToolRegistry, TurnStore
+from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
 from loguru import logger
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -42,7 +43,9 @@ from aodev_server.api.mappers import (
     session_to_dto,
     turn_to_dto,
 )
+from aodev_server.api.models import inventory as inventory_models
 from aodev_server.config import ServerSettings, _is_loopback
+from aodev_server.config_snapshot import ConfigSnapshot
 from aodev_server.local_token import TokenError, read_token
 from aodev_server.runtime.turn_runner import TurnRunner
 
@@ -376,6 +379,63 @@ class _RequestLoggingMiddleware:
             )
 
 
+def _storage_inventory(store: SessionStore) -> dict[str, Any]:
+    """Report the running storage implementation and details from the store."""
+
+    if isinstance(store, SqliteSessionStore):
+        return {"type": "sqlite", "path": str(store.db_path), "details": {}}
+    if isinstance(store, InMemorySessionStore):
+        return {"type": "in-memory", "path": None, "details": {}}
+    return {"type": "unknown", "path": None, "details": {}}
+
+
+def _memory_inventory(memory: Any) -> dict[str, Any]:
+    """Report the running memory implementation from the composed memory object."""
+
+    if isinstance(memory, StubMemory):
+        return {"implementation": "in-memory", "details": {}}
+    return {"implementation": "unknown", "details": {}}
+
+
+def _backends_inventory(
+    backends: Mapping[str, Any],
+    backend_configs: Mapping[str, BackendConfig] | None,
+) -> list[dict[str, Any]]:
+    """Report configured backend identity and model from backend configuration."""
+
+    configs = (
+        backend_configs
+        if backend_configs is not None
+        else {
+            backend_id: BackendConfig(id=backend_id, kind="", params={}) for backend_id in backends
+        }
+    )
+    return [
+        {"id": config.id, "kind": config.kind, "model": config.params.get("model")}
+        for config in configs.values()
+    ]
+
+
+def _tools_inventory(tools: ToolRegistry | None) -> list[dict[str, Any]]:
+    """Report registered tools with their availability."""
+
+    if tools is None:
+        return []
+    return [{"name": spec.name, "availability": "available"} for spec in tools.specs()]
+
+
+def _config_inventory(config_snapshot: ConfigSnapshot | None) -> dict[str, Any]:
+    """Report the sanitized startup configuration snapshot."""
+
+    if config_snapshot is None:
+        return {"source": "unavailable", "file": None, "contents": None}
+    return {
+        "source": config_snapshot.source,
+        "file": config_snapshot.file,
+        "contents": config_snapshot.contents,
+    }
+
+
 def create_app(
     *,
     settings: ServerSettings,
@@ -384,7 +444,10 @@ def create_app(
     store: SessionStore,
     turn_store: TurnStore,
     tools: ToolRegistry | None = None,
+    inventory_tools: ToolRegistry | None = None,
     workspace_root: Path | None = None,
+    memory_obj: Any = None,
+    config_snapshot: ConfigSnapshot | None = None,
     clock,
     ids,
 ) -> Starlette:
@@ -392,7 +455,9 @@ def create_app(
 
     When ``tools`` is given (conformance/tests) it is used as-is. Otherwise the
     runner builds a fresh registry per turn from ``build_tools`` keyed by the
-    backend's declared tool mode and the configured workspace root.
+    backend's declared tool mode and the configured workspace root. ``inventory_tools``,
+    when given, is used for the protected inventory endpoint; otherwise the
+    default backend's registry is used.
     """
 
     runner = TurnRunner(
@@ -423,9 +488,35 @@ def create_app(
             info_dto(
                 version="1.0.0",
                 implementation="python-mvp",
-                capabilities=["sessions", "turns", "turn-events-resume", "backends"],
+                capabilities=[
+                    "sessions",
+                    "turns",
+                    "turn-events-resume",
+                    "backends",
+                    "system-inventory",
+                ],
             ).model_dump(mode="json"),
         )
+
+    async def get_inventory(request: Request) -> Response:
+        """Protected runtime component inventory and sanitized startup configuration."""
+
+        storage = _storage_inventory(store)
+        memory_info = _memory_inventory(memory_obj)
+        backends_list = _backends_inventory(backends, backend_configs)
+        resolved_tools = inventory_tools if inventory_tools is not None else tools
+        tools_list = _tools_inventory(resolved_tools)
+        config = _config_inventory(config_snapshot)
+
+        payload = {
+            "storage": storage,
+            "memory": memory_info,
+            "backends": backends_list,
+            "tools": tools_list,
+            "config": config,
+        }
+        dto = inventory_models.Inventory.model_validate(payload)
+        return _json_response(request, dto.model_dump(mode="json"))
 
     async def list_backends(request: Request) -> Response:
         configs = backend_configs or {
@@ -881,6 +972,7 @@ def create_app(
 
     routes = [
         Route("/v1/info", get_info, methods=["GET"]),
+        Route("/v1/inventory", get_inventory, methods=["GET"]),
         Route("/v1/backends", list_backends, methods=["GET"]),
         Route("/v1/backends/{backend_id}", get_backend, methods=["GET"]),
         Route("/v1/backends/{backend_id}/check", check_backend, methods=["POST"]),

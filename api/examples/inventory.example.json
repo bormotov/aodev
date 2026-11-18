@@ -1,0 +1,33 @@
+{
+  "storage": {
+    "type": "sqlite",
+    "path": "data/aodev.db",
+    "details": {}
+  },
+  "memory": {
+    "implementation": "sqlite",
+    "details": {}
+  },
+  "backends": [
+    {
+      "id": "stub",
+      "kind": "stub",
+      "model": null
+    }
+  ],
+  "tools": [
+    {
+      "name": "echo",
+      "availability": "available"
+    },
+    {
+      "name": "cd",
+      "availability": "available"
+    }
+  ],
+  "config": {
+    "source": "file",
+    "file": "aodev.toml",
+    "contents": "[[backends]]\nid = \"stub\"\nkind = \"stub\"\n"
+  }
+}

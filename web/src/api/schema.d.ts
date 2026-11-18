@@ -26,6 +26,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get runtime component inventory and sanitized startup configuration
+         * @description Reports an authenticated summary of the running service: the storage and
+         *     memory implementations, configured backends, registered tools with their
+         *     availability, and the sanitized startup configuration snapshot. The
+         *     capability is optional; implementations that do not support it omit the
+         *     ``system-inventory`` capability from ``/info`` and may return 401 or an
+         *     unavailable state. Unauthenticated clients receive 401 when authentication
+         *     is enabled.
+         */
+        get: operations["getInventory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/backends": {
         parameters: {
             query?: never;
@@ -500,7 +526,64 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Set of supported capability names. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory")[];
+        };
+        /** @description Runtime component inventory and sanitized startup configuration snapshot. */
+        Inventory: {
+            /** @description The running storage implementation. */
+            storage: {
+                /**
+                 * @description Storage implementation type.
+                 * @enum {string}
+                 */
+                type: "sqlite" | "in-memory" | "unavailable" | "unknown";
+                /** @description Database file path for SQLite storage, null when not applicable. */
+                path?: string | null;
+                /** @description Implementation-specific storage details. */
+                details?: Record<string, never>;
+            };
+            /** @description The running memory implementation. */
+            memory: {
+                /**
+                 * @description Memory implementation type.
+                 * @enum {string}
+                 */
+                implementation: "sqlite" | "in-memory" | "unavailable" | "unknown";
+                /** @description Implementation-specific memory details. */
+                details?: Record<string, never>;
+            };
+            /** @description Configured inference backends with identity and model. */
+            backends: {
+                /** @description Opaque backend identifier. */
+                id: string;
+                /** @description Backend kind (e.g. stub, ollama, llamacpp). */
+                kind: string;
+                /** @description The model id the backend serves, if any. */
+                model?: string | null;
+            }[];
+            /** @description Registered tools with their availability. */
+            tools: {
+                /** @description Tool name. */
+                name: string;
+                /**
+                 * @description Whether the tool is registered and enabled for use.
+                 * @enum {string}
+                 */
+                availability: "available" | "unavailable" | "unknown";
+            }[];
+            /** @description The startup configuration snapshot used at startup. */
+            config: {
+                /**
+                 * @description Origin of the startup configuration: a loaded file, built-in
+                 *     defaults, or unavailable.
+                 * @enum {string}
+                 */
+                source: "file" | "defaults" | "unavailable";
+                /** @description Configuration file path selected at startup, null when not applicable. */
+                file?: string | null;
+                /** @description Sanitized startup configuration contents (TOML), null when unavailable or defaults. */
+                contents?: string | null;
+            };
         };
     };
     responses: never;
@@ -540,6 +623,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Info"];
+                };
+            };
+        };
+    };
+    getInventory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Runtime component inventory and sanitized startup configuration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Inventory"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Inventory unavailable */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };

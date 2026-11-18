@@ -13,6 +13,7 @@ Give each datum a home. Show primary information where users act on it. Use quie
 | Session ID | Conversation Details with a copy action, plus Copy session ID in the header menu |
 | Creation time, full activity time, system prompt and maximum steps | Conversation Details, with full activity time also available from the short timestamp |
 | Server implementation, version and capabilities | System |
+| Runtime inventory (storage, memory, tools and sanitized startup configuration) | System, shown as compact rows and escaped text when the server advertises `system-inventory` |
 | Connection state | Sidebar footer by System |
 
 Use backend IDs as labels where the API supplies those IDs. Leave participant names out when the API only supplies a configuration snapshot, and use a generic composer placeholder such as “Message”. Use “Session default” on the backend chip if the session backend is unavailable.

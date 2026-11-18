@@ -23,6 +23,8 @@ servers:
 tags:
   - name: info
     description: API metadata and capabilities
+  - name: inventory
+    description: Runtime component inventory and sanitized startup configuration
   - name: backends
     description: Inference backend readiness and listing
   - name: sessions
@@ -48,6 +50,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Info'
+
+  /inventory:
+    get:
+      tags: [inventory]
+      operationId: getInventory
+      summary: Get runtime component inventory and sanitized startup configuration
+      description: |
+        Reports an authenticated summary of the running service: the storage and
+        memory implementations, configured backends, registered tools with their
+        availability, and the sanitized startup configuration snapshot. The
+        capability is optional; implementations that do not support it omit the
+        ``system-inventory`` capability from ``/info`` and may return 401 or an
+        unavailable state. Unauthenticated clients receive 401 when authentication
+        is enabled.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Runtime component inventory and sanitized startup configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Inventory'
+        '401':
+          description: Unauthorized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: Inventory unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 
   /backends:
     get:
@@ -992,8 +1029,94 @@ components:
           description: Set of supported capability names.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory]
           uniqueItems: true
+      additionalProperties: false
+
+    Inventory:
+      type: object
+      required: [storage, memory, backends, tools, config]
+      description: Runtime component inventory and sanitized startup configuration snapshot.
+      properties:
+        storage:
+          type: object
+          required: [type]
+          description: The running storage implementation.
+          properties:
+            type:
+              type: string
+              enum: [sqlite, in-memory, unavailable, unknown]
+              description: Storage implementation type.
+            path:
+              type: ["string", "null"]
+              description: Database file path for SQLite storage, null when not applicable.
+            details:
+              type: object
+              description: Implementation-specific storage details.
+          additionalProperties: false
+        memory:
+          type: object
+          required: [implementation]
+          description: The running memory implementation.
+          properties:
+            implementation:
+              type: string
+              enum: [sqlite, in-memory, unavailable, unknown]
+              description: Memory implementation type.
+            details:
+              type: object
+              description: Implementation-specific memory details.
+          additionalProperties: false
+        backends:
+          type: array
+          description: Configured inference backends with identity and model.
+          items:
+            type: object
+            required: [id, kind]
+            properties:
+              id:
+                type: string
+                description: Opaque backend identifier.
+              kind:
+                type: string
+                description: Backend kind (e.g. stub, ollama, llamacpp).
+              model:
+                type: ["string", "null"]
+                description: The model id the backend serves, if any.
+            additionalProperties: false
+        tools:
+          type: array
+          description: Registered tools with their availability.
+          items:
+            type: object
+            required: [name, availability]
+            properties:
+              name:
+                type: string
+                description: Tool name.
+              availability:
+                type: string
+                enum: [available, unavailable, unknown]
+                description: Whether the tool is registered and enabled for use.
+            additionalProperties: false
+        config:
+          type: object
+          required: [source]
+          description: The startup configuration snapshot used at startup.
+          properties:
+            source:
+              type: string
+              enum: [file, defaults, unavailable]
+              description: |
+                Origin of the startup configuration: a loaded file, built-in
+                defaults, or unavailable.
+            file:
+              type: ["string", "null"]
+              description: Configuration file path selected at startup, null when not applicable.
+            contents:
+              type: ["string", "null"]
+              description: Sanitized startup configuration contents (TOML), null when unavailable or defaults.
+          additionalProperties: false
       additionalProperties: false
 
   parameters:
