@@ -187,6 +187,16 @@ Rules for changing the API contract:
   to one workspace root are serialized across turns, so two calls cannot both replace the same
   fragment. The tool needs write permission on the target and its directory, and the replacement
   creates a new inode.
+- Workspace file creation and writing: an optional `[workspace] write_enabled = true` independently
+  enables the `create` and `write` tools for `run`, `chat` and the regular server. It defaults to
+  false, must be boolean, and requires a valid workspace root. Tool mode `none` and conformance
+  never receive these tools. `create` accepts a relative `path` and optional UTF-8 `text` (default
+  empty), requires an existing parent and fails when any destination entry exists. `write` accepts
+  `path`, required UTF-8 `text`, and `mode` (`append` by default or `overwrite`) for existing regular
+  UTF-8 files. Source and result are limited to 8 MiB. Both reject absolute paths, traversal outside
+  the root, and symbolic links. Creation requires parent-directory write permission; writing stages
+  an atomic replacement and requires target read/write plus parent-directory write permission. Writes
+  preserve ordinary permission bits.
 - HTTP server configuration: the `[server]` table in the config file (overridable via CLI options or
   `AODEV_SERVER_*` environment variables) sets `host`, `port`, `token_env`, `cors_origins`,
   `event_retention_seconds`, `max_retained_turns`, `max_events_per_turn`, `max_request_bytes`,

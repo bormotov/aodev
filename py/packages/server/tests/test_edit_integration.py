@@ -94,6 +94,40 @@ class ScriptedBackend:
     async def aclose(self) -> None: ...
 
 
+class CreateWriteBackend:
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def stream(self, request):
+        self.calls += 1
+        if self.calls == 1:
+            yield ToolCallChunk(
+                ToolCall(
+                    id="create-call-1",
+                    name="create",
+                    arguments={"path": "new/notes.txt", "text": "start\r\n"},
+                )
+            )
+        elif self.calls == 2:
+            yield ToolCallChunk(
+                ToolCall(
+                    id="write-call-2",
+                    name="write",
+                    arguments={"path": "new/notes.txt", "text": "世界"},
+                )
+            )
+        else:
+            yield TextDelta("created and written")
+        yield Done()
+
+    async def check(self, load: bool = False) -> BackendStatus:
+        return BackendStatus(ok=True, detail="ready")
+
+    async def aclose(self) -> None: ...
+
+
 def _build_app(tmp_path, backend):
     (tmp_path / "notes.txt").write_text("alpha beta gamma\n", encoding="utf-8")
     store = InMemorySessionStore()
@@ -224,3 +258,65 @@ def test_edit_tool_call_round_trip_over_http(tmp_path) -> None:
         assert messages[2]["author"]["id"]
         # The event and the stored message agree on the author.
         assert returned["message"]["author"] == messages[2]["author"]
+
+
+def test_create_and_write_round_trip_over_http(tmp_path) -> None:
+    workspace_root = tmp_path / "workspace"
+    workspace_root.mkdir()
+    (workspace_root / "new").mkdir()
+    backend = CreateWriteBackend()
+    store = InMemorySessionStore()
+    app = create_app(
+        settings=_settings(),
+        backends={"stub": backend},
+        backend_configs={"stub": BackendConfig(id="stub", kind="stub")},
+        store=store,
+        turn_store=store,
+        tools=None,
+        inventory_tools=build_tools(backend, workspace_root, write_enabled=True),
+        workspace_root=workspace_root,
+        write_enabled=True,
+        memory_obj=StubMemory(),
+        config_snapshot=capture_config_snapshot(None),
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+    with TestClient(app) as client:
+        inventory = client.get("/v1/inventory")
+        assert inventory.status_code == 200
+        tools = {tool["name"]: tool for tool in inventory.json()["tools"]}
+        assert tools["create"]["availability"] == "available"
+        assert tools["write"]["availability"] == "available"
+        assert "edit" not in tools and "exec" not in tools
+
+        session_id = _create_session(client)
+        response = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "make a note"})
+        assert response.status_code == 202, response.text
+        turn_id = response.json()["id"]
+        assert _wait_for_terminal(client, session_id, turn_id) == "finished"
+        with client.stream(
+            "GET",
+            f"/v1/sessions/{session_id}/turns/{turn_id}/events",
+            headers={"Accept": "text/event-stream"},
+        ) as response:
+            events = _parse_sse_events("\n".join(response.iter_lines()))
+
+        calls = [event["tool_call"] for event in events if event["type"] == "tool.called"]
+        returns = [event for event in events if event["type"] == "tool.returned"]
+        assert [(call["name"], call["id"]) for call in calls] == [
+            ("create", "create-call-1"),
+            ("write", "write-call-2"),
+        ]
+        assert [event["tool_call_id"] for event in returns] == ["create-call-1", "write-call-2"]
+        assert (workspace_root / "new/notes.txt").read_bytes() == b"start\r\n" + "世界".encode()
+        assert any("created and written" in event.get("text", "") for event in events)
+
+        messages = client.get(f"/v1/sessions/{session_id}/messages").json()["items"]
+        tool_messages = [message for message in messages if message["role"] == "tool"]
+        assert [message["tool_call_id"] for message in tool_messages] == [
+            "create-call-1",
+            "write-call-2",
+        ]
+        assert all(message["author"]["kind"] == "tool" for message in tool_messages)
+        event_authors = [event["message"]["author"] for event in returns]
+        assert event_authors == [message["author"] for message in tool_messages]

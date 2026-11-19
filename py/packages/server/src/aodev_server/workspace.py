@@ -65,6 +65,19 @@ _EDIT_LOCKS_GUARD = threading.Lock()
 _TEMP_COUNTER = itertools.count()
 
 
+def _encode_text(value: str, tool: str) -> bytes:
+    try:
+        return value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ToolArgumentError(f"{tool} text is not valid UTF-8") from None
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    offset = 0
+    while offset < len(data):
+        offset += os.write(fd, data[offset:])
+
+
 class WorkspaceError(Exception):
     """A workspace path, filesystem or limit failure reported as a tool error."""
 
@@ -556,6 +569,80 @@ class Workspace:
     def __init__(self, root: Path) -> None:
         self._root = Path(root).resolve()
         self._cwd: tuple[str, ...] = ()
+
+    def create_file(self, path: str, text: str, cancelled: threading.Event | None = None) -> str:
+        encoded = _encode_text(text, "create")
+        if len(encoded) > MAX_EDIT_BYTES:
+            raise WorkspaceError(f"result exceeds the file limit of {MAX_EDIT_BYTES} bytes")
+        with _edit_lock(self._root):
+            parent_fd, leaf, logical = _open_parent(self._root, self._cwd, path)
+            rel = _relative((*logical, leaf))
+            temp = f".aodev-create-{os.getpid()}-{next(_TEMP_COUNTER)}"
+            fd = None
+            try:
+                fd = os.open(temp, _TEMP_FLAGS, 0o600, dir_fd=parent_fd)
+                _write_all(fd, encoded)
+                os.fsync(fd)
+                os.close(fd)
+                fd = None
+                if cancelled is not None and cancelled.is_set():
+                    raise WorkspaceError(f"{rel}: create was cancelled before commit")
+                os.link(
+                    temp,
+                    leaf,
+                    src_dir_fd=parent_fd,
+                    dst_dir_fd=parent_fd,
+                    follow_symlinks=False,
+                )
+                return _fit_output(f"created {rel}")
+            except OSError as exc:
+                raise _open_error(parent_fd, leaf, rel, exc) from None
+            finally:
+                if fd is not None:
+                    _close(fd)
+                try:
+                    os.unlink(temp, dir_fd=parent_fd)
+                except OSError:
+                    pass
+                _close(parent_fd)
+
+    def write_file(
+        self, path: str, text: str, mode: str, cancelled: threading.Event | None = None
+    ) -> str:
+        addition = _encode_text(text, "write")
+        if len(addition) > MAX_EDIT_BYTES:
+            raise WorkspaceError(f"{path}: text exceeds the file limit of {MAX_EDIT_BYTES} bytes")
+        with _edit_lock(self._root):
+            parent_fd, leaf, logical = _open_parent(self._root, self._cwd, path)
+            rel = _relative((*logical, leaf))
+            try:
+                try:
+                    fd = os.open(leaf, _LEAF_WRITE_FLAGS, dir_fd=parent_fd)
+                except OSError as exc:
+                    raise _open_error(parent_fd, leaf, rel, exc) from None
+                try:
+                    if _fstat_kind(fd, rel) != "file":
+                        raise WorkspaceError(f"{rel}: not a regular file")
+                    before = os.fstat(fd)
+                    original = _read_for_edit(fd, rel)
+                    try:
+                        original.decode("utf-8")
+                    except UnicodeDecodeError:
+                        raise WorkspaceError(f"{rel}: not valid UTF-8") from None
+                    result = original + addition if mode == "append" else addition
+                    if len(result) > MAX_EDIT_BYTES:
+                        raise WorkspaceError(
+                            f"{rel}: result exceeds the file limit of {MAX_EDIT_BYTES} bytes"
+                        )
+                    try:
+                        self._commit(parent_fd, leaf, result, before, rel, cancelled)
+                    except OSError as exc:
+                        raise _fs_error(rel, exc) from None
+                finally:
+                    _close(fd)
+            finally:
+                _close(parent_fd)
+        return _fit_output(f"wrote {rel}")
 
     @property
     def cwd(self) -> str:
@@ -1129,3 +1216,88 @@ class EditTool:
             cancelled.set()
             raise
         return ToolResult(tool_call_id=call.id, content=content)
+
+
+class CreateTool:
+    """Creates a new UTF-8 file in the workspace."""
+
+    def __init__(self, workspace: Workspace) -> None:
+        self._workspace = workspace
+        self.spec = ToolSpec(
+            name="create",
+            description="Create a new UTF-8 file. Optional text defaults to an empty file.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "minLength": 1},
+                    "text": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Initial file text, default empty.",
+                    },
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+        )
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        args = checked_arguments(call, "path", "text")
+        path, content = args.get("path"), args.get("text", "")
+        if not isinstance(path, str) or not path:
+            raise ToolArgumentError("create path must be a non-empty string")
+        if not isinstance(content, str):
+            raise ToolArgumentError("create text must be a string")
+        _encode_text(content, "create")
+        cancelled = threading.Event()
+        try:
+            result = await asyncio.to_thread(self._workspace.create_file, path, content, cancelled)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return ToolResult(tool_call_id=call.id, content=result)
+
+
+class WriteTool:
+    """Appends to or overwrites an existing UTF-8 workspace file."""
+
+    def __init__(self, workspace: Workspace) -> None:
+        self._workspace = workspace
+        self.spec = ToolSpec(
+            name="write",
+            description="Append UTF-8 text to a file, or replace it with mode='overwrite'.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "minLength": 1},
+                    "text": {"type": "string"},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["append", "overwrite"],
+                        "default": "append",
+                    },
+                },
+                "required": ["path", "text"],
+                "additionalProperties": False,
+            },
+        )
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        args = checked_arguments(call, "path", "text", "mode")
+        path, content, mode = args.get("path"), args.get("text"), args.get("mode", "append")
+        if not isinstance(path, str) or not path:
+            raise ToolArgumentError("write path must be a non-empty string")
+        if not isinstance(content, str):
+            raise ToolArgumentError("write text must be a string")
+        _encode_text(content, "write")
+        if mode not in ("append", "overwrite"):
+            raise ToolArgumentError("write mode must be 'append' or 'overwrite'")
+        cancelled = threading.Event()
+        try:
+            result = await asyncio.to_thread(
+                self._workspace.write_file, path, content, mode, cancelled
+            )
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return ToolResult(tool_call_id=call.id, content=result)

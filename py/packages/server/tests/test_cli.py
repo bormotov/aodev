@@ -1126,6 +1126,30 @@ def test_run_accepts_edit_enabled_with_a_workspace_root(tmp_path):
     assert "hello" in result.stdout
 
 
+def test_run_rejects_non_boolean_write_setting(tmp_path):
+    config = _write_workspace_config(tmp_path, 'write_enabled = "yes"\n')
+    result = _run_cli(tmp_path, tmp_path / "sessions.db", "run", "hello", "--config", str(config))
+    assert result.exit_code == 2
+    assert "write_enabled must be a boolean" in result.stderr
+
+
+def test_run_rejects_write_enabled_without_root(tmp_path):
+    config = tmp_path / "aodev.toml"
+    config.write_text(
+        '[[backends]]\nid = "stub"\nkind = "stub"\n[workspace]\nwrite_enabled = true\n',
+        encoding="utf-8",
+    )
+    result = _run_cli(tmp_path, tmp_path / "sessions.db", "run", "hello", "--config", str(config))
+    assert result.exit_code == 2
+    assert "write_enabled requires [workspace].root" in result.stderr
+
+
+def test_run_accepts_write_enabled_with_root(tmp_path):
+    config = _write_workspace_config(tmp_path, "write_enabled = true\n")
+    result = _run_cli(tmp_path, tmp_path / "sessions.db", "run", "hello", "--config", str(config))
+    assert result.exit_code == 0
+
+
 def test_sessions_show_renders_known_and_fallback_author_labels(tmp_path):
     db = tmp_path / "sessions.db"
     session_id = _create_cli_session(tmp_path, db, "hello")

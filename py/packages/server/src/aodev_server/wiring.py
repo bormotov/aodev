@@ -37,6 +37,7 @@ async def build_graph(
     workspace_root: Path | None = None,
     exec_enabled: bool = False,
     edit_enabled: bool = False,
+    write_enabled: bool = False,
 ) -> Graph:
     """Build the agent graph from a resolved backend configuration.
 
@@ -50,7 +51,7 @@ async def build_graph(
 
     services = build_services(backends, store)
     backend = backends.select(backend_id)
-    tools = build_tools(backend, workspace_root, exec_enabled, edit_enabled)
+    tools = build_tools(backend, workspace_root, exec_enabled, edit_enabled, write_enabled)
     loop = build_loop(
         services,
         backend_id,

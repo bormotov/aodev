@@ -82,6 +82,20 @@ shutdown_grace_seconds = 10
 # pointing at the old contents.
 # edit_enabled = true
 
+# Optional: enable the create and write agent tools. This switch is independent
+# of edit_enabled and exec_enabled, defaults to false, and requires a valid
+# [workspace] root. Tool mode `none` and the conformance profile never receive
+# these tools. `create` takes a workspace-relative `path` and optional UTF-8
+# `text` (default empty); its parent directory must already exist and the
+# destination must be unused. `write` takes `path`, UTF-8 `text`, and optional
+# `mode` (`append`, the default, or `overwrite`) for an existing UTF-8 file.
+# Sources and resulting files are limited to 8 MiB. Both tools reject absolute
+# paths, traversal outside the root, and symlinks. Creation needs write
+# permission on the parent directory; writing stages an atomic replacement and
+# needs read/write permission on the target plus write permission on its
+# directory. Writes preserve ordinary permission bits.
+# write_enabled = true
+
 # Ollama reasoning can be requested per backend: think = true (or a model-supported level such as "high").
 
 # The apple-fm backend needs the optional SDK extra:

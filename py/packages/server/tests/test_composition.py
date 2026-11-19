@@ -114,6 +114,18 @@ def test_build_tools_mode_none_omits_edit(tmp_path) -> None:
     assert tool_names(registry) == []
 
 
+def test_build_tools_write_enabled_adds_create_and_write_independently(tmp_path) -> None:
+    registry = build_tools(StubInferenceBackend("stub"), tmp_path, write_enabled=True)
+    assert tool_names(registry) == ["echo", "cd", "ls", "read", "grep", "create", "write"]
+
+
+def test_build_tools_write_enabled_native_and_mode_none(tmp_path) -> None:
+    native = build_tools(_FakeBackend(ToolMode.native), tmp_path, write_enabled=True)
+    none = build_tools(_FakeBackend(ToolMode.none), tmp_path, write_enabled=True)
+    assert "create" in tool_names(native) and "write" in tool_names(native)
+    assert tool_names(none) == []
+
+
 def test_build_tools_exec_enabled_with_root_adds_exec_tool(tmp_path) -> None:
     registry = build_tools(StubInferenceBackend("stub"), tmp_path, exec_enabled=True)
 

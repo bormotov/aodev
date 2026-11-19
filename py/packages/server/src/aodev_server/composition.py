@@ -30,12 +30,14 @@ from aodev_server.config import LoadedBackends
 from aodev_server.tools import EchoTool
 from aodev_server.workspace import (
     CdTool,
+    CreateTool,
     EditTool,
     ExecTool,
     GrepTool,
     LsTool,
     ReadTool,
     Workspace,
+    WriteTool,
 )
 
 DEFAULT_AGENT_ID = "agent-1"
@@ -87,6 +89,7 @@ def build_tools(
     workspace_root: Path | None = None,
     exec_enabled: bool = False,
     edit_enabled: bool = False,
+    write_enabled: bool = False,
 ) -> CoreToolRegistry:
     """Build the tool registry for one turn, keyed by the backend's tool mode.
 
@@ -109,6 +112,8 @@ def build_tools(
         )
         if edit_enabled:
             tools.append(EditTool(workspace))
+        if write_enabled:
+            tools.extend([CreateTool(workspace), WriteTool(workspace)])
         if exec_enabled:
             tools.append(ExecTool(workspace))
     return CoreToolRegistry(tools)

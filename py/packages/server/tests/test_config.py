@@ -22,6 +22,7 @@ from aodev_server.config import (
     load_workspace_edit_enabled,
     load_workspace_exec_enabled,
     load_workspace_root,
+    load_workspace_write_enabled,
     resolve_config_path,
     validate_bind_address,
 )
@@ -770,3 +771,28 @@ def test_workspace_edit_enabled_is_independent_of_exec_enabled(tmp_path, monkeyp
     )
     assert load_workspace_edit_enabled(None) is True
     assert load_workspace_exec_enabled(None) is True
+
+
+def test_workspace_write_enabled_defaults_false_and_is_independent(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "workspace"
+    root.mkdir()
+    assert load_workspace_write_enabled(None) is False
+    write_config(tmp_path, f'[workspace]\nroot = "{root}"\nedit_enabled = true\n')
+    assert load_workspace_write_enabled(None) is False
+    write_config(tmp_path, f'[workspace]\nroot = "{root}"\nwrite_enabled = true\n')
+    assert load_workspace_write_enabled(None) is True
+
+
+def test_workspace_write_enabled_rejects_invalid_values_and_missing_root(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    write_config(tmp_path, '[workspace]\nwrite_enabled = "yes"\n')
+    with pytest.raises(ConfigError, match="write_enabled must be a boolean"):
+        load_workspace_write_enabled(None)
+    write_config(tmp_path, "[workspace]\nwrite_enabled = true\n")
+    with pytest.raises(ConfigError, match="write_enabled requires \\[workspace\\].root"):
+        load_workspace_write_enabled(None)

@@ -57,6 +57,7 @@ __all__ = [
     "load_backends",
     "load_server_settings",
     "load_workspace_edit_enabled",
+    "load_workspace_write_enabled",
     "load_workspace_exec_enabled",
     "load_workspace_root",
     "resolve_config_path",
@@ -253,6 +254,30 @@ def load_workspace_edit_enabled(config: str | Path | None = None) -> bool:
     if root is None:
         raise ConfigError(f"{path}: [workspace].edit_enabled requires [workspace].root")
     return True
+
+
+def load_workspace_write_enabled(config: str | Path | None = None) -> bool:
+    """Resolve the opt-in workspace file creation and writing flag."""
+    path = resolve_config_path(config)
+    if path is None:
+        return False
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        return False
+    except tomllib.TOMLDecodeError:
+        return False
+    workspace = data.get("workspace")
+    if workspace is None:
+        return False
+    if not isinstance(workspace, Mapping):
+        raise ConfigError(f"{path}: 'workspace' must be a table")
+    enabled = workspace.get("write_enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"{path}: [workspace].write_enabled must be a boolean")
+    if enabled and load_workspace_root(config) is None:
+        raise ConfigError(f"{path}: [workspace].write_enabled requires [workspace].root")
+    return enabled
 
 
 def load_backends(

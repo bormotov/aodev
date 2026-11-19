@@ -1,0 +1,188 @@
+"""Tests for atomic UTF-8 workspace creation and writing."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import stat
+import threading
+from pathlib import Path
+
+import aodev_server.workspace as workspace_module
+import pytest
+from aodev_core.domain import ToolCall
+from aodev_server.tools import ToolArgumentError
+from aodev_server.workspace import (
+    MAX_EDIT_BYTES,
+    CreateTool,
+    EditTool,
+    Workspace,
+    WorkspaceError,
+    WriteTool,
+)
+
+
+async def invoke(tool, **arguments):
+    return await tool.invoke(ToolCall(id="call-1", name=tool.spec.name, arguments=arguments))
+
+
+def build(root: Path):
+    workspace = Workspace(root)
+    return workspace, CreateTool(workspace), WriteTool(workspace)
+
+
+def test_tool_schemas_and_defaults(tmp_path: Path) -> None:
+    _, create, write = build(tmp_path)
+    assert create.spec.parameters["required"] == ["path"]
+    assert create.spec.parameters["properties"]["text"]["default"] == ""
+    assert write.spec.parameters["required"] == ["path", "text"]
+    assert write.spec.parameters["properties"]["mode"]["default"] == "append"
+    assert write.spec.parameters["properties"]["mode"]["enum"] == ["append", "overwrite"]
+    assert create.spec.parameters["additionalProperties"] is False
+    assert write.spec.parameters["additionalProperties"] is False
+
+
+async def test_create_empty_unicode_and_after_cd(tmp_path: Path) -> None:
+    (tmp_path / "notes").mkdir()
+    workspace, create, _ = build(tmp_path)
+    assert (await invoke(create, path="empty.txt")).content == "created empty.txt"
+    assert (tmp_path / "empty.txt").read_bytes() == b""
+    workspace.set_cwd(workspace.enter_directory("notes"))
+    await invoke(create, path="today.txt", text="Привет\r\n世界")
+    assert (tmp_path / "notes/today.txt").read_bytes() == "Привет\r\n世界".encode()
+
+
+async def test_create_refuses_occupied_dangling_and_missing_parent(tmp_path: Path) -> None:
+    _, create, _ = build(tmp_path)
+    (tmp_path / "existing").write_text("keep")
+    (tmp_path / "dangling").symlink_to("absent")
+    for path in ("existing", "dangling", "missing/child"):
+        with pytest.raises(WorkspaceError):
+            await invoke(create, path=path, text="new")
+    assert (tmp_path / "existing").read_text() == "keep"
+    assert not (tmp_path / "missing").exists()
+
+
+async def test_two_creates_same_path_only_one_succeeds(tmp_path: Path) -> None:
+    _, create, _ = build(tmp_path)
+    results = await asyncio.gather(
+        invoke(create, path="same", text="one"),
+        invoke(create, path="same", text="two"),
+        return_exceptions=True,
+    )
+    assert sum(not isinstance(result, BaseException) for result in results) == 1
+    assert (tmp_path / "same").read_text() in {"one", "two"}
+
+
+async def test_write_appends_exact_bytes_overwrites_and_clears(tmp_path: Path) -> None:
+    target = tmp_path / "notes.txt"
+    target.write_bytes(b"first\r\n")
+    target.chmod(0o640)
+    _, _, write = build(tmp_path)
+    await invoke(write, path="notes.txt", text="追加")
+    assert target.read_bytes() == b"first\r\n" + "追加".encode()
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    await invoke(write, path="notes.txt", text="replacement", mode="overwrite")
+    assert target.read_bytes() == b"replacement"
+    await invoke(write, path="notes.txt", text="", mode="overwrite")
+    assert target.read_bytes() == b""
+
+
+async def test_write_rejects_missing_nonregular_and_invalid_utf8(tmp_path: Path) -> None:
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "binary").write_bytes(b"\xff")
+    _, _, write = build(tmp_path)
+    for path in ("missing", "dir", "binary"):
+        with pytest.raises(WorkspaceError):
+            await invoke(write, path=path, text="x")
+    assert (tmp_path / "binary").read_bytes() == b"\xff"
+
+
+async def test_tools_validate_arguments_and_utf8(tmp_path: Path) -> None:
+    _, create, write = build(tmp_path)
+    for tool, args in (
+        (create, {"path": "", "extra": "x"}),
+        (create, {"path": "x", "text": "\ud800"}),
+        (write, {"path": "x", "text": "x", "mode": "bad"}),
+        (write, {"path": "x", "text": "x", "extra": True}),
+    ):
+        with pytest.raises((ToolArgumentError, WorkspaceError)):
+            await invoke(tool, **args)
+
+
+async def test_tools_reject_paths_and_limits(tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+    (tmp_path / "leaf-link").symlink_to(tmp_path / "absent")
+    (tmp_path / "target").write_text("original")
+    _, create, write = build(tmp_path)
+    for path in (str(tmp_path / "absolute"), "../outside"):
+        with pytest.raises((WorkspaceError, ToolArgumentError)):
+            await invoke(create, path=path)
+    for path in ("link/new", "leaf-link"):
+        with pytest.raises(WorkspaceError):
+            await invoke(create, path=path)
+    for path in ("link/new", "leaf-link", "../outside"):
+        with pytest.raises(WorkspaceError):
+            await invoke(write, path=path, text="x")
+    with pytest.raises(WorkspaceError):
+        await invoke(create, path="large", text="x" * (MAX_EDIT_BYTES + 1))
+    with pytest.raises(WorkspaceError):
+        await invoke(write, path="target", text="x" * (MAX_EDIT_BYTES + 1))
+    assert (tmp_path / "target").read_text() == "original"
+
+
+async def test_concurrent_appends_and_edit_share_serialization(tmp_path: Path) -> None:
+    target = tmp_path / "notes.txt"
+    target.write_text("start")
+    workspace, _, write = build(tmp_path)
+    edit = EditTool(workspace)
+    await asyncio.gather(
+        invoke(write, path="notes.txt", text="A"),
+        invoke(write, path="notes.txt", text="B"),
+    )
+    assert target.read_text() in ("startAB", "startBA")
+    await invoke(edit, path="notes.txt", old_text="start", new_text="done")
+    assert target.read_text() in ("doneAB", "doneBA")
+    staged = (".aodev-create-", ".aodev-edit-")
+    assert not any(name.startswith(staged) for name in os.listdir(tmp_path))
+
+
+async def test_staging_failure_and_cancellation_leave_no_partial_files(
+    tmp_path: Path, monkeypatch
+) -> None:
+    target = tmp_path / "target"
+    target.write_text("original")
+    workspace, create, write = build(tmp_path)
+
+    def fail_write(fd: int, data: bytes) -> None:
+        os.write(fd, data[:2])
+        raise OSError("staging failure")
+
+    monkeypatch.setattr(workspace_module, "_write_all", fail_write)
+    with pytest.raises(WorkspaceError):
+        await invoke(create, path="created", text="partial")
+
+    def fail_fsync(fd: int) -> None:
+        raise OSError("staging failure")
+
+    monkeypatch.setattr(os, "fsync", fail_fsync)
+    with pytest.raises(WorkspaceError):
+        await invoke(write, path="target", text="replacement", mode="overwrite")
+    assert not (tmp_path / "created").exists()
+    assert target.read_text() == "original"
+    staged = (".aodev-create-", ".aodev-edit-")
+    assert not any(name.startswith(staged) for name in os.listdir(tmp_path))
+
+    monkeypatch.undo()
+    cancelled = threading.Event()
+    cancelled.set()
+    with pytest.raises(WorkspaceError, match="cancelled before commit"):
+        await asyncio.to_thread(workspace.create_file, "cancelled", "text", cancelled)
+    with pytest.raises(WorkspaceError, match="cancelled before it was committed"):
+        await asyncio.to_thread(
+            workspace.write_file, "target", "replacement", "overwrite", cancelled
+        )
+    assert not (tmp_path / "cancelled").exists()
+    assert target.read_text() == "original"
+    assert not any(name.startswith(staged) for name in os.listdir(tmp_path))
