@@ -12,6 +12,7 @@ from typing import Protocol, runtime_checkable
 
 from aodev_core.domain import (
     AgentConfig,
+    Author,
     BackendStatus,
     Capabilities,
     CompletionChunk,
@@ -143,9 +144,16 @@ class Tool(Protocol):
 
 @runtime_checkable
 class ToolRegistry(Protocol):
-    """Resolves tools by name and lists their specs."""
+    """Resolves tools by name and lists their specs.
+
+    ``author_for`` reports the identity of the producer behind an entry, fixed
+    when the entry was registered, so a result is attributed to the entry that
+    was actually invoked rather than to a name a provider reported.
+    """
 
     def get(self, name: str) -> Tool: ...
+
+    def author_for(self, name: str) -> Author: ...
 
     def specs(self) -> Sequence[ToolSpec]: ...
 

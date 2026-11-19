@@ -9,6 +9,7 @@ from datetime import datetime
 
 from loguru import logger
 
+from aodev_core.authors import agent_author, local_human_author
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
@@ -131,7 +132,11 @@ class AgentLoop:
                     "no user message or input provided",
                 )
                 return
-            user_message = UserMessage(id=self._ids.new_id(), content=(TextPart(user_input),))
+            user_message = UserMessage(
+                id=self._ids.new_id(),
+                content=(TextPart(user_input),),
+                author=local_human_author(),
+            )
 
         messages: list[Message] = list(session.messages)
         expected_count = len(messages)
@@ -230,6 +235,7 @@ class AgentLoop:
                 id=self._ids.new_id(),
                 content=completion.content,
                 tool_calls=completion.tool_calls,
+                author=agent_author(agent.id),
                 generation=GenerationInfo(
                     backend_id=agent.backend_id,
                     model=completion.model,
@@ -299,6 +305,7 @@ class AgentLoop:
                     id=self._ids.new_id(),
                     content=(TextPart(result.content),),
                     tool_call_id=result.tool_call_id,
+                    author=result.author or self._tools.author_for(call.name),
                 )
                 try:
                     stored_tool = await self._sessions.append(
@@ -384,6 +391,7 @@ class AgentLoop:
                             id=self._ids.new_id(),
                             content=tuple(segment),
                             tool_calls=(call,),
+                            author=agent_author(agent.id),
                             generation=GenerationInfo(backend_id=agent.backend_id),
                         )
                         stored = await self._sessions.append(
@@ -413,6 +421,7 @@ class AgentLoop:
                             id=self._ids.new_id(),
                             content=(TextPart(result.content),),
                             tool_call_id=result.tool_call_id,
+                            author=result.author or self._tools.author_for(call.name),
                         )
                         stored_tool = await self._sessions.append(
                             session_id, [tool_message], expected_count=expected_count
@@ -448,6 +457,7 @@ class AgentLoop:
         final = AssistantMessage(
             id=self._ids.new_id(),
             content=tuple(segment),
+            author=agent_author(agent.id),
             generation=GenerationInfo(
                 backend_id=agent.backend_id,
                 model=done.model,
@@ -501,7 +511,12 @@ class AgentLoop:
             )
         for message in history:
             parts = tuple(part for part in message.content if isinstance(part, TextPart))
-            messages.append(replace(message, content=parts))
+            # Author identity is transcript metadata, never model input, so the
+            # prompt drops it even though the stored message keeps it.
+            if isinstance(message, SystemMessage):
+                messages.append(replace(message, content=parts))
+            else:
+                messages.append(replace(message, content=parts, author=None))
         return tuple(messages)
 
     def _elapsed_ms(self, started: datetime) -> int:

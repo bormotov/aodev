@@ -220,6 +220,7 @@ class TurnRunner:
                 id=user_message_id,
                 content=user_message.content,
                 created_at=user_message.created_at,
+                author=user_message.author,
             )
             expected_count = len(session.messages)
             try:
@@ -342,7 +343,7 @@ class TurnRunner:
                 if isinstance(core_event, (TurnFinished, TurnFailed)):
                     terminal_event = core_event
                     break
-                await state.log.append(event_from_core(core_event, state.turn.id))
+                await state.log.append(event_from_core(core_event, state.turn.id, agent=agent))
                 state.event_count += 1
                 if state.event_count > self._settings.max_events_per_turn:
                     await self._fail(
@@ -368,7 +369,12 @@ class TurnRunner:
                 )
             if terminal_event is not None and state.terminal:
                 await state.log.append(
-                    event_from_core(terminal_event, state.turn.id, turn=turn_to_dto(state.turn))
+                    event_from_core(
+                        terminal_event,
+                        state.turn.id,
+                        turn=turn_to_dto(state.turn),
+                        agent=agent,
+                    )
                 )
         except asyncio.CancelledError:
             await self._cancelled(state)

@@ -19,6 +19,15 @@ class Agent(BaseModel):
     max_steps: int = Field(..., description="Maximum number of backend calls per turn.", ge=1)
 
 
+class Participant(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: str = Field(..., min_length=1)
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    label: str | None = None
+
+
 class Session(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -36,3 +45,4 @@ class Session(BaseModel):
     created_at: AwareDatetime = Field(..., description="Session creation time, RFC 3339 UTC.")
     updated_at: AwareDatetime = Field(..., description="Last update time, RFC 3339 UTC.")
     message_count: int = Field(..., description="Number of messages in the session history.", ge=0)
+    participants: list[Participant]

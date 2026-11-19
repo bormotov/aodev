@@ -4,8 +4,10 @@ import asyncio
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 
+from aodev_core.authors import builtin_tool_author
 from aodev_core.domain import (
     AgentConfig,
+    Author,
     Capabilities,
     Completion,
     CompletionChunk,
@@ -223,6 +225,9 @@ class FakeToolRegistry:
             return self._tools[name]
         except KeyError:
             raise ToolNotFound(name) from None
+
+    def author_for(self, name: str) -> Author:
+        return builtin_tool_author(name)
 
     def specs(self) -> Sequence[ToolSpec]:
         return tuple(tool.spec for tool in self._tools.values())

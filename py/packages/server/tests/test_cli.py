@@ -1028,7 +1028,7 @@ def test_db_info(tmp_path):
     result = _run_cli(tmp_path, db, "db", "info")
     assert result.exit_code == 0
     assert str(db) in result.output
-    assert "schema version: 3" in result.output
+    assert "schema version: 4" in result.output
     assert "sessions: 1" in result.output
     assert "messages: 2" in result.output
 
@@ -1078,3 +1078,79 @@ def test_json_export_preserves_unknown_parts(tmp_path):
     assert result.exit_code == 0
     parts = json.loads(result.output)["messages"][-1]["content"]
     assert {"type": "future", "nested": {"value": 1}} in parts
+
+
+def test_sessions_show_renders_known_and_fallback_author_labels(tmp_path):
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    result = _run_cli(tmp_path, db, "sessions", "show", session_id, "--full")
+    assert result.exit_code == 0
+    # The agent carries its known label; the human has none and falls back.
+    assert "assistant (aodev):" in result.output
+    assert "user (human:local-human):" in result.output
+
+
+def test_markdown_export_identifies_every_message_author(tmp_path):
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    result = _run_cli(tmp_path, db, "sessions", "export", session_id, "--format", "markdown")
+    assert result.exit_code == 0
+    assert "## user (human:local-human)" in result.output
+    assert "## assistant (aodev)" in result.output
+
+
+def test_json_views_and_exports_retain_authors(tmp_path):
+    import json
+
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    shown = json.loads(
+        _run_cli(tmp_path, db, "sessions", "show", session_id, "--json-output").output
+    )
+    exported = json.loads(_run_cli(tmp_path, db, "sessions", "export", session_id).output)
+
+    for view in (shown, exported):
+        assert [message["author"] for message in view["messages"]] == [
+            {"kind": "human", "id": "local-human"},
+            {"kind": "agent", "id": "agent-1"},
+        ]
+
+
+def test_tool_result_shows_its_call_reference_and_author(tmp_path):
+    import json
+    import sqlite3
+
+    db = tmp_path / "sessions.db"
+    session_id = _create_cli_session(tmp_path, db, "hello")
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "UPDATE messages SET tool_calls=? WHERE role='assistant'",
+            (json.dumps([{"id": "call-1", "name": "echo", "arguments": {}}]),),
+        )
+        connection.execute(
+            "INSERT INTO messages (session_id, seq, id, role, content_json, tool_calls,"
+            " tool_call_id, created_at, generation_json, author_json)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                session_id,
+                99,
+                "tool-1",
+                "tool",
+                json.dumps([{"type": "text", "text": "echoed"}]),
+                "[]",
+                "call-1",
+                "2026-01-01T00:00:00+00:00",
+                None,
+                json.dumps({"kind": "tool", "id": "builtin_echo_0123456789abcdef"}),
+            ),
+        )
+        connection.commit()
+
+    shown = _run_cli(tmp_path, db, "sessions", "show", session_id, "--full")
+    assert shown.exit_code == 0
+    assert "tool call call-1 echo" in shown.output
+    assert "(reply to call-1)" in shown.output
+    assert "tool (tool:builtin_echo_0123456789abcdef)" in shown.output
+
+    exported = _run_cli(tmp_path, db, "sessions", "export", session_id, "--format", "markdown")
+    assert "## tool (tool:builtin_echo_0123456789abcdef)" in exported.output

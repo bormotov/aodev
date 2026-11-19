@@ -89,37 +89,12 @@ class GenerationInfo(BaseModel):
     duration_ms: int | None = Field(None, ge=0)
 
 
-class UserMessage(BaseModel):
+class Author(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    kind: str = Field(..., min_length=1)
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    role: Literal["user"]
-    content: list[TextPart | UnknownPart]
-    created_at: AwareDatetime | None = None
-
-
-class AssistantMessage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    role: Literal["assistant"]
-    content: list[TextPart | ReasoningPart | UnknownPart]
-    created_at: AwareDatetime | None = None
-    tool_calls: list[ToolCall1] | None = None
-    generation: GenerationInfo | None = None
-
-
-class ToolMessage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    role: Literal["tool"]
-    content: list[TextPart | UnknownPart]
-    created_at: AwareDatetime | None = None
-    tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
 class Status(Enum):
@@ -173,6 +148,42 @@ class Turn(BaseModel):
     overrides: Overrides | None = Field(
         None, description=("Per-turn overrides applied to this turn only.")
     )
+
+
+class UserMessage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["user"]
+    content: list[TextPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+    author: Author
+
+
+class AssistantMessage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["assistant"]
+    content: list[TextPart | ReasoningPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+    tool_calls: list[ToolCall1] | None = None
+    generation: GenerationInfo | None = None
+    author: Author
+
+
+class ToolMessage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["tool"]
+    content: list[TextPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+    tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    author: Author
 
 
 class Message(RootModel[UserMessage | AssistantMessage | ToolMessage]):

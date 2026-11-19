@@ -26,6 +26,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the current viewer */
+        get: operations["getMe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/inventory": {
         parameters: {
             query?: never;
@@ -338,6 +355,20 @@ export interface components {
                 reports_usage?: boolean;
             };
         };
+        Author: {
+            /** @description Extensible participant kind, such as human, agent, or tool. */
+            kind: string;
+            /** @description Opaque participant identifier. */
+            id: string;
+        };
+        Participant: {
+            /** @description Extensible participant kind. */
+            kind: string;
+            /** @description Opaque participant identifier. */
+            id: string;
+            /** @description Display label when known. */
+            label?: string;
+        };
         Session: {
             /** @description Opaque session identifier. */
             id: string;
@@ -364,6 +395,8 @@ export interface components {
              * @description Last update time, RFC 3339 UTC.
              */
             updated_at: string;
+            /** @description The configured agent and all distinct authors in the session. */
+            participants: components["schemas"]["Participant"][];
             /** @description Number of messages in the session history. */
             message_count: number;
         };
@@ -401,6 +434,7 @@ export interface components {
             duration_ms?: number | null;
         };
         UserMessage: {
+            author: components["schemas"]["Author"];
             id: string;
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -412,6 +446,7 @@ export interface components {
             created_at?: string;
         };
         AssistantMessage: {
+            author: components["schemas"]["Author"];
             id: string;
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -425,6 +460,7 @@ export interface components {
             generation?: components["schemas"]["GenerationInfo"] | null;
         };
         ToolMessage: {
+            author: components["schemas"]["Author"];
             id: string;
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -623,6 +659,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Info"];
+                };
+            };
+        };
+    };
+    getMe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current viewer */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Participant"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };

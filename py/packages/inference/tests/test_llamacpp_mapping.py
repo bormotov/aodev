@@ -2,6 +2,7 @@
 
 import asyncio
 
+from aodev_core.authors import agent_author, builtin_tool_author, local_human_author
 from aodev_core.domain import (
     AssistantMessage,
     Done,
@@ -617,3 +618,37 @@ def test_reconcile_rejects_conflicting_representations() -> None:
 
     with pytest.raises(BackendError):
         reconcile_calls(structured, framed + framed)
+
+
+def test_authors_do_not_reach_the_llamacpp_payload() -> None:
+    """Author identity is transcript metadata, never model input."""
+
+    plain = [
+        UserMessage(id="m2", content=(TextPart("hello"),)),
+        AssistantMessage(
+            id="m3",
+            content=(TextPart("hi"),),
+            tool_calls=(ToolCall(id="c1", name="echo"),),
+        ),
+        ToolMessage(id="m4", tool_call_id="c1", content=(TextPart("ok"),)),
+    ]
+    authored = [
+        UserMessage(id="m2", content=(TextPart("hello"),), author=local_human_author()),
+        AssistantMessage(
+            id="m3",
+            content=(TextPart("hi"),),
+            tool_calls=(ToolCall(id="c1", name="echo"),),
+            author=agent_author("agent-1"),
+        ),
+        ToolMessage(
+            id="m4",
+            tool_call_id="c1",
+            content=(TextPart("ok"),),
+            author=builtin_tool_author("echo"),
+        ),
+    ]
+
+    payload = messages_to_llamacpp(authored)
+
+    assert payload == messages_to_llamacpp(plain)
+    assert all("author" not in entry for entry in payload)

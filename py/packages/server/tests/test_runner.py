@@ -13,8 +13,10 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from aodev_core.authors import agent_author, local_human_author
 from aodev_core.domain import (
     AgentConfig,
+    Author,
     Capabilities,
     Completion,
     Done,
@@ -100,6 +102,9 @@ class FakeTools:
     """Minimal tool registry: no tools advertised."""
 
     def get(self, name):
+        raise LookupError(name)
+
+    def author_for(self, name):
         raise LookupError(name)
 
     def specs(self):
@@ -460,3 +465,68 @@ async def test_retained_turn_cap_evicts_oldest_first():
     assert turns[0].id not in runner._turns
     assert turns[1].id in runner._turns
     assert turns[2].id in runner._turns
+
+
+# -- author identity ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_persisted_input_keeps_the_viewer_author():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(
+        store=store, backends={"stub": ScriptedBackend(Completion(content="reply"))}
+    )
+    supplied = Author(kind="human", id="viewer-7")
+    prepared = UserMessage(id="msg-1", content=(TextPart("hello"),), author=supplied)
+
+    turn = await runner.start_turn(session.id, prepared)
+    await _wait_for_terminal(runner, turn.id)
+
+    stored = await store.get(session.id)
+    # The runner rebuilds the durable user message; it must not drop the author.
+    assert stored.messages[0].author == supplied
+    assert stored.messages[1].author == agent_author("agent-1")
+
+
+@pytest.mark.asyncio
+async def test_backend_override_leaves_the_agent_identity_intact():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(
+        store=store,
+        backends={
+            "stub": ScriptedBackend(Completion(content="reply")),
+            "other": ScriptedBackend(Completion(content="reply")),
+        },
+    )
+
+    turn = await runner.start_turn(session.id, _user_message(), backend_id="other")
+    await _wait_for_terminal(runner, turn.id)
+
+    stored = await store.get(session.id)
+    assert stored.messages[1].author == agent_author("agent-1")
+
+
+@pytest.mark.asyncio
+async def test_cancellation_retains_the_authors_of_committed_messages():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    backend = BlockingBackend()
+    runner = _build_runner(store=store, backends={"stub": backend})
+
+    turn = await runner.start_turn(
+        session.id,
+        UserMessage(
+            id="msg-1",
+            content=(TextPart("hello"),),
+            author=local_human_author(),
+        ),
+    )
+    await backend.started.wait()
+    await runner.cancel_turn(turn.id)
+    await asyncio.sleep(0.1)
+
+    assert (await runner.get_turn(turn.id)).status == "cancelled"
+    stored = await store.get(session.id)
+    assert [m.author for m in stored.messages] == [local_human_author()]

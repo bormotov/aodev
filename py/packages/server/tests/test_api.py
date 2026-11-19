@@ -7,16 +7,19 @@ against a real application built from the shared composition.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 
 import pytest
 from aodev_core.domain import (
+    Author,
     BackendStatus,
     Capabilities,
     Completion,
     Done,
     TextDelta,
     TextPart,
+    ToolMessage,
     ToolMode,
     ToolSpec,
     UserMessage,
@@ -87,6 +90,9 @@ class FakeTools:
     """Minimal tool registry: no tools advertised."""
 
     def get(self, name):
+        raise LookupError(name)
+
+    def author_for(self, name):
         raise LookupError(name)
 
     def specs(self):
@@ -711,3 +717,184 @@ def test_turn_rejects_invalid_typed_input_and_overrides(client_and_store):
     ]
     for body in invalid:
         assert client.post(path, json=body).status_code == 400
+
+
+# -- viewer, authors and participants ------------------------------------
+
+
+def _read_all_messages(client, session_id: str) -> list[dict]:
+    """Read a session's whole history across every message page."""
+
+    items: list[dict] = []
+    cursor: str | None = None
+    while True:
+        params: dict = {"limit": 1}
+        if cursor is not None:
+            params["cursor"] = cursor
+        page = client.get(f"/v1/sessions/{session_id}/messages", params=params).json()
+        items.extend(page["items"])
+        if page["next_cursor"] is None:
+            return items
+        cursor = page["next_cursor"]
+
+
+def _run_turn_to_completion(client, session_id: str, text: str) -> list[dict]:
+    turn = client.post(f"/v1/sessions/{session_id}/turns", json={"text": text}).json()
+    with client.stream(
+        "GET",
+        f"/v1/sessions/{session_id}/turns/{turn['id']}/events",
+        headers={"Accept": "text/event-stream"},
+    ) as response:
+        assert response.status_code == 200
+        lines = [line for line in response.iter_lines() if line.strip()]
+    assert "event: turn.finished" in lines
+    return [json.loads(line[len("data: ") :]) for line in lines if line.startswith("data: ")]
+
+
+def test_get_me_reports_the_local_viewer():
+    client = TestClient(_build_app(backends={"stub": FakeBackend()}))
+    response = client.get("/v1/me")
+    assert response.status_code == 200
+    assert response.json() == {"kind": "human", "id": "local-human"}
+
+
+def test_get_me_requires_a_bearer_token_when_auth_is_enabled():
+    client = TestClient(
+        _build_app(
+            backends={"stub": FakeBackend()},
+            settings=_settings(auth_enabled=True, token="secret-token"),
+        )
+    )
+    for headers in ({}, {"Authorization": "Bearer wrong-token"}):
+        response = client.get("/v1/me", headers=headers)
+        assert response.status_code == 401
+        assert response.json()["code"] == "unauthorized"
+        assert response.headers["www-authenticate"].lower().startswith("bearer")
+
+    response = client.get("/v1/me", headers={"Authorization": "Bearer secret-token"})
+    assert response.status_code == 200
+    assert response.json() == {"kind": "human", "id": "local-human"}
+
+
+def test_get_me_is_stable_across_token_rotation(tmp_path):
+    from aodev_server.local_token import create_token, rotate_token
+
+    path = tmp_path / "server.token"
+    old = create_token(path)
+    client = TestClient(
+        _build_app(
+            backends={"stub": FakeBackend()},
+            settings=_settings(auth_enabled=True, token=old, token_file=path),
+        )
+    )
+
+    before = client.get("/v1/me", headers={"Authorization": f"Bearer {old}"}).json()
+    new = rotate_token(path)
+    after = client.get("/v1/me", headers={"Authorization": f"Bearer {new}"}).json()
+
+    assert before == after == {"kind": "human", "id": "local-human"}
+
+
+def test_turn_input_rejects_a_client_supplied_author(client_and_store):
+    client, _ = client_and_store
+    session_id = _create_session(client)
+
+    response = client.post(
+        f"/v1/sessions/{session_id}/turns",
+        json={"text": "forged", "author": {"kind": "human", "id": "someone-else"}},
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
+
+
+def test_viewer_matches_the_persisted_input_author(client_and_store):
+    client, _ = client_and_store
+    session_id = _create_session(client)
+    viewer = client.get("/v1/me").json()
+
+    _run_turn_to_completion(client, session_id, "hi")
+
+    messages = _read_all_messages(client, session_id)
+    assert messages[0]["role"] == "user"
+    assert messages[0]["author"] == viewer
+    # The agent authors its own replies, so the session names two participants.
+    assert {(m["author"]["kind"], m["author"]["id"]) for m in messages} == {
+        ("human", "local-human"),
+        ("agent", "agent-1"),
+    }
+
+
+def test_new_session_lists_only_its_agent_as_a_participant(client_and_store):
+    client, _ = client_and_store
+
+    session = client.post("/v1/sessions", json={"backend_id": "stub"}).json()
+
+    assert session["participants"] == [{"kind": "agent", "id": "agent-1", "label": "aodev"}]
+
+
+def test_every_session_representation_carries_authors_once(client_and_store):
+    client, _ = client_and_store
+    session_id = _create_session(client)
+    _run_turn_to_completion(client, session_id, "hi")
+
+    fetched = client.get(f"/v1/sessions/{session_id}").json()
+    updated = client.patch(f"/v1/sessions/{session_id}", json={"title": "Renamed"}).json()
+    listed = next(
+        item for item in client.get("/v1/sessions").json()["items"] if item["id"] == session_id
+    )
+
+    messages = _read_all_messages(client, session_id)
+    authors = {(m["author"]["kind"], m["author"]["id"]) for m in messages}
+    assert authors  # the human and the agent both authored something
+
+    for representation in (fetched, updated, listed):
+        participants = [(p["kind"], p["id"]) for p in representation["participants"]]
+        assert len(participants) == len(set(participants))
+        assert authors <= set(participants)
+        assert ("agent", "agent-1") in participants
+        # The human has no display name, so the key is absent rather than null.
+        human = next(p for p in representation["participants"] if p["kind"] == "human")
+        assert "label" not in human
+
+
+def test_tool_authors_reach_history_and_participants(client_and_store):
+    client, store = client_and_store
+    session_id = _create_session(client)
+    tool_author = Author(kind="tool", id="builtin_echo_0123456789abcdef")
+    asyncio.run(
+        store.append(
+            session_id,
+            [
+                ToolMessage(
+                    id="t1",
+                    tool_call_id="c1",
+                    content=(TextPart("done"),),
+                    author=tool_author,
+                )
+            ],
+        )
+    )
+
+    messages = _read_all_messages(client, session_id)
+    assert messages[-1]["author"] == {"kind": tool_author.kind, "id": tool_author.id}
+
+    session = client.get(f"/v1/sessions/{session_id}").json()
+    assert {"kind": "tool", "id": tool_author.id} in [
+        {"kind": p["kind"], "id": p["id"]} for p in session["participants"]
+    ]
+
+
+def test_history_and_streamed_events_agree_on_authors(client_and_store):
+    client, _ = client_and_store
+    session_id = _create_session(client)
+    viewer = client.get("/v1/me").json()
+
+    events = _run_turn_to_completion(client, session_id, "hi")
+    by_id = {m["id"]: m for m in _read_all_messages(client, session_id)}
+
+    streamed = [e["message"] for e in events if e.get("message")]
+    assert streamed, "the turn should have streamed an assistant message"
+    for message in streamed:
+        assert message["author"] == by_id[message["id"]]["author"]
+    assert by_id[streamed[0]["id"]]["author"] == {"kind": "agent", "id": "agent-1"}
+    assert next(m for m in by_id.values() if m["role"] == "user")["author"] == viewer

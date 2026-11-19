@@ -133,3 +133,16 @@ conformance mode exposes a backend with id `conformance`:
 
 This profile is documented so that conformance suites can test turn behavior
 without a real model and with deterministic results.
+
+## Participants and authors
+
+A participant is identified by the pair `kind` and `id`. Known kinds include
+`human`, `agent`, and `tool`. Kinds are extensible and clients MUST tolerate
+unknown kinds. Participant ids are opaque. Tool identities distinguish the source
+and producer, even when tools share a name.
+
+The server assigns message authors. Clients do not supply authors in turn
+requests. The author identifies the producer of the message content, while
+`tool_call_id` connects a tool result to its call. Session participants are
+derived from the configured agent and all persisted message authors.
+`GET /v1/me` returns the authenticated viewer as a participant.

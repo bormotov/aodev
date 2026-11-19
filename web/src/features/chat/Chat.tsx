@@ -30,6 +30,13 @@ import {
 } from "./turnReducer";
 
 type Message = components["schemas"]["Message"];
+type Author = components["schemas"]["Author"];
+
+/**
+ * The local viewer's identity. The server owns author assignment, so this only
+ * fills the optimistic placeholder shown until the real message arrives.
+ */
+const VIEWER: Author = { kind: "human", id: "local-human" };
 
 function formatToolResult(text: string): string {
   try {
@@ -518,6 +525,7 @@ export function Chat({
             id: r.data.user_message_id,
             role: "user",
             content: [{ type: "text", text }],
+            author: VIEWER,
           });
         setTurnId(r.data.id);
       } else if (r.response.status === 409) {

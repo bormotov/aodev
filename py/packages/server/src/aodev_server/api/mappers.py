@@ -13,9 +13,17 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import UTC, datetime
 
+from aodev_core.authors import (
+    TOOL_KIND,
+    agent_author,
+    local_human_author,
+    tool_author_id,
+    unknown_author,
+)
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
+    Author,
     BackendConfig,
     GenerationInfo,
     Message,
@@ -79,6 +87,55 @@ def agent_config_to_dto(agent: AgentConfig) -> session_models.Agent:
     )
 
 
+def message_author(message: Message, *, agent: AgentConfig | None = None) -> Author:
+    """The author of a message, derived when its producer supplied none.
+
+    Producers set authors at the boundary that knows them, so this only covers
+    messages written before that landed. It reads only what every caller has —
+    the role, the session agent and the originating call id — so the history
+    and event representations of one message always agree.
+    """
+    if message.author is not None:
+        return message.author
+    if message.role == "user":
+        return local_human_author()
+    if isinstance(message, AssistantMessage):
+        if agent is not None:
+            return agent_author(agent.id)
+        return unknown_author("assistant")
+    if isinstance(message, ToolMessage):
+        # Without the registry that resolved the call, key the id to the call
+        # itself so the result stays distinct from the calling agent and the
+        # streamed event reports the same identity as the stored message.
+        return Author(kind=TOOL_KIND, id=tool_author_id("call", "", message.tool_call_id))
+    return unknown_author(message.role)
+
+
+def participants_from_session(session: Session) -> list[session_models.Participant]:
+    """Participants derived from the stored agent and committed history.
+
+    The configured agent comes first when present, then distinct authors in
+    transcript order, keyed by ``(kind, id)``. Labels come from the agent
+    snapshot; other participants carry none until a display name is known.
+    """
+
+    participants: list[session_models.Participant] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(author: Author, label: str | None = None) -> None:
+        key = (author.kind, author.id)
+        if key in seen:
+            return
+        seen.add(key)
+        participants.append(session_models.Participant(kind=author.kind, id=author.id, label=label))
+
+    if session.agent is not None:
+        add(agent_author(session.agent.id), session.agent.name or None)
+    for message in session.messages:
+        add(message_author(message, agent=session.agent))
+    return participants
+
+
 def session_to_dto(
     session: Session,
     summary: SessionSummary,
@@ -92,10 +149,31 @@ def session_to_dto(
         created_at=_parse_aware(summary.created_at),
         updated_at=_parse_aware(summary.updated_at),
         message_count=summary.message_count,
+        participants=participants_from_session(session),
     )
 
 
-def message_to_dto(message: Message) -> message_models.Message:
+def session_to_json(
+    session: Session,
+    summary: SessionSummary,
+    active_turn_id: str | None = None,
+) -> dict:
+    """Serialize a session for the wire, leaving absent labels out entirely.
+
+    The contract types ``label`` as a plain optional string, so a participant
+    without a display name must omit the key rather than send ``null``. Other
+    nullable fields keep their explicit ``null``.
+    """
+
+    data = session_to_dto(session, summary, active_turn_id=active_turn_id).model_dump(mode="json")
+    data["participants"] = [
+        {key: value for key, value in participant.items() if value is not None}
+        for participant in data["participants"]
+    ]
+    return data
+
+
+def message_to_dto(message: Message, *, agent: AgentConfig | None = None) -> message_models.Message:
     parts = [
         {"type": "text", "text": part.text}
         if isinstance(part, TextPart)
@@ -104,7 +182,13 @@ def message_to_dto(message: Message) -> message_models.Message:
         else dict(part.data)
         for part in message.content
     ]
-    data = {"id": message.id, "role": message.role, "content": parts}
+    author = message_author(message, agent=agent)
+    data = {
+        "id": message.id,
+        "role": message.role,
+        "content": parts,
+        "author": {"kind": author.kind, "id": author.id},
+    }
     if message.created_at:
         data["created_at"] = message.created_at
     if isinstance(message, AssistantMessage):
@@ -183,13 +267,15 @@ def event_from_core(
     core_event,
     turn_id: str,
     turn: turn_models.Turn | None = None,
+    agent: AgentConfig | None = None,
 ) -> event_models.TurnEvent:
     """Map a core :class:`aodev_core.events.AgentEvent` to a contract TurnEvent.
 
     ``turn`` (a standalone DTO from ``turn.json``) is converted to the event's
     nested ``Turn`` and only included for terminal events, where the contract
     allows it; core terminal events do not carry timing, so the runner supplies
-    the turn DTO when it has one.
+    the turn DTO when it has one. ``agent`` lets an embedded message report the
+    same author it has in session history.
     """
 
     from aodev_core.events import (
@@ -236,7 +322,9 @@ def event_from_core(
         }
         if core_event.message is not None:
             kwargs["message"] = event_models.Message.model_validate(
-                message_to_dto(core_event.message).model_dump(mode="json", exclude_none=True)
+                message_to_dto(core_event.message, agent=agent).model_dump(
+                    mode="json", exclude_none=True
+                )
             )
         return event_models.TurnEvent(**kwargs)  # type: ignore[arg-type]
     if isinstance(core_event, ToolCalled):
@@ -256,7 +344,9 @@ def event_from_core(
             tool_call_id=core_event.result.tool_call_id,
             tool_result=core_event.result.content,
             message=event_models.Message.model_validate(
-                message_to_dto(core_event.message).model_dump(mode="json", exclude_none=True)
+                message_to_dto(core_event.message, agent=agent).model_dump(
+                    mode="json", exclude_none=True
+                )
             )
             if core_event.message
             else None,

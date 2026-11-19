@@ -18,7 +18,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from aodev_core.domain import AgentConfig, BackendConfig, SessionSummary, TextPart, UserMessage
+from aodev_core.authors import local_human_author
+from aodev_core.domain import (
+    AgentConfig,
+    Author,
+    BackendConfig,
+    SessionSummary,
+    TextPart,
+    UserMessage,
+)
 from aodev_core.errors import SessionConflict, SessionNotFound
 from aodev_core.protocols import SessionStore, ToolRegistry, TurnStore
 from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
@@ -40,10 +48,11 @@ from aodev_server.api.mappers import (
     info_dto,
     message_to_dto,
     problem_dto,
-    session_to_dto,
+    session_to_json,
     turn_to_dto,
 )
 from aodev_server.api.models import inventory as inventory_models
+from aodev_server.api.models import session as session_models
 from aodev_server.config import ServerSettings, _is_loopback
 from aodev_server.config_snapshot import ConfigSnapshot
 from aodev_server.local_token import TokenError, read_token
@@ -116,6 +125,18 @@ def _heartbeat_frame() -> str:
 
 def _is_public_path(path: str) -> bool:
     return path == "/v1/info" or path == "/v1/backends" or path.startswith("/v1/backends/")
+
+
+def _viewer_author() -> Author:
+    """Resolve the identity of the viewer behind the current request.
+
+    This one resolution backs both ``getMe`` and ``createTurn``, so the viewer
+    and the user message it submits always report the same identity, whether or
+    not authentication is enabled. The id is independent of token material, so
+    rotating a credential never changes who a request is seen as.
+    """
+
+    return local_human_author()
 
 
 def _web_file(web_dir: str | None, path: str) -> Path | None:
@@ -500,6 +521,13 @@ def create_app(
             ).model_dump(mode="json"),
         )
 
+    async def get_me(request: Request) -> Response:
+        """The current viewer, resolved after bearer validation or auth-disabled."""
+
+        viewer = _viewer_author()
+        participant = session_models.Participant(kind=viewer.kind, id=viewer.id)
+        return _json_response(request, participant.model_dump(mode="json", exclude_none=True))
+
     async def get_inventory(request: Request) -> Response:
         """Protected runtime component inventory and sanitized startup configuration."""
 
@@ -630,9 +658,9 @@ def create_app(
             updated_at=now,
             message_count=0,
         )
-        dto = session_to_dto(session, summary)
+        payload = session_to_json(session, summary)
         headers = {"location": f"/v1/sessions/{session.id}"}
-        return _json_response(request, dto.model_dump(mode="json"), status=201, headers=headers)
+        return _json_response(request, payload, status=201, headers=headers)
 
     async def list_sessions(request: Request) -> Response:
         limit = min(int(request.query_params.get("limit", 50)), 200)
@@ -644,9 +672,7 @@ def create_app(
             session = await store.get(summary.id)
             active = await runner.active_turn_for_session(session.id)
             items.append(
-                session_to_dto(
-                    session, summary, active_turn_id=active.id if active else None
-                ).model_dump(mode="json")
+                session_to_json(session, summary, active_turn_id=active.id if active else None)
             )
         return _json_response(request, {"items": items, "next_cursor": page.cursor})
 
@@ -674,9 +700,7 @@ def create_app(
         active = await runner.active_turn_for_session(session_id)
         return _json_response(
             request,
-            session_to_dto(
-                session, summary, active_turn_id=active.id if active else None
-            ).model_dump(mode="json"),
+            session_to_json(session, summary, active_turn_id=active.id if active else None),
         )
 
     async def update_session(request: Request) -> Response:
@@ -718,9 +742,7 @@ def create_app(
         active = await runner.active_turn_for_session(session_id)
         return _json_response(
             request,
-            session_to_dto(
-                session, summary, active_turn_id=active.id if active else None
-            ).model_dump(mode="json"),
+            session_to_json(session, summary, active_turn_id=active.id if active else None),
         )
 
     async def delete_session(request: Request) -> Response:
@@ -765,6 +787,8 @@ def create_app(
         limit = min(limit, 200)
         cursor = request.query_params.get("cursor")
         try:
+            # The session snapshot supplies the agent that authors its messages.
+            session = await store.get(session_id)
             page = await store.list_messages(session_id, limit, cursor)
         except SessionNotFound:
             return _problem_response(
@@ -776,7 +800,7 @@ def create_app(
                 detail=f"No session exists with id {session_id!r}.",
             )
         items = [
-            message_to_dto(message).model_dump(mode="json", exclude_none=True)
+            message_to_dto(message, agent=session.agent).model_dump(mode="json", exclude_none=True)
             for message in page.items
         ]
         return _json_response(request, {"items": items, "next_cursor": page.cursor})
@@ -840,7 +864,7 @@ def create_app(
         )
         backend_id = overrides.get("backend_id")
         max_steps = overrides.get("max_steps")
-        user_message = UserMessage(id=ids.new_id(), content=parts)
+        user_message = UserMessage(id=ids.new_id(), content=parts, author=_viewer_author())
         try:
             turn = await runner.start_turn(
                 session_id, user_message, backend_id=backend_id, max_steps=max_steps
@@ -974,6 +998,7 @@ def create_app(
 
     routes = [
         Route("/v1/info", get_info, methods=["GET"]),
+        Route("/v1/me", get_me, methods=["GET"]),
         Route("/v1/inventory", get_inventory, methods=["GET"]),
         Route("/v1/backends", list_backends, methods=["GET"]),
         Route("/v1/backends/{backend_id}", get_backend, methods=["GET"]),

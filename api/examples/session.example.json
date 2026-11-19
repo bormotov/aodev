@@ -9,5 +9,16 @@
   "active_turn_id": null,
   "created_at": "2026-11-11T15:30:00Z",
   "updated_at": "2026-11-11T15:35:00Z",
-  "message_count": 4
+  "message_count": 4,
+  "participants": [
+    {
+      "kind": "agent",
+      "id": "agent-1",
+      "label": "aodev"
+    },
+    {
+      "kind": "human",
+      "id": "local-human"
+    }
+  ]
 }

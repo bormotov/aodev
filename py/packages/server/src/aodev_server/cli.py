@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 
 import typer
 import uvicorn
+from aodev_core.authors import AGENT_KIND
 from aodev_core.domain import BackendConfig, ReasoningPart, TextPart
 from aodev_core.errors import AmbiguousSessionId, SessionNotFound
 from aodev_core.events import (
@@ -35,6 +36,7 @@ from loguru import logger
 
 from aodev_server import hf_cache
 from aodev_server.api.app import create_app
+from aodev_server.api.mappers import message_author
 from aodev_server.composition import build_services, build_tools
 from aodev_server.config import (
     DEFAULT_BACKEND_ID,
@@ -270,6 +272,20 @@ def _echo_error(message: str) -> None:
 
 def _setup(log_file: Path, log_level: str, verbose: bool) -> None:
     setup_logging(log_file, level=log_level, console=verbose)
+
+
+def _author_label(message, agent) -> str:
+    """A known participant label for a message, or its identity as a fallback.
+
+    Only the configured agent carries a display name in this version; every
+    other participant falls back to kind and id, which stay readable and
+    stable across exports.
+    """
+
+    author = message_author(message, agent=agent)
+    if author.kind == AGENT_KIND and agent is not None and author.id == agent.id and agent.name:
+        return agent.name
+    return f"{author.kind}:{author.id}"
 
 
 def _route_uvicorn_logging_to_loguru() -> None:
@@ -591,7 +607,7 @@ def show(
             from aodev_server.api.mappers import message_to_dto
 
             messages = [
-                message_to_dto(m).model_dump(mode="json", exclude_none=True)
+                message_to_dto(m, agent=session.agent).model_dump(mode="json", exclude_none=True)
                 for m in session.messages
             ]
             if not reasoning:
@@ -615,7 +631,7 @@ def show(
             typer.echo(f"messages={len(session.messages)}")
             for m in session.messages:
                 content = m.text if full else _truncate(m.text)
-                prefix = f"{m.role}:"
+                prefix = f"{m.role} ({_author_label(m, session.agent)}):"
                 if m.role == "tool":
                     prefix += f" (reply to {m.tool_call_id})"
                 typer.echo(f"  {prefix} {content}")
@@ -723,7 +739,7 @@ def export(
             from aodev_server.api.mappers import message_to_dto
 
             messages = [
-                message_to_dto(m).model_dump(mode="json", exclude_none=True)
+                message_to_dto(m, agent=session.agent).model_dump(mode="json", exclude_none=True)
                 for m in session.messages
             ]
             return json.dumps(
@@ -742,7 +758,7 @@ def export(
                 lines.append(f"Agent: {session.agent.id}")
                 lines.append("")
             for m in session.messages:
-                lines.append(f"## {m.role}")
+                lines.append(f"## {m.role} ({_author_label(m, session.agent)})")
                 for part in m.content:
                     if isinstance(part, ReasoningPart):
                         lines.extend(f"> {line}" for line in part.text.splitlines())

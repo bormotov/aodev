@@ -1,4 +1,5 @@
 import pytest
+from aodev_core.authors import builtin_tool_author, tool_author_id
 from aodev_core.domain import ToolCall
 from aodev_core.errors import ToolNotFound
 from aodev_core.protocols import ToolRegistry as ToolRegistryProtocol
@@ -24,3 +25,45 @@ def test_registry_resolves_and_lists_tools() -> None:
 def test_registry_reports_unknown_tools() -> None:
     with pytest.raises(ToolNotFound):
         ToolRegistry().get("missing")
+
+
+def test_builtin_registration_matches_the_migration_identity() -> None:
+    """Built-in registrations and the SQLite backfill share one constructor."""
+
+    registry = ToolRegistry([StubTool("echo")])
+    assert registry.author_for("echo") == builtin_tool_author("echo")
+    assert registry.author_for("echo").kind == "tool"
+
+
+def test_same_name_from_two_sources_resolves_to_distinct_identities() -> None:
+    builtin = ToolRegistry([StubTool("echo")])
+    in_process = ToolRegistry([StubTool("echo")], source_type="in-process", source_instance="test")
+
+    assert builtin.author_for("echo") != in_process.author_for("echo")
+    assert builtin.author_for("echo") == builtin_tool_author("echo")
+
+
+def test_agent_backed_registration_uses_the_agent_id_not_the_alias() -> None:
+    alias = StubTool("do-anything")
+    registry = ToolRegistry([alias], source_type="agent", producer_key="agent-9")
+
+    # The identity is encoded from the agent's stable id, not the advertised name.
+    assert registry.author_for("do-anything").id == tool_author_id("agent", "", "agent-9")
+    assert registry.author_for("do-anything").kind == "tool"
+
+
+def test_author_for_unknown_tool_raises() -> None:
+    with pytest.raises(ToolNotFound):
+        ToolRegistry([StubTool("echo")]).author_for("missing")
+
+
+async def test_registry_fixes_the_identity_bound_to_a_result() -> None:
+    """The entry resolves the producer; the caller binds it to the outcome."""
+
+    registry = ToolRegistry([StubTool("echo")])
+
+    result = await registry.get("echo").invoke(ToolCall(id="call-1", name="echo"))
+
+    assert result.tool_call_id == "call-1"
+    assert registry.author_for("echo") == builtin_tool_author("echo")
+    assert registry.author_for("echo").kind == "tool"

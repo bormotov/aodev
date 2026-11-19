@@ -7,7 +7,7 @@ import os
 import sqlite3
 
 import pytest
-from aodev_core.domain import AgentConfig, TextPart, UserMessage
+from aodev_core.domain import AgentConfig, Author, TextPart, UserMessage
 from aodev_core.errors import SessionConflict, SessionNotFound, StorageError
 from aodev_store import SqliteSessionStore
 
@@ -44,7 +44,7 @@ async def test_fresh_database_gets_current_version(db_path: str) -> None:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert version == 3
+    assert version == 4
 
 
 async def test_newer_schema_is_refused(db_path: str) -> None:
@@ -115,3 +115,20 @@ async def test_unknown_session_raises(db_path: str) -> None:
     store = SqliteSessionStore(db_path)
     with pytest.raises(SessionNotFound):
         await store.get("missing")
+
+
+async def test_authors_survive_close_and_reopen(db_path: str) -> None:
+    author = Author(kind="human", id="local-human")
+    store = SqliteSessionStore(db_path)
+    session = await store.create(AGENT, title="T")
+    await store.append(
+        session.id,
+        [UserMessage(id="m1", content=(TextPart("hello"),), author=author)],
+        expected_count=0,
+    )
+    await store.aclose()
+
+    reopened = SqliteSessionStore(db_path)
+    got = await reopened.get(session.id)
+    assert got.messages[0].author == author
+    await reopened.aclose()

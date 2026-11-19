@@ -14,7 +14,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 
+from aodev_core.authors import builtin_tool_author
 from aodev_core.domain import (
+    Author,
     BackendStatus,
     Capabilities,
     CompletionChunk,
@@ -128,6 +130,11 @@ class PermissiveToolRegistry:
 
     def get(self, name: str) -> Tool:
         return _PermissiveTool(name)
+
+    def author_for(self, name: str) -> Author:
+        # Any name resolves here, so the name is the only identity available;
+        # it matches what a built-in registration produces for the same tool.
+        return builtin_tool_author(name)
 
     def specs(self):
         return ()

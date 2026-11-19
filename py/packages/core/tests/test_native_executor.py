@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 
+from aodev_core.authors import builtin_tool_author, native_executor_author
 from aodev_core.domain import ToolCall
 from aodev_core.tools import NativeToolExecutor
 from helpers import FakeToolRegistry, RecordingTool
@@ -112,3 +113,59 @@ async def test_execute_with_failing_tool_returns_error_text() -> None:
 
     assert result.tool_call_id == "call-1"
     assert result.content == "[tool error] RuntimeError: boom"
+
+
+# -- producer identity ----------------------------------------------------
+
+
+async def test_diagnostics_from_a_failing_tool_name_the_runtime() -> None:
+    """The tool never produced this text, so it is not attributed to it."""
+
+    tool = RecordingTool("echo", error=RuntimeError("boom"))
+    executor = NativeToolExecutor(FakeToolRegistry(tool))
+
+    result = await executor.execute(ToolCall(id="call-1", name="echo"))
+
+    assert result.content == "[tool error] RuntimeError: boom"
+    assert result.author == native_executor_author()
+    # Distinct from the identity the registry gives the tool itself.
+    assert result.author != builtin_tool_author("echo")
+    # Result-to-call linkage still uses the call id.
+    assert result.tool_call_id == "call-1"
+
+
+async def test_diagnostics_from_an_unknown_tool_name_the_runtime() -> None:
+    executor = NativeToolExecutor(FakeToolRegistry(RecordingTool("echo")))
+
+    result = await executor.execute(ToolCall(id="call-1", name="missing"))
+
+    assert result.content.startswith("[tool error]")
+    assert result.author == native_executor_author()
+    assert result.tool_call_id == "call-1"
+
+
+async def test_rejected_and_aborted_diagnostics_name_the_runtime() -> None:
+    executor = NativeToolExecutor(FakeToolRegistry(RecordingTool("echo")))
+    call = ToolCall(id="call-1", name="echo")
+
+    results: list = []
+    thread = _run_in_thread(lambda: results.append(executor.submit(call)))
+    thread.join(timeout=0.05)
+    executor.reject(call, "no budget")
+    thread.join(timeout=1.0)
+
+    assert results[0].author == native_executor_author()
+    assert results[0].tool_call_id == "call-1"
+
+
+async def test_successful_output_keeps_the_tool_not_the_runtime() -> None:
+    tool = RecordingTool("echo")
+    executor = NativeToolExecutor(FakeToolRegistry(tool))
+    call = ToolCall(id="call-1", name="echo")
+
+    result = await executor.execute(call)
+
+    # The executor leaves a real tool result alone for the caller to attribute.
+    assert result.content == "result for echo"
+    assert result.author is None
+    assert FakeToolRegistry(tool).author_for("echo") == builtin_tool_author("echo")

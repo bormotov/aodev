@@ -152,7 +152,8 @@
       "required": [
         "id",
         "role",
-        "content"
+        "content",
+        "author"
       ],
       "properties": {
         "id": {
@@ -178,6 +179,9 @@
         "created_at": {
           "type": "string",
           "format": "date-time"
+        },
+        "author": {
+          "$ref": "#/$defs/Author"
         }
       },
       "additionalProperties": false
@@ -187,7 +191,8 @@
       "required": [
         "id",
         "role",
-        "content"
+        "content",
+        "author"
       ],
       "properties": {
         "id": {
@@ -235,6 +240,9 @@
               "type": "null"
             }
           ]
+        },
+        "author": {
+          "$ref": "#/$defs/Author"
         }
       },
       "additionalProperties": false
@@ -245,7 +253,8 @@
         "id",
         "role",
         "content",
-        "tool_call_id"
+        "tool_call_id",
+        "author"
       ],
       "properties": {
         "id": {
@@ -273,6 +282,27 @@
           "format": "date-time"
         },
         "tool_call_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "author": {
+          "$ref": "#/$defs/Author"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Author": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id": {
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{1,128}$"
         }

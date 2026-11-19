@@ -11,13 +11,33 @@ SCHEMA = json.loads((Path(__file__).parents[2] / "api/schemas/message.json").rea
 OPENAPI = yaml.safe_load((Path(__file__).parents[2] / "api/openapi.yaml").read_text())
 
 
+HUMAN = {"kind": "human", "id": "local-human"}
+AGENT = {"kind": "agent", "id": "agent-1"}
+TOOL = {"kind": "tool", "id": "builtin_echo_0123456789abcdef"}
+
+
 @pytest.mark.parametrize(
     "message",
     [
-        {"id": "u1", "role": "user", "content": [{"type": "text", "text": "hello"}]},
-        {"id": "a1", "role": "assistant", "content": [{"type": "reasoning", "text": "why"}]},
-        {"id": "t1", "role": "tool", "tool_call_id": "c1", "content": []},
-        {"id": "a2", "role": "assistant", "content": [{"type": "future", "data": {"v": 1}}]},
+        {
+            "id": "u1",
+            "role": "user",
+            "content": [{"type": "text", "text": "hello"}],
+            "author": HUMAN,
+        },
+        {
+            "id": "a1",
+            "role": "assistant",
+            "content": [{"type": "reasoning", "text": "why"}],
+            "author": AGENT,
+        },
+        {"id": "t1", "role": "tool", "tool_call_id": "c1", "content": [], "author": TOOL},
+        {
+            "id": "a2",
+            "role": "assistant",
+            "content": [{"type": "future", "data": {"v": 1}}],
+            "author": AGENT,
+        },
     ],
 )
 def test_valid_messages(message):
@@ -62,6 +82,7 @@ def test_reasoning_fixture_and_generation_validate():
         "role": "assistant",
         "content": [{"type": "reasoning", "text": "private"}, {"type": "text", "text": "reply"}],
         "generation": {"backend_id": "conformance"},
+        "author": AGENT,
     }
     jsonschema.validate(message, SCHEMA)
     event_schema = json.loads((Path(__file__).parents[2] / "api/schemas/event.json").read_text())

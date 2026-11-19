@@ -7,6 +7,7 @@ from dataclasses import asdict, replace
 
 from aodev_core.domain import (
     AssistantMessage,
+    Author,
     GenerationInfo,
     Message,
     ReasoningPart,
@@ -24,6 +25,21 @@ def stored_message(message: Message, timestamp: str) -> Message:
     if isinstance(message, SystemMessage):
         raise ValueError("system messages cannot be stored in sessions")
     return replace(message, created_at=message.created_at or timestamp, allow_unknown=True)
+
+
+def author_to_json(author: Author | None) -> str | None:
+    """Serialize an author identity, or ``None`` when the message has none."""
+    if author is None:
+        return None
+    return json.dumps({"kind": author.kind, "id": author.id}, ensure_ascii=False)
+
+
+def author_from_json(text: str | None) -> Author | None:
+    """Read back an author identity, or ``None`` when the row carries none."""
+    if not text:
+        return None
+    data = json.loads(text)
+    return Author(kind=data["kind"], id=data["id"])
 
 
 def parts_to_json(message: Message) -> str:
@@ -58,6 +74,7 @@ def row_to_message(row) -> Message:
         "id": row["id"],
         "content": tuple(parts),
         "created_at": row["created_at"],
+        "author": author_from_json(row["author_json"]),
         "allow_unknown": True,
     }
     if row["role"] == "user":

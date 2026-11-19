@@ -2,8 +2,10 @@ import re
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, timedelta
 
+from aodev_core.authors import builtin_tool_author
 from aodev_core.domain import (
     AgentConfig,
+    Author,
     BackendStatus,
     Capabilities,
     CompletionChunk,
@@ -117,6 +119,9 @@ class FakeTool:
 class FakeRegistry:
     def get(self, name: str) -> Tool:
         return FakeTool()
+
+    def author_for(self, name: str) -> Author:
+        return builtin_tool_author(name)
 
     def specs(self) -> Sequence[ToolSpec]:
         return (ToolSpec(name="echo"),)

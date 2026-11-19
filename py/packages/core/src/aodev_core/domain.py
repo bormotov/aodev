@@ -40,6 +40,24 @@ ROLES: tuple[Role, ...] = ("system", "user", "assistant", "tool")
 
 
 @dataclass(frozen=True, slots=True)
+class Author:
+    """Identity of the producer of a transcript message.
+
+    ``kind`` identifies the producer category (human, agent, tool, unknown) and
+    ``id`` is an opaque producer identifier. Tool ids distinguish sources.
+    """
+
+    kind: str
+    id: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, str) or not self.kind:
+            raise ValueError("author kind is required")
+        if not isinstance(self.id, str) or not self.id:
+            raise ValueError("author id is required")
+
+
+@dataclass(frozen=True, slots=True)
 class ToolCall:
     """A request from the model to invoke a tool."""
 
@@ -94,6 +112,11 @@ def _validate_parts(content: tuple[ContentPart, ...], *, reasoning: bool, unknow
         raise ValueError("content part is not valid for this message")
 
 
+def _validate_author(author: Author | None) -> None:
+    if author is not None and not isinstance(author, Author):
+        raise ValueError("author must be an Author")
+
+
 class _MessageText:
     __slots__ = ()
     content: tuple[ContentPart, ...]
@@ -123,6 +146,7 @@ class UserMessage(_MessageText):
     id: str
     content: tuple[ContentPart, ...]
     created_at: str | None = None
+    author: Author | None = None
     allow_unknown: InitVar[bool] = False
     role: Literal["user"] = field(default="user", init=False)
 
@@ -130,6 +154,7 @@ class UserMessage(_MessageText):
         if not self.id:
             raise ValueError("message id is required")
         _validate_parts(self.content, reasoning=False, unknown=allow_unknown)
+        _validate_author(self.author)
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +164,7 @@ class AssistantMessage(_MessageText):
     tool_calls: tuple[ToolCall, ...] = ()
     generation: GenerationInfo | None = None
     created_at: str | None = None
+    author: Author | None = None
     allow_unknown: InitVar[bool] = False
     role: Literal["assistant"] = field(default="assistant", init=False)
 
@@ -146,6 +172,7 @@ class AssistantMessage(_MessageText):
         if not self.id:
             raise ValueError("message id is required")
         _validate_parts(self.content, reasoning=True, unknown=allow_unknown)
+        _validate_author(self.author)
         if not isinstance(self.tool_calls, tuple) or not all(
             isinstance(c, ToolCall) for c in self.tool_calls
         ):
@@ -158,6 +185,7 @@ class ToolMessage(_MessageText):
     tool_call_id: str
     content: tuple[ContentPart, ...]
     created_at: str | None = None
+    author: Author | None = None
     allow_unknown: InitVar[bool] = False
     role: Literal["tool"] = field(default="tool", init=False)
 
@@ -167,6 +195,7 @@ class ToolMessage(_MessageText):
         if not self.tool_call_id:
             raise ValueError("tool_call_id is required")
         _validate_parts(self.content, reasoning=False, unknown=allow_unknown)
+        _validate_author(self.author)
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,10 +225,16 @@ class ToolSpec:
 
 @dataclass(frozen=True, slots=True)
 class ToolResult:
-    """The outcome of a tool invocation, linked to the originating call."""
+    """The outcome of a tool invocation, linked to the originating call.
+
+    ``author`` names the producer of ``content``: the registry entry that was
+    actually invoked, or the runtime that synthesized an error. It travels with
+    the outcome so both execution modes attribute a result the same way.
+    """
 
     tool_call_id: str
     content: str
+    author: Author | None = None
 
 
 @dataclass(frozen=True, slots=True)

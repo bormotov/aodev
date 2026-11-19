@@ -4,7 +4,14 @@
   "title": "Session",
   "description": "A conversation context and its ordered history. The agent configuration is stored with the session as an immutable snapshot.",
   "type": "object",
-  "required": ["id", "title", "created_at", "updated_at", "message_count"],
+  "required": [
+    "id",
+    "title",
+    "created_at",
+    "updated_at",
+    "message_count",
+    "participants"
+  ],
   "properties": {
     "id": {
       "type": "string",
@@ -14,7 +21,11 @@
     "agent": {
       "type": "object",
       "description": "Immutable agent configuration snapshot used to create the session.",
-      "required": ["system_prompt", "backend_id", "max_steps"],
+      "required": [
+        "system_prompt",
+        "backend_id",
+        "max_steps"
+      ],
       "properties": {
         "system_prompt": {
           "type": "string",
@@ -38,7 +49,10 @@
       "description": "User-facing session title."
     },
     "active_turn_id": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "pattern": "^[A-Za-z0-9_-]{1,128}$",
       "description": "Id of the currently active turn, if any."
     },
@@ -56,7 +70,36 @@
       "type": "integer",
       "minimum": 0,
       "description": "Number of messages in the session history."
+    },
+    "participants": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Participant"
+      }
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "$defs": {
+    "Participant": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
 }

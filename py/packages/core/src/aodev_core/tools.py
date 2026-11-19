@@ -6,7 +6,14 @@ import concurrent.futures
 import threading
 from collections.abc import Iterable, Sequence
 
-from aodev_core.domain import ToolCall, ToolResult, ToolSpec
+from aodev_core.authors import (
+    BUILTIN_SOURCE_INSTANCE,
+    BUILTIN_SOURCE_TYPE,
+    TOOL_KIND,
+    native_executor_author,
+    tool_author_id,
+)
+from aodev_core.domain import Author, ToolCall, ToolResult, ToolSpec
 from aodev_core.errors import ToolNotFound
 from aodev_core.protocols import Tool
 
@@ -28,14 +35,49 @@ class StubTool:
 
 
 class ToolRegistry:
-    """An in-memory tool registry keyed by tool name."""
+    """An in-memory tool registry keyed by tool name.
 
-    def __init__(self, tools: Iterable[Tool] = ()) -> None:
-        self._tools = {tool.spec.name: tool for tool in tools}
+    Each entry records the identity of the producer behind it, encoded from the
+    source type, the source instance and a producer key. Built-in registrations
+    default the producer key to the tool's own name, which is exactly the
+    identity the SQLite backfill assigns, so a tool keeps one identity across an
+    upgrade. An agent-backed registration passes the agent's stable id instead,
+    so the identity does not depend on the tool's advertised alias.
+
+    Identity is fixed when the entry is registered and read back with
+    :meth:`author_for`, so a provider-reported name or a call alias can never
+    select it.
+    """
+
+    def __init__(
+        self,
+        tools: Iterable[Tool] = (),
+        *,
+        source_type: str = BUILTIN_SOURCE_TYPE,
+        source_instance: str = BUILTIN_SOURCE_INSTANCE,
+        producer_key: str | None = None,
+    ) -> None:
+        self._tools: dict[str, Tool] = {}
+        self._authors: dict[str, Author] = {}
+        for tool in tools:
+            key = producer_key if producer_key is not None else tool.spec.name
+            self._tools[tool.spec.name] = tool
+            self._authors[tool.spec.name] = Author(
+                kind=TOOL_KIND,
+                id=tool_author_id(source_type, source_instance, key),
+            )
 
     def get(self, name: str) -> Tool:
         try:
             return self._tools[name]
+        except KeyError:
+            raise ToolNotFound(name) from None
+
+    def author_for(self, name: str) -> Author:
+        """The identity of the producer behind the registered entry ``name``."""
+
+        try:
+            return self._authors[name]
         except KeyError:
             raise ToolNotFound(name) from None
 
@@ -66,7 +108,11 @@ class NativeToolExecutor:
         """Submit a call and block until the loop executed or rejected it."""
         with self._lock:
             if self._closed:
-                return ToolResult(tool_call_id=call.id, content=f"[aborted] {self._abort_detail}")
+                return ToolResult(
+                    tool_call_id=call.id,
+                    content=f"[aborted] {self._abort_detail}",
+                    author=native_executor_author(),
+                )
             settled = self._settled.pop(call.id, None)
             if settled is not None:
                 return settled
@@ -103,7 +149,13 @@ class NativeToolExecutor:
             self._settled.clear()
         for call_id, future in waiters:
             if not future.done():
-                future.set_result(ToolResult(tool_call_id=call_id, content=f"[aborted] {detail}"))
+                future.set_result(
+                    ToolResult(
+                        tool_call_id=call_id,
+                        content=f"[aborted] {detail}",
+                        author=native_executor_author(),
+                    )
+                )
 
     def _release(self, call_id: str, result: ToolResult) -> None:
         with self._lock:
@@ -115,4 +167,14 @@ class NativeToolExecutor:
 
 
 def _error_result(call: ToolCall, detail: str) -> ToolResult:
-    return ToolResult(tool_call_id=call.id, content=f"[tool error] {detail}")
+    """Error text synthesized by the executor itself.
+
+    It is attributed to the runtime rather than to the tool, because the tool
+    never produced it; successful output keeps the tool's own identity.
+    """
+
+    return ToolResult(
+        tool_call_id=call.id,
+        content=f"[tool error] {detail}",
+        author=native_executor_author(),
+    )

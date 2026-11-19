@@ -10,9 +10,16 @@ from datetime import datetime
 from pathlib import Path
 
 import aiosqlite
+from aodev_core.authors import (
+    agent_author,
+    builtin_tool_author,
+    local_human_author,
+    unknown_author,
+)
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
+    Author,
     Message,
     Page,
     Session,
@@ -32,13 +39,18 @@ from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from loguru import logger
 
 from aodev_store.message_codec import (
+    author_to_json,
     generation_to_json,
     parts_to_json,
     row_to_message,
     stored_message,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+
+# The schema version that added message authors. Databases below it are
+# backfilled with an author identity when they are upgraded.
+AUTHOR_SCHEMA_VERSION = 4
 
 # Ordered migrations, one entry per schema version. A migration is applied when
 # the database's PRAGMA user_version is below its version. Migrations run inside
@@ -122,6 +134,12 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         ALTER TABLE messages_new RENAME TO messages;
         """,
     ),
+    (
+        4,
+        """
+        ALTER TABLE messages ADD COLUMN author_json TEXT;
+        """,
+    ),
 )
 
 
@@ -140,17 +158,32 @@ def _agent_to_json(agent: AgentConfig | None) -> str:
     )
 
 
-def _agent_from_json(text: str) -> AgentConfig | None:
+def _agent_from_json(text: str | None) -> AgentConfig | None:
     if not text:
         return None
     data = json.loads(text)
+    agent_id = data.get("id")
+    if not isinstance(agent_id, str) or not agent_id:
+        # A snapshot without a usable id identifies no agent, so legacy history
+        # that carries one cannot name an author.
+        return None
+    try:
+        max_steps = int(data.get("max_steps", 8))
+    except (TypeError, ValueError):
+        max_steps = 8
     return AgentConfig(
-        id=data["id"],
+        id=agent_id,
         name=data.get("name", ""),
         system_prompt=data.get("system_prompt", ""),
-        max_steps=int(data.get("max_steps", 8)),
+        max_steps=max_steps,
         backend_id=data.get("backend_id", "stub"),
     )
+
+
+def _stored_agent_id(text: str | None) -> str | None:
+    """Read the agent id from a stored agent snapshot, if it is recoverable."""
+    agent = _agent_from_json(text)
+    return agent.id if agent is not None else None
 
 
 def _tool_calls_to_json(tool_calls: tuple[ToolCall, ...]) -> str:
@@ -246,7 +279,8 @@ class SqliteSessionStore:
                     f"database schema version {user_version} is newer than this code understands "
                     f"(max {SCHEMA_VERSION})"
                 )
-            if 0 < user_version < 3:
+            starting_version = user_version
+            if 0 < user_version < SCHEMA_VERSION:
                 await self._backup_before_migration(user_version)
             for version, sql in MIGRATIONS:
                 if version > user_version:
@@ -268,10 +302,82 @@ class SqliteSessionStore:
                             await conn.execute(statement)
                     await conn.execute(f"PRAGMA user_version = {version}")
                     user_version = version
+            if starting_version < AUTHOR_SCHEMA_VERSION <= user_version:
+                # The author backfill runs in the same transaction as the
+                # migration that added the column, after the typed content
+                # conversion, so a failure leaves the original schema intact.
+                await self._backfill_authors(conn)
             await conn.commit()
         except BaseException:
             await conn.rollback()
             raise
+
+    async def _backfill_authors(self, conn: aiosqlite.Connection) -> None:
+        """Assign an author to every message stored before the author schema.
+
+        User messages identify the implicit local human. Assistant messages
+        identify the session's stored agent when it is recoverable. A tool
+        result identifies the tool named in the nearest preceding matching
+        assistant call. Anything that cannot be recovered keeps its data and
+        carries a reserved identity marking its original author as unknown.
+        """
+
+        agent_ids: dict[str, str | None] = {}
+        sessions = await conn.execute("SELECT id, agent FROM sessions")
+        for row in await sessions.fetchall():
+            agent_ids[row["id"]] = _stored_agent_id(row["agent"])
+
+        cursor = await conn.execute(
+            "SELECT session_id, seq, role, tool_calls, tool_call_id FROM messages "
+            "ORDER BY session_id, seq"
+        )
+        rows = await cursor.fetchall()
+
+        # Call names seen so far in the current session, so a tool result
+        # resolves against the nearest preceding matching assistant call.
+        calls: dict[str, str] = {}
+        current_session: str | None = None
+        backfilled = 0
+        for row in rows:
+            if row["session_id"] != current_session:
+                current_session = row["session_id"]
+                calls = {}
+            role = row["role"]
+            if role == "assistant":
+                for call in json.loads(row["tool_calls"] or "[]"):
+                    calls[call["id"]] = call["name"]
+            author = self._legacy_author(
+                role=role,
+                agent_id=agent_ids.get(row["session_id"]),
+                call_name=calls.get(row["tool_call_id"]) if role == "tool" else None,
+            )
+            await conn.execute(
+                "UPDATE messages SET author_json = ? WHERE session_id = ? AND seq = ?",
+                (author_to_json(author), row["session_id"], row["seq"]),
+            )
+            backfilled += 1
+        if backfilled:
+            logger.info("backfilled authors for {} legacy messages", backfilled)
+
+    @staticmethod
+    def _legacy_author(
+        *,
+        role: str,
+        agent_id: str | None,
+        call_name: str | None,
+    ) -> Author:
+        """Resolve the author of a legacy message from what history supports."""
+        if role == "user":
+            return local_human_author()
+        if role == "assistant":
+            if agent_id:
+                return agent_author(agent_id)
+            return unknown_author("assistant")
+        if role == "tool":
+            if call_name:
+                return builtin_tool_author(call_name)
+            return unknown_author("tool")
+        return unknown_author(role)
 
     async def _backup_before_migration(self, version: int) -> None:
         backup = self._path.with_name(f"{self._path.name}.bak-{version}")
@@ -329,7 +435,7 @@ class SqliteSessionStore:
             cursor = await conn.execute(
                 """
                 SELECT id, seq, role, content_json, generation_json, tool_calls,
-                       tool_call_id, created_at
+                       tool_call_id, created_at, author_json
                 FROM messages
                 WHERE session_id = ?
                 ORDER BY seq
@@ -386,8 +492,8 @@ class SqliteSessionStore:
                         """
                         INSERT INTO messages
                             (session_id, seq, id, role, content_json, tool_calls,
-                             tool_call_id, created_at, generation_json)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             tool_call_id, created_at, generation_json, author_json)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             session_id,
@@ -401,6 +507,7 @@ class SqliteSessionStore:
                             message.tool_call_id if message.role == "tool" else None,
                             message.created_at or now,
                             generation_to_json(message),
+                            author_to_json(message.author),
                         ),
                     )
                     stored.append(stored_message(message, now))
@@ -427,7 +534,7 @@ class SqliteSessionStore:
             params: list = [session_id]
             sql = (
                 "SELECT id, seq, role, content_json, generation_json, tool_calls, "
-                "tool_call_id, created_at "
+                "tool_call_id, created_at, author_json "
                 "FROM messages WHERE session_id = ?"
             )
             if cursor is not None:

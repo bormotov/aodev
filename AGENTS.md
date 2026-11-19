@@ -221,10 +221,39 @@ Rules for changing the API contract:
   test; a database newer than the code understands is refused with `StorageError`. Message text is
   never logged above `DEBUG`.
 
+- Message authors: every transcript message carries an immutable author identity — a `kind` and an
+  opaque `id` — stored with the message in both session stores. The identity is transcript metadata
+  and never becomes model input. The `authors` module in `aodev-core` owns the identities this
+  implementation uses, so a live turn, a stored message and a message backfilled from legacy history
+  describe the same producer identically; built-in tool registrations and the migration share one
+  identity constructor. A tool result takes its identity from the registry entry that was actually
+  invoked — fixed at registration from the source, instance and producer key, never from a name a
+  provider reported — while error text the native executor synthesizes carries its own reserved
+  identity. SQLite schema version 4 added the author column and backfills existing rows
+  in the same upgrade transaction that converts legacy content. The backfill is an approximation:
+  user messages identify the implicit local human, assistant messages identify the session's stored
+  agent when one is recoverable, and a tool result identifies the tool named in the nearest preceding
+  matching assistant call under the built-in source. History that supports no such answer keeps its
+  data and carries a reserved `unknown` identity naming its legacy source category. To roll back the
+  author migration, stop the server and restore the `<database>.bak-<version>` backup with its
+  matching older code. When the first real owner replaces the implicit local human, the history
+  authored by `local-human` is reassigned to that owner.
+
+- Viewer identity: `GET /v1/me` (operation id `getMe`) returns the current viewer as a participant.
+  It rides the existing bearer flow rather than the public path list, so it answers `401` with a
+  bearer challenge when authentication is enabled and returns the viewer when it is disabled. The
+  same resolution backs `createTurn`, so the viewer and the user message it submits always report
+  one implicit local human (`local-human`); that id is independent of token material, so rotating a
+  credential never changes who a request is seen as. Turn input stays strict — a client-supplied
+  `author` is rejected with `400 validation_error`, because the server owns author assignment.
+
 - Session commands: `aodev run`/`aodev chat` continue a session with `--session ID` (unique prefix
   allowed) or `--last`, and `--title` names a new session; `--system-prompt` is rejected when
   continuing. `aodev sessions {list,show,rename,delete,export}` manage sessions; `show --reasoning` reveals
-  reasoning and `show --full` includes generation details. JSON exports preserve typed parts and
+  reasoning and `show --full` includes generation details. Text and Markdown views label every
+  message with its author: a known participant label (currently the agent's name) or `kind:id` as
+  the fallback, and a tool result keeps its `(reply to <call id>)` reference alongside its label.
+  JSON views and exports carry each message's full `author`. JSON exports preserve typed parts and
   Markdown exports include quoted reasoning. `aodev db info`
   reports database details. `--ephemeral` selects the in-memory store and leaves no file behind.
 

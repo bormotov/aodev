@@ -21,6 +21,7 @@ describe("turn reducer", () => {
       message: {
         id: "m1",
         role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
         content: [
           { type: "reasoning", text: "think" },
           { type: "text", text: "complete" },
@@ -98,6 +99,7 @@ describe("turn reducer", () => {
       message: {
         id: "m1",
         role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
         content: [
           { type: "text", text: "Hello " },
           { type: "text", text: "world!" },

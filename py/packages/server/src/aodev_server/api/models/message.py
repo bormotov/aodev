@@ -59,6 +59,14 @@ class GenerationInfo(BaseModel):
     duration_ms: int | None = Field(None, ge=0)
 
 
+class Author(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: str = Field(..., min_length=1)
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
 class UserMessage(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -67,6 +75,7 @@ class UserMessage(BaseModel):
     role: Literal["user"]
     content: list[TextPart | UnknownPart]
     created_at: AwareDatetime | None = None
+    author: Author
 
 
 class AssistantMessage(BaseModel):
@@ -79,6 +88,7 @@ class AssistantMessage(BaseModel):
     created_at: AwareDatetime | None = None
     tool_calls: list[ToolCall] | None = None
     generation: GenerationInfo | None = None
+    author: Author
 
 
 class ToolMessage(BaseModel):
@@ -90,6 +100,7 @@ class ToolMessage(BaseModel):
     content: list[TextPart | UnknownPart]
     created_at: AwareDatetime | None = None
     tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    author: Author
 
 
 class Message(RootModel[UserMessage | AssistantMessage | ToolMessage]):

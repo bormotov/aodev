@@ -18,6 +18,7 @@ it("renders Markdown without HTML, unsafe links or remote images, and copies cod
       message={{
         id: "m",
         role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
         content: [
           {
             type: "text",
@@ -41,6 +42,7 @@ it("collapses reasoning, ignores unknown parts and displays generation metadata"
       message={{
         id: "m",
         role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
         content: [
           { type: "reasoning", text: "private thought" },
           { type: "future", payload: "ignored" },
@@ -69,6 +71,7 @@ it("joins adjacent legacy text parts into a single paragraph", () => {
       message={{
         id: "m",
         role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
         content: [
           { type: "text", text: "Hello " },
           { type: "text", text: "world" },
@@ -86,6 +89,7 @@ it("preserves authored Markdown paragraph breaks when joining fragments", () => 
       message={{
         id: "m",
         role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
         content: [
           { type: "text", text: "Para one\n\n" },
           { type: "text", text: "Para two" },
@@ -104,6 +108,7 @@ it("does not join text across a reasoning boundary", () => {
       message={{
         id: "m",
         role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
         content: [
           { type: "text", text: "Before" },
           { type: "reasoning", text: "private" },

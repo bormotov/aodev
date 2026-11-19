@@ -3,8 +3,10 @@ import threading
 from collections.abc import AsyncIterator, Sequence
 
 import pytest
+from aodev_core.authors import agent_author, builtin_tool_author, local_human_author
 from aodev_core.domain import (
     AgentConfig,
+    Author,
     Capabilities,
     Completion,
     CompletionChunk,
@@ -22,6 +24,7 @@ from aodev_core.domain import (
     ToolMode,
     ToolResult,
     Usage,
+    UserMessage,
 )
 from aodev_core.errors import (
     BackendError,
@@ -44,6 +47,7 @@ from aodev_core.events import (
 from aodev_core.logging import setup_logging
 from aodev_core.loop import MEMORY_RECALL_LIMIT, AgentLoop
 from aodev_core.protocols import InferenceBackend
+from aodev_core.tools import StubTool, ToolRegistry
 from helpers import (
     BlockingBackend,
     FakeClock,
@@ -1077,3 +1081,152 @@ async def test_generation_metadata_accompanies_tool_calls_and_is_reproducible() 
         ]
 
     assert metadata(first) == metadata(second)
+
+
+# -- author identity ------------------------------------------------------
+
+
+async def test_string_input_carries_the_local_human() -> None:
+    """The CLI's string entry point supplies the same local identity."""
+
+    agent = AgentConfig(id="agent-1", name="aodev")
+    store = FakeStore()
+    session_id = (await store.create(agent)).id
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
+    loop = build_loop(backend, store=store)
+
+    events = [event async for event in loop.run(agent, session_id, user_input="hello")]
+
+    assert isinstance(events[-1], TurnFinished)
+    session = await store.get(session_id)
+    assert [m.author for m in session.messages] == [
+        local_human_author(),
+        agent_author("agent-1"),
+    ]
+
+
+async def test_prepared_input_is_appended_once_and_keeps_its_author() -> None:
+    agent = AgentConfig(id="agent-1", name="aodev")
+    store = FakeStore()
+    session_id = (await store.create(agent)).id
+    supplied = Author(kind="human", id="someone-else")
+    prepared = UserMessage(id="prepared-1", content=(TextPart("hi"),), author=supplied)
+    await store.append(session_id, [prepared])
+
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
+    loop = build_loop(backend, store=store)
+    events = [
+        event async for event in loop.run(agent, session_id, prepared, already_persisted=True)
+    ]
+
+    assert isinstance(events[-1], TurnFinished)
+    session = await store.get(session_id)
+    # Appended once: the prepared message plus the reply, nothing duplicated.
+    assert [m.role for m in session.messages] == ["user", "assistant"]
+    assert session.messages[0].author == supplied
+    assert session.messages[1].author == agent_author("agent-1")
+
+
+async def test_a_backend_override_leaves_the_agent_identity_intact() -> None:
+    agent = AgentConfig(id="agent-1", name="aodev", backend_id="stub")
+    store = FakeStore()
+    session_id = (await store.create(agent)).id
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
+    loop = build_loop(backend, store=store)
+
+    overridden = AgentConfig(id="agent-1", name="aodev", backend_id="other", max_steps=2)
+    events = [event async for event in loop.run(overridden, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFinished)
+    session = await store.get(session_id)
+    assert session.messages[1].author == agent_author("agent-1")
+
+
+async def test_tool_results_carry_the_registry_producer_identity() -> None:
+    call = ToolCall(id="call-1", name="echo")
+    backend = ScriptedBackend(
+        Completion(tool_calls=(call,)),
+        Completion(content=(TextPart("done"),)),
+    )
+    store = FakeStore()
+    registry = ToolRegistry([StubTool("echo")])
+    loop = build_loop(backend, store=store, tools=registry)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFinished)
+    session = await store.get(session_id)
+    tool_message = next(m for m in session.messages if m.role == "tool")
+    assert tool_message.author == registry.author_for("echo")
+    assert tool_message.author == builtin_tool_author("echo")
+    # Result-to-call linkage still uses the call id.
+    assert tool_message.tool_call_id == "call-1"
+
+
+async def test_native_mode_carries_agent_and_tool_identities() -> None:
+    call = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
+    backend = NativeChunkBackend(
+        ToolCallChunk(call),
+        TextDelta("done"),
+        Done(),
+    )
+    store = FakeStore()
+    registry = ToolRegistry([StubTool("echo")])
+    loop = build_loop(backend, store=store, tools=registry)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFinished)
+    session = await store.get(session_id)
+    assistants = [m for m in session.messages if m.role == "assistant"]
+    tool_message = next(m for m in session.messages if m.role == "tool")
+    assert assistants and all(m.author == agent_author("agent-1") for m in assistants)
+    assert tool_message.author == registry.author_for("echo")
+    assert tool_message.tool_call_id == "call-1"
+
+
+async def test_failure_retains_the_authors_of_committed_messages() -> None:
+    call = ToolCall(id="call-1", name="echo")
+    backend = ScriptedBackend(Completion(tool_calls=(call,)))
+    store = FakeStore()
+    registry = FakeToolRegistry(RecordingTool("echo", error=RuntimeError("boom")))
+    loop = build_loop(backend, store=store, tools=registry)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFailed)
+    session = await store.get(session_id)
+    # The messages stored before the failure keep the authors they were given.
+    assert [m.author for m in session.messages] == [
+        local_human_author(),
+        agent_author("agent-1"),
+    ]
+
+
+async def test_prompt_construction_drops_authors() -> None:
+    agent = AgentConfig(id="agent-1", name="aodev")
+    store = FakeStore()
+    session_id = (await store.create(agent)).id
+    await store.append(
+        session_id,
+        [UserMessage(id="u1", content=(TextPart("hi"),), author=local_human_author())],
+    )
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
+    loop = build_loop(backend, store=store)
+
+    events = [event async for event in loop.run(agent, session_id, user_input="again")]
+
+    assert isinstance(events[-1], TurnFinished)
+    prompt = backend.requests[0].messages
+    assert len(prompt) >= 2
+    assert all(message.author is None for message in prompt)
+
+    # The stored history keeps its authors even though the prompt drops them.
+    session = await store.get(session_id)
+    assert session.messages[0].author == local_human_author()

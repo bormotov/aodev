@@ -231,3 +231,39 @@ def test_ollama_think_configuration_and_prompt_isolation():
     body = backend._build_request(CompletionRequest(messages=(message,)))
     assert body["think"] == "high"
     assert body["messages"] == [{"role": "assistant", "content": "visible"}]
+
+
+def test_authors_do_not_reach_the_ollama_payload() -> None:
+    """Author identity is transcript metadata, never model input."""
+
+    from aodev_core.authors import agent_author, builtin_tool_author, local_human_author
+
+    plain = [
+        UserMessage(id="m2", content=(TextPart("hello"),)),
+        AssistantMessage(
+            id="m3",
+            content=(TextPart("hi"),),
+            tool_calls=(ToolCall(id="c1", name="echo"),),
+        ),
+        ToolMessage(id="m4", tool_call_id="c1", content=(TextPart("ok"),)),
+    ]
+    authored = [
+        UserMessage(id="m2", content=(TextPart("hello"),), author=local_human_author()),
+        AssistantMessage(
+            id="m3",
+            content=(TextPart("hi"),),
+            tool_calls=(ToolCall(id="c1", name="echo"),),
+            author=agent_author("agent-1"),
+        ),
+        ToolMessage(
+            id="m4",
+            tool_call_id="c1",
+            content=(TextPart("ok"),),
+            author=builtin_tool_author("echo"),
+        ),
+    ]
+
+    payload = messages_to_ollama(authored)
+
+    assert payload == messages_to_ollama(plain)
+    assert all("author" not in entry for entry in payload)

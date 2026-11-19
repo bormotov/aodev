@@ -14,8 +14,12 @@ import pytest
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
+    Author,
+    GenerationInfo,
+    ReasoningPart,
     SessionSummary,
     TextPart,
+    ToolCall,
     ToolMessage,
     Turn,
     UserMessage,
@@ -279,6 +283,108 @@ async def test_append_returns_stored_messages_with_ids_and_timestamps(
     stored = await session_store.append(session.id, messages, expected_count=0)
     assert [m.id for m in stored] == ["m-1"]
     assert stored[0].created_at is not None
+
+
+# -- authors -------------------------------------------------------------
+
+HUMAN_AUTHOR = Author(kind="human", id="local-human")
+AGENT_AUTHOR = Author(kind="agent", id="agent-1")
+TOOL_AUTHOR = Author(kind="tool", id="builtin_echo_0123456789abcdef")
+
+
+async def test_append_preserves_authors(session_store: SessionStore) -> None:
+    session = await _create(session_store)
+    messages = [
+        UserMessage(id="m-1", content=(TextPart("one"),), author=HUMAN_AUTHOR),
+        AssistantMessage(id="m-2", content=(TextPart("two"),), author=AGENT_AUTHOR),
+        ToolMessage(
+            id="m-3", content=(TextPart("three"),), tool_call_id="call-1", author=TOOL_AUTHOR
+        ),
+    ]
+
+    await session_store.append(session.id, messages, expected_count=0)
+
+    stored = await session_store.get(session.id)
+    assert [m.author for m in stored.messages] == [HUMAN_AUTHOR, AGENT_AUTHOR, TOOL_AUTHOR]
+
+
+async def test_append_returns_stored_messages_with_their_authors(
+    session_store: SessionStore,
+) -> None:
+    session = await _create(session_store)
+    messages = [UserMessage(id="m-1", content=(TextPart("one"),), author=HUMAN_AUTHOR)]
+
+    stored = await session_store.append(session.id, messages, expected_count=0)
+
+    assert stored[0].author == HUMAN_AUTHOR
+
+
+async def test_list_messages_preserves_authors_across_pages(
+    session_store: SessionStore,
+) -> None:
+    session = await _create(session_store)
+    messages = [
+        UserMessage(id=f"m-{index}", content=(TextPart(str(index)),), author=HUMAN_AUTHOR)
+        for index in range(4)
+    ]
+    await session_store.append(session.id, messages, expected_count=0)
+
+    authors: list[Author | None] = []
+    cursor: str | None = None
+    while True:
+        page = await session_store.list_messages(session.id, limit=2, cursor=cursor)
+        authors.extend(message.author for message in page.items)
+        if page.cursor is None:
+            break
+        cursor = page.cursor
+
+    assert authors == [HUMAN_AUTHOR] * 4
+
+
+async def test_author_survives_alongside_typed_content_and_linkage(
+    session_store: SessionStore,
+) -> None:
+    session = await _create(session_store)
+    call = ToolCall(id="call-1", name="echo", arguments={"text": "hi"})
+    messages = [
+        UserMessage(id="m-1", content=(TextPart("one"),), author=HUMAN_AUTHOR),
+        AssistantMessage(
+            id="m-2",
+            content=(ReasoningPart("because"), TextPart("two")),
+            tool_calls=(call,),
+            generation=GenerationInfo(backend_id="stub", model="stub-model"),
+            author=AGENT_AUTHOR,
+        ),
+        ToolMessage(
+            id="m-3", content=(TextPart("three"),), tool_call_id="call-1", author=TOOL_AUTHOR
+        ),
+    ]
+
+    await session_store.append(session.id, messages, expected_count=0)
+
+    stored = await session_store.get(session.id)
+    assistant = stored.messages[1]
+    tool = stored.messages[2]
+    assert assistant.author == AGENT_AUTHOR
+    assert assistant.content == (ReasoningPart("because"), TextPart("two"))
+    assert assistant.tool_calls == (call,)
+    assert assistant.generation == GenerationInfo(backend_id="stub", model="stub-model")
+    assert tool.author == TOOL_AUTHOR
+    assert tool.tool_call_id == "call-1"
+
+
+async def test_messages_without_an_author_stay_without_one(
+    session_store: SessionStore,
+) -> None:
+    """Producers start supplying authors in later tasks; until then they are optional."""
+
+    session = await _create(session_store)
+    await session_store.append(
+        session.id, [UserMessage(id="m-1", content=(TextPart("one"),))], expected_count=0
+    )
+
+    stored = await session_store.get(session.id)
+    assert stored.messages[0].author is None
 
 
 async def test_turn_create_and_get(turn_store: TurnStore) -> None:
