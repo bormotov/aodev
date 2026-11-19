@@ -1,4 +1,4 @@
-"""Read-only workspace tools: turn-local navigation and bounded file inspection.
+"""Workspace tools: turn-local navigation, bounded file inspection and editing.
 
 The workspace root comes from operator configuration (``[workspace].root``).
 Every operation re-resolves its path from the root with directory-relative
@@ -7,16 +7,24 @@ escape the root or traverse a link even when the filesystem changes after a
 path was checked. Synchronous filesystem work runs in a worker thread; that
 worker owns and closes every descriptor on all paths, including after the
 turn coroutine is cancelled while it is still running.
+
+Editing is opt-in and separate from inspection: ``edit`` replaces one literal
+occurrence in an existing UTF-8 file and commits it through a temporary
+sibling, so a reader sees either the old or the new contents. Edits to one
+workspace root are serialized across turns, so two calls cannot both replace
+the same fragment.
 """
 
 from __future__ import annotations
 
 import asyncio
 import errno
+import itertools
 import os
 import shlex
 import stat
 import subprocess
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
@@ -28,6 +36,9 @@ from aodev_server.tools import ToolArgumentError, checked_arguments
 MAX_READ_BYTES = 8 * 1024 * 1024
 MAX_ENTRIES = 10_000
 MAX_OUTPUT_BYTES = 32 * 1024
+
+#: The limit on the edited file and on its proposed replacement.
+MAX_EDIT_BYTES = 8 * 1024 * 1024
 
 EXEC_DEADLINE_SECONDS = 30
 
@@ -41,6 +52,17 @@ _NEWLINE = 0x0A
 # Every open follows no symlinks and never blocks on a special file.
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+# The edited file is opened for writing so a missing write permission is
+# reported before anything is prepared.
+_LEAF_WRITE_FLAGS = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+# The temporary sibling is created exclusively in the target's own directory.
+_TEMP_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+
+# One lock per workspace root, shared by every turn's registry.
+_EDIT_LOCKS: dict[str, threading.Lock] = {}
+_EDIT_LOCKS_GUARD = threading.Lock()
+# Temporary siblings are named with a per-process counter.
+_TEMP_COUNTER = itertools.count()
 
 
 class WorkspaceError(Exception):
@@ -159,6 +181,52 @@ def _walk(
         _close(fd)
         raise
     return fd, tuple(logical)
+
+
+def _open_parent(root: Path, cwd: tuple[str, ...], path: str) -> tuple[int, str, tuple[str, ...]]:
+    """Open the directory that holds the target and return the leaf's name.
+
+    The leaf is not opened here: the caller opens it relative to the returned
+    descriptor, so a symlink at the leaf is refused when it is opened rather
+    than when the path is inspected. Directory components open in order with
+    symlink following disabled, and ``..`` walks the validated ancestry, so a
+    link can never redirect the lookup. The caller owns the returned descriptor.
+    """
+
+    path_parts = _components(path)
+    if not path_parts:
+        raise WorkspaceError("path must name a file")
+    leaf = path_parts[-1]
+    if leaf == "..":
+        raise WorkspaceError("path escapes the workspace root")
+    parts = [*cwd, *path_parts]
+    logical: list[str] = []
+    try:
+        fd = os.open(root, _DIR_FLAGS)
+    except OSError as exc:
+        raise _fs_error("workspace root", exc) from None
+    try:
+        for part in parts[:-1]:
+            if part == "..":
+                if not logical:
+                    raise WorkspaceError("path escapes the workspace root")
+                try:
+                    next_fd = os.open("..", _DIR_FLAGS, dir_fd=fd)
+                except OSError as exc:
+                    raise _fs_error(path, exc) from None
+                logical.pop()
+            else:
+                try:
+                    next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
+                except OSError as exc:
+                    raise _open_error(fd, part, path, exc) from None
+                logical.append(part)
+            os.close(fd)
+            fd = next_fd
+    except BaseException:
+        _close(fd)
+        raise
+    return fd, leaf, tuple(logical)
 
 
 def _require_kind(fd: int, final: Literal["dir", "file", "any"], path: str) -> None:
@@ -400,8 +468,90 @@ def _scan_tree(
     return matches
 
 
+def _edit_lock(root: Path) -> threading.Lock:
+    """The process-wide lock for one workspace root.
+
+    Every turn's registry resolves the same root to the same lock, so two
+    turns cannot read, match and commit one file at the same time.
+    """
+
+    key = str(root)
+    with _EDIT_LOCKS_GUARD:
+        lock = _EDIT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _EDIT_LOCKS[key] = lock
+        return lock
+
+
+def _count_occurrences(data: bytes, needle: bytes) -> int:
+    """Count literal occurrences of ``needle``, counting overlapping ones."""
+
+    count = 0
+    start = 0
+    while True:
+        index = data.find(needle, start)
+        if index < 0:
+            return count
+        count += 1
+        # Advance one byte so an occurrence overlapping the previous one counts.
+        start = index + 1
+
+
+def _replace_once(data: bytes, old: bytes, new: bytes, rel: str) -> bytes:
+    """Replace the single literal occurrence of ``old`` with ``new``.
+
+    Bytes outside the match are preserved exactly, so line endings and the
+    encoding of the surrounding text never change.
+    """
+
+    count = _count_occurrences(data, old)
+    if count == 0:
+        raise WorkspaceError(f"{rel}: text to replace was not found")
+    if count > 1:
+        raise WorkspaceError(f"{rel}: text to replace is not unique ({count} occurrences)")
+    index = data.find(old)
+    result = data[:index] + new + data[index + len(old) :]
+    if len(result) > MAX_EDIT_BYTES:
+        raise WorkspaceError(f"{rel}: result exceeds the edit limit of {MAX_EDIT_BYTES} bytes")
+    return result
+
+
+def _read_for_edit(fd: int, rel: str) -> bytes:
+    """Read a whole regular file within the edit byte limit."""
+
+    size = _file_size(fd, rel)
+    if size > MAX_EDIT_BYTES:
+        raise WorkspaceError(f"{rel}: file exceeds the edit limit of {MAX_EDIT_BYTES} bytes")
+    chunks: list[bytes] = []
+    read = 0
+    try:
+        while read < size:
+            chunk = os.read(fd, min(_READ_CHUNK_BYTES, size - read))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            read += len(chunk)
+    except OSError as exc:
+        raise _fs_error(rel, exc) from None
+    return b"".join(chunks)
+
+
+def _require_unchanged(parent_fd: int, leaf: str, before: os.stat_result, rel: str) -> None:
+    """Refuse to commit over a file that changed while the replacement was prepared."""
+
+    try:
+        current = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
+    except OSError as exc:
+        raise _fs_error(rel, exc) from None
+    if (current.st_dev, current.st_ino) != (before.st_dev, before.st_ino):
+        raise WorkspaceError(f"{rel}: file was replaced during the edit")
+    if current.st_mtime_ns != before.st_mtime_ns or current.st_size != before.st_size:
+        raise WorkspaceError(f"{rel}: file changed during the edit")
+
+
 class Workspace:
-    """A turn-local, read-only view of the configured workspace root."""
+    """A turn-local view of the configured workspace root."""
 
     def __init__(self, root: Path) -> None:
         self._root = Path(root).resolve()
@@ -479,6 +629,104 @@ class Workspace:
         matches.sort(key=lambda match: (match[0], match[1]))
         lines = [f"{_escape(match_rel)}:{number}:{text}" for match_rel, number, text in matches]
         return _fit_output("\n".join(lines))
+
+    def replace_in_file(
+        self,
+        path: str,
+        old_text: str,
+        new_text: str,
+        cancelled: threading.Event | None = None,
+    ) -> str:
+        """Replace one literal occurrence of ``old_text`` in a workspace file.
+
+        The target is resolved relative to the current working directory and
+        committed through a temporary sibling in its own directory, so a reader
+        sees either the old or the new contents. The whole sequence runs under
+        the workspace lock, so a second turn validates its replacement against
+        the latest committed contents.
+        """
+
+        with _edit_lock(self._root):
+            return self._replace_in_file(path, old_text, new_text, cancelled)
+
+    def _replace_in_file(
+        self,
+        path: str,
+        old_text: str,
+        new_text: str,
+        cancelled: threading.Event | None,
+    ) -> str:
+        parent_fd, leaf, logical = _open_parent(self._root, self._cwd, path)
+        rel = _relative((*logical, leaf))
+        leaf_fd: int | None = None
+        try:
+            try:
+                leaf_fd = os.open(leaf, _LEAF_WRITE_FLAGS, dir_fd=parent_fd)
+            except OSError as exc:
+                raise _open_error(parent_fd, leaf, path, exc) from None
+            try:
+                if _fstat_kind(leaf_fd, rel) != "file":
+                    raise WorkspaceError(f"{rel}: not a regular file")
+                before = os.fstat(leaf_fd)
+                data = _read_for_edit(leaf_fd, rel)
+                try:
+                    data.decode("utf-8")
+                except UnicodeDecodeError:
+                    raise WorkspaceError(f"{rel}: not valid UTF-8") from None
+                try:
+                    old = old_text.encode("utf-8")
+                    new = new_text.encode("utf-8")
+                except UnicodeEncodeError:
+                    raise WorkspaceError("edit text is not valid UTF-8") from None
+                result = _replace_once(data, old, new, rel)
+                self._commit(parent_fd, leaf, result, before, rel, cancelled)
+            finally:
+                _close(leaf_fd)
+        finally:
+            _close(parent_fd)
+        return _fit_output(f"edited {rel}")
+
+    def _commit(
+        self,
+        parent_fd: int,
+        leaf: str,
+        data: bytes,
+        before: os.stat_result,
+        rel: str,
+        cancelled: threading.Event | None,
+    ) -> None:
+        """Replace the target's contents with ``data`` through a temporary sibling.
+
+        The replacement is staged in a file created exclusively in the target's
+        own directory, given the target's ordinary permission bits and closed
+        before an atomic rename, so a reader never sees partial contents. A
+        failure before the rename removes the staged file and leaves the
+        original untouched.
+        """
+
+        temp_name = f".aodev-edit-{os.getpid()}-{next(_TEMP_COUNTER)}"
+        temp_fd: int | None = None
+        try:
+            temp_fd = os.open(temp_name, _TEMP_FLAGS, 0o600, dir_fd=parent_fd)
+            written = 0
+            while written < len(data):
+                written += os.write(temp_fd, data[written:])
+            os.fchmod(temp_fd, stat.S_IMODE(before.st_mode))
+            os.fsync(temp_fd)
+            os.close(temp_fd)
+            temp_fd = None
+            _require_unchanged(parent_fd, leaf, before, rel)
+            if cancelled is not None and cancelled.is_set():
+                raise WorkspaceError(f"{rel}: edit was cancelled before it was committed")
+            os.rename(temp_name, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        except BaseException:
+            if temp_fd is not None:
+                _close(temp_fd)
+            try:
+                os.unlink(temp_name, dir_fd=parent_fd)
+            except OSError:
+                pass
+            raise
 
 
 class CdTool:
@@ -809,3 +1057,75 @@ class ExecTool:
         lines.append("stderr:")
         lines.append(err_text if err_text else "(empty)")
         return _fit_output("\n".join(lines))
+
+
+class EditTool:
+    """Replaces one literal occurrence of text in a workspace file.
+
+    The replacement is committed through a temporary sibling in the target's own
+    directory, so a reader sees either the old or the new contents. A call
+    whose text is absent or ambiguous leaves the file untouched.
+    """
+
+    def __init__(self, workspace: Workspace) -> None:
+        self._workspace = workspace
+        self.spec = ToolSpec(
+            name="edit",
+            description=(
+                "Replace one exact occurrence of 'old_text' with 'new_text' in a "
+                "file; the file must exist and contain 'old_text' exactly once. "
+                "The file must be UTF-8 encoded, and the file and the result are "
+                "each limited to 8 MiB. Returns the edited workspace-relative path."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "File relative to the current working directory.",
+                    },
+                    "old_text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": (
+                            "Exact text to replace; must occur exactly once. Compared "
+                            "character by character, including whitespace, line breaks "
+                            "and other non-printable characters."
+                        ),
+                    },
+                    "new_text": {
+                        "type": "string",
+                        "description": "Replacement text; an empty string removes the match.",
+                    },
+                },
+                "required": ["path", "old_text", "new_text"],
+                "additionalProperties": False,
+            },
+        )
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        arguments = checked_arguments(call, "path", "old_text", "new_text")
+        for name in ("path", "old_text", "new_text"):
+            if name not in arguments:
+                raise ToolArgumentError(f"edit requires a '{name}' argument")
+        path = arguments["path"]
+        old_text = arguments["old_text"]
+        new_text = arguments["new_text"]
+        if not isinstance(path, str) or path == "":
+            raise ToolArgumentError("edit path must be a non-empty string")
+        if not isinstance(old_text, str) or old_text == "":
+            raise ToolArgumentError("edit old_text must be a non-empty string")
+        if not isinstance(new_text, str):
+            raise ToolArgumentError("edit new_text must be a string")
+        cancelled = threading.Event()
+        try:
+            content = await asyncio.to_thread(
+                self._workspace.replace_in_file, path, old_text, new_text, cancelled
+            )
+        except asyncio.CancelledError:
+            # The worker keeps running after the turn is cancelled; ask it to
+            # abandon the edit before it commits, so the file stays intact.
+            cancelled.set()
+            raise
+        return ToolResult(tool_call_id=call.id, content=content)

@@ -44,6 +44,7 @@ from aodev_server.config import (
     ServerSettings,
     load_backends,
     load_server_settings_from_toml,
+    load_workspace_edit_enabled,
     load_workspace_exec_enabled,
     load_workspace_root,
     resolve_db_path,
@@ -344,6 +345,7 @@ async def _load_graph(
     store = _build_store(db, ephemeral, config_path)
     workspace_root = load_workspace_root(config_path)
     exec_enabled = load_workspace_exec_enabled(config_path)
+    edit_enabled = load_workspace_edit_enabled(config_path)
 
     session_id: str | None = None
     if session is not None and last:
@@ -369,6 +371,7 @@ async def _load_graph(
         title=title,
         workspace_root=workspace_root,
         exec_enabled=exec_enabled,
+        edit_enabled=edit_enabled,
     )
     return graph, loaded, store, workspace_root
 
@@ -497,6 +500,7 @@ def chat(
 
     session_id = graph.session_id
     exec_enabled = load_workspace_exec_enabled(config)
+    edit_enabled = load_workspace_edit_enabled(config)
 
     async def _main() -> int:
         for line in sys.stdin:
@@ -518,6 +522,7 @@ def chat(
                     title=None,
                     workspace_root=workspace_root,
                     exec_enabled=exec_enabled,
+                    edit_enabled=edit_enabled,
                 )
             reply = await _run_turn(turn_graph, text, show_events=show_events)
             if reply is None:
@@ -939,6 +944,7 @@ def serve(
     turn_store = store
     workspace_root = load_workspace_root(config)
     exec_enabled = load_workspace_exec_enabled(config)
+    edit_enabled = load_workspace_edit_enabled(config)
 
     try:
         settings = load_server_settings_from_toml(
@@ -975,7 +981,7 @@ def serve(
         tools = None
         # A stable registry snapshot is used only for the inventory endpoint.
         inventory_tools = build_tools(
-            loaded.select(DEFAULT_BACKEND_ID), workspace_root, exec_enabled
+            loaded.select(DEFAULT_BACKEND_ID), workspace_root, exec_enabled, edit_enabled
         )
         runner_workspace_root = workspace_root
 
@@ -991,6 +997,7 @@ def serve(
         inventory_tools=inventory_tools,
         workspace_root=runner_workspace_root,
         exec_enabled=exec_enabled,
+        edit_enabled=edit_enabled,
         memory_obj=services.memory,
         config_snapshot=config_snapshot,
         clock=services.clock,

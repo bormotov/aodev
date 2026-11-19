@@ -76,6 +76,44 @@ def test_build_tools_echo_spec_has_required_text() -> None:
     assert echo.spec.parameters["required"] == ["text"]
 
 
+def test_build_tools_edit_enabled_with_root_adds_edit_tool(tmp_path) -> None:
+    registry = build_tools(StubInferenceBackend("stub"), tmp_path, edit_enabled=True)
+
+    assert tool_names(registry) == ["echo", "cd", "ls", "read", "grep", "edit"]
+
+
+def test_build_tools_edit_enabled_in_native_mode_adds_edit_tool(tmp_path) -> None:
+    registry = build_tools(_FakeBackend(ToolMode.native), tmp_path, edit_enabled=True)
+
+    assert tool_names(registry) == ["echo", "cd", "ls", "read", "grep", "edit"]
+
+
+def test_build_tools_edit_enabled_alone_leaves_exec_unavailable(tmp_path) -> None:
+    registry = build_tools(StubInferenceBackend("stub"), tmp_path, edit_enabled=True)
+
+    assert "edit" in tool_names(registry)
+    assert "exec" not in tool_names(registry)
+
+
+def test_build_tools_exec_enabled_alone_leaves_edit_unavailable(tmp_path) -> None:
+    registry = build_tools(StubInferenceBackend("stub"), tmp_path, exec_enabled=True)
+
+    assert "exec" in tool_names(registry)
+    assert "edit" not in tool_names(registry)
+
+
+def test_build_tools_edit_enabled_without_root_is_echo_only(tmp_path) -> None:
+    registry = build_tools(StubInferenceBackend("stub"), None, edit_enabled=True)
+
+    assert tool_names(registry) == ["echo"]
+
+
+def test_build_tools_mode_none_omits_edit(tmp_path) -> None:
+    registry = build_tools(_FakeBackend(ToolMode.none), tmp_path, edit_enabled=True)
+
+    assert tool_names(registry) == []
+
+
 def test_build_tools_exec_enabled_with_root_adds_exec_tool(tmp_path) -> None:
     registry = build_tools(StubInferenceBackend("stub"), tmp_path, exec_enabled=True)
 

@@ -66,6 +66,21 @@ shutdown_grace_seconds = 10
 # without one is a startup configuration error. Tool mode `none` and the
 # conformance profile never receive the tool, regardless of this setting.
 # exec_enabled = true
+# Optional: enable the edit agent tool, allowing the model to replace one exact
+# occurrence of text in a workspace file. It is independent of exec_enabled and
+# defaults to false. The value must be a boolean; anything else is a startup
+# configuration error. Enabling it without a valid [workspace] root is also a
+# startup configuration error, and tool mode `none` and the conformance profile
+# never receive the tool.
+#
+# The edit tool needs read and write permission on the target file and write
+# permission on its directory, because it stages the replacement next to the
+# target and renames it into place. The file and the proposed replacement are
+# each limited to 8 MiB, the file must be valid UTF-8, and the text to replace
+# must occur exactly once; an absent or ambiguous match leaves the file
+# untouched. The replacement creates a new inode, so other hard links keep
+# pointing at the old contents.
+# edit_enabled = true
 
 # Ollama reasoning can be requested per backend: think = true (or a model-supported level such as "high").
 

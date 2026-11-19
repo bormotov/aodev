@@ -175,6 +175,18 @@ Rules for changing the API contract:
   root must be an absolute path to an existing directory and is resolved at startup; a relative,
   missing or non-directory root is a configuration error before any turn runs, and omitting the key
   keeps the file tools disabled. Only point it at material the model may read.
+- Workspace editing: an optional `[workspace] edit_enabled = true` in the config file additionally
+  enables the `edit` agent tool for `run`, `chat` and the regular server. It is independent of
+  `exec_enabled` and defaults to false; the value must be a boolean, and enabling it without a valid
+  root is a configuration error before any turn runs. Tool mode `none` and the conformance profile
+  never receive the tool, and the conformance registry never touches the filesystem. `edit` replaces
+  exactly one literal occurrence of text in an existing UTF-8 file within the workspace, resolved
+  from the turn's working directory, and commits it through a temporary sibling so a reader sees
+  either the old or the new contents. The file and its replacement are each limited to 8 MiB, the
+  text must occur exactly once, and an absent or ambiguous match leaves the file untouched. Edits
+  to one workspace root are serialized across turns, so two calls cannot both replace the same
+  fragment. The tool needs write permission on the target and its directory, and the replacement
+  creates a new inode.
 - HTTP server configuration: the `[server]` table in the config file (overridable via CLI options or
   `AODEV_SERVER_*` environment variables) sets `host`, `port`, `token_env`, `cors_origins`,
   `event_retention_seconds`, `max_retained_turns`, `max_events_per_turn`, `max_request_bytes`,

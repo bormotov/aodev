@@ -1,6 +1,7 @@
 """Tests for the `aodev` CLI."""
 
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 from aodev_core.domain import AgentConfig, AssistantMessage, BackendConfig, TextPart
@@ -1078,6 +1079,51 @@ def test_json_export_preserves_unknown_parts(tmp_path):
     assert result.exit_code == 0
     parts = json.loads(result.output)["messages"][-1]["content"]
     assert {"type": "future", "nested": {"value": 1}} in parts
+
+
+def _write_workspace_config(tmp_path, body: str) -> Path:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+    config = tmp_path / "aodev.toml"
+    config.write_text(
+        f'[[backends]]\nid = "stub"\nkind = "stub"\n[workspace]\nroot = "{workspace}"\n{body}',
+        encoding="utf-8",
+    )
+    return config
+
+
+def test_run_rejects_a_non_boolean_edit_setting(tmp_path):
+    db = tmp_path / "sessions.db"
+    config = _write_workspace_config(tmp_path, 'edit_enabled = "yes"\n')
+
+    result = _run_cli(tmp_path, db, "run", "hello", "--config", str(config))
+
+    assert result.exit_code == 2
+    assert "edit_enabled must be a boolean" in result.stderr
+
+
+def test_run_rejects_edit_enabled_without_a_workspace_root(tmp_path):
+    db = tmp_path / "sessions.db"
+    config = tmp_path / "aodev.toml"
+    config.write_text(
+        '[[backends]]\nid = "stub"\nkind = "stub"\n[workspace]\nedit_enabled = true\n',
+        encoding="utf-8",
+    )
+
+    result = _run_cli(tmp_path, db, "run", "hello", "--config", str(config))
+
+    assert result.exit_code == 2
+    assert "edit_enabled requires [workspace].root" in result.stderr
+
+
+def test_run_accepts_edit_enabled_with_a_workspace_root(tmp_path):
+    db = tmp_path / "sessions.db"
+    config = _write_workspace_config(tmp_path, "edit_enabled = true\n")
+
+    result = _run_cli(tmp_path, db, "run", "hello", "--config", str(config))
+
+    assert result.exit_code == 0
+    assert "hello" in result.stdout
 
 
 def test_sessions_show_renders_known_and_fallback_author_labels(tmp_path):

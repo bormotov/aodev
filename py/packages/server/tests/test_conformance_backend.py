@@ -87,6 +87,27 @@ def test_permissive_tool_registry_resolves_any_name() -> None:
     assert result.content == "[tool result]any-name={'x': 1}"
 
 
+def test_permissive_tool_registry_cannot_write_to_the_workspace(tmp_path) -> None:
+    """The conformance profile resolves names but never touches the filesystem."""
+
+    target = tmp_path / "notes.txt"
+    target.write_text("alpha\n", encoding="utf-8")
+    registry = PermissiveToolRegistry()
+
+    result = asyncio.run(
+        registry.get("edit").invoke(
+            ToolCall(
+                id="c-1",
+                name="edit",
+                arguments={"path": "notes.txt", "old_text": "alpha", "new_text": "beta"},
+            )
+        )
+    )
+
+    assert target.read_text(encoding="utf-8") == "alpha\n"
+    assert "beta" in result.content
+
+
 def test_conformance_reports_deterministic_generation_metadata() -> None:
     """The conformance backend reports generation metadata like the stub family."""
 

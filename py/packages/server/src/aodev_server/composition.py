@@ -28,7 +28,15 @@ from aodev_store import StubMemory
 
 from aodev_server.config import LoadedBackends
 from aodev_server.tools import EchoTool
-from aodev_server.workspace import CdTool, ExecTool, GrepTool, LsTool, ReadTool, Workspace
+from aodev_server.workspace import (
+    CdTool,
+    EditTool,
+    ExecTool,
+    GrepTool,
+    LsTool,
+    ReadTool,
+    Workspace,
+)
 
 DEFAULT_AGENT_ID = "agent-1"
 DEFAULT_AGENT_NAME = "aodev"
@@ -78,14 +86,16 @@ def build_tools(
     backend: InferenceBackend,
     workspace_root: Path | None = None,
     exec_enabled: bool = False,
+    edit_enabled: bool = False,
 ) -> CoreToolRegistry:
     """Build the tool registry for one turn, keyed by the backend's tool mode.
 
     Tool mode ``none`` receives an empty registry. Otherwise the registry
     carries ``echo`` plus the read-only workspace tools when a root is
-    configured, and ``exec`` when the operator has enabled it. A fresh
-    registry (and thus a fresh turn-local working directory) is returned on
-    every call.
+    configured, ``edit`` when the operator has enabled editing and ``exec``
+    when the operator has enabled execution. The two switches are independent.
+    A fresh registry (and thus a fresh turn-local working directory) is
+    returned on every call.
     """
 
     if backend.capabilities.tool_mode is ToolMode.none:
@@ -97,6 +107,8 @@ def build_tools(
         tools.extend(
             [CdTool(workspace), LsTool(workspace), ReadTool(workspace), GrepTool(workspace)]
         )
+        if edit_enabled:
+            tools.append(EditTool(workspace))
         if exec_enabled:
             tools.append(ExecTool(workspace))
     return CoreToolRegistry(tools)
@@ -110,6 +122,7 @@ def build_loop(
     max_steps: int = 8,
     tools: CoreToolRegistry | None = None,
     workspace_root: Path | None = None,
+    edit_enabled: bool = False,
 ) -> AgentLoop:
     """Build an :class:`aodev_core.loop.AgentLoop` over the shared services.
 
@@ -119,7 +132,7 @@ def build_loop(
 
     backend = services.backends.select(backend_id)
     if tools is None:
-        tools = build_tools(backend, workspace_root)
+        tools = build_tools(backend, workspace_root, edit_enabled=edit_enabled)
     return AgentLoop(
         backend=backend,
         sessions=services.store,

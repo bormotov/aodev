@@ -56,6 +56,7 @@ __all__ = [
     "ServerSettings",
     "load_backends",
     "load_server_settings",
+    "load_workspace_edit_enabled",
     "load_workspace_exec_enabled",
     "load_workspace_root",
     "resolve_config_path",
@@ -213,6 +214,44 @@ def load_workspace_exec_enabled(config: str | Path | None = None) -> bool:
     root = load_workspace_root(config)
     if root is None:
         raise ConfigError(f"{path}: [workspace].exec_enabled requires [workspace].root")
+    return True
+
+
+def load_workspace_edit_enabled(config: str | Path | None = None) -> bool:
+    """Resolve the optional ``[workspace].edit_enabled`` flag.
+
+    Returns ``False`` when no configuration file is selected or the key is
+    omitted. The value must be a TOML boolean; any other type is a
+    :class:`ConfigError` so a mistyped flag never silently disables or enables
+    editing. When enabled, ``[workspace].root`` must be configured and valid.
+    """
+
+    path = resolve_config_path(config)
+    if path is None:
+        return False
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return False
+    workspace = data.get("workspace")
+    if workspace is None:
+        return False
+    if not isinstance(workspace, Mapping):
+        raise ConfigError(f"{path}: 'workspace' must be a table")
+    enabled = workspace.get("edit_enabled")
+    if enabled is None:
+        return False
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"{path}: [workspace].edit_enabled must be a boolean")
+    if not enabled:
+        return False
+    root = load_workspace_root(config)
+    if root is None:
+        raise ConfigError(f"{path}: [workspace].edit_enabled requires [workspace].root")
     return True
 
 
