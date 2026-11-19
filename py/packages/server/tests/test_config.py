@@ -19,6 +19,7 @@ from aodev_server.config import (
     ConfigError,
     load_backends,
     load_server_settings,
+    load_workspace_exec_enabled,
     load_workspace_root,
     resolve_config_path,
     validate_bind_address,
@@ -624,3 +625,53 @@ def test_workspace_table_must_be_a_table(tmp_path, monkeypatch) -> None:
         load_workspace_root(None)
 
     assert "must be a table" in str(excinfo.value)
+
+
+def test_workspace_exec_enabled_disabled_by_default(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    assert load_workspace_exec_enabled(None) is False
+
+
+def test_workspace_exec_enabled_without_config_is_false(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AODEV_CONFIG", str(tmp_path / "missing.toml"))
+
+    assert load_workspace_exec_enabled(None) is False
+
+
+def test_workspace_exec_enabled_without_root_is_an_error(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    write_config(tmp_path, "[workspace]\nexec_enabled = true\n")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_workspace_exec_enabled(None)
+
+    assert "exec_enabled requires [workspace].root" in str(excinfo.value)
+
+
+def test_workspace_exec_enabled_with_valid_root(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "workspace"
+    root.mkdir()
+    write_config(
+        tmp_path,
+        f'[workspace]\nroot = "{root}"\nexec_enabled = true\n',
+    )
+
+    assert load_workspace_exec_enabled(None) is True
+
+
+def test_workspace_exec_enabled_explicit_false(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("AODEV_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "workspace"
+    root.mkdir()
+    write_config(
+        tmp_path,
+        f'[workspace]\nroot = "{root}"\nexec_enabled = false\n',
+    )
+
+    assert load_workspace_exec_enabled(None) is False

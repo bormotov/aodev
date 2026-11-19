@@ -14,7 +14,9 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
+import shlex
 import stat
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
@@ -26,6 +28,8 @@ from aodev_server.tools import ToolArgumentError, checked_arguments
 MAX_READ_BYTES = 8 * 1024 * 1024
 MAX_ENTRIES = 10_000
 MAX_OUTPUT_BYTES = 32 * 1024
+
+EXEC_DEADLINE_SECONDS = 30
 
 DEFAULT_START_LINE = 1
 DEFAULT_LINE_COUNT = 200
@@ -408,6 +412,11 @@ class Workspace:
         """The current directory as a workspace-relative path."""
         return _relative(self._cwd)
 
+    @property
+    def root(self) -> Path:
+        """The configured workspace root."""
+        return self._root
+
     def set_cwd(self, components: Sequence[str]) -> None:
         """Publish a directory reached successfully by :meth:`enter_directory`."""
         self._cwd = tuple(components)
@@ -631,3 +640,172 @@ class GrepTool:
         path = arguments.get("path", ".")
         content = await asyncio.to_thread(self._workspace.search, path, pattern)
         return ToolResult(tool_call_id=call.id, content=content)
+
+
+class ExecError(Exception):
+    """A workspace program execution failure reported as a tool error."""
+
+
+class _ExecResult:
+    """Outcome of one exec invocation."""
+
+    __slots__ = ("returncode", "signal", "stdout", "stderr", "timed_out")
+
+    def __init__(
+        self,
+        returncode: int | None,
+        signal: int | None,
+        stdout: str,
+        stderr: str,
+        timed_out: bool,
+    ) -> None:
+        self.returncode = returncode
+        self.signal = signal
+        self.stdout = stdout
+        self.stderr = stderr
+        self.timed_out = timed_out
+
+
+def _limit_text(text: str, limit: int) -> str:
+    """Cap text at ``limit`` UTF-8 bytes with an explicit truncation marker."""
+
+    data = text.encode("utf-8")
+    if len(data) <= limit:
+        return text
+    marker = b"\n[truncated]\n"
+    head = data[: max(0, limit - len(marker))].decode("utf-8", errors="ignore")
+    return head + marker.decode()
+
+
+def _decode(data: bytes | None) -> str:
+    if data is None:
+        return ""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("utf-8", errors="replace")
+
+
+def _child_env() -> dict[str, str]:
+    """A minimal child environment without service credentials."""
+
+    env: dict[str, str] = {}
+    path = os.environ.get("PATH")
+    if path:
+        env["PATH"] = path
+    return env
+
+
+class ExecTool:
+    """Launches one program in the workspace and returns its outcome.
+
+    The program runs with the service account's OS permissions, starts in the
+    workspace root (or an explicit subdirectory of it), and is bounded by a
+    deadline and an output limit. Shell expansion is disabled: the command line
+    is split with POSIX quoting and the resulting argument vector is executed
+    directly.
+    """
+
+    def __init__(self, workspace: Workspace) -> None:
+        self._workspace = workspace
+        self.spec = ToolSpec(
+            name="exec",
+            description=(
+                "Run one program in the workspace and return its outcome. "
+                "Accepts a required 'command' string and an optional 'cwd' string "
+                "relative to the workspace root. Shell expansion is disabled."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "Command line to execute, split with POSIX quoting.",
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Directory relative to the workspace root.",
+                    },
+                },
+                "required": ["command"],
+                "additionalProperties": False,
+            },
+        )
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        arguments = checked_arguments(call, "command", "cwd")
+        if "command" not in arguments:
+            raise ToolArgumentError("exec requires a 'command' argument")
+        command = arguments["command"]
+        if not isinstance(command, str) or command == "":
+            raise ToolArgumentError("exec command must be a non-empty string")
+        cwd = arguments.get("cwd")
+        if cwd is not None and not isinstance(cwd, str):
+            raise ToolArgumentError("exec cwd must be a string")
+        result = self._run_sync(command, cwd)
+        return ToolResult(tool_call_id=call.id, content=self._format(result))
+
+    def _run_sync(self, command: str, cwd: str | None) -> _ExecResult:
+        try:
+            args = shlex.split(command)
+        except ValueError as exc:
+            raise ExecError(f"invalid command: {exc}") from None
+        if not args:
+            raise ExecError("empty command")
+
+        try:
+            if cwd is None or cwd == "":
+                cwd_path = str(self._workspace.root)
+            else:
+                fd, logical = _walk(self._workspace.root, (), cwd, final="dir")
+                _close(fd)
+                cwd_path = os.path.join(self._workspace.root, *logical)
+        except WorkspaceError:
+            raise
+
+        env = _child_env()
+        try:
+            proc = subprocess.Popen(
+                args,
+                cwd=cwd_path,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise ExecError(f"launch failed: {exc.strerror or exc}") from None
+
+        try:
+            stdout, stderr = proc.communicate(timeout=EXEC_DEADLINE_SECONDS)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            stdout, stderr = proc.communicate()
+            return _ExecResult(None, None, stdout, stderr, True)
+
+        returncode = proc.returncode
+        signal = None
+        if returncode is not None and returncode < 0:
+            signal = -returncode
+            returncode = None
+        return _ExecResult(returncode, signal, stdout, stderr, False)
+
+    def _format(self, result: _ExecResult) -> str:
+        out_text = _limit_text(_decode(result.stdout), MAX_OUTPUT_BYTES // 2)
+        err_text = _limit_text(_decode(result.stderr), MAX_OUTPUT_BYTES // 2)
+        if result.returncode is None:
+            exit_text = ""
+        else:
+            exit_text = str(result.returncode)
+        lines: list[str] = [f"exit_code={exit_text}"]
+        if result.signal is not None:
+            lines.append(f"signal={result.signal}")
+        if result.timed_out:
+            lines.append(f"timeout={EXEC_DEADLINE_SECONDS}s")
+            lines.append("[timeout] process group stopped")
+        lines.append("stdout:")
+        lines.append(out_text if out_text else "(empty)")
+        lines.append("stderr:")
+        lines.append(err_text if err_text else "(empty)")
+        return _fit_output("\n".join(lines))

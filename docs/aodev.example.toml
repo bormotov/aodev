@@ -61,6 +61,11 @@ shutdown_grace_seconds = 10
 # the model may read.
 # [workspace]
 # root = "/absolute/path/to/workspace"
+# Optional: enable the read-only exec agent tool, allowing the model to run
+# programs in the workspace. Requires a valid [workspace] root; enabling it
+# without one is a startup configuration error. Tool mode `none` and the
+# conformance profile never receive the tool, regardless of this setting.
+# exec_enabled = true
 
 # Ollama reasoning can be requested per backend: think = true (or a model-supported level such as "high").
 

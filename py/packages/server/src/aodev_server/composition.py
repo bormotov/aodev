@@ -28,7 +28,7 @@ from aodev_store import StubMemory
 
 from aodev_server.config import LoadedBackends
 from aodev_server.tools import EchoTool
-from aodev_server.workspace import CdTool, GrepTool, LsTool, ReadTool, Workspace
+from aodev_server.workspace import CdTool, ExecTool, GrepTool, LsTool, ReadTool, Workspace
 
 DEFAULT_AGENT_ID = "agent-1"
 DEFAULT_AGENT_NAME = "aodev"
@@ -76,14 +76,16 @@ def build_services(
 
 def build_tools(
     backend: InferenceBackend,
-    workspace_root: Path | None,
+    workspace_root: Path | None = None,
+    exec_enabled: bool = False,
 ) -> CoreToolRegistry:
     """Build the tool registry for one turn, keyed by the backend's tool mode.
 
     Tool mode ``none`` receives an empty registry. Otherwise the registry
     carries ``echo`` plus the read-only workspace tools when a root is
-    configured. A fresh registry (and thus a fresh turn-local working
-    directory) is returned on every call.
+    configured, and ``exec`` when the operator has enabled it. A fresh
+    registry (and thus a fresh turn-local working directory) is returned on
+    every call.
     """
 
     if backend.capabilities.tool_mode is ToolMode.none:
@@ -95,6 +97,8 @@ def build_tools(
         tools.extend(
             [CdTool(workspace), LsTool(workspace), ReadTool(workspace), GrepTool(workspace)]
         )
+        if exec_enabled:
+            tools.append(ExecTool(workspace))
     return CoreToolRegistry(tools)
 
 

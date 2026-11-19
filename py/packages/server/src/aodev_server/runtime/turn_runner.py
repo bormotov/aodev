@@ -112,6 +112,7 @@ class TurnRunner:
         backends: Mapping[str, InferenceBackend],
         tools: ToolRegistry | None = None,
         workspace_root: Path | None = None,
+        exec_enabled: bool = False,
         clock,
         ids,
         settings: ServerSettings,
@@ -121,6 +122,7 @@ class TurnRunner:
         self._backends = backends
         self._tools = tools
         self._workspace_root = workspace_root
+        self._exec_enabled = exec_enabled
         self._clock = clock
         self._ids = ids
         self._settings = settings
@@ -317,7 +319,7 @@ class TurnRunner:
             # Build a fresh registry per turn so each turn starts at the
             # workspace root and the backend's declared tool mode drives which
             # tools are advertised.
-            tools = build_tools(backend, self._workspace_root)
+            tools = build_tools(backend, self._workspace_root, self._exec_enabled)
         loop = AgentLoop(
             backend=backend,
             sessions=self._store,

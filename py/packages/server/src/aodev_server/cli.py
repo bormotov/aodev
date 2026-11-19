@@ -42,6 +42,7 @@ from aodev_server.config import (
     ServerSettings,
     load_backends,
     load_server_settings_from_toml,
+    load_workspace_exec_enabled,
     load_workspace_root,
     resolve_db_path,
     validate_bind_address,
@@ -326,6 +327,7 @@ async def _load_graph(
     loaded = load_backends(config_path)
     store = _build_store(db, ephemeral, config_path)
     workspace_root = load_workspace_root(config_path)
+    exec_enabled = load_workspace_exec_enabled(config_path)
 
     session_id: str | None = None
     if session is not None and last:
@@ -350,6 +352,7 @@ async def _load_graph(
         session_id=session_id,
         title=title,
         workspace_root=workspace_root,
+        exec_enabled=exec_enabled,
     )
     return graph, loaded, store, workspace_root
 
@@ -477,6 +480,7 @@ def chat(
         raise typer.Exit(2) from None
 
     session_id = graph.session_id
+    exec_enabled = load_workspace_exec_enabled(config)
 
     async def _main() -> int:
         for line in sys.stdin:
@@ -497,6 +501,7 @@ def chat(
                     session_id=session_id,
                     title=None,
                     workspace_root=workspace_root,
+                    exec_enabled=exec_enabled,
                 )
             reply = await _run_turn(turn_graph, text, show_events=show_events)
             if reply is None:
@@ -917,6 +922,7 @@ def serve(
     services = build_services(loaded, store)
     turn_store = store
     workspace_root = load_workspace_root(config)
+    exec_enabled = load_workspace_exec_enabled(config)
 
     try:
         settings = load_server_settings_from_toml(
@@ -952,7 +958,9 @@ def serve(
         # the workspace root; pass None to defer to the factory.
         tools = None
         # A stable registry snapshot is used only for the inventory endpoint.
-        inventory_tools = build_tools(loaded.select(DEFAULT_BACKEND_ID), workspace_root)
+        inventory_tools = build_tools(
+            loaded.select(DEFAULT_BACKEND_ID), workspace_root, exec_enabled
+        )
         runner_workspace_root = workspace_root
 
     config_snapshot = capture_config_snapshot(config)
@@ -966,6 +974,7 @@ def serve(
         tools=tools,
         inventory_tools=inventory_tools,
         workspace_root=runner_workspace_root,
+        exec_enabled=exec_enabled,
         memory_obj=services.memory,
         config_snapshot=config_snapshot,
         clock=services.clock,

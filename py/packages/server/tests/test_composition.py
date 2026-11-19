@@ -6,7 +6,7 @@ from aodev_core.domain import Capabilities, ToolMode
 from aodev_inference import StubInferenceBackend
 from aodev_server.composition import build_tools
 from aodev_server.tools import EchoTool
-from aodev_server.workspace import CdTool
+from aodev_server.workspace import CdTool, ExecTool
 
 
 class _FakeBackend:
@@ -74,3 +74,36 @@ def test_build_tools_echo_spec_has_required_text() -> None:
 
     assert echo.spec.name == "echo"
     assert echo.spec.parameters["required"] == ["text"]
+
+
+def test_build_tools_exec_enabled_with_root_adds_exec_tool(tmp_path) -> None:
+    registry = build_tools(StubInferenceBackend("stub"), tmp_path, exec_enabled=True)
+
+    assert tool_names(registry) == ["echo", "cd", "ls", "read", "grep", "exec"]
+
+
+def test_build_tools_exec_enabled_without_root_is_echo_only(tmp_path) -> None:
+    registry = build_tools(StubInferenceBackend("stub"), None, exec_enabled=True)
+
+    assert tool_names(registry) == ["echo"]
+
+
+def test_build_tools_exec_disabled_with_root_is_echo_only(tmp_path) -> None:
+    registry = build_tools(StubInferenceBackend("stub"), tmp_path, exec_enabled=False)
+
+    assert tool_names(registry) == ["echo", "cd", "ls", "read", "grep"]
+
+
+def test_build_tools_mode_none_exec_disabled_is_empty(tmp_path) -> None:
+    registry = build_tools(_FakeBackend(ToolMode.none), tmp_path, exec_enabled=True)
+
+    assert tool_names(registry) == []
+
+
+def test_build_tools_exec_tool_is_an_exec_tool(tmp_path) -> None:
+    registry = build_tools(StubInferenceBackend("stub"), tmp_path, exec_enabled=True)
+
+    exec_tool = next(t for t in registry._tools.values() if isinstance(t, ExecTool))
+
+    assert exec_tool.spec.name == "exec"
+    assert exec_tool.spec.parameters["required"] == ["command"]
