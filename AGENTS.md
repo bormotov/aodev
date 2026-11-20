@@ -171,10 +171,12 @@ Rules for changing the API contract:
   missing or non-directory root is a configuration error before any turn runs, and omitting the key
   keeps the file tools disabled. Only point it at material the model may read.
 - Workspace execution: an optional `[workspace] exec_enabled = true` in the config file additionally
-  enables the `cd`, `ls`, `grep` and `read` agent tools for `run`, `chat` and the regular server. The
-  root must be an absolute path to an existing directory and is resolved at startup; a relative,
-  missing or non-directory root is a configuration error before any turn runs, and omitting the key
-  keeps the file tools disabled. Only point it at material the model may read.
+  enables the `exec` agent tool for `run`, `chat` and the regular server. The root must be an absolute
+  path to an existing directory and is resolved at startup; a relative, missing or non-directory
+  root is a configuration error before any turn runs. The process starts at that root by default;
+  optional `cwd` must remain inside it and pass the workspace path checks. Executable and argument
+  paths are handled by the operating system with the service account's permissions. Omitting the
+  key keeps `exec` disabled.
 - Workspace editing: an optional `[workspace] edit_enabled = true` in the config file additionally
   enables the `edit` agent tool for `run`, `chat` and the regular server. It is independent of
   `exec_enabled` and defaults to false; the value must be a boolean, and enabling it without a valid

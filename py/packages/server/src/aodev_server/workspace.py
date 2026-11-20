@@ -1032,12 +1032,13 @@ def _child_env() -> dict[str, str]:
 
 
 class ExecTool:
-    """Launches one program in the workspace and returns its outcome.
+    """Launches one program with a workspace-contained startup directory.
 
     The program runs with the service account's OS permissions, starts in the
     workspace root (or an explicit subdirectory of it), and is bounded by a
-    deadline and an output limit. Shell expansion is disabled: the command line
-    is split with POSIX quoting and the resulting argument vector is executed
+    deadline and an output limit. Executable and argument paths are not
+    workspace-restricted. Shell expansion is disabled: the command line is
+    split with POSIX quoting and the resulting argument vector is executed
     directly.
     """
 
@@ -1046,16 +1047,21 @@ class ExecTool:
         self.spec = ToolSpec(
             name="exec",
             description=(
-                "Run one program in the workspace and return its outcome. "
-                "Accepts a required 'command' string and an optional 'cwd' string "
-                "relative to the workspace root. Shell expansion is disabled."
+                "Run one program and return its outcome. The workspace root is "
+                "the default startup directory; optional 'cwd' must name an "
+                "existing directory inside that root. Executable and argument "
+                "paths are handled by the operating system with the service "
+                "account's permissions. Shell expansion is disabled."
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": "Command line to execute, split with POSIX quoting.",
+                        "description": (
+                            "Command line to execute, split with POSIX quoting. "
+                            "Paths are not restricted to the workspace."
+                        ),
                     },
                     "cwd": {
                         "type": "string",

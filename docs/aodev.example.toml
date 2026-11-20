@@ -61,10 +61,12 @@ shutdown_grace_seconds = 10
 # the model may read.
 # [workspace]
 # root = "/absolute/path/to/workspace"
-# Optional: enable the read-only exec agent tool, allowing the model to run
-# programs in the workspace. Requires a valid [workspace] root; enabling it
-# without one is a startup configuration error. Tool mode `none` and the
-# conformance profile never receive the tool, regardless of this setting.
+# Optional: enable the exec agent tool. Requires a valid [workspace] root;
+# enabling it without one is a startup configuration error. The workspace root
+# constrains the process startup directory (and optional cwd), but executable
+# and argument paths are handled by the OS with the service account's normal
+# permissions. Tool mode `none` and the conformance profile never receive the
+# tool, regardless of this setting.
 # exec_enabled = true
 # Optional: enable the edit agent tool, allowing the model to replace one exact
 # occurrence of text in a workspace file. It is independent of exec_enabled and

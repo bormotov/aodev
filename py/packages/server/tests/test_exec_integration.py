@@ -12,6 +12,8 @@ results, and model continuation.
 from __future__ import annotations
 
 import json
+import shlex
+import sys
 import time
 
 from aodev_core.domain import (
@@ -192,3 +194,31 @@ def test_exec_tool_call_round_trip_over_http(tmp_path) -> None:
     assert messages[1]["tool_calls"][0]["name"] == "exec"
     assert "hello-from-fixture" in messages[2]["content"][0]["text"]
     assert "the fixture ran" in messages[3]["content"][0]["text"]
+
+
+def test_exec_can_use_executable_and_argument_paths_outside_workspace(tmp_path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    external_file = tmp_path / "outside.txt"
+    external_file.write_text("outside workspace content", encoding="utf-8")
+    command = shlex.join(
+        [
+            sys.executable,
+            "-c",
+            "import pathlib, sys; print(pathlib.Path(sys.argv[1]).read_text())",
+            str(external_file),
+        ]
+    )
+    backend = ScriptedBackend(tool_name="exec", command=command, result="external path worked")
+    client, _ = _build_client(workspace, backend)
+
+    session_id = _create_session(client)
+    response = client.post(
+        f"/v1/sessions/{session_id}/turns", json={"text": "read the external file"}
+    )
+    assert response.status_code == 202, response.text
+    turn_id = response.json()["id"]
+    assert _wait_for_terminal(client, session_id, turn_id) == "finished"
+
+    messages = client.get(f"/v1/sessions/{session_id}/messages").json()["items"]
+    assert "outside workspace content" in messages[2]["content"][0]["text"]

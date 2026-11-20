@@ -140,6 +140,34 @@ async def test_exec_rejects_symlink_cwd(tmp_path: Path) -> None:
         await invoke(tool, command="echo x", cwd="link")
 
 
+async def test_exec_invalid_cwd_fails_before_launch(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "file").write_text("not a directory", encoding="utf-8")
+    (tmp_path / "real").mkdir()
+    os.symlink(tmp_path / "real", tmp_path / "link")
+    _, tool = build(tmp_path)
+    launched = False
+
+    def unexpected_launch(*args, **kwargs):
+        nonlocal launched
+        launched = True
+        raise AssertionError("invalid cwd reached subprocess launch")
+
+    monkeypatch.setattr("aodev_server.workspace.subprocess.Popen", unexpected_launch)
+
+    invalid_cwds = [
+        ("/tmp", ToolArgumentError),
+        ("..", WorkspaceError),
+        ("missing", WorkspaceError),
+        ("file", WorkspaceError),
+        ("link", WorkspaceError),
+    ]
+    for cwd, error_type in invalid_cwds:
+        with pytest.raises(error_type):
+            await invoke(tool, command="echo x", cwd=cwd)
+
+    assert not launched
+
+
 # -- 1.2: subprocess lifecycle and result serialization ---------------------
 
 
