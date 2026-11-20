@@ -66,6 +66,10 @@ def test_authors_and_participants(base_url: str) -> None:
     turn = _request("POST", f"{session_url}/turns", json={"text": "/tool echo hello"}).json()
     events = [event for _, event in _stream(f"{session_url}/turns/{turn['id']}/events")]
     assert any(event["type"] == "turn.finished" for event in events)
+    recall = next(event for event in events if event["type"] == "memory.recalled")
+    assert recall["author"]["kind"] == "memory"
+    memory_identity = _identity(recall["author"])
+    assert memory_identity[1]
     call = next(event for event in events if event["type"] == "tool.called")
     returned = next(event for event in events if event["type"] == "tool.returned")
     result = returned["message"]
@@ -110,12 +114,14 @@ def test_authors_and_participants(base_url: str) -> None:
         next(item for item in listed if item["id"] == session["id"]),
     ]
     authors = {_identity(message["author"]) for message in messages}
+    assert memory_identity not in authors
     for representation in representations:
         jsonschema.validate(representation, SESSION_SCHEMA)
         participants = [_identity(participant) for participant in representation["participants"]]
         assert len(participants) == len(set(participants))
         assert authors <= set(participants)
         assert _identity(agent) in participants
+        assert memory_identity not in participants
 
 
 def test_reasoning_replay_has_its_own_author(base_url: str) -> None:

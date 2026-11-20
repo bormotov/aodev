@@ -93,7 +93,8 @@
     }
   },
   "allOf": [
-    {"if": {"properties": {"type": {"enum": ["model.requested", "model.delta", "model.responded", "tool.called", "tool.returned"]}}}, "then": {"required": ["author"]}, "else": {"properties": {"author": false}}},
+    {"if": {"properties": {"type": {"enum": ["memory.recalled", "model.requested", "model.delta", "model.responded", "tool.called", "tool.returned"]}}}, "then": {"required": ["author"]}, "else": {"properties": {"author": false}}},
+    {"if": {"properties": {"type": {"const": "memory.recalled"}}}, "then": {"properties": {"author": {"properties": {"kind": {"const": "memory"}}}}}},
     {"if": {"properties": {"type": {"const": "tool.called"}}}, "else": {"properties": {"tool_author": false}}},
     {"if": {"properties": {"type": {"const": "turn.failed"}}}, "else": {"properties": {"source": false}}},
     {"if": {"properties": {"type": {"const": "model.responded"}}, "required": ["type"]}, "then": {"required": ["message"], "properties": {"message": {"properties": {"role": {"const": "assistant"}}}}}},

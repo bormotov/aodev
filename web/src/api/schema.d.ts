@@ -497,6 +497,7 @@ export interface components {
             detail?: string | null;
             /**
              * @description Producer responsible for this failed turn. Reason-to-source mapping:
+             *     memory recall errors -> configured memory implementation;
              *     backend_error and max_steps_exceeded -> turn agent;
              *     tool_error invocation -> resolved tool; tool_error lookup -> runtime
              *     `tool-registry`; session_not_found and session_conflict -> runtime
@@ -578,7 +579,7 @@ export interface components {
             tool_result?: string;
             /** @description The Turn resource (terminal events only). */
             turn?: components["schemas"]["Turn"];
-        } & (unknown & unknown & unknown & unknown & unknown);
+        } & (unknown & unknown & unknown & unknown & unknown & unknown);
         Info: {
             /** @description API version string. */
             version: string;

@@ -94,6 +94,7 @@ or bind addresses.
   When a producer is attributable, both the failed turn and its terminal event
   carry that identity in `source`. Backend failures identify the turn agent.
   Terminal tool invocation failures identify the resolved tool.
+  Recall events identify the memory implementation, and recall failures use it as their source.
   Documented failure reasons include `backend_error`, `tool_error`,
   `session_not_found`, `max_steps_exceeded`, `session_conflict`, `storage_error`,
   `event_limit_exceeded` (the turn produced more events than the per-turn cap),

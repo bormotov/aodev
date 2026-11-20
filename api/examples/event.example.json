@@ -1,8 +1,5 @@
 {
-  "type": "model.delta",
+  "type": "memory.recalled",
   "turn_id": "turn-3d8e",
-  "step": 1,
-  "part": "text",
-  "text": "Hello",
-  "author": {"kind": "agent", "id": "agent-1"}
+  "author": {"kind": "memory", "id": "stub-memory"}
 }

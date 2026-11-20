@@ -124,6 +124,8 @@ class SessionStore(Protocol):
 class Memory(Protocol):
     """Recalls and stores persistent knowledge."""
 
+    author: Author
+
     async def recall(self, query: str, limit: int) -> Sequence[MemoryRecord]: ...
 
     async def remember(self, record: MemoryRecord) -> None: ...

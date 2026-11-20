@@ -40,6 +40,7 @@ class TurnStarted:
 @dataclass(frozen=True, slots=True)
 class MemoryRecalled:
     records: tuple[MemoryRecord, ...]
+    author: Author
 
 
 @dataclass(frozen=True, slots=True)

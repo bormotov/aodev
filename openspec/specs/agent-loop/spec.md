@@ -30,7 +30,8 @@ event.
 A turn SHALL load the session, append the user message to its history, recall memory exactly once
 with the user input as the query and a default limit of three records, and build the backend prompt
 from the agent system prompt, one system message containing the recalled memory, and the session
-history in order.
+history in order. The successful recall event SHALL carry the configured memory implementation's
+stable author identity of kind `memory`. Recalled records SHALL remain transient.
 
 #### Scenario: Prompt composition
 
@@ -45,6 +46,13 @@ history in order.
 - **WHEN** a second turn runs in the same session
 - **THEN** its prompt contains the user and assistant messages from the first turn before the new
   user message
+
+#### Scenario: Recall succeeds, including an empty result
+
+- **WHEN** the configured memory implementation returns records or an empty result
+- **THEN** the recall event identifies that implementation with kind `memory` and the same opaque
+  id across turns and restarts
+- **AND** the recall creates no transcript message or participant
 
 ### Requirement: Tool calls are executed until a text reply is produced
 
@@ -498,3 +506,12 @@ prior persisted messages.
 - **WHEN** a session lookup, guarded append, or other storage operation fails
 - **THEN** the terminal failure retains the corresponding reason and identifies the responsible store
   as its source
+
+#### Scenario: Memory recall fails
+
+- **WHEN** a memory recall exception ends the turn
+- **THEN** the loop emits one terminal failure with the existing reason classification, including
+  `storage_error` for ordinary recall exceptions, and identifies the configured memory
+  implementation using the same author identity as a successful recall
+- **AND** the user message remains in history, and the loop emits neither a successful recall
+  nor a model request

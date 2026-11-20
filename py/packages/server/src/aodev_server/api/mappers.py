@@ -304,7 +304,11 @@ def event_from_core(
             turn_id=turn_id,
         )
     if isinstance(core_event, MemoryRecalled):
-        return event_models.TurnEvent(type=event_models.Type.memory_recalled, turn_id=turn_id)
+        return event_models.TurnEvent(
+            type=event_models.Type.memory_recalled,
+            turn_id=turn_id,
+            author=event_models.Author(**asdict(core_event.author)),
+        )
     if isinstance(core_event, ModelRequested):
         return event_models.TurnEvent(
             type=event_models.Type.model_requested,

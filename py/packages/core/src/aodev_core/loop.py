@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Sequence
 from contextlib import aclosing
 from dataclasses import replace
@@ -180,8 +181,26 @@ class AgentLoop:
             messages.append(user_message)
             expected_count += 1
 
-        records = tuple(await self._memory.recall(user_message.text, MEMORY_RECALL_LIMIT))
-        yield MemoryRecalled(records=records)
+        recall_author = self._memory.author
+        try:
+            records = tuple(await self._memory.recall(user_message.text, MEMORY_RECALL_LIMIT))
+        except asyncio.CancelledError:
+            raise
+        except BackendError as exc:
+            yield self._failure(
+                log,
+                TurnFailureReason.BACKEND_ERROR,
+                _failure_detail(exc),
+                error_kind=exc.kind,
+                source=recall_author,
+            )
+            return
+        except Exception as exc:
+            yield self._failure(
+                log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc), source=recall_author
+            )
+            return
+        yield MemoryRecalled(records=records, author=recall_author)
         log.info("memory recalled records={}", len(records))
 
         author = agent_author(agent.id)

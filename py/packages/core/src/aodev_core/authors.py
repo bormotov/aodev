@@ -19,6 +19,7 @@ AGENT_KIND = "agent"
 TOOL_KIND = "tool"
 UNKNOWN_KIND = "unknown"
 RUNTIME_KIND = "runtime"
+MEMORY_KIND = "memory"
 
 #: The single implicit human identity of a local deployment. It is stable
 #: across token rotation and independent of any credential.
@@ -50,6 +51,11 @@ def local_human_author() -> Author:
 def agent_author(agent_id: str) -> Author:
     """The identity of a configured agent."""
     return Author(kind=AGENT_KIND, id=agent_id)
+
+
+def memory_author(memory_id: str) -> Author:
+    """The identity of a configured memory implementation."""
+    return Author(kind=MEMORY_KIND, id=memory_id)
 
 
 def runtime_author(component: str) -> Author:

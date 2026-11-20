@@ -227,6 +227,8 @@ async def test_successful_turn_emits_events_and_composes_the_prompt() -> None:
     ]
     assert memory.recalls == [("hello", MEMORY_RECALL_LIMIT)]
     assert memory.recalls[0][1] == 3
+    recalled = next(event for event in events if isinstance(event, MemoryRecalled))
+    assert recalled.author == memory.author
 
     request = backend.requests[0]
     assert [message.role for message in request.messages] == ["system", "system", "user"]
@@ -249,10 +251,15 @@ async def test_second_turn_prompt_contains_the_first_exchange() -> None:
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
-    async for _ in loop.run(agent, session_id, user_input="first input"):
-        pass
-    async for _ in loop.run(agent, session_id, user_input="second input"):
-        pass
+    first_events = [event async for event in loop.run(agent, session_id, user_input="first input")]
+    second_events = [
+        event async for event in loop.run(agent, session_id, user_input="second input")
+    ]
+
+    assert (
+        next(e for e in first_events if isinstance(e, MemoryRecalled)).author
+        == next(e for e in second_events if isinstance(e, MemoryRecalled)).author
+    )
 
     second_request = backend.requests[1]
     assert [(message.role, message.text) for message in second_request.messages] == [
@@ -473,6 +480,59 @@ async def test_cancellation_propagates_instead_of_becoming_an_event() -> None:
 
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+async def test_memory_recall_failure_is_attributed_and_stops_generation() -> None:
+    backend = ScriptedBackend(Completion(content=(TextPart("should not run"),)))
+    memory = FakeMemory(error=RuntimeError("recall failed"))
+    store = FakeStore()
+    loop = build_loop(backend, store=store, memory=memory)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="keep this")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.STORAGE_ERROR
+    assert events[-1].source == memory.author
+    assert sum(isinstance(event, TurnFailed) for event in events) == 1
+    assert not any(isinstance(event, MemoryRecalled | ModelRequested) for event in events)
+    assert backend.requests == []
+    history = await store.get(session_id)
+    assert [message.text for message in history.messages] == ["keep this"]
+
+
+async def test_memory_backend_error_keeps_backend_classification() -> None:
+    memory = FakeMemory(error=BackendError(BackendErrorKind.TIMEOUT, "recall timed out"))
+    store = FakeStore()
+    loop = build_loop(ScriptedBackend(), store=store, memory=memory)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="query")]
+
+    failed = events[-1]
+    assert isinstance(failed, TurnFailed)
+    assert failed.reason == TurnFailureReason.BACKEND_ERROR
+    assert failed.error_kind == BackendErrorKind.TIMEOUT
+    assert failed.detail == "BackendError: recall timed out"
+    assert failed.source == memory.author
+
+
+async def test_memory_recall_cancellation_propagates() -> None:
+    backend = ScriptedBackend(Completion(content=(TextPart("should not run"),)))
+    memory = FakeMemory(error=asyncio.CancelledError())
+    store = FakeStore()
+    loop = build_loop(backend, store=store, memory=memory)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    with pytest.raises(asyncio.CancelledError):
+        _ = [event async for event in loop.run(agent, session_id, user_input="cancel")]
+
+    assert backend.requests == []
+    history = await store.get(session_id)
+    assert [message.text for message in history.messages] == ["cancel"]
 
 
 async def test_successful_turn_never_writes_to_memory() -> None:

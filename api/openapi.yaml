@@ -1011,6 +1011,7 @@ components:
           $ref: '#/components/schemas/Author'
           description: |
             Producer responsible for this failed turn. Reason-to-source mapping:
+            memory recall errors -> configured memory implementation;
             backend_error and max_steps_exceeded -> turn agent;
             tool_error invocation -> resolved tool; tool_error lookup -> runtime
             `tool-registry`; session_not_found and session_conflict -> runtime
@@ -1061,11 +1062,15 @@ components:
       allOf:
         - if:
             properties:
-              type: {enum: [model.requested, model.delta, model.responded, tool.called, tool.returned]}
+              type: {enum: [memory.recalled, model.requested, model.delta, model.responded, tool.called, tool.returned]}
           then:
             required: [author]
           else:
             properties: {author: false}
+        - if:
+            properties: {type: {const: memory.recalled}}
+          then:
+            properties: {author: {properties: {kind: {const: memory}}}}
         - if:
             properties: {type: {const: tool.called}}
           else:

@@ -32,6 +32,7 @@ from aodev_core.events import (
 from aodev_core.loop import AgentLoop
 from aodev_core.protocols import (
     InferenceBackend,
+    Memory,
     SessionStore,
     ToolRegistry,
     TurnStore,
@@ -112,6 +113,7 @@ class TurnRunner:
         turn_store: TurnStore,
         backends: Mapping[str, InferenceBackend],
         tools: ToolRegistry | None = None,
+        memory: Memory | None = None,
         workspace_root: Path | None = None,
         exec_enabled: bool = False,
         edit_enabled: bool = False,
@@ -124,6 +126,7 @@ class TurnRunner:
         self._turn_store = turn_store
         self._backends = backends
         self._tools = tools
+        self._memory = memory if memory is not None else StubMemory()
         self._workspace_root = workspace_root
         self._exec_enabled = exec_enabled
         self._edit_enabled = edit_enabled
@@ -339,7 +342,7 @@ class TurnRunner:
         loop = AgentLoop(
             backend=backend,
             sessions=self._store,
-            memory=StubMemory(),
+            memory=self._memory,
             tools=tools,
             clock=self._clock,
             ids=self._ids,

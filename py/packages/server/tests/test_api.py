@@ -119,7 +119,7 @@ def _settings(**overrides) -> ServerSettings:
     return ServerSettings(**base)
 
 
-def _build_app(*, backends=None, settings=None, store=None):
+def _build_app(*, backends=None, settings=None, store=None, memory_obj=None):
     store = store or InMemorySessionStore()
     return create_app(
         settings=settings or _settings(),
@@ -127,6 +127,7 @@ def _build_app(*, backends=None, settings=None, store=None):
         store=store,
         turn_store=store,
         tools=FakeTools(),
+        memory_obj=memory_obj,
         clock=SystemClock(),
         ids=Uuid4IdGenerator(),
     )
@@ -607,6 +608,41 @@ def test_failed_turn_source_on_wire(max_events, reason):
                 == stored["source"]
                 == {"kind": "runtime", "id": "turn-runner"}
             )
+
+
+def test_memory_recall_failure_source_is_persisted():
+    class FailingMemory:
+        author = Author(kind="memory", id="test-memory")
+
+        async def recall(self, query, limit):
+            raise RuntimeError("recall unavailable")
+
+        async def remember(self, record):
+            return None
+
+    backend = FakeBackend(completions=[Completion(content="must not run")])
+    client = TestClient(_build_app(backends={"stub": backend}, memory_obj=FailingMemory()))
+    with client:
+        session_id = _create_session(client)
+        turn = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "remember"}).json()
+        url = f"/v1/sessions/{session_id}/turns/{turn['id']}"
+        events = [
+            json.loads(line[5:])
+            for line in client.get(f"{url}/events").text.splitlines()
+            if line.startswith("data:")
+        ]
+        failed = events[-1]
+        stored = client.get(url).json()
+        source = {"kind": "memory", "id": "test-memory"}
+        assert failed["type"] == "turn.failed"
+        assert failed["turn"]["reason"] == stored["reason"] == "storage_error"
+        assert failed["source"] == failed["turn"]["source"] == stored["source"] == source
+        assert failed["turn"]["detail"] == stored["detail"] == "RuntimeError: recall unavailable"
+        assert backend.calls == 0
+        assert [
+            message["role"]
+            for message in client.get(f"/v1/sessions/{session_id}/messages").json()["items"]
+        ] == ["user"]
 
 
 def test_stream_unknown_turn(client_and_store):

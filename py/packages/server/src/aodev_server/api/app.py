@@ -496,6 +496,7 @@ def create_app(
         store=store,
         turn_store=turn_store,
         backends=backends,
+        memory=memory_obj,
         tools=tools,
         workspace_root=workspace_root,
         exec_enabled=exec_enabled,

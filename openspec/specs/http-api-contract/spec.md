@@ -378,8 +378,10 @@ The API SHALL expose `GET /v1/me` with operation id `getMe`. It SHALL use bearer
 ### Requirement: Producer-attributable events carry their own author
 
 The v1 API SHALL include `author`, with the same identity shape as `Message.author`, in
-`model.requested`, `model.delta`, `model.responded`, `tool.called`, and `tool.returned`. For events
-carrying a message, `author` MUST equal `message.author` and the author in session history.
+`memory.recalled`, `model.requested`, `model.delta`, `model.responded`, `tool.called`, and
+`tool.returned`. A recall author SHALL have kind `memory` and the configured memory
+implementation's stable opaque id. For events carrying a message, `author` MUST equal
+`message.author` and the author in session history.
 
 #### Scenario: A client resumes at a model delta
 
@@ -392,6 +394,13 @@ carrying a message, `author` MUST equal `message.author` and the author in sessi
 - **WHEN** a client receives `model.responded` or `tool.returned` and later reads the embedded
   message from session history
 - **THEN** its event author, embedded message author, and stored message author are equal
+
+#### Scenario: A successful recall is streamed
+
+- **WHEN** a client receives `memory.recalled`
+- **THEN** the event carries an `author` with kind `memory` and a stable id matching the author id pattern
+- **AND** the event exposes only the recall producer identity alongside its existing event metadata
+- **AND** the recall creates no transcript message or session participant
 
 ### Requirement: Tool call events name the caller and resolved executor
 
@@ -426,6 +435,7 @@ Turns with other statuses SHALL omit the field.
 
 | Failure reason | Source |
 | --- | --- |
+| Any existing reason for an error raised by memory recall | Configured memory implementation with kind `memory` and the same stable id as on a successful recall |
 | `backend_error` | Turn agent, including when the turn uses a backend override |
 | `tool_error` during invocation | Resolved tool registration |
 | `tool_error` during lookup | Tool registry |

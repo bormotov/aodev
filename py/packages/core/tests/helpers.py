@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 
-from aodev_core.authors import builtin_tool_author
+from aodev_core.authors import builtin_tool_author, memory_author
 from aodev_core.domain import (
     AgentConfig,
     Author,
@@ -177,6 +177,8 @@ class FakeStore:
 
 
 class FakeMemory:
+    author = memory_author("fake-memory")
+
     """A memory that records calls and returns fixed records."""
 
     def __init__(
