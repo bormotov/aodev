@@ -235,6 +235,9 @@ def turn_to_dto(turn: Turn) -> turn_models.Turn:
         reason=turn.reason,
         error_kind=turn.error_kind,
         detail=turn.detail,
+        source=turn_models.Author(**asdict(turn.source))
+        if turn.status == "failed" and turn.source is not None
+        else None,
         user_message_id=turn.input_message_id,
         started_at=_parse_aware(turn.started_at) if turn.started_at else None,
         finished_at=_parse_aware(turn.finished_at) if turn.finished_at else None,
@@ -304,7 +307,10 @@ def event_from_core(
         return event_models.TurnEvent(type=event_models.Type.memory_recalled, turn_id=turn_id)
     if isinstance(core_event, ModelRequested):
         return event_models.TurnEvent(
-            type=event_models.Type.model_requested, turn_id=turn_id, step=core_event.step
+            type=event_models.Type.model_requested,
+            turn_id=turn_id,
+            step=core_event.step,
+            author=event_models.Author(**asdict(core_event.author)),
         )
     if isinstance(core_event, ModelDelta):
         return event_models.TurnEvent(
@@ -313,43 +319,45 @@ def event_from_core(
             step=core_event.step,
             part=event_models.Part(core_event.part),
             text=core_event.text,
+            author=event_models.Author(**asdict(core_event.author)),
         )
-    if isinstance(core_event, ModelResponded):
-        kwargs: dict = {
-            "type": event_models.Type.model_responded,
-            "turn_id": turn_id,
-            "step": core_event.step,
-        }
-        if core_event.message is not None:
-            kwargs["message"] = event_models.Message.model_validate(
-                message_to_dto(core_event.message, agent=agent).model_dump(
-                    mode="json", exclude_none=True
-                )
+    if isinstance(core_event, (ModelResponded, ToolReturned)):
+        # Read the event author from the serialized message, including any
+        # legacy fallback that also applies to session history.
+        message = event_models.Message.model_validate(
+            message_to_dto(core_event.message, agent=agent).model_dump(
+                mode="json", exclude_none=True
             )
-        return event_models.TurnEvent(**kwargs)  # type: ignore[arg-type]
-    if isinstance(core_event, ToolCalled):
-        return event_models.TurnEvent(
-            type=event_models.Type.tool_called,
-            turn_id=turn_id,
-            tool_call=event_models.ToolCall(
-                id=core_event.call.id,
-                name=core_event.call.name,
-                arguments=dict(core_event.call.arguments),
-            ),
         )
-    if isinstance(core_event, ToolReturned):
+        if isinstance(core_event, ModelResponded):
+            return event_models.TurnEvent(
+                type=event_models.Type.model_responded,
+                turn_id=turn_id,
+                step=core_event.step,
+                message=message,
+                author=message.root.author,
+            )
         return event_models.TurnEvent(
             type=event_models.Type.tool_returned,
             turn_id=turn_id,
             tool_call_id=core_event.result.tool_call_id,
             tool_result=core_event.result.content,
-            message=event_models.Message.model_validate(
-                message_to_dto(core_event.message, agent=agent).model_dump(
-                    mode="json", exclude_none=True
-                )
-            )
-            if core_event.message
+            message=message,
+            author=message.root.author,
+        )
+    if isinstance(core_event, ToolCalled):
+        return event_models.TurnEvent(
+            type=event_models.Type.tool_called,
+            turn_id=turn_id,
+            author=event_models.Author(**asdict(core_event.author)),
+            tool_author=event_models.Author(**asdict(core_event.tool_author))
+            if core_event.tool_author is not None
             else None,
+            tool_call=event_models.ToolCall(
+                id=core_event.call.id,
+                name=core_event.call.name,
+                arguments=dict(core_event.call.arguments),
+            ),
         )
     if isinstance(core_event, TurnFinished):
         return event_models.TurnEvent(
@@ -362,6 +370,7 @@ def event_from_core(
             type=event_models.Type.turn_failed,
             turn_id=turn_id,
             turn=event_turn,
+            source=event_turn.source if event_turn is not None else None,
         )
     # Defensive: unknown event type.
     return event_models.TurnEvent(

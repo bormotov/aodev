@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from aodev_core.domain import AgentConfig, Message, Session, Turn, UserMessage
+from aodev_core.authors import agent_author, runtime_author
+from aodev_core.domain import AgentConfig, Author, Message, Session, Turn, UserMessage
 from aodev_core.errors import (
     BackendError,
     BackendErrorKind,
@@ -145,6 +146,7 @@ class TurnRunner:
             reason=TurnFailureReason.SERVER_RESTARTED.value,
             detail="previous server process exited while turns were running",
             finished_at=now,
+            source=runtime_author("turn-runner"),
         )
         self._janitor = asyncio.create_task(self._janitor_loop())
         self._closed = False
@@ -184,7 +186,10 @@ class TurnRunner:
         for state in list(self._turns.values()):
             if not state.terminal:
                 await self._fail(
-                    state, TurnFailureReason.SERVER_SHUTDOWN, "server shut down during turn"
+                    state,
+                    TurnFailureReason.SERVER_SHUTDOWN,
+                    "server shut down during turn",
+                    source=runtime_author("turn-runner"),
                 )
 
     # -- turn operations -------------------------------------------------
@@ -361,13 +366,14 @@ class TurnRunner:
                         TurnFailureReason.EVENT_LIMIT_EXCEEDED,
                         (f"turn produced more than {self._settings.max_events_per_turn} events"),
                         None,
+                        source=runtime_author("turn-runner"),
                     )
                     return
             finished_at = self._clock.now().isoformat()
             if isinstance(terminal_event, TurnFinished):
-                await self._finish(state, "finished", None, None, finished_at)
+                finalized = await self._finish(state, "finished", None, None, finished_at)
             elif isinstance(terminal_event, TurnFailed):
-                await self._finish(
+                finalized = await self._finish(
                     state,
                     "failed",
                     terminal_event.reason.value,
@@ -376,8 +382,11 @@ class TurnRunner:
                     else None,
                     finished_at,
                     detail=terminal_event.detail,
+                    source=terminal_event.source,
                 )
-            if terminal_event is not None and state.terminal:
+            else:
+                return
+            if finalized:
                 await state.log.append(
                     event_from_core(
                         terminal_event,
@@ -395,13 +404,26 @@ class TurnRunner:
                 TurnFailureReason.BACKEND_ERROR,
                 str(exc) or type(exc).__name__,
                 exc.kind.value if exc.kind is not None else None,
+                source=agent_author(agent.id),
             )
             return
         except StorageError as exc:
-            await self._fail(state, TurnFailureReason.STORAGE_ERROR, str(exc), None)
+            await self._fail(
+                state,
+                TurnFailureReason.STORAGE_ERROR,
+                str(exc),
+                None,
+                source=runtime_author("turn-store"),
+            )
             return
         except Exception as exc:  # noqa: BLE001
-            await self._fail(state, TurnFailureReason.STORAGE_ERROR, str(exc), None)
+            await self._fail(
+                state,
+                TurnFailureReason.STORAGE_ERROR,
+                str(exc),
+                None,
+                source=runtime_author("turn-runner"),
+            )
             return
 
     async def _finish(
@@ -413,9 +435,10 @@ class TurnRunner:
         finished_at: str | None,
         *,
         detail: str | None = None,
-    ) -> None:
+        source: Author | None = None,
+    ) -> bool:
         if state.terminal:
-            return
+            return False
         ok = await self._turn_store.finish_turn(
             state.turn.id,
             status=status,
@@ -423,26 +446,25 @@ class TurnRunner:
             error_kind=error_kind,
             detail=detail,
             finished_at=finished_at,
+            source=source,
         )
         if not ok:
-            return
+            return False
         state.terminal = True
         state.finished_at = finished_at
-        async with self._lock:
-            if self._active_by_session.get(state.turn.session_id) == state.turn.id:
-                del self._active_by_session[state.turn.session_id]
-        state.turn = Turn(
-            id=state.turn.id,
-            session_id=state.turn.session_id,
+        state.turn = replace(
+            state.turn,
             status=status,
             reason=reason,
             error_kind=error_kind,
             detail=detail,
-            backend_id=state.turn.backend_id,
-            input_message_id=state.turn.input_message_id,
-            started_at=state.turn.started_at,
             finished_at=finished_at,
+            source=source,
         )
+        async with self._lock:
+            if self._active_by_session.get(state.turn.session_id) == state.turn.id:
+                del self._active_by_session[state.turn.session_id]
+        return True
 
     async def _fail(
         self,
@@ -450,23 +472,27 @@ class TurnRunner:
         reason: TurnFailureReason,
         detail: str,
         error_kind: str | None = None,
+        *,
+        source: Author | None = None,
     ) -> None:
-        if state.terminal:
-            return
-        await self._finish(
+        finalized = await self._finish(
             state,
             "failed",
             reason.value,
             error_kind,
             self._clock.now().isoformat(),
             detail=detail,
+            source=source,
         )
+        if not finalized:
+            return
         await state.log.append(
             event_from_core(
                 TurnFailed(
                     reason=reason,
                     detail=detail,
                     error_kind=BackendErrorKind(error_kind) if error_kind else None,
+                    source=source,
                 ),
                 state.turn.id,
                 turn=turn_to_dto(state.turn),
@@ -478,16 +504,21 @@ class TurnRunner:
             return
         if self._closed:
             await self._fail(
-                state, TurnFailureReason.SERVER_SHUTDOWN, "server shut down during turn"
+                state,
+                TurnFailureReason.SERVER_SHUTDOWN,
+                "server shut down during turn",
+                source=runtime_author("turn-runner"),
             )
             return
-        await self._finish(
+        finalized = await self._finish(
             state,
             "cancelled",
             None,
             None,
             self._clock.now().isoformat(),
         )
+        if not finalized:
+            return
         turn = turn_to_dto(state.turn)
         event_turn = event_models.Turn.model_validate(turn.model_dump(mode="json"))
         await state.log.append(

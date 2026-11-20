@@ -18,6 +18,7 @@ HUMAN_KIND = "human"
 AGENT_KIND = "agent"
 TOOL_KIND = "tool"
 UNKNOWN_KIND = "unknown"
+RUNTIME_KIND = "runtime"
 
 #: The single implicit human identity of a local deployment. It is stable
 #: across token rotation and independent of any credential.
@@ -49,6 +50,11 @@ def local_human_author() -> Author:
 def agent_author(agent_id: str) -> Author:
     """The identity of a configured agent."""
     return Author(kind=AGENT_KIND, id=agent_id)
+
+
+def runtime_author(component: str) -> Author:
+    """Stable identity for a runtime or storage component."""
+    return Author(kind=RUNTIME_KIND, id=component)
 
 
 def unknown_author(category: str) -> Author:
@@ -101,3 +107,8 @@ def native_executor_author() -> Author:
             NATIVE_EXECUTOR_PRODUCER_KEY,
         ),
     )
+
+
+def client_executor_author() -> Author:
+    """The reserved identity of diagnostics recorded by the client tool loop."""
+    return Author(kind=TOOL_KIND, id=tool_author_id("client-executor", "", "diagnostic"))

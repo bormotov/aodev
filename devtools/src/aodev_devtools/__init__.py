@@ -14,6 +14,7 @@ import tokenize
 import jsonschema
 import yaml
 from openapi_spec_validator import validate_spec
+from referencing import Registry, Resource
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 API_DIR = ROOT / "api"
@@ -160,6 +161,10 @@ def cmd_api_lint(args: argparse.Namespace) -> int:
 
     # 2. Every example validates against its schema.
     if EXAMPLES_DIR.is_dir():
+        registry = Registry().with_resources(
+            (schema["$id"], Resource.from_contents(schema))
+            for schema in map(_load_json, SCHEMAS_DIR.glob("*.json"))
+        )
         for example_path in sorted(EXAMPLES_DIR.glob("*.example.json")):
             schema_name = example_path.name.removesuffix(".example.json") + ".json"
             schema_path = SCHEMAS_DIR / schema_name
@@ -169,7 +174,7 @@ def cmd_api_lint(args: argparse.Namespace) -> int:
             try:
                 example = _load_json(example_path)
                 schema = _load_json(schema_path)
-                jsonschema.validate(example, schema)
+                jsonschema.validate(example, schema, registry=registry)
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"example {example_path.name}: {exc}")
 

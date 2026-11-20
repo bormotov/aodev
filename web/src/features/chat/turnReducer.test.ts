@@ -51,13 +51,77 @@ describe("turn reducer", () => {
     expect(state.steps[0]).toMatchObject({
       text: "complete",
       reasoning: "think",
+      author: { kind: "agent", id: "agent-1" },
     });
     expect(state.tools).toMatchObject([{ id: "c1", result: "ok" }]);
     expect(state.steps[1].text).toBe("final");
     expect(state.order).toEqual([
-      { kind: "step", step: 1 },
+      { kind: "step", index: 0 },
       { kind: "tool", id: "c1" },
-      { kind: "step", step: 2 },
+      { kind: "step", index: 1 },
+    ]);
+  });
+  it("replaces only the matching producer when authors share a step", () => {
+    const caller = { kind: "agent", id: "shared" };
+    const other = { kind: "future", id: "shared" };
+    const executor = { kind: "tool", id: "echo" };
+    const diagnostic = { kind: "tool", id: "native-executor" };
+    const delta = {
+      type: "model.delta",
+      step: 1,
+      part: "text",
+      text: "caller draft",
+      author: caller,
+    } as const;
+    // A resumed stream can start at a delta, with no preceding request.
+    let state = reduceTurn(emptyTurn, 8, delta);
+    expect(reduceTurn(state, 8, delta)).toBe(state);
+    state = reduceTurn(state, 9, {
+      type: "tool.called",
+      author: caller,
+      tool_author: executor,
+      tool_call: { id: "c1", name: "echo" },
+    });
+    state = reduceTurn(state, 10, {
+      ...delta,
+      part: "reasoning",
+      text: "other draft",
+      author: other,
+    });
+    state = reduceTurn(state, 11, {
+      type: "tool.returned",
+      author: diagnostic,
+      tool_call_id: "c1",
+      tool_result: "diagnostic",
+    });
+    state = reduceTurn(state, 12, {
+      type: "model.responded",
+      step: 1,
+      author: caller,
+      message: {
+        id: "m1",
+        role: "assistant",
+        author: caller,
+        content: [{ type: "text", text: "caller response" }],
+      },
+    });
+    expect(state.steps).toMatchObject([
+      { step: 1, author: caller, text: "caller response" },
+      { step: 1, author: other, reasoning: "other draft" },
+    ]);
+    expect(state.tools).toMatchObject([
+      {
+        id: "c1",
+        caller,
+        executor,
+        resultAuthor: diagnostic,
+        result: "diagnostic",
+      },
+    ]);
+    expect(state.order).toEqual([
+      { kind: "step", index: 0 },
+      { kind: "tool", id: "c1" },
+      { kind: "step", index: 1 },
     ]);
   });
   it("records terminal cancellation and failure", () => {

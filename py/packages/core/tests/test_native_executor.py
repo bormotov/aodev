@@ -6,8 +6,9 @@ import threading
 
 from aodev_core.authors import builtin_tool_author, native_executor_author
 from aodev_core.domain import ToolCall
+from aodev_core.errors import ToolNotFound
 from aodev_core.tools import NativeToolExecutor
-from helpers import FakeToolRegistry, RecordingTool
+from helpers import RecordingTool
 
 
 def _run_in_thread(target) -> threading.Thread:
@@ -18,7 +19,7 @@ def _run_in_thread(target) -> threading.Thread:
 
 async def test_submit_blocks_until_execute_delivers_the_result() -> None:
     tool = RecordingTool("echo")
-    executor = NativeToolExecutor(FakeToolRegistry(tool))
+    executor = NativeToolExecutor()
     call = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
 
     results: list = []
@@ -26,7 +27,7 @@ async def test_submit_blocks_until_execute_delivers_the_result() -> None:
     thread.join(timeout=0.05)
     assert thread.is_alive(), "submit should block until the loop executes the call"
 
-    result = await executor.execute(call)
+    result = await executor.execute(call, (tool, builtin_tool_author("echo")))
     thread.join(timeout=1.0)
     assert not thread.is_alive()
     assert result.content == "result for echo"
@@ -35,10 +36,10 @@ async def test_submit_blocks_until_execute_delivers_the_result() -> None:
 
 async def test_execute_before_submit_is_delivered_to_the_late_submitter() -> None:
     tool = RecordingTool("echo")
-    executor = NativeToolExecutor(FakeToolRegistry(tool))
+    executor = NativeToolExecutor()
     call = ToolCall(id="call-1", name="echo")
 
-    result = await executor.execute(call)
+    result = await executor.execute(call, (tool, builtin_tool_author("echo")))
 
     results: list = []
     thread = _run_in_thread(lambda: results.append(executor.submit(call)))
@@ -48,7 +49,7 @@ async def test_execute_before_submit_is_delivered_to_the_late_submitter() -> Non
 
 
 async def test_reject_releases_the_submitter_with_error_text() -> None:
-    executor = NativeToolExecutor(FakeToolRegistry(RecordingTool("echo")))
+    executor = NativeToolExecutor()
     call = ToolCall(id="call-1", name="echo")
 
     results: list = []
@@ -64,7 +65,7 @@ async def test_reject_releases_the_submitter_with_error_text() -> None:
 
 
 async def test_abort_releases_every_blocked_submitter() -> None:
-    executor = NativeToolExecutor(FakeToolRegistry(RecordingTool("echo")))
+    executor = NativeToolExecutor()
     first = ToolCall(id="call-1", name="echo")
     second = ToolCall(id="call-2", name="echo")
 
@@ -85,7 +86,7 @@ async def test_abort_releases_every_blocked_submitter() -> None:
 
 
 async def test_submit_after_abort_returns_error_text_without_blocking() -> None:
-    executor = NativeToolExecutor(FakeToolRegistry(RecordingTool("echo")))
+    executor = NativeToolExecutor()
     executor.abort("turn ended")
 
     results: list = []
@@ -98,8 +99,8 @@ async def test_submit_after_abort_returns_error_text_without_blocking() -> None:
 
 
 async def test_execute_with_unknown_tool_returns_error_text() -> None:
-    executor = NativeToolExecutor(FakeToolRegistry(RecordingTool("echo")))
-    result = await executor.execute(ToolCall(id="call-1", name="missing"))
+    executor = NativeToolExecutor()
+    result = await executor.execute(ToolCall(id="call-1", name="missing"), ToolNotFound("missing"))
 
     assert result.tool_call_id == "call-1"
     assert result.content.startswith("[tool error]")
@@ -107,9 +108,11 @@ async def test_execute_with_unknown_tool_returns_error_text() -> None:
 
 async def test_execute_with_failing_tool_returns_error_text() -> None:
     tool = RecordingTool("echo", error=RuntimeError("boom"))
-    executor = NativeToolExecutor(FakeToolRegistry(tool))
+    executor = NativeToolExecutor()
 
-    result = await executor.execute(ToolCall(id="call-1", name="echo"))
+    result = await executor.execute(
+        ToolCall(id="call-1", name="echo"), (tool, builtin_tool_author("echo"))
+    )
 
     assert result.tool_call_id == "call-1"
     assert result.content == "[tool error] RuntimeError: boom"
@@ -122,9 +125,11 @@ async def test_diagnostics_from_a_failing_tool_name_the_runtime() -> None:
     """The tool never produced this text, so it is not attributed to it."""
 
     tool = RecordingTool("echo", error=RuntimeError("boom"))
-    executor = NativeToolExecutor(FakeToolRegistry(tool))
+    executor = NativeToolExecutor()
 
-    result = await executor.execute(ToolCall(id="call-1", name="echo"))
+    result = await executor.execute(
+        ToolCall(id="call-1", name="echo"), (tool, builtin_tool_author("echo"))
+    )
 
     assert result.content == "[tool error] RuntimeError: boom"
     assert result.author == native_executor_author()
@@ -135,9 +140,9 @@ async def test_diagnostics_from_a_failing_tool_name_the_runtime() -> None:
 
 
 async def test_diagnostics_from_an_unknown_tool_name_the_runtime() -> None:
-    executor = NativeToolExecutor(FakeToolRegistry(RecordingTool("echo")))
+    executor = NativeToolExecutor()
 
-    result = await executor.execute(ToolCall(id="call-1", name="missing"))
+    result = await executor.execute(ToolCall(id="call-1", name="missing"), ToolNotFound("missing"))
 
     assert result.content.startswith("[tool error]")
     assert result.author == native_executor_author()
@@ -145,7 +150,7 @@ async def test_diagnostics_from_an_unknown_tool_name_the_runtime() -> None:
 
 
 async def test_rejected_and_aborted_diagnostics_name_the_runtime() -> None:
-    executor = NativeToolExecutor(FakeToolRegistry(RecordingTool("echo")))
+    executor = NativeToolExecutor()
     call = ToolCall(id="call-1", name="echo")
 
     results: list = []
@@ -160,12 +165,10 @@ async def test_rejected_and_aborted_diagnostics_name_the_runtime() -> None:
 
 async def test_successful_output_keeps_the_tool_not_the_runtime() -> None:
     tool = RecordingTool("echo")
-    executor = NativeToolExecutor(FakeToolRegistry(tool))
+    executor = NativeToolExecutor()
     call = ToolCall(id="call-1", name="echo")
 
-    result = await executor.execute(call)
+    result = await executor.execute(call, (tool, builtin_tool_author("echo")))
 
-    # The executor leaves a real tool result alone for the caller to attribute.
     assert result.content == "result for echo"
-    assert result.author is None
-    assert FakeToolRegistry(tool).author_for("echo") == builtin_tool_author("echo")
+    assert result.author == builtin_tool_author("echo")

@@ -54,16 +54,12 @@ class ToolExecutor(Protocol):
 
     The loop owns the executor and hands it to native-mode backends on the
     completion request.  A backend's tool callbacks call :meth:`submit` from a
-    worker thread and block until the loop has run the call through
-    :meth:`execute`, so the model receives the real tool result inline.
+    worker thread and block until the loop resolves and executes the call,
+    so the model receives the tool result inline.
     """
 
     def submit(self, call: ToolCall) -> ToolResult:
         """Submit a call and block the calling thread until it is resolved."""
-        ...
-
-    async def execute(self, call: ToolCall) -> ToolResult:
-        """Run a submitted call through the registry and release its submitter."""
         ...
 
     def reject(self, call: ToolCall, detail: str) -> None:
@@ -181,12 +177,12 @@ class TurnStore(Protocol):
     start a second active turn for the same session.
     """
 
-    async def create(self, turn: Turn) -> None:
+    async def create_turn(self, turn: Turn) -> None:
         """Insert a running turn record. Rejected if the session already has a
         running turn (store raises the documented conflict error)."""
         ...
 
-    async def finish(
+    async def finish_turn(
         self,
         turn_id: str,
         *,
@@ -195,16 +191,18 @@ class TurnStore(Protocol):
         error_kind: str | None = None,
         detail: str | None = None,
         finished_at: str | None = None,
+        source: Author | None = None,
     ) -> bool:
         """Conditionally finish a turn. Returns True when the turn was running
-        and is now terminal; False when it was already terminal."""
+        and is now terminal; False when it was already terminal.
+        Source is stored only for a failed outcome."""
         ...
 
-    async def get(self, turn_id: str) -> Turn | None:
+    async def get_turn(self, turn_id: str) -> Turn | None:
         """Fetch a turn record by id, or None when unknown."""
         ...
 
-    async def active_for_session(self, session_id: str) -> Turn | None:
+    async def active_turn_for_session(self, session_id: str) -> Turn | None:
         """Return the session's running turn, or None when none is active."""
         ...
 
@@ -214,6 +212,7 @@ class TurnStore(Protocol):
         reason: str,
         detail: str,
         finished_at: str,
+        source: Author,
     ) -> int:
         """Mark every running turn as failed with the given reason, returning the
         number of turns marked. Terminal turns are unchanged."""

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+from aodev_core.authors import agent_author
 from aodev_core.domain import AgentConfig, AssistantMessage, BackendConfig, TextPart
 from aodev_core.events import ModelDelta, TurnFailed, TurnFailureReason, TurnFinished, TurnStarted
 from aodev_inference import StubInferenceBackend
@@ -132,7 +133,7 @@ class ScriptedLoop:
     async def run(self, agent, session_id, user_input):
         yield TurnStarted(turn_id="t-1", session_id=session_id, agent_id=agent.id)
         for chunk in self._text.split(" "):
-            yield ModelDelta(step=1, text=chunk + " ")
+            yield ModelDelta(step=1, text=chunk + " ", author=agent_author("a-1"))
         message = AssistantMessage(id="m-1", content=(TextPart(self._text),))
         yield TurnFinished(message=message)
 
@@ -1029,7 +1030,7 @@ def test_db_info(tmp_path):
     result = _run_cli(tmp_path, db, "db", "info")
     assert result.exit_code == 0
     assert str(db) in result.output
-    assert "schema version: 4" in result.output
+    assert "schema version: 5" in result.output
     assert "sessions: 1" in result.output
     assert "messages: 2" in result.output
 

@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import example from "../../../../api/examples/message.example.json";
 import { Chat } from "./Chat";
+import type { Event } from "./turnReducer";
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -243,46 +244,91 @@ it("attaches to the active turn after a busy response", async () => {
   );
 });
 
-it("reattaches an active turn and refreshes persisted messages on terminal event", async () => {
+it("renders interleaved producers in order and replaces drafts with persisted messages", async () => {
   const original = mocks.get.getMockImplementation();
   if (!original) throw new Error("Missing mock implementation");
-  let sessionReads = 0;
+  const first = { kind: "agent", id: "first" };
+  const second = { kind: "agent", id: "second" };
+  let finished = false;
+  let onFrame: ((frame: { id: string; data: string }) => boolean) | undefined;
   mocks.get.mockImplementation(async (path: string, options: unknown) => {
-    if (path === "/sessions/{session_id}")
+    if (path === "/sessions/{session_id}") {
       return {
         data: {
           id: "s1",
           title: "",
-          active_turn_id: ++sessionReads === 1 ? "active" : null,
+          active_turn_id: finished ? null : "active",
         },
       };
+    }
+    if (finished && path.endsWith("/messages")) {
+      return {
+        data: {
+          items: [
+            {
+              id: "stored",
+              role: "assistant",
+              author: first,
+              content: [{ type: "text", text: "Persisted response" }],
+            },
+          ],
+          next_cursor: null,
+        },
+      };
+    }
     return original(path, options);
   });
   mocks.stream.mockImplementation(
-    async (options: { onFrame: (frame: object) => boolean }) => {
-      options.onFrame({
-        id: "1",
-        data: JSON.stringify({
-          type: "turn.finished",
-          turn: {
-            id: "active",
-            session_id: "s1",
-            status: "finished",
-            started_at: "2026-01-01T00:00:00Z",
-          },
-        }),
-      });
+    async (options: { onFrame: NonNullable<typeof onFrame> }) => {
+      onFrame = options.onFrame;
     },
   );
+  async function emit(id: number, event: Event) {
+    await act(async () => {
+      if (!onFrame) throw new Error("Stream has not attached");
+      onFrame({ id: String(id), data: JSON.stringify(event) });
+    });
+  }
   renderChat();
-  await waitFor(() => expect(mocks.stream).toHaveBeenCalledOnce());
-  await waitFor(() =>
-    expect(
-      mocks.get.mock.calls.filter(([path]) => path.endsWith("/messages"))
-        .length,
-    ).toBeGreaterThan(2),
-  );
+  await waitFor(() => expect(onFrame).toBeDefined());
+  await screen.findByText("Second page");
+  const delta = { type: "model.delta", step: 1, part: "text" } as const;
+  await emit(1, { ...delta, author: first, text: "First draft" });
+  await emit(2, { ...delta, author: second, text: "Second draft" });
+  await emit(2, { ...delta, author: second, text: "Replay duplicate" });
+  await emit(3, {
+    type: "model.responded",
+    step: 1,
+    author: first,
+    message: {
+      id: "m1",
+      role: "assistant",
+      author: first,
+      content: [{ type: "text", text: "First response" }],
+    },
+  });
+  const response = screen.getByText("First response");
+  const other = screen.getByText("Second draft");
+  expect(
+    response.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(screen.queryByText("First draft")).toBeNull();
+  expect(screen.queryByText(/Replay duplicate/)).toBeNull();
+
+  finished = true;
+  await emit(4, {
+    type: "turn.finished",
+    turn: {
+      id: "active",
+      session_id: "s1",
+      status: "finished",
+      started_at: "2026-01-01T00:00:00Z",
+    },
+  });
+  expect(await screen.findByText("Persisted response")).toBeTruthy();
   expect(await screen.findByText("Assistant reply completed.")).toBeTruthy();
+  expect(screen.queryByText("First response")).toBeNull();
+  expect(screen.queryByText("Second draft")).toBeNull();
 });
 
 it("polls and refreshes when replay events have expired", async () => {

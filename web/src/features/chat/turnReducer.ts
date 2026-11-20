@@ -1,8 +1,11 @@
 import type { components } from "../../api/schema";
 
 export type Event = components["schemas"]["Event"];
+type Author = components["schemas"]["Author"];
+
 export interface DraftStep {
   step: number;
+  author?: Author;
   text: string;
   reasoning: string;
   message?: components["schemas"]["Message"];
@@ -12,12 +15,15 @@ export interface DraftTool {
   name: string;
   arguments?: Record<string, unknown>;
   result?: string;
+  caller?: Author;
+  executor?: Author;
+  resultAuthor?: Author;
 }
 export interface TurnState {
   lastId: number;
   steps: DraftStep[];
   tools: DraftTool[];
-  order: ({ kind: "step"; step: number } | { kind: "tool"; id: string })[];
+  order: ({ kind: "step"; index: number } | { kind: "tool"; id: string })[];
   terminal?: components["schemas"]["Turn"];
 }
 export const emptyTurn: TurnState = {
@@ -44,11 +50,24 @@ export function reduceTurn(
     (event.type === "model.delta" || event.type === "model.responded") &&
     event.step
   ) {
-    let step = next.steps.find((entry) => entry.step === event.step);
+    const author = event.author ?? event.message?.author;
+    let step = next.steps.find(
+      (entry) =>
+        entry.step === event.step &&
+        entry.author?.kind === author?.kind &&
+        entry.author?.id === author?.id,
+    );
+    if (!step && event.type === "model.responded" && author && event.message) {
+      // Older v1 deltas have no author until the authoritative message arrives.
+      step = next.steps.find(
+        (entry) => entry.step === event.step && !entry.author,
+      );
+      if (step) step.author = author;
+    }
     if (!step) {
-      step = { step: event.step, text: "", reasoning: "" };
+      step = { step: event.step, author, text: "", reasoning: "" };
+      next.order.push({ kind: "step", index: next.steps.length });
       next.steps.push(step);
-      next.order.push({ kind: "step", step: event.step });
     }
     if (event.type === "model.delta" && event.text) {
       if (event.part === "reasoning") step.reasoning += event.text;
@@ -71,12 +90,17 @@ export function reduceTurn(
     event.tool_call &&
     !next.tools.some((tool) => tool.id === event.tool_call?.id)
   ) {
-    next.tools.push({ ...event.tool_call });
+    next.tools.push({
+      ...event.tool_call,
+      caller: event.author,
+      executor: event.tool_author,
+    });
     next.order.push({ kind: "tool", id: event.tool_call.id });
   }
   if (event.type === "tool.returned" && event.tool_call_id) {
     const tool = next.tools.find((entry) => entry.id === event.tool_call_id);
-    if (tool)
+    if (tool) {
+      tool.resultAuthor = event.author ?? event.message?.author;
       tool.result =
         event.message?.role === "tool"
           ? event.message.content
@@ -84,6 +108,7 @@ export function reduceTurn(
               .map((p) => p.text as string)
               .join("")
           : event.tool_result;
+    }
   }
   if (
     ["turn.finished", "turn.failed", "turn.cancelled"].includes(event.type) &&

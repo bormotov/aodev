@@ -46,7 +46,7 @@ from aodev_store.message_codec import (
     stored_message,
 )
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # The schema version that added message authors. Databases below it are
 # backfilled with an author identity when they are upgraded.
@@ -138,6 +138,13 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         4,
         """
         ALTER TABLE messages ADD COLUMN author_json TEXT;
+        """,
+    ),
+    (
+        5,
+        """
+        ALTER TABLE turns ADD COLUMN source_kind TEXT;
+        ALTER TABLE turns ADD COLUMN source_id TEXT;
         """,
     ),
 )
@@ -553,14 +560,16 @@ class SqliteSessionStore:
     # -- TurnStore ---------------------------------------------------------
 
     async def create_turn(self, turn: Turn) -> None:
+        source = turn.source if turn.status == "failed" else None
         async with self._connect() as conn:
             try:
                 await conn.execute(
                     """
                     INSERT INTO turns
                         (id, session_id, status, reason, error_kind, detail,
-                         backend_id, input_message_id, started_at, finished_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         backend_id, input_message_id, started_at, finished_at,
+                         source_kind, source_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         turn.id,
@@ -573,6 +582,8 @@ class SqliteSessionStore:
                         turn.input_message_id,
                         turn.started_at,
                         turn.finished_at,
+                        source.kind if source else None,
+                        source.id if source else None,
                     ),
                 )
                 await conn.commit()
@@ -591,16 +602,27 @@ class SqliteSessionStore:
         error_kind: str | None = None,
         detail: str | None = None,
         finished_at: str | None = None,
+        source: Author | None = None,
     ) -> bool:
+        source = source if status == "failed" else None
         async with self._connect() as conn:
             cursor = await conn.execute(
                 """
                 UPDATE turns
                 SET status = ?, reason = ?, error_kind = ?, detail = ?,
-                    finished_at = ?
+                    finished_at = ?, source_kind = ?, source_id = ?
                 WHERE id = ? AND status = 'running'
                 """,
-                (status, reason, error_kind, detail, finished_at, turn_id),
+                (
+                    status,
+                    reason,
+                    error_kind,
+                    detail,
+                    finished_at,
+                    source.kind if source else None,
+                    source.id if source else None,
+                    turn_id,
+                ),
             )
             await conn.commit()
             return cursor.rowcount > 0
@@ -610,7 +632,7 @@ class SqliteSessionStore:
             cursor = await conn.execute(
                 """
                 SELECT id, session_id, status, reason, error_kind, detail,
-                       backend_id, input_message_id, started_at, finished_at
+                       backend_id, input_message_id, started_at, finished_at, source_kind, source_id
                 FROM turns WHERE id = ?
                 """,
                 (turn_id,),
@@ -625,7 +647,7 @@ class SqliteSessionStore:
             cursor = await conn.execute(
                 """
                 SELECT id, session_id, status, reason, error_kind, detail,
-                       backend_id, input_message_id, started_at, finished_at
+                       backend_id, input_message_id, started_at, finished_at, source_kind, source_id
                 FROM turns WHERE session_id = ? AND status = 'running'
                 """,
                 (session_id,),
@@ -641,21 +663,24 @@ class SqliteSessionStore:
         reason: str,
         detail: str,
         finished_at: str,
+        source: Author,
     ) -> int:
         async with self._connect() as conn:
             cursor = await conn.execute(
                 """
                 UPDATE turns
-                SET status = 'failed', reason = ?, detail = ?, finished_at = ?
+                SET status = 'failed', reason = ?, detail = ?, finished_at = ?,
+                    source_kind = ?, source_id = ?
                 WHERE status = 'running'
                 """,
-                (reason, detail, finished_at),
+                (reason, detail, finished_at, source.kind, source.id),
             )
             await conn.commit()
             return cursor.rowcount or 0
 
     @staticmethod
     def _row_to_turn(row) -> Turn:
+        kind, producer_id = row["source_kind"], row["source_id"]
         return Turn(
             id=row["id"],
             session_id=row["session_id"],
@@ -667,6 +692,9 @@ class SqliteSessionStore:
             input_message_id=row["input_message_id"],
             started_at=row["started_at"],
             finished_at=row["finished_at"],
+            source=Author(kind=kind, id=producer_id)
+            if row["status"] == "failed" and kind is not None and producer_id is not None
+            else None,
         )
 
     async def list(

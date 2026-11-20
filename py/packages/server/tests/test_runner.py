@@ -13,7 +13,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from aodev_core.authors import agent_author, local_human_author
+from aodev_core.authors import agent_author, local_human_author, runtime_author
 from aodev_core.domain import (
     AgentConfig,
     Author,
@@ -26,7 +26,13 @@ from aodev_core.domain import (
     Turn,
     UserMessage,
 )
-from aodev_core.errors import BackendError, BackendErrorKind, SessionConflict, SessionNotFound
+from aodev_core.errors import (
+    BackendError,
+    BackendErrorKind,
+    SessionConflict,
+    SessionNotFound,
+    StorageError,
+)
 from aodev_core.events import TurnFailureReason
 from aodev_core.runtime import Uuid4IdGenerator
 from aodev_server.config import ServerSettings
@@ -289,6 +295,11 @@ async def test_terminal_event_contains_durable_turn_and_replays(outcome):
         assert terminal[0].turn.detail == stored.detail
         assert "model offline" in stored.detail
         assert terminal[0].turn.reason == stored.reason == "backend_error"
+        requested = next(event for event in events if event.type.value == "model.requested")
+        assert terminal[0].source == terminal[0].turn.source == requested.author
+        assert stored.source == agent_author("agent-1")
+    else:
+        assert terminal[0].source is terminal[0].turn.source is stored.source is None
     replay = [event async for _, event in runner.stream_events(turn.id, 0)]
     assert replay[-1] == terminal[0]
 
@@ -379,6 +390,58 @@ async def test_event_cap_fails_turn_with_event_limit_exceeded():
     fetched = await _wait_for_terminal(runner, turn.id)
     assert fetched.status == "failed"
     assert fetched.reason == TurnFailureReason.EVENT_LIMIT_EXCEEDED.value
+    events = [event async for _, event in runner.stream_events(turn.id, 0)]
+    expected = runtime_author("turn-runner")
+    assert events[-1].source.model_dump() == events[-1].turn.source.model_dump()
+    assert events[-1].source.model_dump() == {"kind": expected.kind, "id": expected.id}
+    assert fetched.source == expected
+
+
+@pytest.mark.asyncio
+async def test_runner_classified_storage_error_names_runner(monkeypatch):
+    class BrokenLoop:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run(self, *args, **kwargs):
+            raise RuntimeError("unexpected runner failure")
+            yield  # pragma: no cover
+
+    monkeypatch.setattr("aodev_server.runtime.turn_runner.AgentLoop", BrokenLoop)
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(
+        store=store, backends={"stub": ScriptedBackend(Completion(content="unused"))}
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    fetched = await _wait_for_terminal(runner, turn.id)
+    assert fetched.reason == TurnFailureReason.STORAGE_ERROR.value
+    assert fetched.source == runtime_author("turn-runner")
+    events = [event async for _, event in runner.stream_events(turn.id, 0)]
+    assert events[-1].source.model_dump() == events[-1].turn.source.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_turn_store_storage_error_names_turn_store():
+    class FailingTurnStore(InMemorySessionStore):
+        fail_once = True
+
+        async def finish_turn(self, *args, **kwargs):
+            if self.fail_once:
+                self.fail_once = False
+                raise StorageError("turn store unavailable")
+            return await super().finish_turn(*args, **kwargs)
+
+    store = FailingTurnStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(
+        store=store,
+        backends={"stub": ScriptedBackend(Completion(content="reply"))},
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    fetched = await _wait_for_terminal(runner, turn.id)
+    assert fetched.reason == TurnFailureReason.STORAGE_ERROR.value
+    assert fetched.source == runtime_author("turn-store")
 
 
 @pytest.mark.asyncio
@@ -401,6 +464,7 @@ async def test_startup_marks_orphaned_turns_server_restarted():
     fetched = await store.get_turn("orphan-1")
     assert fetched.status == "failed"
     assert fetched.reason == TurnFailureReason.SERVER_RESTARTED.value
+    assert fetched.source == runtime_author("turn-runner")
 
 
 @pytest.mark.asyncio
@@ -417,6 +481,7 @@ async def test_shutdown_marks_running_turns_server_shutdown():
     fetched = await runner.get_turn(turn.id)
     assert fetched.status == "failed"
     assert fetched.reason == TurnFailureReason.SERVER_SHUTDOWN.value
+    assert fetched.source == runtime_author("turn-runner")
     backend.release()
     await asyncio.sleep(0.1)
 

@@ -86,7 +86,11 @@ Enter SHALL submit nonempty composer text, Shift+Enter SHALL insert a newline, a
 - **AND** an accessible Send icon sits inside the control and is replaced by Stop during an active turn
 
 ### Requirement: Show streamed turn progress
-The UI SHALL build a draft from ordered text and reasoning deltas, tool calls and results. Each authoritative `model.responded` message SHALL replace its corresponding draft. A terminal event SHALL stop streaming and refresh persisted messages; failed and cancelled outcomes SHALL remain visibly marked.
+The UI SHALL build a draft from ordered text and reasoning deltas, tool calls and results. The draft
+SHALL distinguish model output by the author's `kind` and `id` together with the step. Each
+authoritative `model.responded` message SHALL replace its corresponding draft. Tool results SHALL
+remain linked to their calls by call id. A terminal event SHALL stop streaming and refresh persisted
+messages; failed and cancelled outcomes SHALL remain visibly marked.
 
 #### Scenario: Multi-step turn completes
 - **WHEN** a turn streams assistant output, a tool call and a subsequent assistant response
@@ -96,6 +100,25 @@ The UI SHALL build a draft from ordered text and reasoning deltas, tool calls an
 #### Scenario: Failure or cancellation
 - **WHEN** a turn fails or is cancelled
 - **THEN** the UI displays its failure reason and detail or a cancellation marker respectively
+
+#### Scenario: Authors share a step number
+
+- **WHEN** deltas from distinct authors share a step number and one author produces an authoritative
+  response
+- **THEN** the UI keeps the authors' content distinct and replaces only the corresponding author's
+  draft
+- **AND** it retains the existing rendering and event order
+
+#### Scenario: A resumed delta identifies its author
+
+- **WHEN** the first replayed delta arrives after its model request event
+- **THEN** the UI associates the delta with the author on the event and assembles its draft
+
+#### Scenario: The UI connects to a server with older v1 stream events
+
+- **WHEN** a model event lacks an event-level author
+- **THEN** the UI uses the embedded message author when available and continues to assemble legacy
+  step drafts
 
 ### Requirement: Recover the event stream
 The UI SHALL read authenticated SSE with fetch, parse split frames, LF and CRLF, heartbeat comments, multiline data, event and id fields, and retry dropped streams with exponential backoff and jitter from the last processed event id.

@@ -388,6 +388,7 @@ async def test_messages_without_an_author_stay_without_one(
 
 
 async def test_turn_create_and_get(turn_store: TurnStore) -> None:
+    assert isinstance(turn_store, TurnStore)
     turn = Turn(
         id="turn-1",
         session_id="session-1",
@@ -410,15 +411,22 @@ async def test_turn_create_rejects_second_running_turn(turn_store: TurnStore) ->
         await turn_store.create_turn(second)
 
 
-async def test_turn_finish_marks_terminal(turn_store: TurnStore) -> None:
+@pytest.mark.parametrize("status", ["finished", "failed", "cancelled"])
+async def test_turn_finish_marks_terminal(turn_store: TurnStore, status: str) -> None:
     turn = Turn(id="turn-1", session_id="s-1", status="running", started_at="2026-11-11T15:30:00Z")
     await turn_store.create_turn(turn)
+    source = Author(kind="agent", id=AGENT.id)
     assert await turn_store.finish_turn(
-        "turn-1", status="finished", finished_at="2026-11-11T15:31:00Z"
+        "turn-1", status=status, finished_at="2026-11-11T15:31:00Z", source=source
     )
     fetched = await turn_store.get_turn("turn-1")
-    assert fetched.status == "finished"
+    assert fetched.status == status
     assert fetched.finished_at == "2026-11-11T15:31:00Z"
+    assert fetched.source == (source if status == "failed" else None)
+    assert not await turn_store.finish_turn(
+        "turn-1", status="failed", source=Author(kind="agent", id=OTHER_AGENT.id)
+    )
+    assert await turn_store.get_turn("turn-1") == fetched
 
 
 async def test_turn_finish_on_terminal_is_noop(turn_store: TurnStore) -> None:
@@ -459,10 +467,12 @@ async def test_mark_orphans_marks_running_only(turn_store: TurnStore) -> None:
         reason="server_restarted",
         detail="previous process died",
         finished_at="2026-11-11T15:45:00Z",
+        source=Author(kind="runtime", id="turn-runner"),
     )
     assert marked == 1
     assert (await turn_store.get_turn("t-1")).status == "failed"
     assert (await turn_store.get_turn("t-1")).reason == "server_restarted"
+    assert (await turn_store.get_turn("t-1")).source == Author(kind="runtime", id="turn-runner")
     assert (await turn_store.get_turn("t-2")).status == "finished"
 
 

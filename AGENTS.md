@@ -263,6 +263,12 @@ Rules for changing the API contract:
   matching older code. When the first real owner replaces the implicit local human, the history
   authored by `local-human` is reassigned to that owner.
 
+- Turn failure sources: SQLite schema version 5 adds nullable producer kind and id to turns.
+  Finalization writes the source with the failed status. Existing turns and restart failures have
+  no recorded source. To roll back the migration, stop the server and restore the verified
+  `<database>.bak-4` backup with matching version 4 code. Restoring the backup discards writes
+  made after the upgrade.
+
 - Viewer identity: `GET /v1/me` (operation id `getMe`) returns the current viewer as a participant.
   It rides the existing bearer flow rather than the public path list, so it answers `401` with a
   bearer challenge when authentication is enabled and returns the viewer when it is disabled. The

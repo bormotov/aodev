@@ -12,11 +12,52 @@ from aodev_core.authors import (
     local_human_author,
     unknown_author,
 )
+from aodev_core.domain import Turn
 from aodev_core.errors import StorageError
 from aodev_store import SqliteSessionStore
 from aodev_store import sqlite as store_module
 
 TIMESTAMP = "2026-01-01T00:00:00Z"
+
+
+async def test_turn_source_migration_preserves_legacy_turn_and_persists_new_source(tmp_path):
+    path = tmp_path / "turns.db"
+    legacy = ("legacy", "session-1", "failed", "backend_error", "timeout", "old detail")
+    with sqlite3.connect(path) as old:
+        for version, sql in store_module.MIGRATIONS[:4]:
+            old.executescript(sql)
+            old.execute(f"PRAGMA user_version={version}")
+        old.execute(
+            "INSERT INTO turns (id, session_id, status, reason, error_kind, detail) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            legacy,
+        )
+
+    store = SqliteSessionStore(path)
+    assert await store.get_turn("legacy") == Turn(
+        id="legacy",
+        session_id="session-1",
+        status="failed",
+        reason="backend_error",
+        error_kind="timeout",
+        detail="old detail",
+    )
+    with sqlite3.connect(tmp_path / "turns.db.bak-4") as backup:
+        assert backup.execute("PRAGMA user_version").fetchone() == (4,)
+        assert (
+            backup.execute(
+                "SELECT id, session_id, status, reason, error_kind, detail FROM turns"
+            ).fetchone()
+            == legacy
+        )
+    await store.create_turn(Turn(id="new", session_id="session-1", status="running"))
+    source = builtin_tool_author("fail")
+    assert await store.finish_turn("new", status="failed", reason="tool_error", source=source)
+    await store.aclose()
+
+    reopened = SqliteSessionStore(path)
+    assert (await reopened.get_turn("new")).source == source
+    await reopened.aclose()
 
 
 def _text(text: str) -> str:
@@ -55,7 +96,7 @@ async def test_migration_preserves_wal_data_and_restorable_backup(tmp_path):
     path = tmp_path / "old.db"
     original = old_database(path)
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 4
+    assert await store.schema_version() == 5
     with sqlite3.connect(path) as db:
         rows = db.execute("SELECT id, role, content_json FROM messages ORDER BY seq").fetchall()
         assert [row[1] for row in rows] == ["user", "user", "user", "user"]
@@ -111,7 +152,7 @@ async def test_concurrent_open_creates_one_backup(tmp_path):
     path = tmp_path / "old.db"
     old_database(path).close()
     versions = await asyncio.gather(*(SqliteSessionStore(path).schema_version() for _ in range(2)))
-    assert versions == [4, 4]
+    assert versions == [5, 5]
     assert (tmp_path / "old.db.bak-2").exists()
 
 
@@ -154,7 +195,7 @@ async def test_typed_schema_upgrade_backfills_authors(tmp_path):
     typed_database(path).close()
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 4
+    assert await store.schema_version() == 5
 
     session = await store.get("s")
     assert [message.author for message in session.messages] == [
@@ -305,7 +346,7 @@ async def test_older_schema_upgrade_backfills_authors(tmp_path):
     old_database(path).close()
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 4
+    assert await store.schema_version() == 5
 
     session = await store.get("s")
     # The legacy roles were converted to user messages by the typed migration.

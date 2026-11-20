@@ -41,6 +41,18 @@
       "type": "string",
       "description": "Text delta (model.delta only)."
     },
+    "author": {
+      "$ref": "message.json#/$defs/Author",
+      "description": "Producer of the event. Equals message.author when a message is included."
+    },
+    "tool_author": {
+      "$ref": "message.json#/$defs/Author",
+      "description": "Resolved executor of tool.called, omitted for unresolved calls."
+    },
+    "source": {
+      "$ref": "message.json#/$defs/Author",
+      "description": "Attributable failure source (turn.failed only), equal to turn.source."
+    },
     "message": {
       "$ref": "message.json",
       "description": "Assistant or tool message for the event."
@@ -81,6 +93,9 @@
     }
   },
   "allOf": [
+    {"if": {"properties": {"type": {"enum": ["model.requested", "model.delta", "model.responded", "tool.called", "tool.returned"]}}}, "then": {"required": ["author"]}, "else": {"properties": {"author": false}}},
+    {"if": {"properties": {"type": {"const": "tool.called"}}}, "else": {"properties": {"tool_author": false}}},
+    {"if": {"properties": {"type": {"const": "turn.failed"}}}, "else": {"properties": {"source": false}}},
     {"if": {"properties": {"type": {"const": "model.responded"}}, "required": ["type"]}, "then": {"required": ["message"], "properties": {"message": {"properties": {"role": {"const": "assistant"}}}}}},
     {"if": {"properties": {"type": {"const": "tool.returned"}}, "required": ["type"]}, "then": {"required": ["message"], "properties": {"message": {"properties": {"role": {"const": "tool"}}}}}}
   ],

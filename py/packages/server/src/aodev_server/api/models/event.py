@@ -38,6 +38,14 @@ class ToolCall(BaseModel):
     arguments: dict[str, Any] | None = Field(None, description="Tool arguments as a JSON object.")
 
 
+class Author(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: str = Field(..., min_length=1)
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
 class TextPart(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -89,12 +97,44 @@ class GenerationInfo(BaseModel):
     duration_ms: int | None = Field(None, ge=0)
 
 
-class Author(BaseModel):
+class UserMessage(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    kind: str = Field(..., min_length=1)
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["user"]
+    content: list[TextPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+    author: Author
+
+
+class AssistantMessage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["assistant"]
+    content: list[TextPart | ReasoningPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+    tool_calls: list[ToolCall1] | None = None
+    generation: GenerationInfo | None = None
+    author: Author
+
+
+class ToolMessage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["tool"]
+    content: list[TextPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+    tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    author: Author
+
+
+class Message(RootModel[UserMessage | AssistantMessage | ToolMessage]):
+    root: UserMessage | AssistantMessage | ToolMessage = Field(..., title="Message")
 
 
 class Status(Enum):
@@ -138,6 +178,29 @@ class Turn(BaseModel):
     detail: str | None = Field(
         None, description=("Human-readable failure detail (failed turns only).")
     )
+    source: Author | None = Field(
+        None,
+        description=(
+            "Source follows the API failure r"
+            "eason mapping: the turn agent fo"
+            "r backend_error and max_steps_ex"
+            "ceeded; the resolved tool for in"
+            "vocation tool_error; runtime too"
+            "l-registry for lookup tool_error"
+            "; runtime session-store for sess"
+            "ion_not_found, session_conflict,"
+            " and session-store storage_error"
+            "; runtime turn-store for turn-st"
+            "ore storage_error; and runtime t"
+            "urn-runner for general storage_e"
+            "rror, event_limit_exceeded, serv"
+            "er_shutdown, and server_restarte"
+            "d. Runtime ids are stable across"
+            " processes and deployments. Olde"
+            "r failed turns may omit source; "
+            "other statuses omit it."
+        ),
+    )
     started_at: AwareDatetime = Field(..., description="Turn start time, RFC 3339 UTC.")
     finished_at: AwareDatetime | None = Field(None, description="Turn finish time, RFC 3339 UTC.")
     user_message_id: str | None = Field(
@@ -148,46 +211,6 @@ class Turn(BaseModel):
     overrides: Overrides | None = Field(
         None, description=("Per-turn overrides applied to this turn only.")
     )
-
-
-class UserMessage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    role: Literal["user"]
-    content: list[TextPart | UnknownPart]
-    created_at: AwareDatetime | None = None
-    author: Author
-
-
-class AssistantMessage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    role: Literal["assistant"]
-    content: list[TextPart | ReasoningPart | UnknownPart]
-    created_at: AwareDatetime | None = None
-    tool_calls: list[ToolCall1] | None = None
-    generation: GenerationInfo | None = None
-    author: Author
-
-
-class ToolMessage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    role: Literal["tool"]
-    content: list[TextPart | UnknownPart]
-    created_at: AwareDatetime | None = None
-    tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    author: Author
-
-
-class Message(RootModel[UserMessage | AssistantMessage | ToolMessage]):
-    root: UserMessage | AssistantMessage | ToolMessage = Field(..., title="Message")
 
 
 class TurnEvent(BaseModel):
@@ -207,6 +230,16 @@ class TurnEvent(BaseModel):
     )
     part: Part | None = Field(None, description="Content part type (model.delta only).")
     text: str | None = Field(None, description="Text delta (model.delta only).")
+    author: Author | None = Field(
+        None,
+        description=("Producer of the event. Equals message.author when a message is included."),
+    )
+    tool_author: Author | None = Field(
+        None, description=("Resolved executor of tool.called, omitted for unresolved calls.")
+    )
+    source: Author | None = Field(
+        None, description=("Attributable failure source (turn.failed only), equal to turn.source.")
+    )
     message: Message | None = Field(None, description="Assistant or tool message for the event.")
     tool_call: ToolCall | None = Field(None, description="The tool call (tool.called only).")
     tool_call_id: str | None = Field(

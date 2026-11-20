@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import threading
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 
 from aodev_core.authors import (
     BUILTIN_SOURCE_INSTANCE,
@@ -94,8 +95,7 @@ class NativeToolExecutor:
     returned to the model as error-text results so generation can continue.
     """
 
-    def __init__(self, tools: ToolRegistry) -> None:
-        self._tools = tools
+    def __init__(self) -> None:
         self._lock = threading.Lock()
         self._waiters: dict[str, concurrent.futures.Future[ToolResult]] = {}
         self._settled: dict[str, ToolResult] = {}
@@ -122,16 +122,18 @@ class NativeToolExecutor:
 
     # -- loop side -----------------------------------------------------
 
-    async def execute(self, call: ToolCall) -> ToolResult:
-        """Run a submitted call through the registry and release its caller."""
-        try:
-            tool = self._tools.get(call.name)
+    async def execute(
+        self, call: ToolCall, resolved: tuple[Tool, Author] | ToolNotFound
+    ) -> ToolResult:
+        """Run the resolved tool (or return a lookup diagnostic) and release its caller."""
+        if isinstance(resolved, ToolNotFound):
+            result = _error_result(call, str(resolved))
+        else:
+            tool, author = resolved
             try:
-                result = await tool.invoke(call)
+                result = replace(await tool.invoke(call), author=author)
             except Exception as exc:  # noqa: BLE001 - tool failures become error text
                 result = _error_result(call, f"{type(exc).__name__}: {exc}")
-        except ToolNotFound as exc:
-            result = _error_result(call, str(exc))
         self._release(call.id, result)
         return result
 

@@ -13,14 +13,32 @@ from test_messages import MESSAGE_SCHEMA
 from test_turns import SESSION_SCHEMA
 
 
-def _request(method: str, url: str, **kwargs: object) -> httpx.Response:
-    response = httpx.request(method, url, headers=auth_headers(), timeout=10.0, **kwargs)
+def _request(
+    method: str, url: str, *, headers: dict[str, str] | None = None, **kwargs: object
+) -> httpx.Response:
+    response = httpx.request(
+        method, url, headers={**auth_headers(), **(headers or {})}, timeout=10.0, **kwargs
+    )
     assert response.is_success, response.text
     return response
 
 
 def _identity(participant: dict) -> tuple[str, str]:
     return participant["kind"], participant["id"]
+
+
+def _stream(url: str, *, after: str | None = None) -> list[tuple[str, dict]]:
+    response = _request("GET", url, headers={"Last-Event-ID": after} if after else None)
+    return [
+        (
+            next(line[3:].strip() for line in frame.splitlines() if line.startswith("id:")),
+            json.loads(
+                next(line[5:].strip() for line in frame.splitlines() if line.startswith("data:"))
+            ),
+        )
+        for frame in response.text.replace("\r\n", "\n").split("\n\n")
+        if any(line.startswith("data:") for line in frame.splitlines())
+    ]
 
 
 def test_authors_and_participants(base_url: str) -> None:
@@ -46,16 +64,14 @@ def test_authors_and_participants(base_url: str) -> None:
     assert rejected.json()["code"] == "validation_error"
 
     turn = _request("POST", f"{session_url}/turns", json={"text": "/tool echo hello"}).json()
-    stream = _request("GET", f"{session_url}/turns/{turn['id']}/events")
-    events = [
-        json.loads(line[5:].strip())
-        for line in stream.text.splitlines()
-        if line.startswith("data:")
-    ]
+    events = [event for _, event in _stream(f"{session_url}/turns/{turn['id']}/events")]
     assert any(event["type"] == "turn.finished" for event in events)
-    call = next(event["tool_call"] for event in events if event["type"] == "tool.called")
-    result = next(event["message"] for event in events if event["type"] == "tool.returned")
-    assert result["tool_call_id"] == call["id"]
+    call = next(event for event in events if event["type"] == "tool.called")
+    returned = next(event for event in events if event["type"] == "tool.returned")
+    result = returned["message"]
+    assert result["tool_call_id"] == call["tool_call"]["id"] == returned["tool_call_id"]
+    assert _identity(call["author"]) == _identity(agent)
+    assert call["tool_author"] == returned["author"] == result["author"]
     assert result["author"]["kind"] == "tool"
     # The tool is a producer distinct from the agent that called it.
     assert _identity(result["author"]) != _identity(agent)
@@ -78,8 +94,11 @@ def test_authors_and_participants(base_url: str) -> None:
     )
     by_id = {message["id"]: message for message in messages}
     for event in events:
+        if event["type"].startswith("model."):
+            assert _identity(event["author"]) == _identity(agent)
         if "message" in event:
-            assert event["message"]["author"] == by_id[event["message"]["id"]]["author"]
+            assert event["author"] == event["message"]["author"]
+            assert event["author"] == by_id[event["message"]["id"]]["author"]
     assert by_id[result["id"]]["author"] == result["author"]
 
     updated = _request("PATCH", session_url, json={"title": "Renamed"}).json()
@@ -97,6 +116,83 @@ def test_authors_and_participants(base_url: str) -> None:
         assert len(participants) == len(set(participants))
         assert authors <= set(participants)
         assert _identity(agent) in participants
+
+
+def test_reasoning_replay_has_its_own_author(base_url: str) -> None:
+    session = _request("POST", f"{base_url}/sessions", json={"backend_id": "conformance"}).json()
+    session_url = f"{base_url}/sessions/{session['id']}"
+    turn = _request("POST", f"{session_url}/turns", json={"text": "/think example"}).json()
+    stream_url = f"{session_url}/turns/{turn['id']}/events"
+    events = _stream(stream_url)
+    index = next(i for i, (_, event) in enumerate(events) if event["type"] == "model.requested")
+    request_id, request = events[index]
+    replay = _stream(stream_url, after=request_id)
+    assert replay == events[index + 1 :]
+    _, reasoning = replay[0]
+    assert (reasoning["type"], reasoning["part"]) == ("model.delta", "reasoning")
+    response = next(event for _, event in replay if event["type"] == "model.responded")
+    history = _request("GET", f"{session_url}/messages").json()["items"]
+    stored = next(message for message in history if message["id"] == response["message"]["id"])
+    assert response["author"] == response["message"]["author"] == stored["author"]
+    assert request["author"] == reasoning["author"] == stored["author"]
+    assert all(
+        event["author"] == stored["author"] for _, event in replay if event["type"] == "model.delta"
+    )
+
+
+@pytest.mark.parametrize(
+    "text,reason,producer,field",
+    [
+        ("/fail", "backend_error", "model.requested", "author"),
+        ("/tool fail example", "tool_error", "tool.called", "tool_author"),
+    ],
+)
+def test_failure_source_matches_producer_and_persisted_turn(
+    base_url: str, text: str, reason: str, producer: str, field: str
+) -> None:
+    session = _request("POST", f"{base_url}/sessions", json={"backend_id": "conformance"}).json()
+    session_url = f"{base_url}/sessions/{session['id']}"
+    turn = _request("POST", f"{session_url}/turns", json={"text": text}).json()
+    assert "source" not in turn
+    turn_url = f"{session_url}/turns/{turn['id']}"
+    events = [event for _, event in _stream(f"{turn_url}/events")]
+    assert events[-1]["type"] == "turn.failed"
+    failed = events[-1]
+    expected_source = next(event[field] for event in events if event["type"] == producer)
+    stored = _request("GET", turn_url).json()
+    assert failed["turn"]["reason"] == stored["reason"] == reason
+    assert failed["source"] == failed["turn"]["source"] == stored["source"] == expected_source
+    assert failed["turn"]["detail"] == stored["detail"]
+    if reason == "backend_error":
+        assert failed["turn"]["error_kind"] == stored["error_kind"] == "server_error"
+    else:
+        called, returned = events[-3:-1]
+        assert called["type"] == "tool.called"
+        assert returned["type"] == "tool.returned"
+        diagnostic = returned["message"]
+        assert diagnostic["role"] == "tool"
+        assert diagnostic["tool_call_id"] == returned["tool_call_id"] == called["tool_call"]["id"]
+        assert returned["author"] == diagnostic["author"]
+        assert returned["author"] != expected_source
+        history = _request("GET", f"{session_url}/messages").json()["items"]
+        assert diagnostic in history
+
+
+def test_step_limit_failure_source_matches_agent(base_url: str) -> None:
+    session = _request("POST", f"{base_url}/sessions", json={"backend_id": "conformance"}).json()
+    session_url = f"{base_url}/sessions/{session['id']}"
+    turn = _request(
+        "POST",
+        f"{session_url}/turns",
+        json={"text": "/tool echo example", "overrides": {"max_steps": 1}},
+    ).json()
+    events = [event for _, event in _stream(f"{session_url}/turns/{turn['id']}/events")]
+    failed = events[-1]
+    assert failed["type"] == "turn.failed"
+    assert failed["turn"]["reason"] == "max_steps_exceeded"
+    request = next(event for event in events if event["type"] == "model.requested")
+    stored = _request("GET", f"{session_url}/turns/{turn['id']}").json()
+    assert failed["source"] == failed["turn"]["source"] == stored["source"] == request["author"]
 
 
 def test_viewer_requires_credentials_when_configured(base_url: str) -> None:

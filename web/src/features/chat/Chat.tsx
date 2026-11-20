@@ -787,12 +787,10 @@ export function Chat({
           draft.order.map((block) =>
             block.kind === "step"
               ? (() => {
-                  const step = draft.steps.find(
-                    (item) => item.step === block.step,
-                  );
+                  const step = draft.steps[block.index];
                   if (!step) return null;
                   return (
-                    <article key={`step-${step.step}`}>
+                    <article key={`step-${block.index}`}>
                       <strong>{ui.assistant}</strong>
                       {step.reasoning && (
                         <details>

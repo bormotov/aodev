@@ -3,5 +3,6 @@
   "turn_id": "turn-3d8e",
   "step": 1,
   "part": "text",
-  "text": "Hello"
+  "text": "Hello",
+  "author": {"kind": "agent", "id": "agent-1"}
 }

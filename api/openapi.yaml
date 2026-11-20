@@ -507,6 +507,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Turn'
+              example:
+                id: turn-3d8e
+                session_id: sess-9f2c
+                status: failed
+                reason: tool_error
+                detail: Tool invocation failed
+                source: {kind: tool, id: builtin_fail_0123456789abcdef}
+                started_at: '2026-11-11T15:35:00Z'
+                finished_at: '2026-11-11T15:35:01Z'
         '404':
           description: Session or turn not found
           content:
@@ -537,6 +546,27 @@ paths:
             text/event-stream:
               schema:
                 type: string
+              example: |
+                event: model.delta
+                id: 1
+                data: {"type":"model.delta","turn_id":"turn-3d8e","step":1,"part":"reasoning","text":"Check the input.","author":{"kind":"agent","id":"agent-1"}}
+
+                event: model.delta
+                id: 2
+                data: {"type":"model.delta","turn_id":"turn-3d8e","step":1,"part":"text","text":"Checking.","author":{"kind":"agent","id":"agent-1"}}
+
+                event: tool.called
+                id: 3
+                data: {"type":"tool.called","turn_id":"turn-3d8e","author":{"kind":"agent","id":"agent-1"},"tool_author":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"tool_call":{"id":"call-1","name":"fail","arguments":{}}}
+
+                event: tool.returned
+                id: 4
+                data: {"type":"tool.returned","turn_id":"turn-3d8e","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"tool_call_id":"call-1","tool_result":"[tool error] Tool call failed.","message":{"id":"msg-7a1d","role":"tool","tool_call_id":"call-1","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"content":[{"type":"text","text":"[tool error] Tool call failed."}]}}
+
+                event: turn.failed
+                id: 5
+                data: {"type":"turn.failed","turn_id":"turn-3d8e","source":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"turn":{"id":"turn-3d8e","session_id":"sess-9f2c","status":"failed","reason":"tool_error","detail":"Tool invocation failed","source":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"started_at":"2026-11-11T15:35:00Z","finished_at":"2026-11-11T15:35:01Z"}}
+
         '404':
           description: Session or turn not found
           content:
@@ -947,6 +977,10 @@ components:
     Turn:
       type: object
       required: [id, session_id, status, started_at]
+      if:
+        properties: {status: {const: failed}}
+      else:
+        properties: {source: false}
       properties:
         id:
           type: string
@@ -973,6 +1007,20 @@ components:
         detail:
           type: ["string", "null"]
           description: Human-readable failure detail (failed turns only).
+        source:
+          $ref: '#/components/schemas/Author'
+          description: |
+            Producer responsible for this failed turn. Reason-to-source mapping:
+            backend_error and max_steps_exceeded -> turn agent;
+            tool_error invocation -> resolved tool; tool_error lookup -> runtime
+            `tool-registry`; session_not_found and session_conflict -> runtime
+            `session-store`; storage_error -> runtime `session-store` or
+            `turn-store` for store-originated failures, or runtime
+            `turn-runner` for a general exception; event_limit_exceeded,
+            server_shutdown, and server_restarted -> runtime `turn-runner`.
+            Runtime ids are stable across processes and deployments.
+            Older failed turns may omit source; clients MUST accept that omission.
+            Other turn statuses omit source.
         started_at:
           type: string
           format: date-time
@@ -1011,6 +1059,21 @@ components:
       type: object
       required: [type]
       allOf:
+        - if:
+            properties:
+              type: {enum: [model.requested, model.delta, model.responded, tool.called, tool.returned]}
+          then:
+            required: [author]
+          else:
+            properties: {author: false}
+        - if:
+            properties: {type: {const: tool.called}}
+          else:
+            properties: {tool_author: false}
+        - if:
+            properties: {type: {const: turn.failed}}
+          else:
+            properties: {source: false}
         - if:
             properties: {type: {const: model.responded}}
             required: [type]
@@ -1053,6 +1116,15 @@ components:
         text:
           type: string
           description: Text delta (model.delta only).
+        author:
+          $ref: '#/components/schemas/Author'
+          description: Producer of the event. Equals message.author when a message is included.
+        tool_author:
+          $ref: '#/components/schemas/Author'
+          description: Resolved executor of tool.called, omitted for unresolved calls.
+        source:
+          $ref: '#/components/schemas/Author'
+          description: Attributable failure source (turn.failed only), equal to turn.source.
         message:
           $ref: '#/components/schemas/Message'
           description: Assistant or tool message for the event.
@@ -1078,7 +1150,9 @@ components:
           description: Id of the tool call being returned (tool.returned only).
         tool_result:
           type: string
-          description: Tool result text (tool.returned only).
+          description: |
+            Tool result text (tool.returned only). If a client-mode tool call fails,
+            the executor's persisted diagnostic is returned before turn.failed.
         turn:
           $ref: '#/components/schemas/Turn'
           description: The Turn resource (terminal events only).

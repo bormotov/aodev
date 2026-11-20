@@ -25,6 +25,7 @@ from aodev_core.domain import (
     BackendConfig,
     SessionSummary,
     TextPart,
+    Turn,
     UserMessage,
 )
 from aodev_core.errors import SessionConflict, SessionNotFound
@@ -110,6 +111,13 @@ def _json_response(
     if headers:
         response_headers.update(headers)
     return JSONResponse(body, status_code=status, headers=response_headers)
+
+
+def _turn_response(request: Request, turn: Turn) -> JSONResponse:
+    dto = turn_to_dto(turn)
+    return _json_response(
+        request, dto.model_dump(mode="json", exclude={"source"} if dto.source is None else None)
+    )
 
 
 def _sse_frame(event_type: str, event_id: int, data: Any) -> str:
@@ -931,7 +939,7 @@ def create_app(
                 code="turn_not_found",
                 detail=f"No turn exists with id {turn_id!r}.",
             )
-        return _json_response(request, turn_to_dto(turn).model_dump(mode="json"))
+        return _turn_response(request, turn)
 
     async def cancel_turn(request: Request) -> Response:
         turn_id = request.path_params["turn_id"]
@@ -945,7 +953,7 @@ def create_app(
                 code="turn_not_found",
                 detail=f"No turn exists with id {turn_id!r}.",
             )
-        return _json_response(request, turn_to_dto(turn).model_dump(mode="json"))
+        return _turn_response(request, turn)
 
     async def stream_turn_events(request: Request) -> Response:
         turn_id = request.path_params["turn_id"]

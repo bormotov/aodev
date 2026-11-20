@@ -91,6 +91,9 @@ or bind addresses.
   with `409 session_busy`.
 - A turn ends in exactly one terminal status: `finished`, `failed` or
   `cancelled`. A failed turn carries `reason`, `error_kind` and `detail`.
+  When a producer is attributable, both the failed turn and its terminal event
+  carry that identity in `source`. Backend failures identify the turn agent.
+  Terminal tool invocation failures identify the resolved tool.
   Documented failure reasons include `backend_error`, `tool_error`,
   `session_not_found`, `max_steps_exceeded`, `session_conflict`, `storage_error`,
   `event_limit_exceeded` (the turn produced more events than the per-turn cap),
@@ -118,6 +121,15 @@ after the turn ends; a request for events no longer retained fails with
 `410 events_expired`. Events are not persisted by this version; only messages
 and the turn record are durable.
 
+`model.requested`, `model.delta`, `model.responded`, `tool.called` and
+`tool.returned` each carry an `author` with `kind` and `id`. When an event
+embeds a message, its author equals the persisted message author. A
+`tool.called` author identifies the caller, and its optional `tool_author`
+identifies the resolved executor. The call id links the call and result.
+If a client-mode tool call fails, `tool.returned` carries a short diagnostic
+authored by the client executor before `turn.failed`. Replies for remaining
+calls skipped in the same assistant message appear in session history.
+
 ## Conformance Backend Profile
 
 To test turns deterministically without a model, an implementation started in
@@ -126,7 +138,8 @@ conformance mode exposes a backend with id `conformance`:
 - The reply contains the text of the last user message, delivered in at least
   two `model.delta` events.
 - A user message starting with `/tool <name> <rest>` causes one tool call,
-  its result and a final reply.
+  its result and a final reply. The reserved `fail` tool resolves successfully
+  and then fails during invocation.
 - A user message `/fail` makes the backend fail.
 - A user message `/slow` keeps the turn running until it is cancelled.
 - A user message `/think <text>` emits `<text>` as reasoning before the normal reply.

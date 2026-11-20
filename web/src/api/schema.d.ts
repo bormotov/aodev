@@ -496,6 +496,20 @@ export interface components {
             /** @description Human-readable failure detail (failed turns only). */
             detail?: string | null;
             /**
+             * @description Producer responsible for this failed turn. Reason-to-source mapping:
+             *     backend_error and max_steps_exceeded -> turn agent;
+             *     tool_error invocation -> resolved tool; tool_error lookup -> runtime
+             *     `tool-registry`; session_not_found and session_conflict -> runtime
+             *     `session-store`; storage_error -> runtime `session-store` or
+             *     `turn-store` for store-originated failures, or runtime
+             *     `turn-runner` for a general exception; event_limit_exceeded,
+             *     server_shutdown, and server_restarted -> runtime `turn-runner`.
+             *     Runtime ids are stable across processes and deployments.
+             *     Older failed turns may omit source; clients MUST accept that omission.
+             *     Other turn statuses omit source.
+             */
+            source?: components["schemas"]["Author"];
+            /**
              * Format: date-time
              * @description Turn start time, RFC 3339 UTC.
              */
@@ -538,6 +552,12 @@ export interface components {
             part?: "text" | "reasoning";
             /** @description Text delta (model.delta only). */
             text?: string;
+            /** @description Producer of the event. Equals message.author when a message is included. */
+            author?: components["schemas"]["Author"];
+            /** @description Resolved executor of tool.called, omitted for unresolved calls. */
+            tool_author?: components["schemas"]["Author"];
+            /** @description Attributable failure source (turn.failed only), equal to turn.source. */
+            source?: components["schemas"]["Author"];
             /** @description Assistant or tool message for the event. */
             message?: components["schemas"]["Message"];
             /** @description The tool call (tool.called only). */
@@ -551,11 +571,14 @@ export interface components {
             };
             /** @description Id of the tool call being returned (tool.returned only). */
             tool_call_id?: string | null;
-            /** @description Tool result text (tool.returned only). */
+            /**
+             * @description Tool result text (tool.returned only). If a client-mode tool call fails,
+             *     the executor's persisted diagnostic is returned before turn.failed.
+             */
             tool_result?: string;
             /** @description The Turn resource (terminal events only). */
             turn?: components["schemas"]["Turn"];
-        } & (unknown & unknown);
+        } & (unknown & unknown & unknown & unknown & unknown);
         Info: {
             /** @description API version string. */
             version: string;
@@ -1154,6 +1177,21 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "id": "turn-3d8e",
+                     *       "session_id": "sess-9f2c",
+                     *       "status": "failed",
+                     *       "reason": "tool_error",
+                     *       "detail": "Tool invocation failed",
+                     *       "source": {
+                     *         "kind": "tool",
+                     *         "id": "builtin_fail_0123456789abcdef"
+                     *       },
+                     *       "started_at": "2026-11-11T15:35:00Z",
+                     *       "finished_at": "2026-11-11T15:35:01Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Turn"];
                 };
             };
@@ -1188,6 +1226,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example event: model.delta
+                     *     id: 1
+                     *     data: {"type":"model.delta","turn_id":"turn-3d8e","step":1,"part":"reasoning","text":"Check the input.","author":{"kind":"agent","id":"agent-1"}}
+                     *
+                     *     event: model.delta
+                     *     id: 2
+                     *     data: {"type":"model.delta","turn_id":"turn-3d8e","step":1,"part":"text","text":"Checking.","author":{"kind":"agent","id":"agent-1"}}
+                     *
+                     *     event: tool.called
+                     *     id: 3
+                     *     data: {"type":"tool.called","turn_id":"turn-3d8e","author":{"kind":"agent","id":"agent-1"},"tool_author":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"tool_call":{"id":"call-1","name":"fail","arguments":{}}}
+                     *
+                     *     event: tool.returned
+                     *     id: 4
+                     *     data: {"type":"tool.returned","turn_id":"turn-3d8e","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"tool_call_id":"call-1","tool_result":"[tool error] Tool call failed.","message":{"id":"msg-7a1d","role":"tool","tool_call_id":"call-1","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"content":[{"type":"text","text":"[tool error] Tool call failed."}]}}
+                     *
+                     *     event: turn.failed
+                     *     id: 5
+                     *     data: {"type":"turn.failed","turn_id":"turn-3d8e","source":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"turn":{"id":"turn-3d8e","session_id":"sess-9f2c","status":"failed","reason":"tool_error","detail":"Tool invocation failed","source":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"started_at":"2026-11-11T15:35:00Z","finished_at":"2026-11-11T15:35:01Z"}}
+                     */
                     "text/event-stream": string;
                 };
             };

@@ -3,7 +3,15 @@ import threading
 from collections.abc import AsyncIterator, Sequence
 
 import pytest
-from aodev_core.authors import agent_author, builtin_tool_author, local_human_author
+from aodev_core.authors import (
+    agent_author,
+    builtin_tool_author,
+    client_executor_author,
+    local_human_author,
+    native_executor_author,
+    runtime_author,
+    tool_author_id,
+)
 from aodev_core.domain import (
     AgentConfig,
     Author,
@@ -15,6 +23,7 @@ from aodev_core.domain import (
     MemoryRecord,
     Message,
     Page,
+    ReasoningDelta,
     Session,
     SessionSummary,
     TextDelta,
@@ -47,6 +56,7 @@ from aodev_core.events import (
 from aodev_core.logging import setup_logging
 from aodev_core.loop import MEMORY_RECALL_LIMIT, AgentLoop
 from aodev_core.protocols import InferenceBackend
+from aodev_core.protocols import ToolRegistry as ToolRegistryProtocol
 from aodev_core.tools import StubTool, ToolRegistry
 from helpers import (
     BlockingBackend,
@@ -65,7 +75,7 @@ def build_loop(
     *,
     store: FakeStore | None = None,
     memory: FakeMemory | None = None,
-    tools: FakeToolRegistry | None = None,
+    tools: ToolRegistryProtocol | None = None,
     clock: FakeClock | None = None,
     ids: SequentialIds | None = None,
 ) -> AgentLoop:
@@ -323,6 +333,7 @@ async def test_max_steps_exceeded_ends_the_turn() -> None:
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.MAX_STEPS_EXCEEDED
+    assert events[-1].source == agent_author(agent.id)
     assert [type(event) for event in events].count(TurnFailed) == 1
     assert len(backend.requests) == 1
 
@@ -337,6 +348,7 @@ async def test_unknown_session_fails_without_calling_the_backend() -> None:
 
     assert [type(event) for event in events] == [TurnStarted, TurnFailed]
     assert events[-1].reason == TurnFailureReason.SESSION_NOT_FOUND
+    assert events[-1].source == runtime_author("session-store")
     assert backend.requests == []
 
 
@@ -372,9 +384,76 @@ async def test_tool_error_ends_the_turn() -> None:
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.TOOL_ERROR
     assert "tool boom" in events[-1].detail
+    called = next(event for event in events if isinstance(event, ToolCalled))
+    assert called.author == agent_author(agent.id)
+    assert events[-1].source == called.tool_author == builtin_tool_author("broken")
 
     session = await store.get(session_id)
-    assert [message.role for message in session.messages] == ["user", "assistant"]
+    assert [message.role for message in session.messages] == ["user", "assistant", "tool"]
+    assert events[-3] == called
+    returned = events[-2]
+    assert isinstance(returned, ToolReturned)
+    assert returned.message == session.messages[-1]
+    assert returned.author == client_executor_author()
+    assert returned.message.tool_call_id == call.id
+    assert returned.message.text == "[tool error] Tool call failed."
+
+
+async def test_client_tool_lookup_miss_identifies_registry_source() -> None:
+    call = ToolCall(id="call-1", name="missing")
+    store = FakeStore()
+    loop = build_loop(ScriptedBackend(Completion(tool_calls=(call,))), store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    called = next(event for event in events if isinstance(event, ToolCalled))
+    assert called.author == agent_author(agent.id)
+    assert called.tool_author is None
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason == TurnFailureReason.TOOL_ERROR
+    assert events[-1].source == runtime_author("tool-registry")
+    returned = events[-2]
+    assert isinstance(returned, ToolReturned)
+    assert returned.author == client_executor_author()
+    assert returned.message.tool_call_id == call.id
+    assert returned.message == (await store.get(session_id)).messages[-1]
+
+
+async def test_failed_tool_batch_leaves_complete_pairs_for_the_next_turn() -> None:
+    calls = tuple(ToolCall(id=f"call-{name}", name=name) for name in ("echo", "broken", "skipped"))
+    backend = ScriptedBackend(
+        Completion(tool_calls=calls),
+        Completion(content=(TextPart("continued"),)),
+    )
+    store = FakeStore()
+    echo = RecordingTool("echo")
+    broken = RecordingTool("broken", error=RuntimeError("tool boom"))
+    skipped = RecordingTool("skipped")
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(echo, broken, skipped))
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    first_turn = [event async for event in loop.run(agent, session_id, user_input="go")]
+    assert isinstance(first_turn[-1], TurnFailed)
+    assert [event.call for event in first_turn if isinstance(event, ToolCalled)] == list(calls[:2])
+    assert skipped.calls == []
+    assert len(backend.requests) == 1
+    history = (await store.get(session_id)).messages
+    assert [message.author for message in history[2:]] == [
+        builtin_tool_author("echo"),
+        client_executor_author(),
+        client_executor_author(),
+    ]
+    assert history[-1].text == "[tool error] Skipped after an earlier tool failure."
+
+    second_turn = [event async for event in loop.run(agent, session_id, user_input="continue")]
+    assert isinstance(second_turn[-1], TurnFinished)
+    prompt = backend.requests[-1].messages
+    assert prompt[1].tool_calls == calls
+    assert [message.tool_call_id for message in prompt[2:-1]] == [call.id for call in calls]
+    assert [message.text for message in prompt[2:-1]] == [message.text for message in history[2:]]
 
 
 async def test_cancellation_propagates_instead_of_becoming_an_event() -> None:
@@ -545,6 +624,8 @@ async def test_backend_error_carries_its_kind_on_turn_failed() -> None:
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
     assert events[-1].error_kind is BackendErrorKind.TIMEOUT
+    request = next(event for event in events if isinstance(event, ModelRequested))
+    assert events[-1].source == request.author
 
 
 async def test_stream_without_done_fails_as_bad_response() -> None:
@@ -559,6 +640,8 @@ async def test_stream_without_done_fails_as_bad_response() -> None:
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.BACKEND_ERROR
     assert events[-1].error_kind is BackendErrorKind.BAD_RESPONSE
+    request = next(event for event in events if isinstance(event, ModelRequested))
+    assert events[-1].source == request.author
 
     session = await store.get(session_id)
     assert [message.role for message in session.messages] == ["user"]
@@ -604,6 +687,7 @@ async def test_session_conflict_ends_the_turn() -> None:
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.SESSION_CONFLICT
+    assert events[-1].source == runtime_author("session-store")
     assert [type(event) for event in events].count(TurnFailed) == 1
 
 
@@ -617,6 +701,7 @@ async def test_storage_error_ends_the_turn() -> None:
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.STORAGE_ERROR
+    assert events[-1].source == runtime_author("session-store")
     assert [type(event) for event in events].count(TurnFailed) == 1
 
 
@@ -673,6 +758,7 @@ async def test_budget_check_before_tool_call_prevents_execution() -> None:
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.MAX_STEPS_EXCEEDED
+    assert events[-1].source == agent_author(agent.id)
     assert [type(event) for event in events].count(TurnFailed) == 1
     assert len(backend.requests) == 1
     assert tool.calls == []  # tool call was not executed due to budget
@@ -835,7 +921,11 @@ async def test_native_tool_submission_blocks_the_caller_until_executed() -> None
 
     assert isinstance(events[-1], TurnFinished)
     # the blocked caller received the real tool result
-    assert backend.results == [ToolResult(tool_call_id="call-1", content="result for echo")]
+    assert backend.results == [
+        ToolResult(
+            tool_call_id="call-1", content="result for echo", author=builtin_tool_author("echo")
+        )
+    ]
     session = await store.get(session_id)
     assert [message.role for message in session.messages] == [
         "user",
@@ -915,6 +1005,12 @@ async def test_native_tool_failure_becomes_an_error_text_result() -> None:
     assert isinstance(events[-1], TurnFinished)
     session = await store.get(session_id)
     assert session.messages[2].text == "[tool error] RuntimeError: boom"
+    called = next(event for event in events if isinstance(event, ToolCalled))
+    returned = next(event for event in events if isinstance(event, ToolReturned))
+    assert called.author == agent_author(agent.id)
+    assert called.tool_author == builtin_tool_author("echo")
+    assert returned.author == session.messages[2].author == native_executor_author()
+    assert returned.message.tool_call_id == called.call.id
 
 
 async def test_native_unknown_tool_becomes_an_error_text_result() -> None:
@@ -930,6 +1026,11 @@ async def test_native_unknown_tool_becomes_an_error_text_result() -> None:
     assert isinstance(events[-1], TurnFinished)
     session = await store.get(session_id)
     assert session.messages[2].text.startswith("[tool error]")
+    called = next(event for event in events if isinstance(event, ToolCalled))
+    returned = next(event for event in events if isinstance(event, ToolReturned))
+    assert called.tool_author is None
+    assert returned.author == session.messages[2].author == native_executor_author()
+    assert returned.message.tool_call_id == called.call.id
 
 
 async def test_native_stream_without_done_fails_as_bad_response() -> None:
@@ -1006,6 +1107,7 @@ async def test_native_segment_conflict_ends_the_turn() -> None:
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.SESSION_CONFLICT
+    assert events[-1].source == runtime_author("session-store")
 
 
 async def test_native_segment_storage_error_ends_the_turn() -> None:
@@ -1019,6 +1121,7 @@ async def test_native_segment_storage_error_ends_the_turn() -> None:
 
     assert isinstance(events[-1], TurnFailed)
     assert events[-1].reason == TurnFailureReason.STORAGE_ERROR
+    assert events[-1].source == runtime_author("session-store")
 
 
 async def test_generation_metadata_accompanies_tool_calls_and_is_reproducible() -> None:
@@ -1127,11 +1230,12 @@ async def test_prepared_input_is_appended_once_and_keeps_its_author() -> None:
     assert session.messages[1].author == agent_author("agent-1")
 
 
-async def test_a_backend_override_leaves_the_agent_identity_intact() -> None:
+@pytest.mark.parametrize("backend_type", [ChunkBackend, NativeChunkBackend])
+async def test_a_backend_override_leaves_the_agent_identity_intact(backend_type) -> None:
     agent = AgentConfig(id="agent-1", name="aodev", backend_id="stub")
     store = FakeStore()
     session_id = (await store.create(agent)).id
-    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
+    backend = backend_type(ReasoningDelta("why"), TextDelta("reply"), Done())
     loop = build_loop(backend, store=store)
 
     overridden = AgentConfig(id="agent-1", name="aodev", backend_id="other", max_steps=2)
@@ -1139,30 +1243,62 @@ async def test_a_backend_override_leaves_the_agent_identity_intact() -> None:
 
     assert isinstance(events[-1], TurnFinished)
     session = await store.get(session_id)
-    assert session.messages[1].author == agent_author("agent-1")
+    stored = session.messages[1]
+    assert stored.author == agent_author("agent-1")
+    assert stored.generation.backend_id == "other"
+    model_events = [
+        event for event in events if isinstance(event, (ModelRequested, ModelDelta, ModelResponded))
+    ]
+    assert [type(event) for event in model_events] == [
+        ModelRequested,
+        ModelDelta,
+        ModelDelta,
+        ModelResponded,
+    ]
+    assert [event.part for event in model_events if isinstance(event, ModelDelta)] == [
+        "reasoning",
+        "text",
+    ]
+    assert all(event.author == stored.author for event in model_events)
+    assert model_events[-1].message == stored
 
 
-async def test_tool_results_carry_the_registry_producer_identity() -> None:
+@pytest.mark.parametrize(
+    "source_type,source_instance,producer_key",
+    [("builtin", "", "echo"), ("remote", "server-1", "echo"), ("agent", "local", "agent-2")],
+)
+async def test_tool_results_carry_the_registry_producer_identity(
+    source_type: str, source_instance: str, producer_key: str
+) -> None:
     call = ToolCall(id="call-1", name="echo")
     backend = ScriptedBackend(
         Completion(tool_calls=(call,)),
         Completion(content=(TextPart("done"),)),
     )
     store = FakeStore()
-    registry = ToolRegistry([StubTool("echo")])
+    tool = RecordingTool("echo")
+    registry = ToolRegistry(
+        [tool], source_type=source_type, source_instance=source_instance, producer_key=producer_key
+    )
     loop = build_loop(backend, store=store, tools=registry)
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
-    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+    events = []
+    async for event in loop.run(agent, session_id, user_input="go"):
+        if isinstance(event, ToolCalled):
+            assert tool.calls == []
+        events.append(event)
 
     assert isinstance(events[-1], TurnFinished)
     session = await store.get(session_id)
     tool_message = next(m for m in session.messages if m.role == "tool")
-    assert tool_message.author == registry.author_for("echo")
-    assert tool_message.author == builtin_tool_author("echo")
-    # Result-to-call linkage still uses the call id.
-    assert tool_message.tool_call_id == "call-1"
+    called = next(event for event in events if isinstance(event, ToolCalled))
+    returned = next(event for event in events if isinstance(event, ToolReturned))
+    expected = Author(kind="tool", id=tool_author_id(source_type, source_instance, producer_key))
+    assert called.author == agent_author(agent.id)
+    assert called.tool_author == returned.author == tool_message.author == expected
+    assert returned.message.tool_call_id == tool_message.tool_call_id == called.call.id
 
 
 async def test_native_mode_carries_agent_and_tool_identities() -> None:
@@ -1185,8 +1321,13 @@ async def test_native_mode_carries_agent_and_tool_identities() -> None:
     assistants = [m for m in session.messages if m.role == "assistant"]
     tool_message = next(m for m in session.messages if m.role == "tool")
     assert assistants and all(m.author == agent_author("agent-1") for m in assistants)
-    assert tool_message.author == registry.author_for("echo")
-    assert tool_message.tool_call_id == "call-1"
+    called = next(event for event in events if isinstance(event, ToolCalled))
+    returned = next(event for event in events if isinstance(event, ToolReturned))
+    assert called.author == agent_author(agent.id)
+    assert (
+        called.tool_author == returned.author == tool_message.author == registry.author_for("echo")
+    )
+    assert returned.message.tool_call_id == tool_message.tool_call_id == called.call.id
 
 
 async def test_failure_retains_the_authors_of_committed_messages() -> None:
@@ -1206,6 +1347,7 @@ async def test_failure_retains_the_authors_of_committed_messages() -> None:
     assert [m.author for m in session.messages] == [
         local_human_author(),
         agent_author("agent-1"),
+        client_executor_author(),
     ]
 
 

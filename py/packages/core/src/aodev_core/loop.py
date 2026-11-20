@@ -9,10 +9,16 @@ from datetime import datetime
 
 from loguru import logger
 
-from aodev_core.authors import agent_author, local_human_author
+from aodev_core.authors import (
+    agent_author,
+    client_executor_author,
+    local_human_author,
+    runtime_author,
+)
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
+    Author,
     Completion,
     CompletionRequest,
     Done,
@@ -24,9 +30,11 @@ from aodev_core.domain import (
     SystemMessage,
     TextDelta,
     TextPart,
+    ToolCall,
     ToolCallChunk,
     ToolMessage,
     ToolMode,
+    ToolResult,
     UserMessage,
 )
 from aodev_core.errors import (
@@ -35,6 +43,7 @@ from aodev_core.errors import (
     SessionConflict,
     SessionNotFound,
     StorageError,
+    ToolNotFound,
 )
 from aodev_core.events import (
     AgentEvent,
@@ -56,6 +65,7 @@ from aodev_core.protocols import (
     InferenceBackend,
     Memory,
     SessionStore,
+    Tool,
     ToolRegistry,
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
@@ -121,7 +131,12 @@ class AgentLoop:
         try:
             session = await self._sessions.get(session_id)
         except SessionNotFound as exc:
-            yield self._failure(log, TurnFailureReason.SESSION_NOT_FOUND, _failure_detail(exc))
+            yield self._failure(
+                log,
+                TurnFailureReason.SESSION_NOT_FOUND,
+                _failure_detail(exc),
+                source=runtime_author("session-store"),
+            )
             return
 
         if user_message is None:
@@ -130,6 +145,7 @@ class AgentLoop:
                     log,
                     TurnFailureReason.STORAGE_ERROR,
                     "no user message or input provided",
+                    source=runtime_author("turn-runner"),
                 )
                 return
             user_message = UserMessage(
@@ -146,10 +162,20 @@ class AgentLoop:
                     session_id, [user_message], expected_count=expected_count
                 )
             except SessionConflict as exc:
-                yield self._failure(log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc))
+                yield self._failure(
+                    log,
+                    TurnFailureReason.SESSION_CONFLICT,
+                    _failure_detail(exc),
+                    source=runtime_author("session-store"),
+                )
                 return
             except StorageError as exc:
-                yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
+                yield self._failure(
+                    log,
+                    TurnFailureReason.STORAGE_ERROR,
+                    _failure_detail(exc),
+                    source=runtime_author("session-store"),
+                )
                 return
             messages.append(user_message)
             expected_count += 1
@@ -158,6 +184,7 @@ class AgentLoop:
         yield MemoryRecalled(records=records)
         log.info("memory recalled records={}", len(records))
 
+        author = agent_author(agent.id)
         native = self._backend.capabilities.tool_mode is ToolMode.native
         steps = 0
         while True:
@@ -166,12 +193,13 @@ class AgentLoop:
                     log,
                     TurnFailureReason.MAX_STEPS_EXCEEDED,
                     f"reached max_steps={agent.max_steps}",
+                    source=author,
                 )
                 return
 
             steps += 1
             prompt = self._build_prompt(agent, records, tuple(messages))
-            yield ModelRequested(step=steps, message_count=len(prompt))
+            yield ModelRequested(step=steps, message_count=len(prompt), author=author)
             log.info("model requested step={} message_count={}", steps, len(prompt))
 
             if self._backend.capabilities.tool_mode is ToolMode.none and self._tools.specs():
@@ -180,6 +208,7 @@ class AgentLoop:
                     TurnFailureReason.BACKEND_ERROR,
                     "backend tool mode is none but tools are advertised",
                     error_kind=BackendErrorKind.REJECTED,
+                    source=author,
                 )
                 return
 
@@ -188,6 +217,7 @@ class AgentLoop:
                 async for event in self._run_native_turn(
                     log=log,
                     agent=agent,
+                    author=author,
                     session_id=session_id,
                     prompt=prompt,
                     steps=steps,
@@ -213,6 +243,7 @@ class AgentLoop:
                             yield ModelDelta(
                                 step=steps,
                                 text=chunk.text,
+                                author=author,
                                 part="reasoning" if isinstance(chunk, ReasoningDelta) else "text",
                             )
                         accumulator.add(chunk)
@@ -223,10 +254,13 @@ class AgentLoop:
                     TurnFailureReason.BACKEND_ERROR,
                     _failure_detail(exc),
                     error_kind=exc.kind,
+                    source=author,
                 )
                 return
             except Exception as exc:
-                yield self._failure(log, TurnFailureReason.BACKEND_ERROR, _failure_detail(exc))
+                yield self._failure(
+                    log, TurnFailureReason.BACKEND_ERROR, _failure_detail(exc), source=author
+                )
                 return
 
             duration_ms = self._elapsed_ms(started)
@@ -235,7 +269,7 @@ class AgentLoop:
                 id=self._ids.new_id(),
                 content=completion.content,
                 tool_calls=completion.tool_calls,
-                author=agent_author(agent.id),
+                author=author,
                 generation=GenerationInfo(
                     backend_id=agent.backend_id,
                     model=completion.model,
@@ -249,10 +283,20 @@ class AgentLoop:
                     session_id, [assistant_message], expected_count=expected_count
                 )
             except SessionConflict as exc:
-                yield self._failure(log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc))
+                yield self._failure(
+                    log,
+                    TurnFailureReason.SESSION_CONFLICT,
+                    _failure_detail(exc),
+                    source=runtime_author("session-store"),
+                )
                 return
             except StorageError as exc:
-                yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
+                yield self._failure(
+                    log,
+                    TurnFailureReason.STORAGE_ERROR,
+                    _failure_detail(exc),
+                    source=runtime_author("session-store"),
+                )
                 return
             stored_assistant = stored[0]
             messages.append(stored_assistant)
@@ -281,46 +325,92 @@ class AgentLoop:
                 log.info("turn finished steps={}", steps)
                 return
 
-            for call in completion.tool_calls:
+            for index, call in enumerate(completion.tool_calls):
                 if steps >= agent.max_steps:
                     yield self._failure(
                         log,
                         TurnFailureReason.MAX_STEPS_EXCEEDED,
                         f"reached max_steps={agent.max_steps}",
+                        source=author,
                     )
                     return
                 steps += 1
                 log.info("tool step step={}", steps)
-                yield ToolCalled(call=call)
+                try:
+                    resolved = self._resolve_tool(call)
+                except Exception as exc:
+                    resolved = exc
+                tool_author = None if isinstance(resolved, Exception) else resolved[1]
+                yield ToolCalled(call=call, author=author, tool_author=tool_author)
                 log.info("tool called name={} call_id={}", call.name, call.id)
 
+                failure_detail = None
+                result_author = tool_author
                 try:
-                    tool = self._tools.get(call.name)
+                    if isinstance(resolved, Exception):
+                        raise resolved
+                    tool, _ = resolved
                     result = await tool.invoke(call)
                 except Exception as exc:
-                    yield self._failure(log, TurnFailureReason.TOOL_ERROR, _failure_detail(exc))
-                    return
-
-                tool_message = ToolMessage(
-                    id=self._ids.new_id(),
-                    content=(TextPart(result.content),),
-                    tool_call_id=result.tool_call_id,
-                    author=result.author or self._tools.author_for(call.name),
-                )
+                    failure_detail = _failure_detail(exc)
+                    result_author = client_executor_author()
+                    result = ToolResult(
+                        tool_call_id=call.id,
+                        content="[tool error] Tool call failed.",
+                        author=result_author,
+                    )
+                tool_messages = [
+                    ToolMessage(
+                        id=self._ids.new_id(),
+                        content=(TextPart(result.content),),
+                        tool_call_id=result.tool_call_id,
+                        author=result_author,
+                    )
+                ]
+                if failure_detail is not None:
+                    # The full batch is already in history. Close every pending call
+                    # in the same append before the turn stops.
+                    tool_messages.extend(
+                        ToolMessage(
+                            id=self._ids.new_id(),
+                            content=(
+                                TextPart("[tool error] Skipped after an earlier tool failure."),
+                            ),
+                            tool_call_id=skipped.id,
+                            author=result_author,
+                        )
+                        for skipped in completion.tool_calls[index + 1 :]
+                    )
                 try:
                     stored_tool = await self._sessions.append(
-                        session_id, [tool_message], expected_count=expected_count
+                        session_id, tool_messages, expected_count=expected_count
                     )
                 except SessionConflict as exc:
                     yield self._failure(
-                        log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc)
+                        log,
+                        TurnFailureReason.SESSION_CONFLICT,
+                        _failure_detail(exc),
+                        source=runtime_author("session-store"),
                     )
                     return
                 except StorageError as exc:
-                    yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
+                    yield self._failure(
+                        log,
+                        TurnFailureReason.STORAGE_ERROR,
+                        _failure_detail(exc),
+                        source=runtime_author("session-store"),
+                    )
                     return
                 yield ToolReturned(result=result, message=stored_tool[0])
                 log.info("tool returned name={} call_id={}", call.name, call.id)
+                if failure_detail is not None:
+                    yield self._failure(
+                        log,
+                        TurnFailureReason.TOOL_ERROR,
+                        failure_detail,
+                        source=tool_author or runtime_author("tool-registry"),
+                    )
+                    return
                 messages.append(stored_tool[0])
                 expected_count += 1
 
@@ -329,6 +419,7 @@ class AgentLoop:
         *,
         log,
         agent: AgentConfig,
+        author: Author,
         session_id: str,
         prompt: Sequence[Message],
         steps: int,
@@ -346,7 +437,7 @@ class AgentLoop:
         one step and each tool call one further step before execution.
         """
 
-        executor = NativeToolExecutor(self._tools)
+        executor = NativeToolExecutor()
         done: Done | None = None
         segment: list[TextPart | ReasoningPart] = []
         try:
@@ -378,6 +469,7 @@ class AgentLoop:
                             yield ModelDelta(
                                 step=steps,
                                 text=chunk.text,
+                                author=author,
                                 part="reasoning" if is_reasoning else "text",
                             )
                             continue
@@ -391,7 +483,7 @@ class AgentLoop:
                             id=self._ids.new_id(),
                             content=tuple(segment),
                             tool_calls=(call,),
-                            author=agent_author(agent.id),
+                            author=author,
                             generation=GenerationInfo(backend_id=agent.backend_id),
                         )
                         stored = await self._sessions.append(
@@ -411,17 +503,20 @@ class AgentLoop:
                                 log,
                                 TurnFailureReason.MAX_STEPS_EXCEEDED,
                                 f"reached max_steps={agent.max_steps}",
+                                source=author,
                             )
                             return
                         steps += 1
-                        yield ToolCalled(call=call)
+                        resolved = self._resolve_tool(call)
+                        tool_author = None if isinstance(resolved, ToolNotFound) else resolved[1]
+                        yield ToolCalled(call=call, author=author, tool_author=tool_author)
                         log.info("tool called name={} call_id={}", call.name, call.id)
-                        result = await executor.execute(call)
+                        result = await executor.execute(call, resolved)
                         tool_message = ToolMessage(
                             id=self._ids.new_id(),
                             content=(TextPart(result.content),),
                             tool_call_id=result.tool_call_id,
-                            author=result.author or self._tools.author_for(call.name),
+                            author=result.author,
                         )
                         stored_tool = await self._sessions.append(
                             session_id, [tool_message], expected_count=expected_count
@@ -441,23 +536,36 @@ class AgentLoop:
                 TurnFailureReason.BACKEND_ERROR,
                 _failure_detail(exc),
                 error_kind=exc.kind,
+                source=author,
             )
             return
         except SessionConflict as exc:
-            yield self._failure(log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc))
+            yield self._failure(
+                log,
+                TurnFailureReason.SESSION_CONFLICT,
+                _failure_detail(exc),
+                source=runtime_author("session-store"),
+            )
             return
         except StorageError as exc:
-            yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
+            yield self._failure(
+                log,
+                TurnFailureReason.STORAGE_ERROR,
+                _failure_detail(exc),
+                source=runtime_author("session-store"),
+            )
             return
         except Exception as exc:
-            yield self._failure(log, TurnFailureReason.BACKEND_ERROR, _failure_detail(exc))
+            yield self._failure(
+                log, TurnFailureReason.BACKEND_ERROR, _failure_detail(exc), source=author
+            )
             return
 
         duration_ms = self._elapsed_ms(started)
         final = AssistantMessage(
             id=self._ids.new_id(),
             content=tuple(segment),
-            author=agent_author(agent.id),
+            author=author,
             generation=GenerationInfo(
                 backend_id=agent.backend_id,
                 model=done.model,
@@ -469,10 +577,20 @@ class AgentLoop:
         try:
             stored = await self._sessions.append(session_id, [final], expected_count=expected_count)
         except SessionConflict as exc:
-            yield self._failure(log, TurnFailureReason.SESSION_CONFLICT, _failure_detail(exc))
+            yield self._failure(
+                log,
+                TurnFailureReason.SESSION_CONFLICT,
+                _failure_detail(exc),
+                source=runtime_author("session-store"),
+            )
             return
         except StorageError as exc:
-            yield self._failure(log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc))
+            yield self._failure(
+                log,
+                TurnFailureReason.STORAGE_ERROR,
+                _failure_detail(exc),
+                source=runtime_author("session-store"),
+            )
             return
         yield ModelResponded(
             step=steps,
@@ -487,6 +605,12 @@ class AgentLoop:
         )
         yield TurnFinished(message=stored[0])
         log.info("turn finished steps={}", steps)
+
+    def _resolve_tool(self, call: ToolCall) -> tuple[Tool, Author] | ToolNotFound:
+        try:
+            return self._tools.get(call.name), self._tools.author_for(call.name)
+        except ToolNotFound as exc:
+            return exc
 
     def _build_prompt(
         self,
@@ -529,6 +653,8 @@ class AgentLoop:
         reason: TurnFailureReason,
         detail: str,
         error_kind: BackendErrorKind | None = None,
+        *,
+        source: Author | None = None,
     ) -> TurnFailed:
         log.debug("turn failure detail={}", detail)
         log.info(
@@ -536,4 +662,4 @@ class AgentLoop:
             reason.value,
             error_kind.value if error_kind else None,
         )
-        return TurnFailed(reason=reason, detail=detail, error_kind=error_kind)
+        return TurnFailed(reason=reason, detail=detail, error_kind=error_kind, source=source)

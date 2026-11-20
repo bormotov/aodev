@@ -400,7 +400,7 @@ class Turn:
 
     ``status`` is one of ``running``, ``finished``, ``failed`` or ``cancelled``.
     Exactly one terminal status applies when not running. A failed turn carries
-    ``reason``, ``error_kind`` and ``detail``.
+    ``reason``, ``error_kind``, ``detail`` and, when known, the producer ``source``.
     """
 
     id: str
@@ -413,3 +413,4 @@ class Turn:
     input_message_id: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
+    source: Author | None = None

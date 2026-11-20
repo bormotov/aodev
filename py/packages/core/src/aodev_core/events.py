@@ -5,7 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from aodev_core.domain import Completion, MemoryRecord, Message, ToolCall, ToolMessage, ToolResult
+from aodev_core.domain import (
+    Author,
+    Completion,
+    MemoryRecord,
+    Message,
+    ToolCall,
+    ToolResult,
+)
 from aodev_core.errors import BackendErrorKind
 
 
@@ -39,12 +46,14 @@ class MemoryRecalled:
 class ModelRequested:
     step: int
     message_count: int
+    author: Author
 
 
 @dataclass(frozen=True, slots=True)
 class ModelDelta:
     step: int
     text: str
+    author: Author
     part: str = "text"
 
 
@@ -53,18 +62,28 @@ class ModelResponded:
     step: int
     completion: Completion
     duration_ms: int
-    message: Message | None = None
+    message: Message
+
+    @property
+    def author(self) -> Author | None:
+        return self.message.author
 
 
 @dataclass(frozen=True, slots=True)
 class ToolCalled:
     call: ToolCall
+    author: Author
+    tool_author: Author | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ToolReturned:
     result: ToolResult
-    message: ToolMessage | None = None
+    message: Message
+
+    @property
+    def author(self) -> Author | None:
+        return self.message.author
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +96,7 @@ class TurnFailed:
     reason: TurnFailureReason
     detail: str
     error_kind: BackendErrorKind | None = None
+    source: Author | None = None
 
 
 AgentEvent = (

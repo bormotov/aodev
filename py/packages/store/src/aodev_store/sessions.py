@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from aodev_core.domain import (
     AgentConfig,
+    Author,
     Message,
     Page,
     Session,
@@ -145,7 +146,7 @@ class InMemorySessionStore:
             t.session_id == turn.session_id and t.status == "running" for t in self._turns.values()
         ):
             raise SessionConflict(turn.session_id, 1, 1)
-        self._turns[turn.id] = turn
+        self._turns[turn.id] = replace(turn, source=None) if turn.status != "failed" else turn
 
     async def finish_turn(
         self,
@@ -156,6 +157,7 @@ class InMemorySessionStore:
         error_kind: str | None = None,
         detail: str | None = None,
         finished_at: str | None = None,
+        source: Author | None = None,
     ) -> bool:
         turn = self._turns.get(turn_id)
         if turn is None or turn.status != "running":
@@ -171,6 +173,7 @@ class InMemorySessionStore:
             input_message_id=turn.input_message_id,
             started_at=turn.started_at,
             finished_at=finished_at,
+            source=source if status == "failed" else None,
         )
         return True
 
@@ -189,6 +192,7 @@ class InMemorySessionStore:
         reason: str,
         detail: str,
         finished_at: str,
+        source: Author,
     ) -> int:
         marked = 0
         for turn_id, turn in list(self._turns.items()):
@@ -204,6 +208,7 @@ class InMemorySessionStore:
                     input_message_id=turn.input_message_id,
                     started_at=turn.started_at,
                     finished_at=finished_at,
+                    source=source,
                 )
                 marked += 1
         return marked

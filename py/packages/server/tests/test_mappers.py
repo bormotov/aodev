@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from aodev_core.authors import agent_author
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
@@ -133,6 +134,7 @@ def test_turn_to_dto_maps_terminal_fields() -> None:
         reason="backend_error",
         error_kind="timeout",
         detail="boom",
+        source=agent_author("a-1"),
         backend_id="b-1",
         input_message_id="m-1",
         started_at="2026-11-11T15:30:00Z",
@@ -145,6 +147,7 @@ def test_turn_to_dto_maps_terminal_fields() -> None:
     assert dto.reason == "backend_error"
     assert dto.error_kind == "timeout"
     assert dto.detail == "boom"
+    assert dto.source.model_dump() == {"kind": "agent", "id": "a-1"}
     assert dto.user_message_id == "m-1"
     assert dto.started_at is not None
     assert dto.finished_at is not None
@@ -183,10 +186,11 @@ def test_event_from_core_turn_delta_and_responded() -> None:
     assert ev.turn_id == "t-1"
     assert ev.turn is None
 
-    ev = event_from_core(ModelDelta(step=2, text="world"), "t-1")
+    ev = event_from_core(ModelDelta(step=2, text="world", author=agent_author("a-1")), "t-1")
     assert ev.type.value == "model.delta"
     assert ev.step == 2
     assert ev.text == "world"
+    assert ev.author.model_dump() == {"kind": "agent", "id": "a-1"}
 
     ev = event_from_core(
         ModelResponded(
@@ -201,6 +205,7 @@ def test_event_from_core_turn_delta_and_responded() -> None:
     assert ev.message is not None
     assert ev.message.root.id == "m-1"
     assert ev.message.root.content[0].text == "reply"
+    assert ev.author == ev.message.root.author
 
 
 def test_event_from_core_terminal_includes_turn() -> None:
@@ -214,6 +219,7 @@ def test_event_from_core_terminal_includes_turn() -> None:
             reason="backend_error",
             error_kind="timeout",
             detail="boom",
+            source=agent_author("a-1"),
             backend_id="b-1",
             input_message_id="m-1",
             started_at="2026-11-11T15:30:00Z",
@@ -225,6 +231,7 @@ def test_event_from_core_terminal_includes_turn() -> None:
             reason=TurnFailureReason.BACKEND_ERROR,
             detail="boom",
             error_kind=BackendErrorKind.TIMEOUT,
+            source=agent_author("a-1"),
         ),
         "t-1",
         turn=turn,
@@ -234,3 +241,5 @@ def test_event_from_core_terminal_includes_turn() -> None:
     assert ev.turn.id == "t-1"
     assert ev.turn.status.value == "failed"
     assert ev.turn.reason == "backend_error"
+    assert ev.source == ev.turn.source
+    assert ev.source.model_dump() == {"kind": "agent", "id": "a-1"}

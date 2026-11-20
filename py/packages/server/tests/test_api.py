@@ -476,6 +476,7 @@ def test_create_turn(client_and_store):
     assert response.status_code == 202
     body = response.json()
     assert body["status"] == "running"
+    assert "source" not in body
     assert body["user_message_id"]
     assert body["started_at"]
     assert response.headers["location"] == f"/v1/sessions/{session_id}/turns/{body['id']}"
@@ -506,11 +507,13 @@ def test_get_and_cancel_turn(client_and_store):
     assert response.status_code == 200
     assert response.json()["id"] == turn.id
     assert response.json()["status"] in ("running", "finished")
+    assert "source" not in response.json()
 
     response = client.post(f"/v1/sessions/{session_id}/turns/{turn.id}/cancel")
     assert response.status_code == 200
     status = response.json()["status"]
     assert status in ("running", "finished", "cancelled")
+    assert "source" not in response.json()
 
     # Cancel is idempotent: cancelling again returns the same terminal status.
     response = client.post(f"/v1/sessions/{session_id}/turns/{turn.id}/cancel")
@@ -551,6 +554,11 @@ def test_stream_turn_events(client_and_store):
     types = [line for line in lines if line.startswith("event:")]
     assert "event: turn.started" in types
     assert "event: turn.finished" in types
+    events = [json.loads(line[5:]) for line in lines if line.startswith("data:")]
+    responded = next(event for event in events if event["type"] == "model.responded")
+    stored = client.get(f"/v1/sessions/{session_id}/messages").json()["items"][-1]
+    assert responded["author"] == responded["message"]["author"] == stored["author"]
+    assert "source" not in events[-1] and "source" not in events[-1]["turn"]
 
     ids = [int(line.split("id: ", 1)[1]) for line in lines if line.startswith("id: ")]
     assert ids == sorted(ids)
@@ -564,6 +572,41 @@ def test_stream_turn_events(client_and_store):
         replay_lines = [line for line in response.iter_lines() if line.strip()]
     replay_types = [line for line in replay_lines if line.startswith("event:")]
     assert "event: turn.started" not in replay_types
+
+
+@pytest.mark.parametrize("max_events,reason", [(100, "backend_error"), (1, "event_limit_exceeded")])
+def test_failed_turn_source_on_wire(max_events, reason):
+    app = _build_app(
+        backends={"stub": FakeBackend(error=RuntimeError("boom"))},
+        settings=_settings(max_events_per_turn=max_events),
+    )
+    with TestClient(app) as client:
+        session_id = _create_session(client)
+        turn = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "hi"}).json()
+        url = f"/v1/sessions/{session_id}/turns/{turn['id']}"
+        stream = client.get(f"{url}/events")
+        events = [
+            json.loads(line[5:]) for line in stream.text.splitlines() if line.startswith("data:")
+        ]
+        stored = client.get(url).json()
+        failed = events[-1]
+        assert failed["type"] == "turn.failed"
+        assert failed["turn"]["reason"] == stored["reason"] == reason
+        if reason == "backend_error":
+            requested = next(event for event in events if event["type"] == "model.requested")
+            assert (
+                failed["source"]
+                == failed["turn"]["source"]
+                == stored["source"]
+                == requested["author"]
+            )
+        else:
+            assert (
+                failed["source"]
+                == failed["turn"]["source"]
+                == stored["source"]
+                == {"kind": "runtime", "id": "turn-runner"}
+            )
 
 
 def test_stream_unknown_turn(client_and_store):

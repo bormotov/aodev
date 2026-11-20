@@ -6,6 +6,7 @@ real model, matching the profile documented in ``api/CONVENTIONS.md``:
 - A normal user message is echoed back in at least two ``model.delta`` events.
 - ``/tool <name> <rest>`` produces one tool call, its result and a final reply.
 - ``/fail`` makes the backend fail.
+- ``/tool fail <rest>`` resolves a tool whose invocation fails.
 - ``/slow`` keeps the turn running until it is cancelled.
 """
 
@@ -119,6 +120,8 @@ class _PermissiveTool:
         )
 
     async def invoke(self, call: ToolCall) -> ToolResult:
+        if self._name == "fail":
+            raise RuntimeError("conformance tool invocation failed")
         return ToolResult(
             tool_call_id=call.id,
             content=f"{TOOL_RESULT_PREFIX}{call.name}={dict(call.arguments)}",

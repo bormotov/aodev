@@ -33,6 +33,10 @@
       "type": ["string", "null"],
       "description": "Human-readable failure detail (failed turns only)."
     },
+    "source": {
+      "$ref": "message.json#/$defs/Author",
+      "description": "Source follows the API failure reason mapping: the turn agent for backend_error and max_steps_exceeded; the resolved tool for invocation tool_error; runtime tool-registry for lookup tool_error; runtime session-store for session_not_found, session_conflict, and session-store storage_error; runtime turn-store for turn-store storage_error; and runtime turn-runner for general storage_error, event_limit_exceeded, server_shutdown, and server_restarted. Runtime ids are stable across processes and deployments. Older failed turns may omit source; other statuses omit it."
+    },
     "started_at": {
       "type": "string",
       "format": "date-time",
@@ -66,5 +70,7 @@
       "additionalProperties": false
     }
   },
+  "if": {"properties": {"status": {"const": "failed"}}},
+  "else": {"properties": {"source": false}},
   "additionalProperties": false
 }

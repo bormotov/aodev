@@ -6,6 +6,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 import yaml
+from referencing import Registry, Resource
 
 SCHEMA = json.loads((Path(__file__).parents[2] / "api/schemas/message.json").read_text())
 OPENAPI = yaml.safe_load((Path(__file__).parents[2] / "api/openapi.yaml").read_text())
@@ -87,5 +88,7 @@ def test_reasoning_fixture_and_generation_validate():
     jsonschema.validate(message, SCHEMA)
     event_schema = json.loads((Path(__file__).parents[2] / "api/schemas/event.json").read_text())
     jsonschema.validate(
-        {"type": "model.delta", "part": "reasoning", "text": "private"}, event_schema
+        {"type": "model.delta", "part": "reasoning", "text": "private", "author": AGENT},
+        event_schema,
+        registry=Registry().with_resource(SCHEMA["$id"], Resource.from_contents(SCHEMA)),
     )

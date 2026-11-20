@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -27,6 +28,101 @@ class Overrides(BaseModel):
     )
 
 
+class Author(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: str = Field(..., min_length=1)
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class TextPart(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    type: Literal["text"]
+    text: str
+
+
+class ReasoningPart(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    type: Literal["reasoning"]
+    text: str
+
+
+class UnknownPart(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    type: str
+
+
+class ToolCall(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str
+    arguments: dict[str, Any] | None = None
+
+
+class Usage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    prompt_tokens: int | None = Field(None, ge=0)
+    completion_tokens: int | None = Field(None, ge=0)
+
+
+class GenerationInfo(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    backend_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    model: str | None = None
+    finish_reason: str | None = None
+    usage: Usage | None = None
+    duration_ms: int | None = Field(None, ge=0)
+
+
+class UserMessage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["user"]
+    content: list[TextPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+    author: Author
+
+
+class AssistantMessage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["assistant"]
+    content: list[TextPart | ReasoningPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+    tool_calls: list[ToolCall] | None = None
+    generation: GenerationInfo | None = None
+    author: Author
+
+
+class ToolMessage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["tool"]
+    content: list[TextPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+    tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    author: Author
+
+
 class Turn(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -48,6 +144,29 @@ class Turn(BaseModel):
     )
     detail: str | None = Field(
         None, description=("Human-readable failure detail (failed turns only).")
+    )
+    source: Author | None = Field(
+        None,
+        description=(
+            "Source follows the API failure r"
+            "eason mapping: the turn agent fo"
+            "r backend_error and max_steps_ex"
+            "ceeded; the resolved tool for in"
+            "vocation tool_error; runtime too"
+            "l-registry for lookup tool_error"
+            "; runtime session-store for sess"
+            "ion_not_found, session_conflict,"
+            " and session-store storage_error"
+            "; runtime turn-store for turn-st"
+            "ore storage_error; and runtime t"
+            "urn-runner for general storage_e"
+            "rror, event_limit_exceeded, serv"
+            "er_shutdown, and server_restarte"
+            "d. Runtime ids are stable across"
+            " processes and deployments. Olde"
+            "r failed turns may omit source; "
+            "other statuses omit it."
+        ),
     )
     started_at: AwareDatetime = Field(..., description="Turn start time, RFC 3339 UTC.")
     finished_at: AwareDatetime | None = Field(None, description="Turn finish time, RFC 3339 UTC.")
