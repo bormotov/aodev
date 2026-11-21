@@ -6,6 +6,7 @@ import { Button, EmptyState, KeyValueList } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { BackendRow } from "./BackendRow";
+import { ConfigurationSection } from "./ConfigurationSection";
 
 declare const __UI_VERSION__: string;
 declare const __BUILD_TIME__: string | undefined;
@@ -26,9 +27,11 @@ export function System({ connection }: { connection: ConnectionInfo }) {
     components["schemas"]["Inventory"] | null
   >(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
+    setRefreshKey((key) => key + 1);
     setRefreshing(true);
     setError("");
     try {
@@ -41,8 +44,12 @@ export function System({ connection }: { connection: ConnectionInfo }) {
         if (backendsResult.data)
           setBackends(backendsResult.data.backends ?? []);
         if (infoResult.data.capabilities?.includes("system-inventory")) {
-          const inventoryResult = await api.GET("/inventory");
-          if (inventoryResult.data) setInventory(inventoryResult.data);
+          try {
+            const inventoryResult = await api.GET("/inventory");
+            if (inventoryResult.data) setInventory(inventoryResult.data);
+          } catch {
+            setInventory(null);
+          }
         }
       } else if (backendsResult.data) {
         setBackends(backendsResult.data.backends ?? []);
@@ -90,6 +97,9 @@ export function System({ connection }: { connection: ConnectionInfo }) {
             ]}
           />
         </section>
+        {info?.capabilities?.includes("system-configuration") && (
+          <ConfigurationSection api={api} info={info} refreshKey={refreshKey} />
+        )}
         <section className="system-section">
           <h2>{ui.backends}</h2>
           {backends.length === 0 && (

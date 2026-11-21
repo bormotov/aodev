@@ -150,6 +150,49 @@ export const text = {
   toolAvailable: "available",
   toolUnavailable: "unavailable",
   toolUnknown: "unknown",
+  effectiveConfiguration: "Effective configuration",
+  configLoadError: "Could not load effective configuration.",
+  configSaveError: "Could not save this configuration option.",
+  configSavedRefreshError:
+    "The configuration change was saved, but the latest values could not be reloaded. Use Refresh to check the current state; the save was not repeated.",
+  configValidationError: "The configuration value is invalid.",
+  configConflictReloadError:
+    "The configuration changed, but the latest values could not be loaded. Refresh before trying again.",
+  configConflictTargetMissing:
+    "This option is no longer available in the latest configuration.",
+  configSourceConfig: "File",
+  configSourceManaged: "Managed",
+  configSourceEnv: "Environment",
+  configSourceCli: "Command line",
+  configManagedFile: "Managed file",
+  configEditingUnavailable:
+    "Configuration editing is unavailable because this server has no usable managed revision.",
+  configReadOnly: "Managed configuration is read-only for this server run.",
+  runningValue: "Running",
+  pendingValue: "Pending restart",
+  pendingRemoval: "Removal staged",
+  maskedPendingChange: "Masked value changed",
+  configBackend: (id: string) => `Backend: ${id}`,
+  configOverride: (source: string) => `Overridden by ${source}.`,
+  configPrecedence:
+    "A higher-priority source supplies the running value and takes precedence after restart.",
+  restartNotice: (count: number) =>
+    `${count} configuration ${count === 1 ? "option is" : "options are"} staged for restart.`,
+  editOption: (key: string) => `Edit ${key}`,
+  editConfigTitle: (key: string) => `Edit ${key}`,
+  configEditDescription:
+    "Changes are staged in managed configuration and take effect after restart.",
+  configConflict:
+    "Configuration changed elsewhere. The latest values were reloaded; review them before saving again.",
+  configLatestValues: (running: string, pending: string) =>
+    `Latest running value: ${running}. Latest pending value: ${pending}.`,
+  configInvalidNumber: "Enter a finite number.",
+  configIntegerRequired: "Enter a whole number.",
+  resetToDefault: "Reset to default",
+  configResetHelp:
+    "Reset removes the managed value; a higher-priority source may still supply the running value.",
+  save: "Save",
+  saving: "Saving…",
   copySessionId: "Copy session ID",
   sessionId: "Session ID",
   createdAt: "Created",

@@ -895,6 +895,65 @@ a {
   gap: 0.5rem;
   font-size: 0.85rem;
 }
+.config-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2) var(--space-3);
+  align-items: center;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border);
+}
+.config-option:last-child {
+  border-bottom: 0;
+}
+.config-option-main,
+.config-values {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.config-values {
+  grid-column: 1;
+  color: var(--muted);
+}
+.config-values code {
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.config-override {
+  grid-column: 1;
+  margin: 0;
+  color: var(--warning);
+}
+.config-option > .icon-btn {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+}
+.config-restart {
+  padding: var(--space-3);
+  margin: 0 0 var(--space-3);
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-sm);
+  background: var(--panel-muted);
+}
+.config-managed-path,
+.muted {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.config-switch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.config-switch input {
+  width: 1.2rem;
+  height: 1.2rem;
+}
 .text-danger {
   color: var(--danger);
 }
