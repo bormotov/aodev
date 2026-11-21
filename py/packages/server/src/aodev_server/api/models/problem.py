@@ -26,6 +26,9 @@ class Code(Enum):
     rate_limited = "rate_limited"
     refused = "refused"
     unsupported_language = "unsupported_language"
+    config_read_only = "config_read_only"
+    config_conflict = "config_conflict"
+    config_precondition_required = "config_precondition_required"
 
 
 class Problem(BaseModel):

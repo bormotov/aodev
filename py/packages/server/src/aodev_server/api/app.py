@@ -33,6 +33,7 @@ from aodev_core.protocols import SessionStore, ToolRegistry, TurnStore
 from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
 from loguru import logger
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
@@ -54,10 +55,17 @@ from aodev_server.api.mappers import (
 )
 from aodev_server.api.models import inventory as inventory_models
 from aodev_server.api.models import session as session_models
+from aodev_server.api.models.system_config import SystemConfig
+from aodev_server.api.models.system_config_sources import SystemConfigSources
 from aodev_server.config import ServerSettings, _is_loopback
 from aodev_server.config_snapshot import ConfigSnapshot
+from aodev_server.config_validation import ConfigOptionError
+from aodev_server.errors import ConfigError
 from aodev_server.local_token import TokenError, read_token
+from aodev_server.managed_config import ManagedRevisionConflict
+from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.runtime.turn_runner import TurnRunner
+from aodev_server.system_config import project_config_changes, project_pending_config
 
 
 def _request_id(request: Request) -> str:
@@ -98,6 +106,27 @@ def _problem_response(
         body.model_dump(**dump_kwargs),
         status_code=status,
         headers=response_headers,
+    )
+
+
+def _managed_config_problem(
+    request: Request,
+    status: int,
+    code: str,
+    title: str,
+    *,
+    detail: str | None = None,
+    errors: list[str] | None = None,
+) -> JSONResponse:
+    problem_type = code.replace("_", "-")
+    return _problem_response(
+        request,
+        typ=f"https://aodev.dev/problems/{problem_type}",
+        title=title,
+        status=status,
+        code=code,
+        detail=detail,
+        errors=errors,
     )
 
 
@@ -483,8 +512,9 @@ def create_app(
     write_enabled: bool = False,
     memory_obj: Any = None,
     config_snapshot: ConfigSnapshot | None = None,
-    system_config: Any = None,
-    system_config_sources: Any = None,
+    system_config: SystemConfig | None = None,
+    system_config_sources: SystemConfigSources | None = None,
+    managed_config_store: ManagedConfigurationStore | None = None,
     clock,
     ids,
 ) -> Starlette:
@@ -538,6 +568,8 @@ def create_app(
         ]
         if system_config is not None:
             capabilities.append("system-configuration")
+            if managed_config_store is not None:
+                capabilities.append("system-configuration-write")
         return _json_response(
             request,
             info_dto(
@@ -586,8 +618,86 @@ def create_app(
                 code="not_found",
                 detail="system configuration snapshot is not available.",
             )
-        dto = system_config
-        return _json_response(request, dto.model_dump(mode="json"))
+        if managed_config_store is None:
+            return _json_response(
+                request,
+                system_config.model_dump(
+                    mode="json", exclude={"options": {"__all__": {"pending_value"}}}
+                ),
+            )
+        try:
+            etag, managed = await run_in_threadpool(managed_config_store.read)
+            content = project_pending_config(system_config, managed_config_store.startup, managed)
+        except (ConfigError, OSError, RecursionError):
+            return _managed_config_problem(
+                request, 500, "internal_error", "Managed configuration unavailable"
+            )
+        return _json_response(request, content, headers={"ETag": etag})
+
+    async def patch_system_config(request: Request) -> Response:
+        assert managed_config_store is not None
+        if managed_config_store.read_only:
+            return _managed_config_problem(
+                request,
+                403,
+                "config_read_only",
+                "Managed configuration is read-only",
+                detail="Startup used --config-no-save.",
+            )
+        tags = request.headers.getlist("if-match")
+        if not tags:
+            return _managed_config_problem(
+                request, 428, "config_precondition_required", "If-Match is required"
+            )
+        if (
+            request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            != "application/json"
+        ):
+            return _managed_config_problem(
+                request, 415, "unsupported_media_type", "Expected application/json"
+            )
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > settings.max_request_bytes:
+                return _managed_config_problem(
+                    request, 413, "payload_too_large", "Request body exceeds the configured maximum"
+                )
+            body.extend(chunk)
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            return _managed_config_problem(
+                request,
+                400,
+                "validation_error",
+                "Invalid configuration patch",
+                errors=["configuration"],
+            )
+        try:
+            result = await run_in_threadpool(
+                managed_config_store.patch, ",".join(tags).strip(), data
+            )
+        except ManagedRevisionConflict:
+            return _managed_config_problem(
+                request, 412, "config_conflict", "Managed configuration revision did not match"
+            )
+        except ConfigOptionError as error:
+            return _managed_config_problem(
+                request,
+                400,
+                "validation_error",
+                "Invalid configuration patch",
+                errors=[error.option],
+            )
+        except (ConfigError, OSError, RecursionError):
+            return _managed_config_problem(
+                request, 500, "internal_error", "Managed configuration unavailable"
+            )
+        return _json_response(
+            request,
+            project_config_changes(managed_config_store.startup, result),
+            headers={"ETag": result.etag},
+        )
 
     async def get_system_config_sources(request: Request) -> Response:
         """Protected ordered startup configuration sources."""
@@ -1096,6 +1206,9 @@ def create_app(
             methods=["POST"],
         ),
     ]
+    if managed_config_store is not None and system_config is not None:
+        routes.append(Route("/v1/system/config", patch_system_config, methods=["PATCH"]))
+
     if settings.web_dir:
         routes.append(Route("/web-config.js", web_config, methods=["GET", "HEAD"]))
         routes.append(Route("/{path:path}", static_file, methods=["GET", "HEAD"]))
@@ -1111,8 +1224,8 @@ def create_app(
                 CORSMiddleware,
                 allow_origins=list(settings.cors_origins),
                 allow_methods=["*"],
-                allow_headers=["Authorization", "Content-Type", "Last-Event-ID"],
-                expose_headers=["Location", "X-Request-ID"],
+                allow_headers=["Authorization", "Content-Type", "Last-Event-ID", "If-Match"],
+                expose_headers=["Location", "X-Request-ID", "ETag"],
             )
         )
 

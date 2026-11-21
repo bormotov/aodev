@@ -84,8 +84,8 @@ export interface paths {
          *     source for each option, and runtime metadata for components disabled
          *     by a startup check. Secret values are masked before transmission.
          *     The snapshot is captured during startup and stays stable for the
-         *     lifetime of the process; editing a startup file on disk does not
-         *     change the served response.
+         *     lifetime of the process. Servers advertising system-configuration-write
+         *     also return the current managed revision and any pending changes.
          */
         get: operations["getSystemConfig"];
         put?: never;
@@ -93,7 +93,11 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Stage managed configuration edits for restart
+         * @description Requires system-configuration-write and a specific strong ETag issued by GET or PATCH. Updates the managed file atomically. Running values remain in effect until restart.
+         */
+        patch: operations["patchSystemConfig"];
         trace?: never;
     };
     "/system/config/sources": {
@@ -377,7 +381,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language";
+            code: "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required";
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
         };
@@ -638,7 +642,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Set of supported capability names. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write")[];
         };
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {
@@ -699,7 +703,7 @@ export interface components {
         };
         /**
          * @description Sanitized startup configuration snapshot served by getSystemConfig.
-         *     Captured during bootstrap; stable for the lifetime of the process.
+         *     Running values are captured during bootstrap. Supporting servers also report pending changes.
          */
         SystemConfig: {
             /** @description Managed configuration file path selected at startup. */
@@ -737,6 +741,79 @@ export interface components {
              *     indexed from the entry's `id`. Null for non-backend options.
              */
             backend_id?: string | null;
+            /** @description Sanitized staged managed value, or explicit null for removal. Omitted when there is no pending change. */
+            pending_value?: unknown;
+        };
+        /** @description Partial configuration file. Null removes a managed option. Backend entries merge by id and accept only options for the resolved kind. */
+        SystemConfigPatch: {
+            storage?: {
+                path?: string | null;
+            };
+            logging?: {
+                file?: string | null;
+                level?: string | null;
+            };
+            server?: {
+                host?: string | null;
+                token_env?: string | null;
+                web_dir?: string | null;
+                event_retention_seconds?: number | null;
+                max_retained_turns?: number | null;
+                max_events_per_turn?: number | null;
+                max_request_bytes?: number | null;
+                cancel_wait_seconds?: number | null;
+                shutdown_grace_seconds?: number | null;
+                port?: number | null;
+                cors_origins?: string[] | string | null;
+                allowed_hosts?: string[] | string | null;
+                /** @enum {string|null} */
+                web_palette?: "blue" | "brown" | "sand" | null;
+            };
+            workspace?: {
+                root?: string | null;
+                exec_enabled?: boolean | null;
+                edit_enabled?: boolean | null;
+                write_enabled?: boolean | null;
+            };
+            backends?: {
+                id: string;
+                /** @enum {string|null} */
+                kind?: "stub" | "ollama" | "llamacpp" | "apple-fm" | null;
+                name?: string | null;
+                base_url?: string | null;
+                model?: string | null;
+                model_path?: string | null;
+                api_key_env?: string | null;
+                chat_format?: string | null;
+                n_ctx?: number | null;
+                n_gpu_layers?: number | null;
+                n_batch?: number | null;
+                n_threads?: number | null;
+                seed?: number | null;
+                max_sessions?: number | null;
+                connect_timeout?: number | null;
+                read_timeout?: number | null;
+                supports_tools?: boolean | null;
+                verbose?: boolean | null;
+                keep_alive?: string | null;
+                think?: string | boolean | null;
+                options?: Record<string, never> | null;
+            }[];
+        };
+        SystemConfigChange: {
+            key: string[];
+            backend_id?: string;
+            /** @description Sanitized managed value, or null for removal. */
+            stored_value: unknown;
+            /** @description Sanitized value in the running process, or null when absent. */
+            effective_value: unknown;
+            /** @description Winning startup source when an explicit config file, environment or CLI overrides the managed layer. */
+            overridden_by?: string;
+            /** @constant */
+            restart_required: true;
+        };
+        SystemConfigPatchResult: {
+            changes: components["schemas"]["SystemConfigChange"][];
         };
         /**
          * @description Runtime state and a safe reason for a component disabled by a startup
@@ -894,6 +971,8 @@ export interface operations {
             /** @description Effective startup configuration snapshot */
             200: {
                 headers: {
+                    /** @description Strong managed revision when write support is advertised. */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -904,6 +983,125 @@ export interface operations {
             401: {
                 headers: {
                     "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Managed configuration unavailable */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchSystemConfig: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The current strong managed revision tag. Wildcards and weak tags cannot satisfy this precondition. */
+                "If-Match": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "server": {
+                 *         "port": 8081,
+                 *         "web_palette": null
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["SystemConfigPatch"];
+            };
+        };
+        responses: {
+            /** @description Managed option changes. Empty for a no-op. */
+            200: {
+                headers: {
+                    /** @description Resulting strong managed revision tag. */
+                    ETag: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemConfigPatchResult"];
+                };
+            };
+            /** @description Invalid configuration patch (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Startup disabled saving managed configuration (config_read_only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Managed revision did not match (config_conflict) */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request body exceeds the configured limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expected a JSON request body */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description If-Match is required (config_precondition_required) */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Managed configuration unavailable */
+            500: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content: {

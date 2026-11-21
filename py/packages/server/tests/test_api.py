@@ -30,7 +30,11 @@ from aodev_core.tools import ToolRegistry
 from aodev_server.api.app import create_app
 from aodev_server.config import ServerSettings
 from aodev_server.config_snapshot import capture_config_snapshot
+from aodev_server.managed_config import resolve_and_save_configuration
+from aodev_server.managed_store import ManagedConfigurationStore
+from aodev_server.system_config import build_system_config, build_system_config_sources
 from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
+from loguru import logger
 from starlette.testclient import TestClient
 
 
@@ -1111,3 +1115,200 @@ def test_history_and_streamed_events_agree_on_authors(client_and_store):
         assert message["author"] == by_id[message["id"]]["author"]
     assert by_id[streamed[0]["id"]]["author"] == {"kind": "agent", "id": "agent-1"}
     assert next(m for m in by_id.values() if m["role"] == "user")["author"] == viewer
+
+
+@pytest.fixture
+def config_client(tmp_path: Path):
+    data = tmp_path / "data"
+    data.mkdir()
+    managed = data / "aodev.toml"
+    managed.write_text(
+        '[server]\nmax_retained_turns = 25\nlegacy_setting = "private-legacy-value"\n'
+    )
+    explicit = tmp_path / "explicit.toml"
+    explicit.write_text('[server]\nport = 8124\ncors_origins = ["https://client.example"]\n')
+    startup = resolve_and_save_configuration(data_dir=data, config_paths=[explicit], environ={})
+    store = InMemorySessionStore()
+    app = create_app(
+        settings=_settings(cors_origins=("https://client.example",)),
+        backends={},
+        store=store,
+        turn_store=store,
+        system_config=build_system_config(startup),
+        system_config_sources=build_system_config_sources(startup),
+        managed_config_store=ManagedConfigurationStore(
+            startup, read_only=False, auth_enabled=False
+        ),
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+    with TestClient(app) as client:
+        yield client, managed, explicit
+
+
+def test_system_config_patch_stages_and_projects_running_configuration(config_client):
+    client, managed, explicit = config_client
+    url = "/v1/system/config"
+    original = client.get(url)
+    original_sources = client.get(url + "/sources").json()
+    etag = original.headers["etag"]
+    explicit_bytes = explicit.read_bytes()
+    explicit.write_text("[server]\nport = 9999\n")
+    edits = {
+        "server": {"port": 8125, "max_retained_turns": None},
+        "backends": [{"id": "staged", "kind": "stub", "name": "for next restart"}],
+    }
+    headers = {"If-Match": etag, "Origin": "https://client.example"}
+
+    invalid = client.patch(
+        url, json={"server": {"port": -2, "web_palette": "brown"}}, headers=headers
+    )
+    assert invalid.status_code == 400
+    assert invalid.json()["errors"] == ["server.port"]
+    assert client.get(url).headers["etag"] == etag
+
+    changed = client.patch(url, json=edits, headers=headers)
+    assert changed.status_code == 200, changed.text
+    assert changed.headers["access-control-allow-origin"] == "https://client.example"
+    assert "ETag" in changed.headers["access-control-expose-headers"]
+    assert changed.headers["etag"] != etag
+    changes = {tuple(row["key"]): row for row in changed.json()["changes"]}
+    assert changes[("server", "port")] == {
+        "key": ["server", "port"],
+        "stored_value": 8125,
+        "effective_value": 8124,
+        "overridden_by": f"config:{explicit}",
+        "restart_required": True,
+    }
+    assert changes[("server", "max_retained_turns")]["stored_value"] is None
+    assert changes[("name",)]["backend_id"] == "staged"
+    assert changes[("name",)]["effective_value"] is None
+
+    current = client.get(url, headers={"Origin": "https://client.example"})
+    assert current.headers["etag"] == changed.headers["etag"]
+    assert "ETag" in current.headers["access-control-expose-headers"]
+    options = {(row["backend_id"], *row["key"]): row for row in current.json()["options"]}
+    assert options[None, "server", "port"]["value"] == 8124
+    assert options[None, "server", "port"]["pending_value"] == 8125
+    assert options[None, "server", "max_retained_turns"]["value"] == 25
+    assert options[None, "server", "max_retained_turns"]["pending_value"] is None
+    assert "pending_value" not in options[None, "server", "host"]
+    assert options["staged", "name"] == {
+        "key": ["name"],
+        "backend_id": "staged",
+        "value": None,
+        "source": "default",
+        "pending_value": "for next restart",
+    }
+    assert options[None, "server", "legacy_setting"]["value"] == "[redacted]"
+    assert "private-legacy-value" not in current.text
+    assert "private-legacy-value" in managed.read_text()
+    assert client.get(url + "/sources").json() == original_sources
+    assert explicit.read_bytes() != explicit_bytes
+    assert explicit.read_text() == "[server]\nport = 9999\n"
+
+    assert client.patch(url, json=edits, headers=headers).status_code == 412
+    no_op = client.patch(url, json=edits, headers={"If-Match": changed.headers["etag"]})
+    assert no_op.json() == {"changes": []}
+    assert no_op.headers["etag"] == changed.headers["etag"]
+
+
+def test_system_config_patch_cors_preflight_uses_configured_origins(config_client):
+    client, _, _ = config_client
+    headers = {
+        "Origin": "https://client.example",
+        "Access-Control-Request-Method": "PATCH",
+        "Access-Control-Request-Headers": "authorization, content-type, if-match",
+    }
+    allowed = client.options("/v1/system/config", headers=headers)
+    assert allowed.status_code == 200
+    assert "If-Match" in allowed.headers["access-control-allow-headers"]
+    denied = client.options(
+        "/v1/system/config", headers={**headers, "Origin": "https://unlisted.example"}
+    )
+    assert denied.status_code == 400
+    assert "access-control-allow-origin" not in denied.headers
+
+
+def test_system_config_external_invalid_file_preserves_sources_and_rejects_stale_patch(
+    config_client,
+):
+    client, managed, _ = config_client
+    url = "/v1/system/config"
+    sources = client.get(url + "/sources").json()
+    tag = client.get(url).headers["etag"]
+    content = '[[backends]]\nid = "invalid id with spaces"\nkind = "stub"\n'
+    managed.write_text(content)
+    failed_read = client.get(url)
+    assert failed_read.status_code == 500
+    assert "invalid id with spaces" not in failed_read.text
+    assert client.patch(url, headers={"If-Match": tag}, json={}).status_code == 412
+    assert client.get(url + "/sources").json() == sources
+    assert managed.read_text() == content
+
+
+def test_system_config_patch_masks_credentials_in_audit_and_responses(config_client):
+    client, managed, _ = config_client
+    url = "/v1/system/config"
+    original = client.get(url)
+    headers = {"If-Match": original.headers["etag"]}
+    edits = {
+        "server": {"port": 8126},
+        "backends": [
+            {
+                "id": "ollama-local",
+                "base_url": "http://user:private-first@host?key=private-query",
+                "options": {"headers": {"authorization": "private-nested"}},
+            }
+        ],
+    }
+    logs = []
+    sink = logger.add(lambda message: logs.append(message.record["message"]), level="DEBUG")
+    try:
+        invalid = client.patch(
+            url,
+            headers=headers,
+            json={"backends": [{"id": "ollama-local", "api_key_env": "private-rejected"}]},
+        )
+        assert invalid.status_code == 400
+        assert invalid.json()["errors"] == ["backends.ollama-local.api_key_env"]
+        changed = client.patch(url, headers=headers, json=edits)
+        assert changed.status_code == 200, changed.text
+        second = client.patch(
+            url,
+            headers={"If-Match": changed.headers["etag"]},
+            json={
+                "backends": [
+                    {
+                        "id": "ollama-local",
+                        "base_url": "http://user:private-second@host?key=private-query",
+                    }
+                ]
+            },
+        )
+        assert second.status_code == 200, second.text
+        read = client.get(url)
+        noop = client.patch(url, headers={"If-Match": read.headers["etag"]}, json={})
+        assert noop.status_code == 200
+    finally:
+        logger.remove(sink)
+    transmitted = "\n".join(
+        logs + [item.text for item in (original, invalid, changed, second, read)]
+    )
+    for secret in (
+        "private-legacy-value",
+        "private-first",
+        "private-second",
+        "private-nested",
+        "private-query",
+        "private-rejected",
+    ):
+        assert secret not in transmitted
+    changes = [line for line in logs if line.startswith("config write option=")]
+    assert len(changes) == 4
+    assert "config write option=server.port old=8124 new=8126" in changes
+    assert logs.count("config write persistence=committed backup=created") == 2
+    assert logs.count("config write persistence=skipped backup=unchanged") == 1
+    assert "private-second" in managed.read_text()
+    pending_url = next(row for row in read.json()["options"] if row["key"] == ["base_url"])
+    assert pending_url["pending_value"] == "http://****@host?[redacted]"

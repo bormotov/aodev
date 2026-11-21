@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/system_config_patch_result.json",
+  "title": "SystemConfigPatchResult",
+  "type": "object",
+  "properties": {
+    "changes": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/system_config_change.json"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "changes"
+  ]
+}

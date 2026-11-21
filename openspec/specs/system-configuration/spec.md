@@ -55,12 +55,18 @@ The sources response SHALL report defaults, the managed file, each explicit conf
 
 ### Requirement: Secrets are masked before transmission
 
-Both responses SHALL withhold clear-text credentials. Secret option values SHALL appear masked, including recognized secrets in structured values and credential-bearing URLs. Environment variable references SHALL expose only their names. Values that cannot be safely classified or sanitized SHALL be masked.
+Configuration read and write responses SHALL withhold clear-text credentials. Secret option values SHALL appear masked, including recognized secrets in structured values and credential-bearing URLs. Environment variable references SHALL expose only their names. Values that cannot be safely classified or sanitized SHALL be masked. Error responses SHALL identify invalid options without exposing sensitive inputs.
 
 #### Scenario: Mixed sensitive and public settings
 
 - **WHEN** a backend has credential-bearing URL data, a nested secret value and an API key environment reference
 - **THEN** the response masks the credential and nested secret, preserves the environment variable name, and exposes no resolved secret material
+
+#### Scenario: A credential-bearing option is edited
+
+- **WHEN** a client sets a valid configuration option that contains a credential
+- **THEN** the managed file stores the submitted value and PATCH and GET mask it
+- **AND** if validation rejects a sensitive input, the error identifies the option without echoing the credential
 
 ### Requirement: Runtime disablement is separate from configured values
 
@@ -74,9 +80,122 @@ The configuration response SHALL attach runtime state and a safe reason to the a
 
 ### Requirement: Configuration reads use the startup snapshot
 
-Both operations SHALL serve a snapshot captured during startup without re-reading configuration files, re-resolving overrides, or writing configuration. The captured source history and values SHALL remain stable for the lifetime of the process.
+Effective values, provenance, runtime state, and source history SHALL come from the startup snapshot for the process lifetime. When managed write support is available, `GET /v1/system/config` SHALL also read the current managed revision and pending values. Configuration reads SHALL never write configuration or re-resolve the startup layers.
 
 #### Scenario: Startup input changes on disk
 
 - **WHEN** a startup file is edited or removed after the server starts
-- **THEN** both operations return the same captured configuration and source history as before the change
+- **THEN** both GET operations return the same captured effective configuration and source history as before the change
+- **AND** only a change to the managed file can affect the managed revision or pending values
+
+### Requirement: Managed configuration writes use existing access rules
+
+Implementations exposing `PATCH /v1/system/config` SHALL advertise `system-configuration-write` in `GET /v1/info` alongside `system-configuration`. PATCH SHALL use the existing bearer rules and problem format.
+
+#### Scenario: Authentication is required
+
+- **WHEN** authentication is enabled and a client issues PATCH without a valid bearer token
+- **THEN** PATCH returns a `401 unauthorized` problem with `WWW-Authenticate: Bearer`
+
+#### Scenario: The managed file is read-only for this run
+
+- **WHEN** an authorized client issues PATCH against a supporting server started with `--config-no-save`
+- **THEN** PATCH returns a `403 config_read_only` problem identifying the startup policy
+- **AND** neither the managed file nor its backups change
+
+### Requirement: Patches update managed options atomically
+
+PATCH SHALL accept a partial JSON configuration with the same keys and nesting as a config file. Omitted options retain their stored value. A supplied value sets an option and JSON `null` removes it from the managed layer. The resulting settings resolve on restart in the existing source order. PATCH SHALL modify only the managed file and its backups.
+
+#### Scenario: Update and remove options in one request
+
+- **WHEN** a patch supplies a server option and sets another to null
+- **THEN** the managed file sets the first option and omits the second
+- **AND** the running settings and the explicit files remain unchanged
+- **AND** the removed option falls back to the built-in default on restart unless a higher-priority layer supplies it
+
+#### Scenario: Patch one backend by ID
+
+- **WHEN** a patch supplies a backend array entry with an existing ID and a subset of its options
+- **THEN** the patch changes only the affected entry and preserves unrelated options and other entries
+- **AND** a normal backend kind change follows the configuration loader's kind-specific rules
+
+### Requirement: Patches use configuration-file validation
+
+The server SHALL validate known options using the startup rules. PATCH SHALL reject unknown keys and invalid values even when an override masks them. Validation failures SHALL return a `400 validation_error` problem naming the offending option and leave the managed file and its backups untouched.
+
+#### Scenario: One invalid field rejects a mixed patch
+
+- **WHEN** a patch contains a valid palette change and an invalid port or unknown option
+- **THEN** the response identifies the offending key
+- **AND** neither option is written
+
+#### Scenario: Removal would leave an invalid configuration
+
+- **WHEN** a patch would leave a managed backend without a required setting and no valid fallback supplies it
+- **THEN** the server identifies the missing setting and rejects the patch
+
+### Requirement: Managed writes preserve unknown startup options
+
+Unknown keys accepted from startup files SHALL remain loadable and be preserved during unrelated managed writes. Their values SHALL be masked in responses and logs.
+
+#### Scenario: An existing managed file has an unrecognized option
+
+- **WHEN** the managed file contains an unrecognized option and PATCH changes a recognized option
+- **THEN** the write preserves the unrecognized option in the file
+- **AND** configuration responses and logs mask its value
+
+### Requirement: Writes require the current managed revision
+
+On supporting servers GET SHALL return an opaque strong ETag for the current managed revision. PATCH SHALL require that tag in `If-Match` and return the resulting revision in the success response. The revision comparison and publication SHALL be serialized with other managed writes.
+
+#### Scenario: Clients submit the same revision
+
+- **WHEN** two clients obtain the same revision and one commits a change first
+- **THEN** the second receives a `412 config_conflict` problem and makes no changes
+- **AND** GET returns the new revision for a refreshed request
+
+#### Scenario: The managed file was edited outside the API
+
+- **WHEN** the managed file changes on disk after a client obtains its ETag and before the write is checked
+- **THEN** PATCH rejects the stale tag with `412 config_conflict`
+
+#### Scenario: The precondition is missing
+
+- **WHEN** an authorized client issues PATCH to a writable server without `If-Match`
+- **THEN** PATCH returns a `428 config_precondition_required` problem and makes no changes
+
+### Requirement: PATCH uses managed configuration persistence
+
+A changed patch SHALL publish the managed file atomically, back up any previous version and retain the most recent ten backups. A no-op SHALL preserve the managed file, its ETag and the backup set. Failure before publication SHALL leave the managed file intact.
+
+#### Scenario: A patch makes no stored changes
+
+- **WHEN** a valid patch repeats the stored values or removes only absent options
+- **THEN** PATCH returns success with an empty changes list and the same ETag
+- **AND** it performs no managed file write or backup
+
+#### Scenario: A write exceeds backup retention
+
+- **WHEN** a patch changes an existing managed file with ten retained versions
+- **THEN** the immediately prior file is backed up and the oldest version is removed
+
+### Requirement: PATCH reports stored values and current overrides
+
+For every changed option the success response SHALL report the key path, backend ID where applicable, stored value or null for removal, the running effective value or null if absent, and `restart_required: true`. It SHALL include `overridden_by` when the running option's winning source is an explicit file, environment or CLI.
+
+#### Scenario: An explicit source overrides a stored edit
+
+- **WHEN** a server uses `server.port` from an explicit file and a patch stores a different port
+- **THEN** the response reports the new stored port, the port still in use, `overridden_by` with that file's source, and `restart_required: true`
+- **AND** restarting with the same file uses its port and can persist that file value back into the managed file during startup
+
+### Requirement: GET reports pending managed values
+
+GET SHALL add `pending_value` for each stored value that differs from its running effective value. An option removed from the managed file since startup SHALL use `pending_value: null` if removal changes the managed contribution relative to the running value. An option with no pending change SHALL omit the field.
+
+#### Scenario: Pending state is visible without applying it
+
+- **WHEN** PATCH changes a managed option, changes a secret to a different value, removes a setting whose fallback differs, or stages an option absent from the running configuration
+- **THEN** GET reports each staged value, masks secrets, and represents the removed value with explicit null
+- **AND** running values and their provenance continue to describe the startup configuration

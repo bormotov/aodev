@@ -26,7 +26,7 @@ tags:
   - name: inventory
     description: Runtime component inventory and sanitized startup configuration
   - name: system-configuration
-    description: Read-only effective startup configuration, provenance and runtime disablement
+    description: Effective startup configuration, provenance, runtime disablement and managed edits
   - name: backends
     description: Inference backend readiness and listing
   - name: sessions
@@ -125,13 +125,18 @@ paths:
         source for each option, and runtime metadata for components disabled
         by a startup check. Secret values are masked before transmission.
         The snapshot is captured during startup and stays stable for the
-        lifetime of the process; editing a startup file on disk does not
-        change the served response.
+        lifetime of the process. Servers advertising system-configuration-write
+        also return the current managed revision and any pending changes.
       security:
         - bearerAuth: []
       responses:
         '200':
           description: Effective startup configuration snapshot
+          headers:
+            ETag:
+              description: Strong managed revision when write support is advertised.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -142,6 +147,104 @@ paths:
             WWW-Authenticate:
               schema:
                 type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: Managed configuration unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - system-configuration
+      operationId: patchSystemConfig
+      summary: Stage managed configuration edits for restart
+      description: Requires system-configuration-write and a specific strong ETag issued by GET or PATCH.
+        Updates the managed file atomically. Running values remain in effect until restart.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: If-Match
+        in: header
+        required: true
+        description: The current strong managed revision tag. Wildcards and weak tags cannot satisfy this
+          precondition.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SystemConfigPatch'
+            example:
+              server:
+                port: 8081
+                web_palette: null
+      responses:
+        '200':
+          description: Managed option changes. Empty for a no-op.
+          headers:
+            ETag:
+              required: true
+              description: Resulting strong managed revision tag.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemConfigPatchResult'
+        '400':
+          description: Invalid configuration patch (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Unauthorized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+        '403':
+          description: Startup disabled saving managed configuration (config_read_only)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          description: Managed revision did not match (config_conflict)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body exceeds the configured limit
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Expected a JSON request body
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '428':
+          description: If-Match is required (config_precondition_required)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: Managed configuration unavailable
           content:
             application/problem+json:
               schema:
@@ -719,6 +822,9 @@ components:
             - rate_limited
             - refused
             - unsupported_language
+            - config_read_only
+            - config_conflict
+            - config_precondition_required
         errors:
           type: array
           description: Optional list of offending field names or locations when validation fails.
@@ -1246,7 +1352,7 @@ components:
           description: Set of supported capability names.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write]
           uniqueItems: true
       additionalProperties: false
 
@@ -1341,7 +1447,7 @@ components:
       required: [managed_path, options]
       description: |
         Sanitized startup configuration snapshot served by getSystemConfig.
-        Captured during bootstrap; stable for the lifetime of the process.
+        Running values are captured during bootstrap. Supporting servers also report pending changes.
       properties:
         managed_path:
           type: ["string", "null"]
@@ -1390,7 +1496,179 @@ components:
           description: |
             Opaque backend identifier when the option belongs to a backend,
             indexed from the entry's `id`. Null for non-backend options.
+        pending_value:
+          description: Sanitized staged managed value, or explicit null for removal. Omitted when there is no
+            pending change.
       additionalProperties: false
+
+    SystemConfigPatch:
+      type: object
+      properties:
+        storage:
+          type: object
+          properties:
+            path:
+              type: [string, 'null']
+          additionalProperties: false
+        logging:
+          type: object
+          properties:
+            file:
+              type: [string, 'null']
+            level:
+              type: [string, 'null']
+          additionalProperties: false
+        server:
+          type: object
+          properties:
+            host:
+              type: [string, 'null']
+            token_env:
+              type: [string, 'null']
+            web_dir:
+              type: [string, 'null']
+            event_retention_seconds:
+              type: [integer, 'null']
+            max_retained_turns:
+              type: [integer, 'null']
+            max_events_per_turn:
+              type: [integer, 'null']
+            max_request_bytes:
+              type: [integer, 'null']
+            cancel_wait_seconds:
+              type: [integer, 'null']
+            shutdown_grace_seconds:
+              type: [integer, 'null']
+            port:
+              type: [integer, 'null']
+              minimum: 0
+              maximum: 65535
+            cors_origins:
+              type: [array, string, 'null']
+              items:
+                type: string
+            allowed_hosts:
+              type: [array, string, 'null']
+              items:
+                type: string
+            web_palette:
+              type: [string, 'null']
+              enum:
+              - blue
+              - brown
+              - sand
+              - null
+          additionalProperties: false
+        workspace:
+          type: object
+          properties:
+            root:
+              type: [string, 'null']
+            exec_enabled:
+              type: [boolean, 'null']
+            edit_enabled:
+              type: [boolean, 'null']
+            write_enabled:
+              type: [boolean, 'null']
+          additionalProperties: false
+        backends:
+          type: array
+          items:
+            type: object
+            properties:
+              id: &id002
+                type: string
+                pattern: ^[A-Za-z0-9_-]{1,128}$
+              kind:
+                type: [string, 'null']
+                enum:
+                - stub
+                - ollama
+                - llamacpp
+                - apple-fm
+                - null
+              name:
+                type: [string, 'null']
+              base_url:
+                type: [string, 'null']
+              model:
+                type: [string, 'null']
+              model_path:
+                type: [string, 'null']
+              api_key_env:
+                type: [string, 'null']
+              chat_format:
+                type: [string, 'null']
+              n_ctx:
+                type: [integer, 'null']
+              n_gpu_layers:
+                type: [integer, 'null']
+              n_batch:
+                type: [integer, 'null']
+              n_threads:
+                type: [integer, 'null']
+              seed:
+                type: [integer, 'null']
+              max_sessions:
+                type: [integer, 'null']
+              connect_timeout:
+                type: [number, 'null']
+              read_timeout:
+                type: [number, 'null']
+              supports_tools:
+                type: [boolean, 'null']
+              verbose:
+                type: [boolean, 'null']
+              keep_alive:
+                type: [string, 'null']
+              think:
+                type:
+                - string
+                - boolean
+                - 'null'
+              options:
+                type: [object, 'null']
+            additionalProperties: false
+            required:
+            - id
+      additionalProperties: false
+      description: Partial configuration file. Null removes a managed option. Backend entries merge by id
+        and accept only options for the resolved kind.
+    SystemConfigChange:
+      type: object
+      properties:
+        key:
+          type: array
+          items:
+            type: string
+        backend_id: *id002
+        stored_value:
+          description: Sanitized managed value, or null for removal.
+        effective_value:
+          description: Sanitized value in the running process, or null when absent.
+        overridden_by:
+          type: string
+          description: Winning startup source when an explicit config file, environment or CLI overrides
+            the managed layer.
+        restart_required:
+          type: boolean
+          const: true
+      additionalProperties: false
+      required:
+      - key
+      - stored_value
+      - effective_value
+      - restart_required
+    SystemConfigPatchResult:
+      type: object
+      properties:
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/SystemConfigChange'
+      additionalProperties: false
+      required:
+      - changes
 
     ConfigComponentRuntime:
       type: object

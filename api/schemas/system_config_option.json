@@ -24,6 +24,9 @@
       "type": ["string", "null"],
       "pattern": "^[A-Za-z0-9_-]{1,128}$",
       "description": "Opaque backend identifier when the option belongs to a backend. Null for non-backend options."
+    },
+    "pending_value": {
+      "description": "Sanitized staged managed value, or explicit null for removal. Omitted when there is no pending change."
     }
   },
   "additionalProperties": false

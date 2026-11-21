@@ -9,15 +9,13 @@ withheld.
 
 from __future__ import annotations
 
-import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from aodev_server.config import resolve_config_path
-
-REDACTED = "[redacted]"
+from aodev_server.config_redaction import REDACTED, redact_url_credentials
 
 # Known non-secret configuration fields, per top-level table. Fields not in the
 # allowlist are redacted instead of transmitted.
@@ -62,10 +60,6 @@ _TABLE_ALLOWLISTS = {
     "workspace": KNOWN_WORKSPACE_FIELDS,
 }
 
-# String fields whose values are URLs and whose userinfo (credentials) must be
-# redacted even though the field itself is allowlisted.
-_URL_FIELDS = {"base_url"}
-
 
 @dataclass(frozen=True, slots=True)
 class ConfigSnapshot:
@@ -80,12 +74,6 @@ class ConfigSnapshot:
 
     contents: str | None
     """Sanitized TOML contents, null when unavailable or defaults."""
-
-
-def _redact_url_credentials(value: str) -> str:
-    """Redact the userinfo (user:password) portion of a URL, if present."""
-
-    return re.sub(r"://[^@/\s]+@", "://****@", value)
 
 
 def _dump_value(value: Any) -> str:
@@ -138,8 +126,8 @@ def _dump_toml(data: dict[str, Any]) -> str:
 def _sanitize_scalar(key: str, value: Any) -> Any:
     """Redact URL credentials in allowlisted string values; pass others through."""
 
-    if isinstance(value, str) and key in _URL_FIELDS:
-        return _redact_url_credentials(value)
+    if isinstance(value, str) and key not in {"api_key_env", "token_env"}:
+        return redact_url_credentials(value)
     return value
 
 

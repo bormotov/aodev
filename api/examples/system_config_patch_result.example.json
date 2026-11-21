@@ -1,0 +1,22 @@
+{
+  "changes": [
+    {
+      "key": [
+        "server",
+        "port"
+      ],
+      "stored_value": 8081,
+      "effective_value": 8000,
+      "restart_required": true
+    },
+    {
+      "key": [
+        "server",
+        "web_palette"
+      ],
+      "stored_value": null,
+      "effective_value": "blue",
+      "restart_required": true
+    }
+  ]
+}

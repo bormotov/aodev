@@ -1,0 +1,314 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/system_config_patch.json",
+  "title": "SystemConfigPatch",
+  "type": "object",
+  "properties": {
+    "storage": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "logging": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "level": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "server": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "token_env": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "web_dir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "event_retention_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_retained_turns": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_events_per_turn": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_request_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cancel_wait_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "shutdown_grace_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "cors_origins": {
+          "type": [
+            "array",
+            "string",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "allowed_hosts": {
+          "type": [
+            "array",
+            "string",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "web_palette": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "blue",
+            "brown",
+            "sand",
+            null
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "workspace": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exec_enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "edit_enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "write_enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "backends": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "stub",
+              "ollama",
+              "llamacpp",
+              "apple-fm",
+              null
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "api_key_env": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "chat_format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "n_ctx": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "n_gpu_layers": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "n_batch": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "n_threads": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_sessions": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "connect_timeout": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "read_timeout": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "supports_tools": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "verbose": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "keep_alive": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "think": {
+            "type": [
+              "string",
+              "boolean",
+              "null"
+            ]
+          },
+          "options": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      }
+    }
+  },
+  "additionalProperties": false,
+  "description": "Partial configuration file. Null removes a managed option. Backend entries merge by id and accept only options for the resolved kind."
+}

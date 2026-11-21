@@ -58,6 +58,7 @@ from aodev_server.config_snapshot import (
     ConfigSnapshot,
     capture_config_snapshot_from_text,
 )
+from aodev_server.config_validation import validate_configuration_relationships
 from aodev_server.conformance_backend import (
     ConformanceBackend,
     PermissiveToolRegistry,
@@ -69,6 +70,7 @@ from aodev_server.managed_config import (
     resolve_configuration,
     setup_resolved_logging,
 )
+from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.system_config import (
     build_system_config,
     build_system_config_sources,
@@ -1058,6 +1060,9 @@ def serve(
     startup: dict[str, Any] = {}
 
     def validate_startup(configuration: ResolvedConfiguration) -> None:
+        validate_configuration_relationships(
+            configuration.values, auth_enabled=not (no_auth or conformance)
+        )
         startup["loaded"] = load_backends_from_data(configuration.values)
         startup["settings"] = load_server_settings_from_toml(
             configuration.values,
@@ -1170,6 +1175,13 @@ def serve(
         config_snapshot=config_snapshot,
         system_config=system_config,
         system_config_sources=system_config_sources,
+        managed_config_store=(
+            None
+            if conformance
+            else ManagedConfigurationStore(
+                resolved, read_only=config_no_save, auth_enabled=settings.auth_enabled
+            )
+        ),
         clock=services.clock,
         ids=services.ids,
     )

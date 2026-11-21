@@ -146,7 +146,8 @@ Rules for changing the API contract:
   exists only when verbose output is requested. The console sink colors `DEBUG`/`INFO` cyan, `WARNING`
   yellow and `ERROR`/`CRITICAL` red when stderr is a terminal; `NO_COLOR` disables that, and the file
   sink is always plain with no ANSI escapes. `INFO` and above carry ids, counts, steps, durations and
-  outcomes only; message, prompt and tool-argument text is `DEBUG`-only.
+  outcomes only, with sanitized values allowed in configuration audit records. Message, prompt and
+  tool-argument text is `DEBUG`-only.
 - Linting and formatting: `ruff`, configured in the root `pyproject.toml`. A static type checker has
   not been selected yet; choose one via an ADR before adding it to the dev group.
 - CLI: Python entry points use **Typer**. `aodev-server` exposes the `aodev` console script
@@ -231,10 +232,17 @@ Rules for changing the API contract:
   startup layers from lowest to highest priority with their locations and whether startup read or
   applied them; a missing managed file appears with its intended path and an unread status. Both
   operations mask secrets before transmission (credential-bearing URLs are redacted, environment
-  reference names are preserved, unclassified values are withheld) and serve a snapshot captured
-  during startup — editing a startup file on disk does not change the served responses. They are
+  reference names are preserved, unclassified values are withheld) and serve effective configuration
+  and source history captured during startup. They are
   advertised as the `system-configuration` capability in `GET /v1/info`, require a bearer token
   when authentication is enabled, and are omitted (404) when no startup snapshot is supplied.
+- Managed configuration editing: regular servers advertise `system-configuration-write`.
+  `GET /v1/system/config` includes a strong managed revision ETag and pending values alongside the
+  startup snapshot. Authenticated `PATCH /v1/system/config` requires that revision in `If-Match`.
+  It atomically stages recognized options and treats null as removal. Running values change at
+  restart under normal precedence. Existing unknown file keys are preserved and masked.
+  `--config-no-save` allows reads and returns `403 config_read_only` for PATCH.
+  INFO audit records include sanitized option changes and the persistence and backup outcome.
 - `llama-cpp-python` is a required dependency of `aodev-inference`, installed by default with
   `uv sync`. It is imported lazily, only when a `llamacpp` backend is created.
 - Backend capabilities and error policy: every `InferenceBackend` declares a `Capabilities`

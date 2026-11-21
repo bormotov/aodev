@@ -38,3 +38,12 @@ class SystemConfigOption(BaseModel):
         ),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
+    pending_value: Any | None = Field(
+        None,
+        description=(
+            "Sanitized staged managed value, "
+            "or explicit null for removal. Om"
+            "itted when there is no pending c"
+            "hange."
+        ),
+    )

@@ -12,7 +12,6 @@ copying their resolved contents.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -21,57 +20,21 @@ from aodev_server.api.models.system_config import (
     SystemConfig,
     SystemConfigOption,
 )
+from aodev_server.api.models.system_config_patch_result import (
+    SystemConfigChange,
+    SystemConfigPatchResult,
+)
 from aodev_server.api.models.system_config_sources import (
     ConfigSource,
     SystemConfigSources,
 )
-from aodev_server.managed_config import ResolvedConfiguration
-
-REDACTED = "[redacted]"
-
-# Scalar fields whose values are environment-variable reference names.  The
-# name itself is not secret and is preserved; the resolved contents are never
-# looked up or copied.
-_ENV_REF_FIELDS = frozenset({"api_key_env", "token_env"})
-
-# Leaf field names whose values are URLs and whose userinfo (credentials) must
-# be redacted even though the field itself is not secret.
-_URL_LEAF_FIELDS = frozenset({"base_url"})
-
-# Leaf field name fragments that mark a value as secret, unless the field is
-# an environment reference (handled above).
-_SECRET_FRAGMENTS = frozenset({"secret", "token", "password", "api_key"})
-
-
-def _redact_url_credentials(value: str) -> str:
-    """Redact the userinfo (user:password) portion of a URL, if present."""
-
-    return re.sub(r"://[^@/\s]+@", "://****@", value)
-
-
-def _mask_scalar(leaf_key: str, value: Any) -> Any:
-    """Return a sanitized rendering of a scalar option value."""
-
-    last = leaf_key.lower()
-    if isinstance(value, str) and last in _URL_LEAF_FIELDS:
-        return _redact_url_credentials(value)
-    if last in _ENV_REF_FIELDS:
-        # Environment reference names are not secret material.
-        return value
-    if any(fragment in last for fragment in _SECRET_FRAGMENTS):
-        return REDACTED
-    return value
-
-
-def _mask_value(dotted_key: str, value: Any) -> Any:
-    """Sanitize an option value, redacting secrets in scalars and structures."""
-
-    if isinstance(value, dict):
-        return {str(k): _mask_value(f"{dotted_key}.{k}", v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_mask_value(f"{dotted_key}[]", item) for item in value]
-    leaf_key = dotted_key.split(".")[-1]
-    return _mask_scalar(leaf_key, value)
+from aodev_server.config_redaction import mask_option
+from aodev_server.managed_config import (
+    ResolvedConfiguration,
+    config_options,
+    managed_fallback_values,
+)
+from aodev_server.managed_store import ManagedPatchResult, option_values_equal
 
 
 def _public_source(internal: str, managed_path: str) -> str:
@@ -89,25 +52,16 @@ def _public_source(internal: str, managed_path: str) -> str:
     return f"config:{internal}"
 
 
-def _iter_options(values: dict[str, Any]):
-    """Yield ``(path, value)`` for every leaf option, handling backend lists."""
+def _option_identity(path: tuple[str, ...]) -> tuple[list[str], str | None]:
+    if path[0] == "backends" and len(path) == 3:
+        return list(path[2:]), path[1]
+    return list(path), None
 
-    def walk(mapping: dict[str, Any], prefix: tuple[str, ...]):
-        for key, child in mapping.items():
-            path = (*prefix, str(key))
-            if path[0] == "backends" and isinstance(child, list):
-                for entry in child:
-                    if isinstance(entry, dict) and "id" in entry:
-                        backend_id = str(entry["id"])
-                        for name, option in entry.items():
-                            if name != "id":
-                                yield ("backends", backend_id, str(name)), option
-            elif isinstance(child, dict):
-                yield from walk(child, path)
-            else:
-                yield path, child
 
-    yield from walk(values, ())
+def _running_options(resolved: ResolvedConfiguration) -> dict[tuple[str, ...], Any]:
+    options = dict(config_options(resolved.values))
+    options.setdefault(("storage", "path"), str(resolved.default_db_path))
+    return options
 
 
 def build_system_config(
@@ -125,31 +79,14 @@ def build_system_config(
     managed_path_str = str(resolved.managed_path)
     options: list[SystemConfigOption] = []
 
-    for path, value in _iter_options(resolved.values):
-        internal_source = resolved.sources.get(path, "built-in default")
-        key = list(path)
-        backend_id: str | None = None
-        if path and path[0] == "backends" and len(path) >= 2:
-            backend_id = str(path[1])
-            key = list(path[2:])
-        public_source = _public_source(internal_source, managed_path_str)
+    for path, value in _running_options(resolved).items():
+        key, backend_id = _option_identity(path)
         options.append(
             SystemConfigOption(
                 key=key,
-                value=_mask_value(".".join(path), value),
-                source=public_source,
+                value=mask_option(path, value),
+                source=_public_source(resolved.source(*path), managed_path_str),
                 backend_id=backend_id,
-            )
-        )
-
-    # Loader-supplied default: the derived database path (only when not set by
-    # a higher layer and therefore not already tracked in sources).
-    if ("storage", "path") not in resolved.sources:
-        options.append(
-            SystemConfigOption(
-                key=["storage", "path"],
-                value=str(resolved.default_db_path),
-                source="default",
             )
         )
 
@@ -158,6 +95,62 @@ def build_system_config(
         options=options,
         components=components,
     )
+
+
+def project_pending_config(
+    snapshot: SystemConfig, startup: ResolvedConfiguration, managed: dict[str, Any]
+) -> dict[str, Any]:
+    """Add managed pending values to a serialized copy of the startup snapshot."""
+    result = snapshot.model_dump(mode="json", exclude={"options": {"__all__": {"pending_value"}}})
+    by_path = {
+        ("backends", row["backend_id"], *row["key"])
+        if row.get("backend_id") is not None
+        else tuple(row["key"]): row
+        for row in result["options"]
+    }
+    running = _running_options(startup)
+    current = dict(config_options(managed))
+    baseline = dict(config_options(startup.managed_values))
+    for path, value in current.items():
+        if option_values_equal(value, running.get(path)):
+            continue
+        row = by_path.get(path)
+        if row is None:
+            key, backend_id = _option_identity(path)
+            row = {"key": key, "backend_id": backend_id, "value": None, "source": "default"}
+            result["options"].append(row)
+        row["pending_value"] = mask_option(path, value)
+
+    removed = baseline.keys() - current.keys()
+    if removed:
+        fallback = dict(config_options(managed_fallback_values(startup, managed)))
+        fallback.setdefault(("storage", "path"), str(startup.default_db_path))
+        for path in removed & by_path.keys():
+            if not option_values_equal(fallback.get(path), running.get(path)):
+                by_path[path]["pending_value"] = None
+    return result
+
+
+def project_config_changes(
+    startup: ResolvedConfiguration, result: ManagedPatchResult
+) -> dict[str, Any]:
+    running = _running_options(startup)
+    changes = []
+    for change in result.changes:
+        key, backend_id = _option_identity(change.path)
+        source = _public_source(startup.source(*change.path), str(startup.managed_path))
+        row = SystemConfigChange(
+            key=key,
+            stored_value=mask_option(change.path, change.after),
+            effective_value=mask_option(change.path, running.get(change.path)),
+            restart_required=True,
+        )
+        if backend_id is not None:
+            row.backend_id = backend_id
+        if source in {"env", "cli"} or source.startswith("config:"):
+            row.overridden_by = source
+        changes.append(row)
+    return SystemConfigPatchResult(changes=changes).model_dump(mode="json", exclude_unset=True)
 
 
 def collect_component_runtime(

@@ -226,3 +226,110 @@ def test_info_advertises_system_configuration(base_url: str) -> None:
         sources_response = _get(base_url, "/system/config/sources")
         assert config_response.status_code == 200, config_response.text
         assert sources_response.status_code == 200, sources_response.text
+
+
+@pytest.fixture
+def writable_config(base_url: str):
+    import httpx
+
+    body = _info(base_url)
+    if "system-configuration-write" not in body.get("capabilities", []):
+        pytest.skip("server does not advertise system-configuration-write")
+    assert _supports_configuration(body)
+    with httpx.Client(base_url=base_url, headers=auth_headers(), timeout=10.0) as client:
+        yield client
+
+
+def test_patch_system_config_requires_bearer(writable_config) -> None:
+    if not os.environ.get("CONFORMANCE_TOKEN"):
+        pytest.skip("authentication is not enabled; cannot assert 401")
+    response = writable_config.patch("system/config", json={}, headers={"Authorization": ""})
+    assert response.status_code == 401, response.text
+    assert response.json()["code"] == "unauthorized"
+    assert response.headers["WWW-Authenticate"].startswith("Bearer")
+
+
+def test_patch_system_config_preconditions(writable_config) -> None:
+    current = writable_config.get("system/config")
+    assert current.status_code == 200, current.text
+    tag = current.headers["ETag"]
+    assert tag.startswith('"') and tag.endswith('"')
+    for supplied, status, code in (
+        (None, 428, "config_precondition_required"),
+        ('"wrong"', 412, "config_conflict"),
+        ("*", 412, "config_conflict"),
+        ("W/" + tag, 412, "config_conflict"),
+    ):
+        response = writable_config.patch(
+            "system/config", json={}, headers={} if supplied is None else {"If-Match": supplied}
+        )
+        assert response.status_code == status, response.text
+        assert response.json()["code"] == code
+    assert writable_config.get("system/config").headers["ETag"] == tag
+
+
+def test_patch_system_config_stages_disposable_changes(writable_config) -> None:
+    if os.environ.get("CONFORMANCE_CONFIG_WRITE") != "1":
+        pytest.skip("set CONFORMANCE_CONFIG_WRITE=1 for a disposable regular server")
+    baseline = writable_config.get("system/config")
+    assert baseline.status_code == 200, baseline.text
+    tag = baseline.headers["ETag"]
+    sources = writable_config.get("system/config/sources").json()
+    port = next(row for row in baseline.json()["options"] if row["key"] == ["server", "port"])
+    palette = next(
+        row for row in baseline.json()["options"] if row["key"] == ["server", "web_palette"]
+    )
+    staged_port = 12345 if port["value"] != 12345 else 12346
+    credential = "config-conformance-private"
+    secret_url = f"http://test:{credential}@localhost:11434"
+    for invalid in (
+        {"server": {"port": -7}, "backends": [{"id": "ollama-local", "base_url": secret_url}]},
+        {"server": {"port": staged_port, "unknown": credential}},
+    ):
+        response = writable_config.patch("system/config", json=invalid, headers={"If-Match": tag})
+        assert response.status_code == 400, response.text
+        assert response.json()["code"] == "validation_error"
+        assert response.json()["errors"]
+        assert credential not in response.text
+        assert writable_config.get("system/config").headers["ETag"] == tag
+
+    edits = {
+        "server": {"port": staged_port, "web_palette": None},
+        "backends": [{"id": "ollama-local", "base_url": secret_url}],
+    }
+    response = writable_config.patch("system/config", json=edits, headers={"If-Match": tag})
+    assert response.status_code == 200, response.text
+    assert credential not in response.text
+    new_tag = response.headers["ETag"]
+    assert new_tag != tag
+    result = response.json()
+    jsonschema.validate(
+        result, _load_schema("system_config_patch_result"), registry=SCHEMA_REGISTRY
+    )
+    changes = {tuple(row["key"]): row for row in result["changes"]}
+    staged = changes["server", "port"]
+    assert staged["stored_value"] == staged_port
+    assert staged["effective_value"] == port["value"]
+    assert staged["restart_required"] is True
+    if port["source"] in {"env", "cli"} or port["source"].startswith("config:"):
+        assert staged["overridden_by"] == port["source"]
+    assert changes["server", "web_palette"]["stored_value"] is None
+    assert changes[("base_url",)]["backend_id"] == "ollama-local"
+    assert changes[("base_url",)]["stored_value"] != secret_url
+
+    current = writable_config.get("system/config")
+    assert current.headers["ETag"] == new_tag
+    assert credential not in current.text
+    options = {tuple(row["key"]): row for row in current.json()["options"]}
+    assert options["server", "port"] == {**port, "pending_value": staged_port}
+    if palette["value"] != "blue":
+        assert options["server", "web_palette"]["pending_value"] is None
+    assert writable_config.get("system/config/sources").json() == sources
+
+    stale = writable_config.patch("system/config", json=edits, headers={"If-Match": tag})
+    assert stale.status_code == 412, stale.text
+    assert stale.json()["code"] == "config_conflict"
+    noop = writable_config.patch("system/config", json=edits, headers={"If-Match": new_tag})
+    assert noop.status_code == 200, noop.text
+    assert noop.headers["ETag"] == new_tag
+    assert noop.json() == {"changes": []}

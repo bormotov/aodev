@@ -85,6 +85,20 @@ Changed files are published atomically and the previous ten versions are kept
 as numbered backups. Use --config-no-save for one-off inputs. Current-directory
 auto-discovery and AODEV_CONFIG are no longer used.
 
+Authenticated clients can stage managed changes with `PATCH /v1/system/config`.
+Send the current `ETag` from GET in `If-Match`. Omit options to keep their
+stored values, and send `null` to remove an option from the managed layer.
+Running values and their sources are captured at startup. GET reports staged
+values separately. The next startup applies normal precedence, so explicit
+files, environment variables, and CLI options can override staged values.
+Startup can also save explicit file values back into the managed file.
+
+With `--config-no-save`, GET still reports the managed revision and PATCH
+returns `403 config_read_only`. Successful edits log each changed option
+and the persistence and backup outcome at INFO with sensitive values masked.
+Existing unknown file keys are preserved and masked. PATCH accepts recognized
+options.
+
 For example, with the ollama backend configured and Ollama running:
 
 ```sh

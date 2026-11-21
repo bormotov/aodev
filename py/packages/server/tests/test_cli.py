@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from aodev_core.authors import agent_author
 from aodev_core.domain import AgentConfig, AssistantMessage, BackendConfig, TextPart
 from aodev_core.events import ModelDelta, TurnFailed, TurnFailureReason, TurnFinished, TurnStarted
@@ -11,6 +12,7 @@ from aodev_inference import StubInferenceBackend
 from aodev_server import cli
 from aodev_server.config import ConfigError, LoadedBackends
 from aodev_store import InMemorySessionStore
+from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -1350,3 +1352,63 @@ def test_tool_result_shows_its_call_reference_and_author(tmp_path):
 
     exported = _run_cli(tmp_path, db, "sessions", "export", session_id, "--format", "markdown")
     assert "## tool (tool:builtin_echo_0123456789abcdef)" in exported.output
+
+
+@pytest.mark.parametrize("profile", ["regular", "no-save", "conformance"])
+def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profile):
+    applications = []
+
+    class Server:
+        started = False
+
+        def __init__(self, config):
+            applications.append(config.app)
+
+        async def serve(self):
+            self.started = True
+
+    monkeypatch.setattr(cli.uvicorn, "Server", Server)
+    monkeypatch.setenv("AODEV_TOKEN", "configuration-test-bearer")
+    args = [
+        "serve",
+        "--data-dir",
+        str(tmp_path),
+        "--log-file",
+        str(tmp_path / "server.log"),
+    ]
+    if profile == "no-save":
+        args.append("--config-no-save")
+    elif profile == "conformance":
+        args.append("--conformance")
+
+    result = runner.invoke(cli.app, args)
+    assert result.exit_code == 0, result.output
+    managed = tmp_path / "aodev.toml"
+    assert managed.exists() == (profile == "regular")
+    url = "/v1/system/config"
+    with TestClient(applications[0], base_url="http://127.0.0.1") as client:
+        capabilities = client.get("/v1/info").json()["capabilities"]
+        assert "system-configuration" in capabilities
+        assert ("system-configuration-write" in capabilities) == (profile != "conformance")
+        if profile == "conformance":
+            assert "ETag" not in client.get(url).headers
+            assert client.patch(url, json={}).status_code == 405
+            return
+        unauthorized = client.patch(url, json={})
+        assert unauthorized.status_code == 401
+        assert unauthorized.headers["WWW-Authenticate"] == "Bearer"
+        auth = {"Authorization": "Bearer configuration-test-bearer"}
+        tag = client.get(url, headers=auth).headers["ETag"]
+        response = client.patch(
+            url,
+            json={"server": {"web_palette": "sand"}},
+            headers={**auth, "If-Match": tag},
+        )
+        if profile == "no-save":
+            assert response.status_code == 403
+            assert response.json()["code"] == "config_read_only"
+            assert not managed.exists()
+            assert not list(tmp_path.glob("*.bak-*"))
+        else:
+            assert response.status_code == 200, response.text
+            assert response.headers["ETag"] != tag

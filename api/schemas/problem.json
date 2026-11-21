@@ -48,7 +48,10 @@
         "invalid_host",
         "rate_limited",
         "refused",
-        "unsupported_language"
+        "unsupported_language",
+        "config_read_only",
+        "config_conflict",
+        "config_precondition_required"
       ]
     },
     "errors": {

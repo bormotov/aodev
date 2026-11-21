@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/system_config_change.json",
+  "title": "SystemConfigChange",
+  "type": "object",
+  "properties": {
+    "key": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "backend_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "stored_value": {
+      "description": "Sanitized managed value, or null for removal."
+    },
+    "effective_value": {
+      "description": "Sanitized value in the running process, or null when absent."
+    },
+    "overridden_by": {
+      "type": "string",
+      "description": "Winning startup source when an explicit config file, environment or CLI overrides the managed layer."
+    },
+    "restart_required": {
+      "type": "boolean",
+      "const": true
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "key",
+    "stored_value",
+    "effective_value",
+    "restart_required"
+  ]
+}

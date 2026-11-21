@@ -1,18 +1,23 @@
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from aodev_server.config import ConfigError
 from aodev_server.config_snapshot import capture_config_snapshot_from_text
 from aodev_server.managed_config import (
+    ManagedRevisionConflict,
+    apply_managed_patch,
     render_managed_toml,
     replay_configuration_logs,
     resolve_and_save_configuration,
     resolve_configuration,
+    resolve_managed_candidate,
     save_managed_configuration,
     setup_resolved_logging,
 )
+from aodev_server.managed_store import ManagedConfigurationStore
 from loguru import logger
 
 
@@ -425,3 +430,160 @@ def test_first_startup_does_not_snapshot_its_new_managed_file(tmp_path: Path) ->
     assert resolved.file_snapshots == ()
     restarted = resolve_configuration(data_dir=tmp_path / "data", cwd=tmp_path)
     assert restarted.file_snapshots[-1][0] == str(restarted.managed_path)
+
+
+def test_managed_patch_updates_backend_kind_and_preserves_legacy_keys(tmp_path: Path) -> None:
+    startup = resolve_configuration(data_dir=tmp_path)
+    managed = {
+        "server": {"port": 8181, "private_extension": "keep this"},
+        "backends": [
+            {"id": "ollama-local", "kind": "ollama", "model": "old"},
+            {"id": "stub", "name": "untouched"},
+        ],
+    }
+    candidate = apply_managed_patch(
+        startup,
+        managed,
+        {"server": {"port": None}, "backends": [{"id": "ollama-local", "kind": "stub"}]},
+    )
+    assert candidate == {
+        "server": {"private_extension": "keep this"},
+        "backends": [
+            {"id": "ollama-local", "kind": "stub"},
+            {"id": "stub", "name": "untouched"},
+        ],
+    }
+    assert resolve_managed_candidate(startup, candidate)["server"]["port"] == 8000
+    assert managed["server"]["port"] == 8181
+
+
+@pytest.mark.parametrize(
+    ("patch", "field"),
+    [
+        ({"server": {"port": -1, "web_palette": "brown"}}, "server.port"),
+        ({"server": {"private_extension": None}}, "server.private_extension"),
+        ({"backends": [{"id": "stub"}, {"id": "stub"}]}, "backends.stub.id"),
+        ({"backends": [{"id": "custom", "kind": None}]}, "backends.custom.kind"),
+        (
+            {"backends": [{"id": "ollama-local", "read_timeout": 0}]},
+            "backends.ollama-local.read_timeout",
+        ),
+    ],
+)
+def test_managed_patch_rejects_invalid_candidates(tmp_path: Path, patch: dict, field: str) -> None:
+    startup = resolve_configuration(data_dir=tmp_path, cli={"server.port": 8111})
+    managed = {"backends": [{"id": "custom", "kind": "stub", "name": "named"}]}
+    with pytest.raises(ConfigError, match=field):
+        resolve_managed_candidate(startup, apply_managed_patch(startup, managed, patch))
+    assert managed == {"backends": [{"id": "custom", "kind": "stub", "name": "named"}]}
+
+
+def test_managed_store_handles_missing_and_externally_replaced_files(tmp_path: Path) -> None:
+    startup = resolve_configuration(data_dir=tmp_path)
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    missing, document = store.read()
+    assert document == {}
+    assert store.patch(missing, {}).etag == missing
+    assert not startup.managed_path.exists()
+
+    created = store.patch(missing, {"server": {"port": 8182}})
+    assert created.etag != missing
+    assert store.read()[0] == created.etag
+    replacement = tmp_path / "replacement.toml"
+    replacement.write_bytes(startup.managed_path.read_bytes())
+    replacement.replace(startup.managed_path)
+    with pytest.raises(ManagedRevisionConflict):
+        store.patch(created.etag, {})
+    current, _ = store.read()
+    startup.managed_path.write_text("[invalid")
+    with pytest.raises(ManagedRevisionConflict):
+        store.patch(current, {})
+    assert startup.managed_path.read_text() == "[invalid"
+
+
+def test_managed_store_serializes_revisions_and_startup(tmp_path: Path) -> None:
+    startup = resolve_and_save_configuration(data_dir=tmp_path)
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    tag, _ = store.read()
+    config = tmp_path / "explicit.toml"
+    config.write_text('[server]\nweb_palette = "sand"\n')
+    gate = Barrier(3)
+
+    def patch(port: int) -> bool:
+        gate.wait()
+        try:
+            store.patch(tag, {"server": {"port": port}})
+        except ManagedRevisionConflict:
+            return False
+        return True
+
+    def start() -> None:
+        gate.wait()
+        resolve_and_save_configuration(data_dir=tmp_path, config_paths=[config])
+
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        edits = [workers.submit(patch, port) for port in (8183, 8184)]
+        restart = workers.submit(start)
+        committed = [result.result() for result in edits]
+        restart.result()
+    assert sum(committed) <= 1
+    assert store.read()[1]["server"]["web_palette"] == "sand"
+    assert store.read()[1]["server"]["port"] == (
+        8183 if committed[0] else 8184 if committed[1] else 8000
+    )
+
+
+@pytest.mark.parametrize("hard_link", [True, False])
+def test_managed_store_rejects_new_explicit_alias(tmp_path: Path, hard_link: bool) -> None:
+    config = tmp_path / "explicit.toml"
+    config.write_text("[server]\nport = 8185\n")
+    startup = resolve_and_save_configuration(data_dir=tmp_path, config_paths=[config])
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    config.unlink()
+    if hard_link:
+        config.hardlink_to(store.path)
+    else:
+        config.symlink_to(store.path)
+    tag, _ = store.read()
+    with pytest.raises(ConfigError, match="aliases managed destination"):
+        store.patch(tag, {"server": {"port": 8186}})
+    assert store.read()[0] == tag
+    assert not list(tmp_path.glob("*.bak-*"))
+
+
+def test_managed_store_cleans_up_failed_publication(tmp_path: Path, monkeypatch) -> None:
+    from aodev_server import managed_config
+
+    startup = resolve_and_save_configuration(data_dir=tmp_path)
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    tag, _ = store.read()
+    real_replace = managed_config.os.replace
+
+    def fail_replace(source: Path, destination: Path) -> None:
+        if destination == store.path:
+            raise OSError("injected publication failure")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(managed_config.os, "replace", fail_replace)
+    with pytest.raises(ConfigError, match="injected publication failure"):
+        store.patch(tag, {"server": {"port": 8187}})
+    assert store.read()[0] == tag
+    assert not list(tmp_path.glob("*.bak-*"))
+    assert not list(tmp_path.glob(".aodev-config-*"))
+
+
+def test_managed_store_rotates_most_recent_ten_backups(tmp_path: Path) -> None:
+    startup = resolve_and_save_configuration(data_dir=tmp_path)
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    tag, _ = store.read()
+    for port in range(8100, 8112):
+        result = store.patch(tag, {"server": {"port": port}})
+        assert result.publication.backup == "created"
+        tag = result.etag
+    backups = sorted(tmp_path.glob("*.bak-*"))
+    assert len(backups) == 10
+    assert [tomllib.loads(backup.read_text())["server"]["port"] for backup in backups] == list(
+        range(8101, 8111)
+    )
+    assert store.patch(tag, {"server": {"port": 8111}}).publication.outcome == "skipped"
+    assert backups == sorted(tmp_path.glob("*.bak-*"))
