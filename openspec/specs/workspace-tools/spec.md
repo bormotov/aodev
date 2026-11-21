@@ -8,7 +8,7 @@ Give Python agents predictable, read-only access to an operator-selected workspa
 
 ### Requirement: Workspace tools are enabled by local configuration
 
-The Python CLI and regular HTTP server SHALL enable `cd`, `ls`, `grep` and `read` only when `[workspace].root` names an existing absolute directory in the selected TOML config. An invalid root SHALL produce a startup configuration error for turn commands and the regular server. Both entry points SHALL advertise and execute their registered tools for client and native tool modes. Tool mode `none` SHALL receive an empty tool list.
+The Python CLI and regular HTTP server SHALL enable `cd`, `ls`, `grep` and `read` only when `[workspace].root` names an existing absolute directory in the effective configuration. An invalid root SHALL produce a startup configuration error for turn commands and the regular server. Both entry points SHALL advertise and execute their registered tools for client and native tool modes. Tool mode `none` SHALL receive an empty tool list.
 
 #### Scenario: Workspace configured for a tool-capable backend
 
@@ -25,6 +25,11 @@ The Python CLI and regular HTTP server SHALL enable `cd`, `ls`, `grep` and `read
 
 - **WHEN** the configured root is relative, missing or points to a file
 - **THEN** `run`, `chat` and the regular server report a configuration error before executing a turn or accepting requests
+
+#### Scenario: Workspace root is inherited from an earlier source
+
+- **WHEN** a config file sets an absolute workspace root and a later file changes a server option only
+- **THEN** the application uses the workspace root from the earlier file
 
 ### Requirement: Workspace paths stay inside the configured directory
 

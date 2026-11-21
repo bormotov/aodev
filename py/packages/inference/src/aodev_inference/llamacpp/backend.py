@@ -167,10 +167,10 @@ class LlamaCppBackend:
     async def _ensure_loaded(self) -> Any:
         if self._model_obj is not None:
             return self._model_obj
+        model_path = await asyncio.to_thread(self._resolved_model_path)
+
         # Import here so llama-cpp-python is only loaded when actually needed.
         from llama_cpp import Llama
-
-        model_path = await asyncio.to_thread(self._resolved_model_path)
 
         if self._model_factory is not None:
             start = monotonic()
@@ -226,6 +226,11 @@ class LlamaCppBackend:
             raise BackendError(
                 BackendErrorKind.REJECTED,
                 "tool calling is not supported by this backend",
+            )
+        if not self._model_path and not self._model:
+            raise BackendError(
+                BackendErrorKind.MODEL_NOT_FOUND,
+                "no model_path or model specified",
             )
 
         body = self._build_request(request)

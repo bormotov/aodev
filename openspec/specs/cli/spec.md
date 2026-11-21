@@ -92,10 +92,9 @@ agent snapshot. Replies MUST be written to stdout as their text deltas arrive.
 ### Requirement: Commands accept the documented options
 
 Both `aodev run` and `aodev chat` SHALL accept `--system-prompt`, `--max-steps` (an integer of at
-least 1), `--backend ID`, `--config PATH`, `--log-file`, `--log-level`, `--verbose`,
+least 1), `--backend ID`, repeatable `--config PATH`, `--data-dir PATH`, `--log-file`, `--log-level`, `--verbose`,
 `--show-events`, `--session ID`, `--last`, `--title TEXT`, `--db PATH` and `--ephemeral`. `--backend`
-selects a configured backend by its opaque identifier. `--config` names the backend configuration
-file and overrides `AODEV_CONFIG`. `--db` sets the session database path and overrides `AODEV_DB` and
+selects a configured backend by its opaque identifier. `--config` supplies explicit file layers in argument order. `--db` sets the session database path and overrides `AODEV_DB` and
 `[storage] path`. `--ephemeral` selects the in-memory store instead of the SQLite store. Invalid
 values MUST produce the command framework's usage error with exit code 2. `--session`, `--last` and
 `--title` are mutually exclusive combinations as documented; `--system-prompt` is rejected with exit
@@ -122,9 +121,9 @@ code 2 when continuing a session.
 
 #### Scenario: Config path selection
 
-- **WHEN** `--config path/to/backends.toml` is supplied
-- **THEN** backends are read from that file
-- **AND** the default `./aodev.toml` and `AODEV_CONFIG` are ignored
+- **WHEN** `--config first.toml --config second.toml` is supplied
+- **THEN** both files are applied above the managed source in argument order
+- **AND** an option set in both files takes the value from the second file
 
 ### Requirement: stdout carries only replies
 
@@ -187,7 +186,7 @@ SQLite session store, the stub memory and the deterministic `echo` tool, so a ru
 identifies itself as a stub reply. `--ephemeral` selects the in-memory session store instead, which
 leaves no database file behind. When a configuration file exists, the stub remains available as a
 configured backend and is not required to be the default selection. The normal CLI turn commands
-SHALL also register the workspace tools when the selected config enables them.
+SHALL also register the workspace tools when the effective configuration enables them.
 
 #### Scenario: Default wiring
 
@@ -210,7 +209,7 @@ backend or require a model. On invalid configuration it MUST exit with code 2 an
 #### Scenario: Listing with the default configuration
 
 - **WHEN** no configuration file exists
-- **THEN** the command lists the built-in stub backend
+- **THEN** the command lists the built-in stub, Ollama, llama.cpp and Apple Foundation Models entries
 - **AND** the exit code is 0
 
 ### Requirement: `aodev backends check` reports backend readiness
@@ -386,7 +385,8 @@ ambiguous session reference. Data goes to stdout; diagnostics and the new sessio
 - **THEN** they appear on stderr, not stdout
 
 ### Requirement: `aodev serve` starts the HTTP API server
-`aodev serve` SHALL start the HTTP server and serve until interrupted. It SHALL accept `--host`, `--port`, `--config`, `--db`, `--log-file`, `--log-level`, `--verbose` and `--conformance`. Values not supplied as options MUST resolve through the environment, the configuration file and the documented defaults, in that order. Invalid configuration, an unusable database or an unsafe bind MUST exit with code 2 before the server accepts requests.
+
+`aodev serve` SHALL start the HTTP server and serve until interrupted. It SHALL accept `--host`, `--port`, repeatable `--config PATH`, `--data-dir PATH`, `--config-no-save`, `--db`, `--log-file`, `--log-level`, `--verbose` and `--conformance`. Values SHALL resolve through the managed configuration source order. The command SHALL work with no arguments. Invalid configuration, an unusable database or an unsafe bind MUST exit with code 2 before the server accepts requests.
 
 #### Scenario: Server starts and answers
 - **WHEN** `aodev serve` starts successfully
@@ -398,7 +398,7 @@ ambiguous session reference. Data goes to stdout; diagnostics and the new sessio
 - **THEN** the server binds the option's port
 
 #### Scenario: Configuration failure exits 2
-- **WHEN** the selected configuration file is invalid
+- **WHEN** a configuration source is invalid
 - **THEN** the command exits with code 2
 - **AND** no socket is bound
 
@@ -476,3 +476,19 @@ Human-readable session views and Markdown exports SHALL identify the author of e
 
 - **WHEN** a user exports a session
 - **THEN** JSON includes the author of each message and Markdown identifies each message's author
+
+### Requirement: Config-consuming commands share bootstrap inputs
+
+Product commands that consume application configuration SHALL accept repeatable `--config PATH` and `--data-dir PATH` and use the same resolver. Only regular `serve` SHALL save managed configuration. Conformance startup and CLI commands that consume settings for other purposes SHALL leave the managed configuration and backups untouched.
+
+#### Scenario: Token and server select the same settings
+
+- **WHEN** the operator supplies the same data directory and config layers to `serve` and `token`
+- **THEN** both use the same database and token settings under the same environment
+- **AND** token inspection leaves the managed configuration untouched
+
+#### Scenario: Conformance startup
+
+- **WHEN** `aodev serve --conformance` starts
+- **THEN** the conformance backend and storage profile are used
+- **AND** the managed configuration and backups remain untouched

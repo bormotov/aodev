@@ -91,18 +91,13 @@ class LoadedBackends:
 
 
 def resolve_config_path(option: str | Path | None) -> Path | None:
-    """Resolve the configuration path: option, then ``AODEV_CONFIG``, then the default.
+    """Return the explicitly selected configuration path, if any.
 
-    Returns ``None`` when the default path is not explicitly selected and does not
-    exist, which means the built-in configuration should be used.
+    Configuration files are never discovered implicitly; callers must pass a
+    path explicitly. The managed configuration resolver owns the separate
+    data-directory store.
     """
-
-    if option is not None:
-        return Path(option)
-    env = os.environ.get("AODEV_CONFIG")
-    if env:
-        return Path(env)
-    return DEFAULT_CONFIG_PATH if DEFAULT_CONFIG_PATH.is_file() else None
+    return Path(option) if option is not None else None
 
 
 def _read_storage_path(config: str | Path | None) -> str | None:
@@ -149,7 +144,59 @@ def resolve_db_path(option: str | Path | None, config: str | Path | None = None)
     return DEFAULT_DB_PATH
 
 
-def load_workspace_root(config: str | Path | None = None) -> Path | None:
+def resolve_db_path_from_data(
+    option: str | Path | None,
+    data: Mapping[str, Any],
+    default_path: str | Path,
+) -> Path:
+    """Resolve the database path from already-layered configuration values."""
+    if option is not None:
+        return Path(option)
+    env = os.environ.get("AODEV_DB")
+    if env:
+        return Path(env)
+    storage = data.get("storage")
+    if isinstance(storage, Mapping) and isinstance(storage.get("path"), str):
+        return Path(storage["path"])
+    return Path(default_path)
+
+
+def load_backends_from_data(
+    data: Mapping[str, Any],
+    *,
+    registry: BackendRegistry | None = None,
+) -> LoadedBackends:
+    """Build configured backends from a shared resolved settings snapshot."""
+    backend_registry = registry or default_registry()
+    configs = _parse_configs(data, Path("resolved configuration"))
+    logger.info("backend config source=resolved configuration backends={}", len(configs))
+    return _build(configs, backend_registry)
+
+
+def _workspace_root_from_data(data: Mapping[str, Any], source: str) -> Path | None:
+    workspace = data.get("workspace")
+    if workspace is None:
+        return None
+    if not isinstance(workspace, Mapping):
+        raise ConfigError(f"{source}: 'workspace' must be a table")
+    root = workspace.get("root")
+    if root is None:
+        return None
+    if not isinstance(root, str):
+        raise ConfigError(f"{source}: [workspace].root must be a string")
+    candidate = Path(root)
+    if not candidate.is_absolute():
+        raise ConfigError(f"{source}: [workspace].root must be an absolute path: {root}")
+    resolved = candidate.resolve()
+    if not resolved.is_dir():
+        raise ConfigError(
+            f"{source}: [workspace].root does not exist or is not a directory: {root}"
+        )
+    logger.info("workspace config source={} root={}", source, resolved)
+    return resolved
+
+
+def load_workspace_root(config: str | Path | Mapping[str, Any] | None = None) -> Path | None:
     """Resolve the optional ``[workspace].root`` from the selected configuration.
 
     Returns ``None`` when no configuration file is selected or the key is
@@ -159,6 +206,8 @@ def load_workspace_root(config: str | Path | None = None) -> Path | None:
     server fail before executing a turn or accepting requests.
     """
 
+    if isinstance(config, Mapping):
+        return _workspace_root_from_data(config, "resolved configuration")
     path = resolve_config_path(config)
     if path is None:
         return None
@@ -199,6 +248,14 @@ def load_workspace_exec_enabled(config: str | Path | None = None) -> bool:
     rather than silently disabling execution.
     """
 
+    if isinstance(config, Mapping):
+        workspace = config.get("workspace", {})
+        enabled = workspace.get("exec_enabled", False) if isinstance(workspace, Mapping) else False
+        if not isinstance(enabled, bool):
+            raise ConfigError("[workspace].exec_enabled must be a boolean")
+        if enabled and _workspace_root_from_data(config, "resolved configuration") is None:
+            raise ConfigError("[workspace].exec_enabled requires [workspace].root")
+        return enabled
     path = resolve_config_path(config)
     if path is None:
         return False
@@ -231,6 +288,14 @@ def load_workspace_edit_enabled(config: str | Path | None = None) -> bool:
     editing. When enabled, ``[workspace].root`` must be configured and valid.
     """
 
+    if isinstance(config, Mapping):
+        workspace = config.get("workspace", {})
+        enabled = workspace.get("edit_enabled", False) if isinstance(workspace, Mapping) else False
+        if not isinstance(enabled, bool):
+            raise ConfigError("[workspace].edit_enabled must be a boolean")
+        if enabled and _workspace_root_from_data(config, "resolved configuration") is None:
+            raise ConfigError("[workspace].edit_enabled requires [workspace].root")
+        return enabled
     path = resolve_config_path(config)
     if path is None:
         return False
@@ -262,6 +327,14 @@ def load_workspace_edit_enabled(config: str | Path | None = None) -> bool:
 
 def load_workspace_write_enabled(config: str | Path | None = None) -> bool:
     """Resolve the opt-in workspace file creation and writing flag."""
+    if isinstance(config, Mapping):
+        workspace = config.get("workspace", {})
+        enabled = workspace.get("write_enabled", False) if isinstance(workspace, Mapping) else False
+        if not isinstance(enabled, bool):
+            raise ConfigError("[workspace].write_enabled must be a boolean")
+        if enabled and _workspace_root_from_data(config, "resolved configuration") is None:
+            raise ConfigError("[workspace].write_enabled requires [workspace].root")
+        return enabled
     path = resolve_config_path(config)
     if path is None:
         return False
@@ -312,7 +385,35 @@ def load_backends(
 
 
 def _builtin_configs() -> tuple[BackendConfig, ...]:
-    return (BackendConfig(id=DEFAULT_BACKEND_ID, kind="stub"),)
+    return (
+        BackendConfig(id=DEFAULT_BACKEND_ID, kind="stub"),
+        BackendConfig(
+            id="ollama-local",
+            kind="ollama",
+            params={
+                "base_url": "http://localhost:11434",
+                "model": None,
+                "connect_timeout": 5.0,
+                "read_timeout": 300.0,
+            },
+        ),
+        BackendConfig(
+            id="llamacpp-local",
+            kind="llamacpp",
+            params={
+                "model_path": None,
+                "model": None,
+                "n_ctx": 4096,
+                "n_gpu_layers": -1,
+                "n_batch": 512,
+                "n_threads": None,
+                "seed": -1,
+                "supports_tools": False,
+                "verbose": False,
+            },
+        ),
+        BackendConfig(id="apple-fm", kind="apple-fm", params={"model": None, "max_sessions": 16}),
+    )
 
 
 def _parse_configs(data: Mapping[str, Any], path: Path) -> tuple[BackendConfig, ...]:
@@ -564,7 +665,7 @@ def load_server_settings(
 
 
 def load_server_settings_from_toml(
-    config: str | Path | None = None,
+    config: str | Path | Mapping[str, Any] | None = None,
     *,
     no_auth: bool = False,
     db_path: str | Path | None = None,
@@ -576,11 +677,14 @@ def load_server_settings_from_toml(
     configuration file, documented default.
     """
 
-    path = resolve_config_path(config)
     data: Mapping[str, Any] = {}
-    if path is not None and path.is_file():
-        try:
-            data = tomllib.loads(path.read_text(encoding="utf-8")) or {}
-        except (OSError, tomllib.TOMLDecodeError):
-            data = {}
+    if isinstance(config, Mapping):
+        data = config
+    else:
+        path = resolve_config_path(config)
+        if path is not None and path.is_file():
+            try:
+                data = tomllib.loads(path.read_text(encoding="utf-8")) or {}
+            except (OSError, tomllib.TOMLDecodeError):
+                data = {}
     return load_server_settings(data, no_auth=no_auth, db_path=db_path, **overrides)

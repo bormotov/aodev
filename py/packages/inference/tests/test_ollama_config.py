@@ -45,9 +45,9 @@ def test_empty_base_url_is_rejected() -> None:
         OllamaParams.from_mapping({"base_url": "", "model": "llama3"})
 
 
-def test_missing_model_is_rejected() -> None:
-    with pytest.raises(ValueError, match="model"):
-        OllamaParams.from_mapping({"base_url": "http://localhost:11434"})
+def test_missing_model_is_allowed_for_a_configured_backend() -> None:
+    params = OllamaParams.from_mapping({"base_url": "http://localhost:11434"})
+    assert params.model is None
 
 
 def test_empty_model_is_rejected() -> None:

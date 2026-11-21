@@ -96,6 +96,130 @@ def test_token_uses_config_and_refuses_environment_rotation(tmp_path, monkeypatc
     assert "environment" in result.stderr
 
 
+def test_repeated_config_layers_and_data_directory_select_token(tmp_path, monkeypatch):
+    monkeypatch.delenv("AODEV_TOKEN", raising=False)
+    first = tmp_path / "first.toml"
+    second = tmp_path / "second.toml"
+    first.write_text('[server]\ntoken_env = "FIRST_TOKEN"\n')
+    second.write_text('[server]\ntoken_env = "SECOND_TOKEN"\n')
+    monkeypatch.setenv("FIRST_TOKEN", "first-secret")
+    monkeypatch.setenv("SECOND_TOKEN", "second-secret")
+
+    result = runner.invoke(
+        cli.app,
+        [
+            "token",
+            "--data-dir",
+            str(tmp_path / "store"),
+            "--config",
+            str(first),
+            "--config",
+            str(second),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == "second-secret"
+
+
+def test_serve_saves_managed_config_and_no_save_skips_it(tmp_path, monkeypatch):
+    class Server:
+        started = False
+
+        def __init__(self, config):
+            self.config = config
+
+        async def serve(self):
+            self.started = True
+
+    monkeypatch.setattr(cli.uvicorn, "Server", Server)
+    for no_save in (False, True):
+        data_dir = tmp_path / ("no-save" if no_save else "saved")
+        args = [
+            "serve",
+            "--data-dir",
+            str(data_dir),
+            "--port",
+            "8124",
+            "--no-auth",
+            "--log-file",
+            str(tmp_path / "server.log"),
+        ]
+        if no_save:
+            args.append("--config-no-save")
+        result = runner.invoke(cli.app, args)
+        assert result.exit_code == 0, result.output
+        managed = data_dir / "aodev.toml"
+        assert managed.exists() is (not no_save)
+        if managed.exists():
+            assert "Managed by aodev" in managed.read_text(encoding="utf-8")
+
+
+def test_argument_free_serve_uses_default_data_layout(tmp_path, monkeypatch):
+    class Server:
+        started = False
+
+        def __init__(self, config):
+            self.config = config
+
+        async def serve(self):
+            self.started = True
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli.uvicorn, "Server", Server)
+    result = runner.invoke(cli.app, ["serve"])
+
+    assert result.exit_code == 0, result.output
+    managed = tmp_path / "data" / "aodev.toml"
+    assert managed.exists()
+    assert 'id = "stub"' in managed.read_text(encoding="utf-8")
+
+
+def test_layered_restart_persists_file_values_but_not_port_override(tmp_path, monkeypatch):
+    started_ports = []
+
+    class Server:
+        started = False
+
+        def __init__(self, config):
+            self.config = config
+            started_ports.append(config.port)
+
+        async def serve(self):
+            self.started = True
+
+    monkeypatch.setattr(cli.uvicorn, "Server", Server)
+    data_dir = tmp_path / "data"
+    first = tmp_path / "first.toml"
+    second = tmp_path / "second.toml"
+    first.write_text('[server]\nweb_palette = "brown"\n')
+    second.write_text('[server]\nweb_palette = "sand"\n')
+
+    for layer, port in ((first, "8125"), (second, "8126")):
+        result = runner.invoke(
+            cli.app,
+            [
+                "serve",
+                "--data-dir",
+                str(data_dir),
+                "--config",
+                str(layer),
+                "--port",
+                port,
+                "--no-auth",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+
+    managed = (data_dir / "aodev.toml").read_text(encoding="utf-8")
+    backups = list(data_dir.glob("aodev.toml.bak-*"))
+    assert started_ports == [8125, 8126]
+    assert 'web_palette = "sand"' in managed
+    assert "port = 8000" in managed
+    assert "8126" not in managed
+    assert len(backups) == 1
+
+
 def test_serve_rejects_external_bind_without_auth(tmp_path, monkeypatch):
     def unexpected_server(*args, **kwargs):
         raise AssertionError("server must not start")
@@ -282,11 +406,11 @@ def test_chat_stops_at_end_of_input(tmp_path, monkeypatch):
 def test_option_overrides_environment(tmp_path, monkeypatch):
     recorded = {}
 
-    def fake_setup(log_file, level, console):
-        recorded["log_file"] = log_file
-        recorded["level"] = level
+    def fake_setup(resolved, *, console=False):
+        recorded["log_file"] = Path(resolved.get("logging", "file"))
+        recorded["level"] = resolved.get("logging", "level")
 
-    monkeypatch.setattr(cli, "setup_logging", fake_setup)
+    monkeypatch.setattr(cli, "setup_resolved_logging", fake_setup)
     monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
     env_file = tmp_path / "env.log"
     option_file = tmp_path / "option.log"
@@ -312,11 +436,11 @@ def test_option_overrides_environment(tmp_path, monkeypatch):
 def test_environment_overrides_defaults(tmp_path, monkeypatch):
     recorded = {}
 
-    def fake_setup(log_file, level, console):
-        recorded["log_file"] = log_file
-        recorded["level"] = level
+    def fake_setup(resolved, *, console=False):
+        recorded["log_file"] = Path(resolved.get("logging", "file"))
+        recorded["level"] = resolved.get("logging", "level")
 
-    monkeypatch.setattr(cli, "setup_logging", fake_setup)
+    monkeypatch.setattr(cli, "setup_resolved_logging", fake_setup)
     monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
     env_file = tmp_path / "env.log"
 
@@ -347,6 +471,7 @@ def test_invalid_log_level_is_a_usage_error(tmp_path, monkeypatch):
 
 
 def test_event_lines_are_cyan_when_color_is_forced(tmp_path, monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
 
     result = runner.invoke(
@@ -368,6 +493,7 @@ def test_event_lines_are_cyan_when_color_is_forced(tmp_path, monkeypatch):
 
 
 def test_failure_is_red_when_color_is_forced(tmp_path, monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setattr(cli, "_load_graph", load_graph_failing)
 
     result = runner.invoke(
@@ -424,14 +550,19 @@ def test_no_color_environment_disables_color(tmp_path, monkeypatch):
 
 
 def test_config_error_exits_two(tmp_path, monkeypatch):
-    def fail_load(config=None):
-        raise ConfigError("bad config file")
-
-    monkeypatch.setattr(cli, "load_backends", fail_load)
+    config = tmp_path / "bad.toml"
+    config.write_text("[broken\n", encoding="utf-8")
 
     result = runner.invoke(
         app=cli.app,
-        args=["run", "hello", "--log-file", str(tmp_path / "aodev.log")],
+        args=[
+            "run",
+            "hello",
+            "--config",
+            str(config),
+            "--log-file",
+            str(tmp_path / "aodev.log"),
+        ],
     )
 
     assert result.exit_code == 2
@@ -490,7 +621,7 @@ def test_backends_check_ready(tmp_path, monkeypatch):
     def fake_load(config=None):
         return loaded
 
-    monkeypatch.setattr(cli, "load_backends", fake_load)
+    monkeypatch.setattr(cli, "load_backends_from_data", lambda _data: loaded)
 
     result = runner.invoke(
         app=cli.app,
@@ -507,7 +638,7 @@ def test_backends_check_unknown_id_exits_two(tmp_path, monkeypatch):
     def fake_load(config=None):
         return loaded
 
-    monkeypatch.setattr(cli, "load_backends", fake_load)
+    monkeypatch.setattr(cli, "load_backends_from_data", lambda _data: loaded)
 
     result = runner.invoke(
         app=cli.app,
@@ -544,10 +675,7 @@ def test_backends_check_load_llamacpp(tmp_path, monkeypatch):
         backends={"llamacpp": backend},
     )
 
-    def fake_load(config=None):
-        return loaded
-
-    monkeypatch.setattr(cli, "load_backends", fake_load)
+    monkeypatch.setattr(cli, "load_backends_from_data", lambda _data: loaded)
 
     result = runner.invoke(
         app=cli.app,
@@ -574,10 +702,7 @@ def test_backends_check_without_load_does_not_load(tmp_path, monkeypatch):
         backends={"llamacpp": backend},
     )
 
-    def fake_load(config=None):
-        return loaded
-
-    monkeypatch.setattr(cli, "load_backends", fake_load)
+    monkeypatch.setattr(cli, "load_backends_from_data", lambda _data: loaded)
 
     result = runner.invoke(
         app=cli.app,

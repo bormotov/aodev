@@ -74,14 +74,30 @@ Run the checks for the components you changed as described below.
 
 ## Connect to your own environment
 
-Copy `docs/aodev.example.toml` to `aodev.toml` and keep and configure the
-backends you want to use. For example, with the `ollama` backend configured
-and Ollama running:
+The server manages data/aodev.toml by default (select the directory with
+--data-dir or AODEV_DATA_DIR). Seed it from docs/aodev.example.toml by passing
+that file explicitly. Configuration layers apply in this order: built-in
+defaults, the managed file, repeated --config files from left to right,
+environment variables, then command-line options. Backend entries merge by id.
+
+Regular aodev serve validates and writes file settings to the managed file.
+Changed files are published atomically and the previous ten versions are kept
+as numbered backups. Use --config-no-save for one-off inputs. Current-directory
+auto-discovery and AODEV_CONFIG are no longer used.
+
+For example, with the ollama backend configured and Ollama running:
 
 ```sh
 uv run aodev backends list --config aodev.toml
 uv run aodev backends check ollama --config aodev.toml
 just up --config aodev.toml
+```
+
+To use the example for one run without saving it:
+
+```sh
+uv run aodev run "hello" --config docs/aodev.example.toml
+uv run aodev serve --config docs/aodev.example.toml --config-no-save
 ```
 
 Select the backend in the WebUI and send a message to verify the connection.

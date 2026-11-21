@@ -70,6 +70,16 @@ async def test_streamed_text_emits_one_delta_per_fragment_in_order() -> None:
     assert done.usage.completion_tokens == 3
 
 
+async def test_unset_model_fails_readiness_and_generation_without_network() -> None:
+    backend = OllamaBackend(backend_id="ollama", base_url="http://127.0.0.1:1", model=None)
+    status = await backend.check()
+    assert not status.ok
+    assert "model is not configured" in status.detail
+    with pytest.raises(BackendError) as excinfo:
+        await collect(backend, text_request())
+    assert excinfo.value.kind is BackendErrorKind.MODEL_NOT_FOUND
+
+
 async def test_tool_call_is_emitted_as_a_chunk() -> None:
     lines = [
         '{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call-1","function":{"name":"echo","arguments":{"raw":"a"}}}]},"done":true,"done_reason":"stop"}',

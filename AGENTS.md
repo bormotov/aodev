@@ -160,8 +160,14 @@ Rules for changing the API contract:
   display are cyan and failure details are red. Color is applied only to interactive streams and is
   disabled by `NO_COLOR`, so piped or redirected output stays plain. There is no `--color`/`--no-color`
   option. `AODEV_LOG_FILE` and `AODEV_LOG_LEVEL` are the environment fallbacks.
-- Backend configuration: backends are named resources defined in a TOML file (default `./aodev.toml`,
-  overridable via `--config` or `AODEV_CONFIG`). Each `[[backends]]` entry carries an opaque `id`,
+- Configuration layers apply in order: code defaults, <data-dir>/aodev.toml, each repeatable
+  --config PATH file from left to right, AODEV_* environment overrides, then CLI options. The data
+  directory comes from --data-dir, AODEV_DATA_DIR, or ./data; its default database is aodev.db.
+  Regular aodev serve validates and saves file-layer settings to the managed TOML with numbered
+  prior-version backups (ten retained). Use --config-no-save for one-off inputs. Conformance mode
+  never saves. Current-directory aodev.toml discovery and AODEV_CONFIG are retired.
+- Backend configuration: backends are named resources defined in layered TOML files. Each
+  [[backends]] entry carries an opaque `id`,
   a `kind` (`stub`, `ollama` or `llamacpp`), and kind-specific parameters. Secrets are referenced by
   environment variable name (`api_key_env`) and never stored in the config or logs. With no config
   file, a built-in `stub` backend is used. Example: `docs/aodev.example.toml`.
@@ -395,7 +401,7 @@ uv run pytest -m integration -m llamacpp  # llama.cpp integration test (defaults
 uv run pytest -m integration -m ollama    # ollama integration test (defaults to http://localhost:11434 and model gemma4:12b; override with AODEV_OLLAMA_URL / AODEV_OLLAMA_MODEL)
 ```
 
-`just up` and `just dev` accept `--no-open`, `--port`, `--config`, `--db` and server arguments after `--`; `up` also accepts `--rebuild`. Set `AODEV_VITE_PORT` to change the Vite port.
+`just up` and `just dev` accept `--no-open`, `--port`, repeatable `--config`, `--db` and server arguments after `--`; `up` also accepts `--rebuild`. Set `AODEV_VITE_PORT` to change the Vite port.
 
 ## 10. Working agreements for agents
 

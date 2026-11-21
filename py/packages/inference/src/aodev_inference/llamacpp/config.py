@@ -27,8 +27,10 @@ class LlamaCppParams:
         supports_tools: bool = False,
         verbose: bool = False,
     ) -> None:
-        if not model_path and not model:
-            raise ValueError("'model_path' or 'model' must be specified")
+        if model_path is not None and (not isinstance(model_path, str) or not model_path):
+            raise ValueError("'model_path' must be a non-empty string or unset")
+        if model is not None and (not isinstance(model, str) or not model):
+            raise ValueError("'model' must be a non-empty string or unset")
         if model_path and model:
             # model_path takes precedence; model is ignored
             pass
@@ -47,9 +49,6 @@ class LlamaCppParams:
     def from_mapping(cls, mapping: dict[str, Any]) -> LlamaCppParams:
         model_path = mapping.get("model_path")
         model = mapping.get("model")
-
-        if not model_path and not model:
-            raise ValueError("'model_path' or 'model' must be specified")
 
         n_ctx = _positive_int(mapping.get("n_ctx", DEFAULT_N_CTX), "n_ctx")
         n_gpu_layers = _int(mapping.get("n_gpu_layers", DEFAULT_N_GPU_LAYERS), "n_gpu_layers")

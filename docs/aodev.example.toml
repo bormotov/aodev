@@ -1,4 +1,9 @@
-# Example aodev configuration file.
+# Example aodev configuration file. Supply it with --config; configuration
+# layers are built-in defaults, managed <data-dir>/aodev.toml, repeatable
+# --config files in order, AODEV_* environment overrides, then CLI options.
+# Regular aodev serve saves validated file settings to the managed file and
+# retains ten numbered prior versions. Use --config-no-save for one-off input.
+# There is no implicit current-directory discovery and AODEV_CONFIG is not read.
 #
 # Copy to aodev.toml and edit as needed. Each [[backends]] entry defines a named
 # inference backend resource with an opaque id and a kind.

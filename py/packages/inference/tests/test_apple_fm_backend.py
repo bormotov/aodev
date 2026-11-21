@@ -342,6 +342,38 @@ async def test_check_ready() -> None:
     assert status.detail == "apple-fm backend 'apple-1' ready (model=my-model)"
 
 
+def test_startup_eligibility_disables_ineligible_platform() -> None:
+    backend = AppleFmBackend(backend_id="apple-1")
+    status = backend.check_startup_eligibility(platform_eligible=False)
+    assert not status.ok
+    assert "macOS on Apple Silicon" in status.detail
+    assert asyncio.run(backend.check()).detail == status.detail
+
+    sdk_backend = AppleFmBackend(backend_id="apple-1")
+
+    def missing_sdk() -> Any:
+        raise ImportError("SDK unavailable")
+
+    status = sdk_backend.check_startup_eligibility(platform_eligible=True, sdk_loader=missing_sdk)
+    assert not status.ok
+    assert "SDK unavailable" in status.detail
+
+
+def test_startup_eligibility_uses_sdk_outcome_and_can_enable_backend() -> None:
+    backend = AppleFmBackend(backend_id="apple-1")
+    unavailable = _FakeSdk(availability=-2, reason="disabled", ready=False)
+    status = backend.check_startup_eligibility(
+        platform_eligible=True, sdk_loader=lambda: unavailable
+    )
+    assert not status.ok
+    assert "disabled" in status.detail
+
+    ready = _FakeSdk()
+    status = backend.check_startup_eligibility(platform_eligible=True, sdk_loader=lambda: ready)
+    assert status.ok
+    assert asyncio.run(backend.check()).ok
+
+
 # -- stream without SDK ----------------------------------------------------
 
 

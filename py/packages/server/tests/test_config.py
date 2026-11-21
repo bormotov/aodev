@@ -61,9 +61,10 @@ def test_web_palette_default_supported_values_and_validation(monkeypatch) -> Non
 
     monkeypatch.setenv("AODEV_SERVER_WEB_PALETTE", "brown")
     assert load_server_settings({"server": {"web_palette": "sand"}}).web_palette == "brown"
-    assert load_server_settings(
-        {"server": {"web_palette": "sand"}}, web_palette="blue"
-    ).web_palette == "blue"
+    assert (
+        load_server_settings({"server": {"web_palette": "sand"}}, web_palette="blue").web_palette
+        == "blue"
+    )
 
 
 def test_option_beats_environment_and_default(tmp_path, monkeypatch) -> None:
@@ -78,15 +79,15 @@ def test_environment_beats_default(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     write_config(tmp_path, "")
 
-    assert resolve_config_path(None) == tmp_path / "env.toml"
+    assert resolve_config_path(None) is None
 
 
-def test_default_path_is_used_when_present(tmp_path, monkeypatch) -> None:
+def test_working_directory_config_is_not_discovered_implicitly(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("AODEV_CONFIG", raising=False)
     monkeypatch.chdir(tmp_path)
     write_config(tmp_path, "")
 
-    assert resolve_config_path(None) == Path("aodev.toml")
+    assert resolve_config_path(None) is None
 
 
 def test_missing_default_path_returns_none(tmp_path, monkeypatch) -> None:
@@ -96,14 +97,23 @@ def test_missing_default_path_returns_none(tmp_path, monkeypatch) -> None:
     assert resolve_config_path(None) is None
 
 
-def test_missing_default_file_falls_back_to_the_builtin_stub(tmp_path, monkeypatch) -> None:
+def test_missing_default_file_lists_all_builtin_backends(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("AODEV_CONFIG", raising=False)
     monkeypatch.chdir(tmp_path)
 
     loaded = load_backends()
 
-    assert loaded.list() == (BackendConfig(id="stub", kind="stub"),)
+    assert [config.id for config in loaded.list()] == [
+        "stub",
+        "ollama-local",
+        "llamacpp-local",
+        "apple-fm",
+    ]
+    assert [config.kind for config in loaded.list()] == ["stub", "ollama", "llamacpp", "apple-fm"]
     assert isinstance(loaded.select("stub"), StubInferenceBackend)
+    assert isinstance(loaded.select("ollama-local"), OllamaBackend)
+    assert isinstance(loaded.select("llamacpp-local"), LlamaCppBackend)
+    assert isinstance(loaded.select("apple-fm"), AppleFmBackend)
 
 
 def test_explicit_missing_path_is_an_error(tmp_path) -> None:
@@ -115,14 +125,12 @@ def test_explicit_missing_path_is_an_error(tmp_path) -> None:
     assert str(missing) in str(excinfo.value)
 
 
-def test_missing_environment_path_is_an_error(tmp_path, monkeypatch) -> None:
-    missing = tmp_path / "missing.toml"
-    monkeypatch.setenv("AODEV_CONFIG", str(missing))
+def test_aodev_config_environment_variable_is_ignored(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AODEV_CONFIG", str(tmp_path / "missing.toml"))
+    monkeypatch.chdir(tmp_path)
 
-    with pytest.raises(ConfigError) as excinfo:
-        load_backends()
-
-    assert str(missing) in str(excinfo.value)
+    loaded = load_backends()
+    assert loaded.select("stub") is not None
 
 
 def test_malformed_toml_names_the_file(tmp_path) -> None:
@@ -336,16 +344,16 @@ def test_ollama_factory_unknown_key_is_an_error() -> None:
     assert "bad" in str(excinfo.value)
 
 
-def test_ollama_factory_missing_model_is_an_error() -> None:
+def test_ollama_factory_allows_unset_model() -> None:
     config = BackendConfig(
         id="bad",
         kind="ollama",
         params={"base_url": "http://localhost:11434"},
     )
-    with pytest.raises(ConfigError) as excinfo:
-        ollama_factory(config)
-
-    assert "model" in str(excinfo.value)
+    backend = ollama_factory(config)
+    status = __import__("asyncio").run(backend.check())
+    assert not status.ok
+    assert "model is not configured" in status.detail
 
 
 def test_ollama_factory_invalid_timeout_is_an_error() -> None:
@@ -422,16 +430,16 @@ def test_llamacpp_factory_unknown_key_is_an_error() -> None:
     assert "bad" in str(excinfo.value)
 
 
-def test_llamacpp_factory_missing_model_path_is_an_error() -> None:
+def test_llamacpp_factory_allows_unset_model_path() -> None:
     config = BackendConfig(
         id="bad",
         kind="llamacpp",
         params={},
     )
-    with pytest.raises(ConfigError) as excinfo:
-        llamacpp_factory(config)
-
-    assert "model_path" in str(excinfo.value)
+    backend = llamacpp_factory(config)
+    status = __import__("asyncio").run(backend.check())
+    assert not status.ok
+    assert "no model_path or model specified" in status.detail
 
 
 def test_llamacpp_factory_invalid_n_ctx_is_an_error() -> None:
@@ -567,13 +575,13 @@ def test_workspace_root_omitted_is_disabled(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("AODEV_CONFIG", raising=False)
     monkeypatch.chdir(tmp_path)
 
-    assert load_workspace_root(None) is None
+    assert load_workspace_root(tmp_path / "aodev.toml") is None
 
 
 def test_workspace_root_without_config_file_is_disabled(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("AODEV_CONFIG", str(tmp_path / "missing.toml"))
 
-    assert load_workspace_root(None) is None
+    assert load_workspace_root(tmp_path / "aodev.toml") is None
 
 
 def test_workspace_root_valid_is_resolved(tmp_path, monkeypatch) -> None:
@@ -583,7 +591,7 @@ def test_workspace_root_valid_is_resolved(tmp_path, monkeypatch) -> None:
     root.mkdir()
     write_config(tmp_path, f'[workspace]\nroot = "{root}"\n')
 
-    assert load_workspace_root(None) == root.resolve()
+    assert load_workspace_root(tmp_path / "aodev.toml") == root.resolve()
 
 
 def test_workspace_root_relative_is_an_error(tmp_path, monkeypatch) -> None:
@@ -592,7 +600,7 @@ def test_workspace_root_relative_is_an_error(tmp_path, monkeypatch) -> None:
     write_config(tmp_path, '[workspace]\nroot = "relative/dir"\n')
 
     with pytest.raises(ConfigError) as excinfo:
-        load_workspace_root(None)
+        load_workspace_root(tmp_path / "aodev.toml")
 
     assert "absolute" in str(excinfo.value)
 
@@ -603,7 +611,7 @@ def test_workspace_root_missing_is_an_error(tmp_path, monkeypatch) -> None:
     write_config(tmp_path, f'[workspace]\nroot = "{tmp_path / "missing"}"\n')
 
     with pytest.raises(ConfigError) as excinfo:
-        load_workspace_root(None)
+        load_workspace_root(tmp_path / "aodev.toml")
 
     assert "does not exist or is not a directory" in str(excinfo.value)
 
@@ -616,7 +624,7 @@ def test_workspace_root_file_is_an_error(tmp_path, monkeypatch) -> None:
     write_config(tmp_path, f'[workspace]\nroot = "{file_path}"\n')
 
     with pytest.raises(ConfigError) as excinfo:
-        load_workspace_root(None)
+        load_workspace_root(tmp_path / "aodev.toml")
 
     assert "does not exist or is not a directory" in str(excinfo.value)
 
@@ -627,7 +635,7 @@ def test_workspace_root_non_string_is_an_error(tmp_path, monkeypatch) -> None:
     write_config(tmp_path, "[workspace]\nroot = 42\n")
 
     with pytest.raises(ConfigError) as excinfo:
-        load_workspace_root(None)
+        load_workspace_root(tmp_path / "aodev.toml")
 
     assert "must be a string" in str(excinfo.value)
 
@@ -638,7 +646,7 @@ def test_workspace_table_must_be_a_table(tmp_path, monkeypatch) -> None:
     write_config(tmp_path, 'workspace = "nope"\n')
 
     with pytest.raises(ConfigError) as excinfo:
-        load_workspace_root(None)
+        load_workspace_root(tmp_path / "aodev.toml")
 
     assert "must be a table" in str(excinfo.value)
 
@@ -647,13 +655,13 @@ def test_workspace_exec_enabled_disabled_by_default(tmp_path, monkeypatch) -> No
     monkeypatch.delenv("AODEV_CONFIG", raising=False)
     monkeypatch.chdir(tmp_path)
 
-    assert load_workspace_exec_enabled(None) is False
+    assert load_workspace_exec_enabled(tmp_path / "aodev.toml") is False
 
 
 def test_workspace_exec_enabled_without_config_is_false(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("AODEV_CONFIG", str(tmp_path / "missing.toml"))
 
-    assert load_workspace_exec_enabled(None) is False
+    assert load_workspace_exec_enabled(tmp_path / "aodev.toml") is False
 
 
 def test_workspace_exec_enabled_without_root_is_an_error(tmp_path, monkeypatch) -> None:
@@ -662,7 +670,7 @@ def test_workspace_exec_enabled_without_root_is_an_error(tmp_path, monkeypatch) 
     write_config(tmp_path, "[workspace]\nexec_enabled = true\n")
 
     with pytest.raises(ConfigError) as excinfo:
-        load_workspace_exec_enabled(None)
+        load_workspace_exec_enabled(tmp_path / "aodev.toml")
 
     assert "exec_enabled requires [workspace].root" in str(excinfo.value)
 
@@ -677,7 +685,7 @@ def test_workspace_exec_enabled_with_valid_root(tmp_path, monkeypatch) -> None:
         f'[workspace]\nroot = "{root}"\nexec_enabled = true\n',
     )
 
-    assert load_workspace_exec_enabled(None) is True
+    assert load_workspace_exec_enabled(tmp_path / "aodev.toml") is True
 
 
 def test_workspace_exec_enabled_explicit_false(tmp_path, monkeypatch) -> None:
@@ -690,20 +698,20 @@ def test_workspace_exec_enabled_explicit_false(tmp_path, monkeypatch) -> None:
         f'[workspace]\nroot = "{root}"\nexec_enabled = false\n',
     )
 
-    assert load_workspace_exec_enabled(None) is False
+    assert load_workspace_exec_enabled(tmp_path / "aodev.toml") is False
 
 
 def test_workspace_edit_enabled_disabled_by_default(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("AODEV_CONFIG", raising=False)
     monkeypatch.chdir(tmp_path)
 
-    assert load_workspace_edit_enabled(None) is False
+    assert load_workspace_edit_enabled(tmp_path / "aodev.toml") is False
 
 
 def test_workspace_edit_enabled_without_config_is_false(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("AODEV_CONFIG", str(tmp_path / "missing.toml"))
 
-    assert load_workspace_edit_enabled(None) is False
+    assert load_workspace_edit_enabled(tmp_path / "aodev.toml") is False
 
 
 def test_workspace_edit_enabled_without_root_is_an_error(tmp_path, monkeypatch) -> None:
@@ -712,7 +720,7 @@ def test_workspace_edit_enabled_without_root_is_an_error(tmp_path, monkeypatch) 
     write_config(tmp_path, "[workspace]\nedit_enabled = true\n")
 
     with pytest.raises(ConfigError) as excinfo:
-        load_workspace_edit_enabled(None)
+        load_workspace_edit_enabled(tmp_path / "aodev.toml")
 
     assert "edit_enabled requires [workspace].root" in str(excinfo.value)
 
@@ -727,7 +735,7 @@ def test_workspace_edit_enabled_with_valid_root(tmp_path, monkeypatch) -> None:
         f'[workspace]\nroot = "{root}"\nedit_enabled = true\n',
     )
 
-    assert load_workspace_edit_enabled(None) is True
+    assert load_workspace_edit_enabled(tmp_path / "aodev.toml") is True
 
 
 def test_workspace_edit_enabled_explicit_false(tmp_path, monkeypatch) -> None:
@@ -740,7 +748,7 @@ def test_workspace_edit_enabled_explicit_false(tmp_path, monkeypatch) -> None:
         f'[workspace]\nroot = "{root}"\nedit_enabled = false\n',
     )
 
-    assert load_workspace_edit_enabled(None) is False
+    assert load_workspace_edit_enabled(tmp_path / "aodev.toml") is False
 
 
 def test_workspace_edit_enabled_rejects_a_non_boolean(tmp_path, monkeypatch) -> None:
@@ -755,7 +763,7 @@ def test_workspace_edit_enabled_rejects_a_non_boolean(tmp_path, monkeypatch) -> 
             f'[workspace]\nroot = "{root}"\nedit_enabled = {value}\n',
         )
         with pytest.raises(ConfigError) as excinfo:
-            load_workspace_edit_enabled(None)
+            load_workspace_edit_enabled(tmp_path / "aodev.toml")
         assert "edit_enabled must be a boolean" in str(excinfo.value)
 
 
@@ -769,22 +777,22 @@ def test_workspace_edit_enabled_is_independent_of_exec_enabled(tmp_path, monkeyp
         tmp_path,
         f'[workspace]\nroot = "{root}"\nedit_enabled = true\n',
     )
-    assert load_workspace_edit_enabled(None) is True
-    assert load_workspace_exec_enabled(None) is False
+    assert load_workspace_edit_enabled(tmp_path / "aodev.toml") is True
+    assert load_workspace_exec_enabled(tmp_path / "aodev.toml") is False
 
     write_config(
         tmp_path,
         f'[workspace]\nroot = "{root}"\nexec_enabled = true\n',
     )
-    assert load_workspace_edit_enabled(None) is False
-    assert load_workspace_exec_enabled(None) is True
+    assert load_workspace_edit_enabled(tmp_path / "aodev.toml") is False
+    assert load_workspace_exec_enabled(tmp_path / "aodev.toml") is True
 
     write_config(
         tmp_path,
         f'[workspace]\nroot = "{root}"\nexec_enabled = true\nedit_enabled = true\n',
     )
-    assert load_workspace_edit_enabled(None) is True
-    assert load_workspace_exec_enabled(None) is True
+    assert load_workspace_edit_enabled(tmp_path / "aodev.toml") is True
+    assert load_workspace_exec_enabled(tmp_path / "aodev.toml") is True
 
 
 def test_workspace_write_enabled_defaults_false_and_is_independent(tmp_path, monkeypatch) -> None:
@@ -792,11 +800,11 @@ def test_workspace_write_enabled_defaults_false_and_is_independent(tmp_path, mon
     monkeypatch.chdir(tmp_path)
     root = tmp_path / "workspace"
     root.mkdir()
-    assert load_workspace_write_enabled(None) is False
+    assert load_workspace_write_enabled(tmp_path / "aodev.toml") is False
     write_config(tmp_path, f'[workspace]\nroot = "{root}"\nedit_enabled = true\n')
-    assert load_workspace_write_enabled(None) is False
+    assert load_workspace_write_enabled(tmp_path / "aodev.toml") is False
     write_config(tmp_path, f'[workspace]\nroot = "{root}"\nwrite_enabled = true\n')
-    assert load_workspace_write_enabled(None) is True
+    assert load_workspace_write_enabled(tmp_path / "aodev.toml") is True
 
 
 def test_workspace_write_enabled_rejects_invalid_values_and_missing_root(
@@ -806,7 +814,7 @@ def test_workspace_write_enabled_rejects_invalid_values_and_missing_root(
     monkeypatch.chdir(tmp_path)
     write_config(tmp_path, '[workspace]\nwrite_enabled = "yes"\n')
     with pytest.raises(ConfigError, match="write_enabled must be a boolean"):
-        load_workspace_write_enabled(None)
+        load_workspace_write_enabled(tmp_path / "aodev.toml")
     write_config(tmp_path, "[workspace]\nwrite_enabled = true\n")
     with pytest.raises(ConfigError, match="write_enabled requires \\[workspace\\].root"):
-        load_workspace_write_enabled(None)
+        load_workspace_write_enabled(tmp_path / "aodev.toml")

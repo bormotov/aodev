@@ -16,6 +16,7 @@ their cached session.
 from __future__ import annotations
 
 import asyncio
+import platform
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping, Sequence
@@ -153,6 +154,7 @@ class AppleFmBackend:
         self._model = model
         self._max_sessions = max_sessions
         self._sdk = sdk
+        self._disabled_reason: str | None = None
         self._sessions: OrderedDict[str, _SessionEntry] = OrderedDict()
         self._generation_lock = asyncio.Lock()
 
@@ -160,6 +162,9 @@ class AppleFmBackend:
 
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
         """Stream one native turn against a reused or rebuilt SDK session."""
+
+        if self._disabled_reason is not None:
+            raise BackendError(BackendErrorKind.UNAVAILABLE, self._disabled_reason)
 
         wait_started = time.monotonic()
         async with self._generation_lock:
@@ -175,6 +180,9 @@ class AppleFmBackend:
 
     async def check(self, load: bool = False) -> BackendStatus:
         """Report whether Apple Foundation Models can serve requests here."""
+
+        if self._disabled_reason is not None:
+            return BackendStatus(ok=False, detail=self._disabled_reason)
 
         sdk = self._sdk
         if sdk is None:
@@ -209,6 +217,48 @@ class AppleFmBackend:
             ok=True,
             detail=f"apple-fm backend '{self._backend_id}' ready (model={model_label})",
         )
+
+    def check_startup_eligibility(
+        self,
+        *,
+        platform_eligible: bool | None = None,
+        sdk_loader: Any = None,
+    ) -> BackendStatus:
+        """Check platform and SDK readiness once and retain any runtime disablement."""
+        if platform_eligible is None:
+            platform_eligible = platform.system() == "Darwin" and platform.machine().lower() in {
+                "arm64",
+                "aarch64",
+            }
+        if not platform_eligible:
+            self._disabled_reason = "apple-fm requires macOS on Apple Silicon"
+            return BackendStatus(ok=False, detail=self._disabled_reason)
+        if sdk_loader is None:
+            sdk_loader = apple_fm_sdk.load_sdk
+        try:
+            sdk = sdk_loader()
+        except ImportError as exc:
+            self._disabled_reason = _missing_sdk_detail(exc)
+            return BackendStatus(ok=False, detail=self._disabled_reason)
+        try:
+            availability = sdk.Session.check_availability()
+            reason = sdk.Session.get_availability_reason()
+            ready = sdk.Session.is_ready()
+        except Exception as exc:  # noqa: BLE001 - startup eligibility is best effort
+            self._disabled_reason = (
+                f"apple-foundation-models availability check failed: {type(exc).__name__}: {exc}"
+            )
+            return BackendStatus(ok=False, detail=self._disabled_reason)
+        if int(availability) != 1:
+            self._disabled_reason = f"apple intelligence unavailable: {reason or availability}"
+        elif not ready:
+            message = reason or "model not ready"
+            self._disabled_reason = f"apple intelligence model is not ready: {message}"
+        else:
+            self._sdk = sdk
+            self._disabled_reason = None
+            return BackendStatus(ok=True, detail="apple-fm platform and SDK are eligible")
+        return BackendStatus(ok=False, detail=self._disabled_reason)
 
     async def aclose(self) -> None:
         for entry in list(self._sessions.values()):

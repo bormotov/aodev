@@ -48,9 +48,7 @@ accumulate instead of being truncated, and MUST create the parent directory when
 
 ### Requirement: Defaults, environment and options have a fixed precedence
 
-The log file MUST default to `logs/aodev.log` and the level to `INFO`. The environment variables
-`AODEV_LOG_FILE` and `AODEV_LOG_LEVEL` MUST override the defaults, and command-line options MUST
-override the environment variables.
+The log file SHALL default to `logs/aodev.log` and the level to `INFO`. Logging settings SHALL use the managed configuration source order, including the persisted `[logging]` settings and the existing `AODEV_LOG_FILE` and `AODEV_LOG_LEVEL` environment overrides.
 
 #### Scenario: Option beats environment
 
@@ -59,8 +57,9 @@ override the environment variables.
 
 #### Scenario: Environment beats default
 
-- **WHEN** `AODEV_LOG_LEVEL` is set and no level option is supplied
+- **WHEN** a file configures a log level and `AODEV_LOG_LEVEL` is set without a CLI level
 - **THEN** the environment level is used
+- **AND** it takes precedence over the code default even when no file configures a level
 
 ### Requirement: Logs never go to stdout
 
@@ -153,21 +152,25 @@ record at any level.
 
 ### Requirement: Configuration loading is traceable without leaking secrets
 
-Startup MUST log which configuration source was used (the path or the built-in default) and each
-resolved backend identifier and kind at `INFO`. It MUST NOT log resolved secret values, and a missing
-secret variable MUST be reported by name only.
+Startup SHALL issue an INFO record for each read source in the form `read config from <source>` and a separate INFO record for each actual option change identifying the option, old value, new value and overriding source. It SHALL also identify configured backends by id and kind at INFO. Values that are secret or unsafe for INFO SHALL be omitted or redacted. Missing secret variables SHALL be identified by name only.
 
 #### Scenario: Configuration source is logged
 
-- **WHEN** a configuration file is loaded
-- **THEN** the log names the file path and the backend identifiers it resolved
-- **AND** no secret value appears
+- **WHEN** two explicit file sources and the CLI successively change a server setting
+- **THEN** the log contains one read record per source applied and a separate record for each value change in order
+- **AND** each change record identifies the option, old value, new value and source
+- **AND** the log identifies configured backends by id and kind
 
 #### Scenario: Built-in default is logged
 
-- **WHEN** no configuration file exists and the built-in default is used
-- **THEN** the log says the built-in default was used
-- **AND** it names the stub backend
+- **WHEN** no configuration source overrides the built-in defaults
+- **THEN** the log identifies the built-in source and the configured backends
+
+#### Scenario: Credential-bearing options are redacted
+
+- **WHEN** an overridden value contains credentials or a source references a secret environment variable
+- **THEN** the log may identify the setting and variable name
+- **AND** neither the old nor the new secret value appears
 
 ### Requirement: Backend records identify the backend, model and GPU offload
 

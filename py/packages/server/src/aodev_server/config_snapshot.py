@@ -206,15 +206,20 @@ def capture_config_snapshot(config: str | Path | None = None) -> ConfigSnapshot:
         text = path.read_text(encoding="utf-8")
     except OSError:
         return ConfigSnapshot(source="unavailable", file=str(path), contents=None)
+    return capture_config_snapshot_from_text(str(path), text)
+
+
+def capture_config_snapshot_from_text(source: str, text: str) -> ConfigSnapshot:
+    """Sanitize contents already captured by the shared startup resolver."""
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
-        return ConfigSnapshot(source="unavailable", file=str(path), contents=None)
+        return ConfigSnapshot(source="unavailable", file=source, contents=None)
     if not isinstance(data, dict):
-        return ConfigSnapshot(source="unavailable", file=str(path), contents=None)
+        return ConfigSnapshot(source="unavailable", file=source, contents=None)
     try:
         sanitized = sanitize_config(data)
         contents = _dump_toml(sanitized)
     except Exception:  # noqa: BLE001 - never leak raw config on sanitization failure
-        return ConfigSnapshot(source="unavailable", file=str(path), contents=None)
-    return ConfigSnapshot(source="file", file=str(path), contents=contents)
+        return ConfigSnapshot(source="unavailable", file=source, contents=None)
+    return ConfigSnapshot(source="file", file=source, contents=contents)

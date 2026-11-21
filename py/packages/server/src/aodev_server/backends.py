@@ -133,9 +133,6 @@ def llamacpp_factory(config: BackendConfig) -> InferenceBackend:
     params = dict(config.params)
     model_path = params.get("model_path")
     model = params.get("model")
-    if not model_path and not model:
-        raise ConfigError(f"backend {config.id!r}: 'model_path' or 'model' must be specified")
-
     try:
         llamacpp_params = LlamaCppParams.from_mapping(params)
     except ValueError as exc:
@@ -156,7 +153,12 @@ def llamacpp_factory(config: BackendConfig) -> InferenceBackend:
     )
 
 
-def apple_fm_factory(config: BackendConfig) -> InferenceBackend:
+def apple_fm_factory(
+    config: BackendConfig,
+    *,
+    platform_eligible: bool | None = None,
+    sdk_loader=None,
+) -> InferenceBackend:
     """Build an Apple Foundation Models backend from its configuration."""
 
     _reject_unknown_keys(config, apple_fm_allowed_keys())
@@ -170,11 +172,16 @@ def apple_fm_factory(config: BackendConfig) -> InferenceBackend:
     except ValueError as exc:
         raise ConfigError(f"backend {config.id!r}: {exc}") from None
 
-    return AppleFmBackend(
+    backend = AppleFmBackend(
         backend_id=config.id,
         model=apple_params.model,
         max_sessions=apple_params.max_sessions,
     )
+    backend.check_startup_eligibility(
+        platform_eligible=platform_eligible,
+        sdk_loader=sdk_loader,
+    )
+    return backend
 
 
 def default_registry() -> BackendRegistry:

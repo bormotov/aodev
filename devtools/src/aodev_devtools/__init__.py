@@ -276,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
         launcher = sub.add_parser(command, help=f"Launch the application ({command})")
         launcher.add_argument("--no-open", action="store_true")
         launcher.add_argument("--port", type=int)
-        launcher.add_argument("--config")
+        launcher.add_argument("--config", action="append", default=[])
         launcher.add_argument("--db")
         if command == "up":
             launcher.add_argument("--rebuild", action="store_true")

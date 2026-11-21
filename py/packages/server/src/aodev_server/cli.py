@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import builtins
 import dataclasses
 import json
 import logging
@@ -11,7 +12,7 @@ import sys
 import webbrowser
 from pathlib import Path
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import urlencode
 
 import typer
@@ -43,20 +44,31 @@ from aodev_server.config import (
     ConfigError,
     ServerSettings,
     load_backends,
+    load_backends_from_data,
     load_server_settings_from_toml,
     load_workspace_edit_enabled,
     load_workspace_exec_enabled,
     load_workspace_root,
     load_workspace_write_enabled,
     resolve_db_path,
+    resolve_db_path_from_data,
     validate_bind_address,
 )
-from aodev_server.config_snapshot import capture_config_snapshot
+from aodev_server.config_snapshot import (
+    ConfigSnapshot,
+    capture_config_snapshot_from_text,
+)
 from aodev_server.conformance_backend import (
     ConformanceBackend,
     PermissiveToolRegistry,
 )
 from aodev_server.local_token import TokenError, rotate_token
+from aodev_server.managed_config import (
+    ResolvedConfiguration,
+    resolve_and_save_configuration,
+    resolve_configuration,
+    setup_resolved_logging,
+)
 from aodev_server.wiring import build_graph
 
 app = typer.Typer(
@@ -101,15 +113,21 @@ async def _serve_with_login(
 
 @app.command("token")
 def token_command(
-    config: ConfigPath = None,
+    config: ConfigPaths = None,
+    data_dir: DataDir = None,
     db: DbPath = None,
     url: bool = typer.Option(False, "--url"),
     rotate: bool = typer.Option(False, "--rotate"),
 ) -> None:
     """Print the current local credential or its login URL."""
     try:
-        db_path = resolve_db_path(db, config)
-        settings = load_server_settings_from_toml(config, db_path=db_path)
+        resolved = _resolve_runtime_configuration(
+            config,
+            data_dir,
+            cli={"storage.path": str(db) if db is not None else None},
+        )
+        db_path = resolve_db_path_from_data(db, resolved.values, resolved.default_db_path)
+        settings = load_server_settings_from_toml(resolved.values, db_path=db_path)
         value = settings.token
         if rotate:
             if settings.token_file is None:
@@ -163,9 +181,11 @@ def list(
     raise typer.Exit(0)
 
 
-def _validate_log_level(value: str) -> str:
+def _validate_log_level(value: str | None) -> str | None:
     """Reject unknown log levels before a turn runs (Typer usage error, exit 2)."""
 
+    if value is None:
+        return None
     normalized = value.upper()
     try:
         logger.level(normalized)
@@ -186,23 +206,25 @@ BackendId = Annotated[
     str,
     typer.Option("--backend", help="Backend id to use for the turn."),
 ]
-ConfigPath = Annotated[
-    str | None,
-    typer.Option("--config", help="Path to the TOML configuration file."),
+ConfigPaths = Annotated[
+    builtins.list[str] | None,
+    typer.Option("--config", help="TOML configuration layer; repeat to add ordered layers."),
+]
+DataDir = Annotated[
+    Path | None,
+    typer.Option("--data-dir", help="Directory for the managed config and default database."),
 ]
 LogFile = Annotated[
-    Path,
+    Path | None,
     typer.Option(
         "--log-file",
-        envvar="AODEV_LOG_FILE",
         help="Append-only log file.",
     ),
 ]
 LogLevel = Annotated[
-    str,
+    str | None,
     typer.Option(
         "--log-level",
-        envvar="AODEV_LOG_LEVEL",
         callback=_validate_log_level,
         help="Log level.",
     ),
@@ -272,8 +294,48 @@ def _echo_error(message: str) -> None:
     typer.secho(message, fg=typer.colors.RED, err=True, color=_color_mode())
 
 
-def _setup(log_file: Path, log_level: str, verbose: bool) -> None:
-    setup_logging(log_file, level=log_level, console=verbose)
+def _setup(log_file: Path | None, log_level: str | None, verbose: bool) -> None:
+    setup_logging(
+        log_file or DEFAULT_LOG_FILE,
+        level=log_level or DEFAULT_LOG_LEVEL,
+        console=verbose,
+    )
+
+
+def _resolve_runtime_configuration(
+    config_paths: builtins.list[str] | None,
+    data_dir: Path | None,
+    *,
+    log_file: Path | None = None,
+    log_level: str | None = None,
+    verbose: bool = False,
+    cli: dict[str, object] | None = None,
+    save: bool = False,
+    no_save: bool = False,
+    validate=None,
+) -> ResolvedConfiguration:
+    """Resolve all command settings once and configure Loguru from that snapshot."""
+    options = dict(cli or {})
+    if log_file is not None:
+        options["logging.file"] = str(log_file)
+    if log_level is not None:
+        options["logging.level"] = log_level
+    resolver = resolve_and_save_configuration if save else resolve_configuration
+    try:
+        resolved = resolver(
+            data_dir=data_dir,
+            config_paths=config_paths or [],
+            cli=options,
+            **({"no_save": no_save} if save else {}),
+            **({"validate": validate} if save and validate is not None else {}),
+        )
+        if not save and validate is not None:
+            validate(resolved)
+    except (ConfigError, TokenError) as exc:
+        _echo_error(f"configuration error: {exc}")
+        raise typer.Exit(2) from None
+    setup_resolved_logging(resolved, console=verbose)
+    return resolved
 
 
 def _author_label(message, agent) -> str:
@@ -314,18 +376,22 @@ def _route_uvicorn_logging_to_loguru() -> None:
 def _build_store(
     db: Path | None,
     ephemeral: bool,
-    config_path: str | Path | None,
+    config_path: ResolvedConfiguration | str | Path | None,
 ):
     """Build the session store: in-memory under --ephemeral, SQLite otherwise."""
 
     if ephemeral:
         return InMemorySessionStore()
-    return SqliteSessionStore(resolve_db_path(db, config_path))
+    if isinstance(config_path, ResolvedConfiguration):
+        db_path = resolve_db_path_from_data(db, config_path.values, config_path.default_db_path)
+    else:
+        db_path = resolve_db_path(db, config_path)
+    return SqliteSessionStore(db_path)
 
 
 async def _load_graph(
     backend_id: str,
-    config_path: str | None,
+    config_path: ResolvedConfiguration | str | None,
     system_prompt: str,
     max_steps: int,
     db: Path | None,
@@ -342,12 +408,17 @@ async def _load_graph(
     the loop per input (notably ``chat``) can rebuild it with a fresh registry.
     """
 
-    loaded = load_backends(config_path)
+    if isinstance(config_path, ResolvedConfiguration):
+        loaded = load_backends_from_data(config_path.values)
+        config_data = config_path.values
+    else:
+        loaded = load_backends(config_path)
+        config_data = config_path
     store = _build_store(db, ephemeral, config_path)
-    workspace_root = load_workspace_root(config_path)
-    exec_enabled = load_workspace_exec_enabled(config_path)
-    edit_enabled = load_workspace_edit_enabled(config_path)
-    write_enabled = load_workspace_write_enabled(config_path)
+    workspace_root = load_workspace_root(config_data)
+    exec_enabled = load_workspace_exec_enabled(config_data)
+    edit_enabled = load_workspace_edit_enabled(config_data)
+    write_enabled = load_workspace_write_enabled(config_data)
 
     session_id: str | None = None
     if session is not None and last:
@@ -416,9 +487,10 @@ def run(
     system_prompt: SystemPrompt = "",
     max_steps: MaxSteps = 8,
     backend: BackendId = DEFAULT_BACKEND_ID,
-    config: ConfigPath = None,
-    log_file: LogFile = DEFAULT_LOG_FILE,
-    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    config: ConfigPaths = None,
+    data_dir: DataDir = None,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
     verbose: Verbose = False,
     show_events: ShowEvents = False,
     db: DbPath = None,
@@ -429,7 +501,14 @@ def run(
 ) -> None:
     """Create one session and run one turn with PROMPT."""
 
-    _setup(log_file, log_level, verbose)
+    resolved = _resolve_runtime_configuration(
+        config,
+        data_dir,
+        log_file=log_file,
+        log_level=log_level,
+        verbose=verbose,
+        cli={"storage.path": str(db) if db is not None else None},
+    )
 
     if (session is not None or last) and system_prompt:
         _echo_error("--system-prompt is not allowed when continuing a session")
@@ -440,7 +519,7 @@ def run(
         graph, _loaded, _store, _root = asyncio.run(
             _load_graph(
                 backend,
-                config,
+                resolved,
                 system_prompt,
                 max_steps,
                 db,
@@ -465,9 +544,10 @@ def chat(
     system_prompt: SystemPrompt = "",
     max_steps: MaxSteps = 8,
     backend: BackendId = DEFAULT_BACKEND_ID,
-    config: ConfigPath = None,
-    log_file: LogFile = DEFAULT_LOG_FILE,
-    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    config: ConfigPaths = None,
+    data_dir: DataDir = None,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
     verbose: Verbose = False,
     show_events: ShowEvents = False,
     db: DbPath = None,
@@ -477,7 +557,14 @@ def chat(
 ) -> None:
     """Read lines from stdin and run one turn per non-empty line."""
 
-    _setup(log_file, log_level, verbose)
+    resolved = _resolve_runtime_configuration(
+        config,
+        data_dir,
+        log_file=log_file,
+        log_level=log_level,
+        verbose=verbose,
+        cli={"storage.path": str(db) if db is not None else None},
+    )
 
     if (session is not None or last) and system_prompt:
         _echo_error("--system-prompt is not allowed when continuing a session")
@@ -487,7 +574,7 @@ def chat(
         graph, loaded, store, workspace_root = asyncio.run(
             _load_graph(
                 backend,
-                config,
+                resolved,
                 system_prompt,
                 max_steps,
                 db,
@@ -502,9 +589,9 @@ def chat(
         raise typer.Exit(2) from None
 
     session_id = graph.session_id
-    exec_enabled = load_workspace_exec_enabled(config)
-    edit_enabled = load_workspace_edit_enabled(config)
-    write_enabled = load_workspace_write_enabled(config)
+    exec_enabled = load_workspace_exec_enabled(resolved.values)
+    edit_enabled = load_workspace_edit_enabled(resolved.values)
+    write_enabled = load_workspace_write_enabled(resolved.values)
 
     async def _main() -> int:
         for line in sys.stdin:
@@ -549,17 +636,20 @@ def sessions_list(
     limit: int = 10,
     agent: str | None = None,
     json_output: bool = False,
-    config: ConfigPath = None,
-    log_file: LogFile = DEFAULT_LOG_FILE,
-    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    config: ConfigPaths = None,
+    data_dir: DataDir = None,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
     verbose: Verbose = False,
 ) -> None:
     """List stored sessions (id, agent, title, message count, last update)."""
 
-    _setup(log_file, log_level, verbose)
+    resolved = _resolve_runtime_configuration(
+        config, data_dir, log_file=log_file, log_level=log_level, verbose=verbose
+    )
 
     async def _main() -> None:
-        store = _build_store(None, False, config)
+        store = _build_store(None, False, resolved)
         try:
             page = await store.list(limit=limit, agent_id=agent)
         finally:
@@ -592,24 +682,27 @@ def show(
     full: bool = False,
     reasoning: bool = False,
     json_output: bool = False,
-    config: ConfigPath = None,
-    log_file: LogFile = DEFAULT_LOG_FILE,
-    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    config: ConfigPaths = None,
+    data_dir: DataDir = None,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
     verbose: Verbose = False,
 ) -> None:
     """Show a session's header and messages."""
 
-    _setup(log_file, log_level, verbose)
+    resolved = _resolve_runtime_configuration(
+        config, data_dir, log_file=log_file, log_level=log_level, verbose=verbose
+    )
 
     async def _main() -> None:
-        store = _build_store(None, False, config)
+        store = _build_store(None, False, resolved)
         try:
             try:
-                resolved = await store.resolve_id(session_id)
+                resolved_session_id = await store.resolve_id(session_id)
             except (SessionNotFound, AmbiguousSessionId) as exc:
                 _echo_error(str(exc))
                 raise typer.Exit(2) from None
-            session = await store.get(resolved)
+            session = await store.get(resolved_session_id)
         finally:
             await store.aclose()
 
@@ -663,24 +756,27 @@ def show(
 def rename(
     session_id: str,
     title: str,
-    config: ConfigPath = None,
-    log_file: LogFile = DEFAULT_LOG_FILE,
-    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    config: ConfigPaths = None,
+    data_dir: DataDir = None,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
     verbose: Verbose = False,
 ) -> None:
     """Rename a session."""
 
-    _setup(log_file, log_level, verbose)
+    resolved = _resolve_runtime_configuration(
+        config, data_dir, log_file=log_file, log_level=log_level, verbose=verbose
+    )
 
     async def _main() -> None:
-        store = _build_store(None, False, config)
+        store = _build_store(None, False, resolved)
         try:
             try:
-                resolved = await store.resolve_id(session_id)
+                resolved_session_id = await store.resolve_id(session_id)
             except (SessionNotFound, AmbiguousSessionId) as exc:
                 _echo_error(str(exc))
                 raise typer.Exit(2) from None
-            await store.set_title(resolved, title)
+            await store.set_title(resolved_session_id, title)
         finally:
             await store.aclose()
 
@@ -692,26 +788,29 @@ def rename(
 def delete(
     session_id: str,
     yes: bool = False,
-    config: ConfigPath = None,
-    log_file: LogFile = DEFAULT_LOG_FILE,
-    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    config: ConfigPaths = None,
+    data_dir: DataDir = None,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
     verbose: Verbose = False,
 ) -> None:
     """Delete a session (asks for confirmation unless --yes)."""
 
-    _setup(log_file, log_level, verbose)
+    resolved = _resolve_runtime_configuration(
+        config, data_dir, log_file=log_file, log_level=log_level, verbose=verbose
+    )
 
     async def _main() -> None:
-        store = _build_store(None, False, config)
+        store = _build_store(None, False, resolved)
         try:
             try:
-                resolved = await store.resolve_id(session_id)
+                resolved_session_id = await store.resolve_id(session_id)
             except (SessionNotFound, AmbiguousSessionId) as exc:
                 _echo_error(str(exc))
                 raise typer.Exit(2) from None
-            if not yes and not typer.confirm(f"Delete session {resolved}?", err=True):
+            if not yes and not typer.confirm(f"Delete session {resolved_session_id}?", err=True):
                 raise typer.Exit(1)
-            await store.delete(resolved)
+            await store.delete(resolved_session_id)
         finally:
             await store.aclose()
 
@@ -724,24 +823,27 @@ def export(
     session_id: str,
     format: str = "json",
     output: str | None = None,
-    config: ConfigPath = None,
-    log_file: LogFile = DEFAULT_LOG_FILE,
-    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    config: ConfigPaths = None,
+    data_dir: DataDir = None,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
     verbose: Verbose = False,
 ) -> None:
     """Export a session as JSON or Markdown (defaults to stdout)."""
 
-    _setup(log_file, log_level, verbose)
+    resolved = _resolve_runtime_configuration(
+        config, data_dir, log_file=log_file, log_level=log_level, verbose=verbose
+    )
 
     async def _main() -> str:
-        store = _build_store(None, False, config)
+        store = _build_store(None, False, resolved)
         try:
             try:
-                resolved = await store.resolve_id(session_id)
+                resolved_session_id = await store.resolve_id(session_id)
             except (SessionNotFound, AmbiguousSessionId) as exc:
                 _echo_error(str(exc))
                 raise typer.Exit(2) from None
-            session = await store.get(resolved)
+            session = await store.get(resolved_session_id)
         finally:
             await store.aclose()
 
@@ -798,17 +900,20 @@ app.add_typer(db_app, name="db")
 
 @db_app.command()
 def info(
-    config: ConfigPath = None,
-    log_file: LogFile = DEFAULT_LOG_FILE,
-    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    config: ConfigPaths = None,
+    data_dir: DataDir = None,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
     verbose: Verbose = False,
 ) -> None:
     """Report session database details."""
 
-    _setup(log_file, log_level, verbose)
+    resolved = _resolve_runtime_configuration(
+        config, data_dir, log_file=log_file, log_level=log_level, verbose=verbose
+    )
 
     async def _main() -> None:
-        db_path = resolve_db_path(None, config)
+        db_path = resolve_db_path_from_data(None, resolved.values, resolved.default_db_path)
         store = SqliteSessionStore(db_path)
         try:
             version = await store.schema_version()
@@ -835,17 +940,20 @@ def _truncate(content: str, max_len: int = 120) -> str:
 
 @backends_app.command(name="list")
 def list_backends(
-    config: ConfigPath = None,
-    log_file: LogFile = DEFAULT_LOG_FILE,
-    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    config: ConfigPaths = None,
+    data_dir: DataDir = None,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
     verbose: Verbose = False,
 ) -> None:
     """List configured backends (id<TAB>kind) to stderr."""
 
-    _setup(log_file, log_level, verbose)
+    resolved = _resolve_runtime_configuration(
+        config, data_dir, log_file=log_file, log_level=log_level, verbose=verbose
+    )
 
     try:
-        loaded = load_backends(config)
+        loaded = load_backends_from_data(resolved.values)
     except ConfigError as exc:
         _echo_error(f"configuration error: {exc}")
         raise typer.Exit(2) from None
@@ -858,18 +966,21 @@ def list_backends(
 @backends_app.command()
 def check(
     backend_id: str,
-    config: ConfigPath = None,
-    log_file: LogFile = DEFAULT_LOG_FILE,
-    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    config: ConfigPaths = None,
+    data_dir: DataDir = None,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
     verbose: Verbose = False,
     load: LoadModel = False,
 ) -> None:
     """Check whether a backend is ready to serve requests."""
 
-    _setup(log_file, log_level, verbose)
+    resolved = _resolve_runtime_configuration(
+        config, data_dir, log_file=log_file, log_level=log_level, verbose=verbose
+    )
 
     try:
-        loaded = load_backends(config)
+        loaded = load_backends_from_data(resolved.values)
         backend = loaded.select(backend_id)
     except ConfigError as exc:
         _echo_error(f"configuration error: {exc}")
@@ -916,13 +1027,18 @@ def serve(
     open_browser: Annotated[
         bool, typer.Option("--open", help="Open the login URL in a browser.")
     ] = False,
-    config: ConfigPath = None,
+    config: ConfigPaths = None,
+    data_dir: DataDir = None,
+    config_no_save: Annotated[
+        bool,
+        typer.Option("--config-no-save", help="Do not update the managed configuration file."),
+    ] = False,
     web_dir: Annotated[
         str | None, typer.Option("--web-dir", help="Directory containing the built WebUI.")
     ] = None,
     db: DbPath = None,
-    log_file: LogFile = DEFAULT_LOG_FILE,
-    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
     verbose: Verbose = False,
     conformance: Annotated[
         bool,
@@ -934,38 +1050,66 @@ def serve(
 ) -> None:
     """Start the HTTP API server (``aodev serve``)."""
 
-    _setup(log_file, log_level, verbose)
+    startup: dict[str, Any] = {}
 
-    try:
-        loaded = load_backends(config)
-    except ConfigError as exc:
-        _echo_error(f"configuration error: {exc}")
-        raise typer.Exit(2) from None
-
-    store = (
-        InMemorySessionStore() if conformance else SqliteSessionStore(resolve_db_path(db, config))
-    )
-    services = build_services(loaded, store)
-    turn_store = store
-    workspace_root = load_workspace_root(config)
-    exec_enabled = load_workspace_exec_enabled(config)
-    edit_enabled = load_workspace_edit_enabled(config)
-    write_enabled = load_workspace_write_enabled(config)
-
-    try:
-        settings = load_server_settings_from_toml(
-            config,
+    def validate_startup(configuration: ResolvedConfiguration) -> None:
+        startup["loaded"] = load_backends_from_data(configuration.values)
+        startup["settings"] = load_server_settings_from_toml(
+            configuration.values,
             host=host,
             port=port,
             token_env=token_env,
             no_auth=no_auth or conformance,
-            db_path=resolve_db_path(db, config),
+            db_path=resolve_db_path_from_data(
+                db, configuration.values, configuration.default_db_path
+            ),
             web_dir=web_dir,
         )
-        validate_bind_address(settings.host, settings.port, settings.auth_enabled)
-    except (ConfigError, TokenError) as exc:
-        _echo_error(str(exc))
-        raise typer.Exit(2) from None
+        validate_bind_address(
+            startup["settings"].host,
+            startup["settings"].port,
+            startup["settings"].auth_enabled,
+        )
+        load_workspace_root(configuration.values)
+        load_workspace_exec_enabled(configuration.values)
+        load_workspace_edit_enabled(configuration.values)
+        load_workspace_write_enabled(configuration.values)
+
+    resolved = _resolve_runtime_configuration(
+        config,
+        data_dir,
+        log_file=log_file,
+        log_level=log_level,
+        verbose=verbose,
+        cli={
+            "server.host": host,
+            "server.port": port,
+            "server.token_env": token_env,
+            "server.web_dir": web_dir,
+            "storage.path": str(db) if db is not None else None,
+        },
+        save=not conformance,
+        no_save=config_no_save,
+        validate=validate_startup,
+    )
+
+    loaded = startup["loaded"]
+
+    store = (
+        InMemorySessionStore()
+        if conformance
+        else SqliteSessionStore(
+            resolve_db_path_from_data(db, resolved.values, resolved.default_db_path)
+        )
+    )
+    services = build_services(loaded, store)
+    turn_store = store
+    workspace_root = load_workspace_root(resolved.values)
+    exec_enabled = load_workspace_exec_enabled(resolved.values)
+    edit_enabled = load_workspace_edit_enabled(resolved.values)
+    write_enabled = load_workspace_write_enabled(resolved.values)
+
+    settings = startup["settings"]
 
     if conformance:
         backends_map: dict[str, InferenceBackend] = {
@@ -995,7 +1139,11 @@ def serve(
         )
         runner_workspace_root = workspace_root
 
-    config_snapshot = capture_config_snapshot(config)
+    if resolved.file_snapshots:
+        snapshot_source, snapshot_text = resolved.file_snapshots[-1]
+        config_snapshot = capture_config_snapshot_from_text(snapshot_source, snapshot_text)
+    else:
+        config_snapshot = ConfigSnapshot(source="defaults", file=None, contents=None)
 
     app = create_app(
         settings=settings,

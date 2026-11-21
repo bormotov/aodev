@@ -39,7 +39,7 @@ class OllamaBackend:
         *,
         backend_id: str,
         base_url: str,
-        model: str,
+        model: str | None,
         connect_timeout: float = 5.0,
         read_timeout: float = 300.0,
         keep_alive: str | None = None,
@@ -68,6 +68,8 @@ class OllamaBackend:
         return headers
 
     def _build_request(self, request: CompletionRequest) -> dict[str, object]:
+        if not self._model:
+            raise BackendError(BackendErrorKind.MODEL_NOT_FOUND, "Ollama model is not configured")
         messages = messages_to_ollama(request.messages)
         tools = tools_to_ollama(request.tools)
         options = dict(self._options)
@@ -91,6 +93,8 @@ class OllamaBackend:
         return body
 
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        if not self._model:
+            raise BackendError(BackendErrorKind.MODEL_NOT_FOUND, "Ollama model is not configured")
         body = self._build_request(request)
         logger.info(
             "ollama stream start backend={} model={} messages={} tools={}",
@@ -204,6 +208,8 @@ class OllamaBackend:
         )
 
     async def check(self, load: bool = False) -> BackendStatus:
+        if not self._model:
+            return BackendStatus(ok=False, detail="Ollama model is not configured")
         try:
             async with httpx.AsyncClient(
                 transport=self._transport,

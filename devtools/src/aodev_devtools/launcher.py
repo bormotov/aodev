@@ -100,10 +100,12 @@ def launch(args: object, root: Path, forwarded: list[str]) -> int:
         if args.command == "dev":
             _available(vite_port, "AODEV_VITE_PORT")
         server = ["aodev", "serve"]
-        for flag in ("port", "config", "db"):
+        for flag in ("port", "db"):
             value = getattr(args, flag)
             if value is not None:
                 server.extend([f"--{flag}", str(value)])
+        for value in getattr(args, "config", []) or []:
+            server.extend(["--config", str(value)])
         if args.command == "up":
             server.extend(["--web-dir", str(root / "web/dist")])
         server.extend(forwarded)

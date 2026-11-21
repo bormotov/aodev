@@ -230,15 +230,18 @@ Cross-origin access SHALL be disabled by default. When origins are configured, t
 - **THEN** the response allows it with the documented headers
 
 ### Requirement: Server settings follow options, environment, file, default
-Server settings SHALL be read from the `[server]` table of the configuration file and overridden by environment variables and then by command-line options. Settings SHALL include bind address, port, token variable name, origins, event retention, retained-turn cap, per-turn event cap, request size limit, cancellation wait and shutdown grace.
+
+Server settings SHALL use the managed configuration source order, reading persisted options from the `[server]` table of the managed and explicit TOML sources. Settings SHALL include bind address, port, token variable name, origins, event retention, retained-turn cap, per-turn event cap, request size limit, cancellation wait and shutdown grace.
 
 #### Scenario: Option wins
-- **WHEN** a setting is supplied both by option and by the file
-- **THEN** the option value is used
+
+- **WHEN** an option is set by the managed file, an explicit file, the environment, and a CLI option
+- **THEN** the CLI option value is used
 
 #### Scenario: Defaults are bounded
+
 - **WHEN** no server settings are supplied
-- **THEN** the server binds loopback, retains events for at least five minutes and cap event volume
+- **THEN** the server binds loopback, retains terminal events for at least five minutes and caps event volume
 
 ### Requirement: Backend resources are listable and checkable
 `listBackends` SHALL return every configured backend read-only. `getBackend` SHALL return one backend or `404 backend_not_found`. `checkBackend` SHALL return `{ok, detail}` without loading a model.

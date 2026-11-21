@@ -141,6 +141,16 @@ async def test_missing_model_file_is_model_not_found() -> None:
     assert excinfo.value.kind is BackendErrorKind.MODEL_NOT_FOUND
 
 
+async def test_unset_model_fails_readiness_and_generation_before_import() -> None:
+    backend = LlamaCppBackend(backend_id="llamacpp")
+    status = await backend.check()
+    assert not status.ok
+    assert "no model_path or model specified" in status.detail
+    with pytest.raises(BackendError) as excinfo:
+        [chunk async for chunk in backend.stream(text_request())]
+    assert excinfo.value.kind is BackendErrorKind.MODEL_NOT_FOUND
+
+
 async def test_cancellation_stops_stream() -> None:
     chunks_list = text_chunks("delta-1") + text_chunks("delta-2")
     model = FakeModel(chunks_list)

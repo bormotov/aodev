@@ -14,7 +14,7 @@ class OllamaParams:
     def __init__(
         self,
         base_url: str,
-        model: str,
+        model: str | None = None,
         connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
         read_timeout: float = DEFAULT_READ_TIMEOUT,
         keep_alive: str | None = None,
@@ -35,8 +35,8 @@ class OllamaParams:
         if not isinstance(base_url, str) or not base_url:
             raise ValueError("'base_url' must be a non-empty string")
         model = mapping.get("model")
-        if not isinstance(model, str) or not model:
-            raise ValueError("'model' must be a non-empty string")
+        if model is not None and (not isinstance(model, str) or not model):
+            raise ValueError("'model' must be a non-empty string or unset")
 
         connect_timeout = _timeout(
             mapping.get("connect_timeout", DEFAULT_CONNECT_TIMEOUT), "connect_timeout"

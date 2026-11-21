@@ -1,0 +1,106 @@
+# Managed Configuration
+
+## Purpose
+
+Provide a durable startup configuration with predictable precedence and traceable option values.
+
+## ADDED Requirements
+
+### Requirement: The data directory is resolved before configuration sources
+
+The Python application SHALL resolve its data directory from the first supplied value among `--data-dir`, `AODEV_DATA_DIR`, and the code default `./data`. The managed TOML path SHALL be `aodev.toml` under that directory. The data directory SHALL be the sole setting resolved before normal configuration layering.
+
+#### Scenario: Bootstrap directory overrides
+
+- **WHEN** the environment and CLI name different data directories
+- **THEN** the managed file is read from and saved under the CLI directory
+- **AND** without the CLI option the environment directory is used
+- **AND** with neither input the startup working directory's `data` directory is used
+
+#### Scenario: Default database follows the data directory
+
+- **WHEN** no database path override is supplied
+- **THEN** the database path is `aodev.db` under the resolved data directory
+
+#### Scenario: Storage override is independent
+
+- **WHEN** the operator sets a database path outside the data directory
+- **THEN** the managed TOML path still follows the data directory
+
+### Requirement: Configuration options resolve in source order
+
+The application SHALL resolve each setting from code defaults, the managed file if present, each explicit `--config PATH` in order, supported `AODEV_*` environment overrides, and explicitly supplied CLI options, in increasing priority. Defaults SHALL be defined in code for every setting. External data SHALL default to unset.
+
+#### Scenario: Partial files and runtime overrides compose
+
+- **WHEN** the managed file sets the host and port, the first explicit file changes the host, and the second changes the port
+- **AND** the environment changes the host and the CLI supplies a different port
+- **THEN** the effective host comes from the environment and the effective port comes from the CLI
+- **AND** settings omitted from a later layer retain their prior values
+
+#### Scenario: Explicit false and empty values override
+
+- **WHEN** a later source supplies a valid false value or empty collection
+- **THEN** that value overrides the earlier value
+
+#### Scenario: First startup needs no user file
+
+- **WHEN** regular server startup has no arguments, no configuration environment overrides, and no managed file
+- **THEN** the server starts from code defaults without depending on an external model or provider
+
+#### Scenario: A required file cannot be loaded
+
+- **WHEN** any explicit config file is missing, unreadable, or malformed, or an existing managed file is unreadable or malformed
+- **THEN** startup reports the failed source and exits with status 2 before serving or changing the managed store
+
+### Requirement: Resolved settings retain their source
+
+The effective configuration SHALL retain a source identity for every option, including the particular file, environment variable, or CLI option when applicable. The highest-priority source explicitly supplying an option SHALL own its provenance, even when its value is equal to the previous value. Runtime availability SHALL remain separate from option provenance.
+
+#### Scenario: Equal values update provenance
+
+- **WHEN** two explicit files set the same value for an option
+- **THEN** the resolved value records the second file as its source
+- **AND** the equal assignment produces no value-change log record
+
+### Requirement: Regular server startup saves the file-layer result
+
+After resolving and validating startup configuration, regular server startup SHALL save the merged defaults, managed file, and explicit file layers. It SHALL exclude environment and CLI overrides, resolved credentials, and runtime component availability. The managed file SHALL use the explicit-file TOML schema and start with a comment warning that the system rewrites it and manual edits may be lost.
+
+#### Scenario: File inputs survive a restart
+
+- **WHEN** an explicit file sets a port and environment or CLI options override it for that run
+- **THEN** the server uses the runtime override
+- **AND** a subsequent run without the file or runtime overrides uses the persisted file value
+
+#### Scenario: Saving is suppressed
+
+- **WHEN** `--config-no-save` is supplied
+- **THEN** the usual sources are read and applied
+- **AND** no managed file or backup is created, replaced, or rotated
+
+### Requirement: Managed updates are atomic and retain ten previous versions
+
+The application SHALL publish a changed managed file atomically and preserve the previous version before replacement. It SHALL retain the ten most recent previous versions. Equal serialized content SHALL produce no write or backup. Explicit config files SHALL remain untouched.
+
+#### Scenario: First save and unchanged restart
+
+- **WHEN** the managed file is first created
+- **THEN** no backup is made
+- **AND** an identical restart leaves the file and backup set untouched
+
+#### Scenario: An update exceeds backup retention
+
+- **WHEN** a changed managed file is saved and ten backups already exist
+- **THEN** the previous managed version is backed up and the oldest backup is removed
+
+#### Scenario: Saving fails before publication
+
+- **WHEN** the previous version cannot be backed up or the new version cannot be published
+- **THEN** startup reports a persistence error and exits with status 2
+- **AND** the last valid managed file remains intact
+
+#### Scenario: Explicit source aliases the managed destination
+
+- **WHEN** an explicit source names the managed destination and saving is enabled
+- **THEN** startup reports the conflicting paths before modifying either file

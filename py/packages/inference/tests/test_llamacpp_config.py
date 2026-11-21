@@ -48,9 +48,10 @@ def test_accepted_values() -> None:
     assert params.verbose is True
 
 
-def test_missing_model_path_is_rejected() -> None:
-    with pytest.raises(ValueError, match="model_path"):
-        LlamaCppParams.from_mapping({})
+def test_missing_model_path_is_allowed_for_a_configured_backend() -> None:
+    params = LlamaCppParams.from_mapping({})
+    assert params.model_path is None
+    assert params.model is None
 
 
 def test_empty_model_path_is_rejected() -> None:
@@ -117,6 +118,5 @@ def test_model_path_and_model_both_accepted_model_path_wins() -> None:
     assert params.model == "meta-llama/Llama-2-7b-chat-hf"
 
 
-def test_neither_model_path_nor_model_is_rejected() -> None:
-    with pytest.raises(ValueError, match="model_path' or 'model' must be specified"):
-        LlamaCppParams.from_mapping({})
+def test_neither_model_path_nor_model_is_allowed() -> None:
+    assert LlamaCppParams.from_mapping({}).model_path is None

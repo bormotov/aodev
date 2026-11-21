@@ -9,7 +9,7 @@ from aodev_devtools import launcher
 
 def options(command: str = "dev") -> argparse.Namespace:
     return argparse.Namespace(
-        command=command, no_open=True, port=None, config=None, db=None, rebuild=False
+        command=command, no_open=True, port=None, config=[], db=None, rebuild=False
     )
 
 
@@ -104,7 +104,7 @@ def test_ready_dev_forwards_options_and_cleans_up_on_signal(
 
     args = options()
     args.port = 8123
-    args.config = "config.toml"
+    args.config = ["base.toml", "override.toml"]
     args.db = "data.db"
     args.no_open = False
     with (
@@ -122,10 +122,12 @@ def test_ready_dev_forwards_options_and_cleans_up_on_signal(
         "serve",
         "--port",
         "8123",
-        "--config",
-        "config.toml",
         "--db",
         "data.db",
+        "--config",
+        "base.toml",
+        "--config",
+        "override.toml",
         "--verbose",
     ]
     assert starts[1][3]["AODEV_API_ORIGIN"] == "http://127.0.0.1:8123"
