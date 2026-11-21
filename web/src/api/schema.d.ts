@@ -69,6 +69,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get effective startup configuration with provenance
+         * @description Returns the sanitized startup configuration snapshot captured at
+         *     bootstrap: the managed file path, each supported startup option's
+         *     resolved value under its configuration-file key path, the winning
+         *     source for each option, and runtime metadata for components disabled
+         *     by a startup check. Secret values are masked before transmission.
+         *     The snapshot is captured during startup and stays stable for the
+         *     lifetime of the process; editing a startup file on disk does not
+         *     change the served response.
+         */
+        get: operations["getSystemConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/config/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get ordered startup configuration sources
+         * @description Reports the startup layers from lowest to highest priority:
+         *     defaults, the managed file, each explicit config file in the order
+         *     supplied, the configuration environment, and the CLI. Each entry
+         *     includes its kind, location when applicable, and whether startup
+         *     read or applied the layer. A missing managed file appears with its
+         *     intended path and an unread status.
+         */
+        get: operations["getSystemConfigSources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/backends": {
         parameters: {
             query?: never;
@@ -586,7 +638,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Set of supported capability names. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration")[];
         };
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {
@@ -644,6 +696,81 @@ export interface components {
                 /** @description Sanitized startup configuration contents (TOML), null when unavailable or defaults. */
                 contents?: string | null;
             };
+        };
+        /**
+         * @description Sanitized startup configuration snapshot served by getSystemConfig.
+         *     Captured during bootstrap; stable for the lifetime of the process.
+         */
+        SystemConfig: {
+            /** @description Managed configuration file path selected at startup. */
+            managed_path: string | null;
+            /** @description Each supported startup option's resolved value. */
+            options: components["schemas"]["SystemConfigOption"][];
+            /**
+             * @description Runtime metadata for components disabled by a startup check,
+             *     reported separately from their configured options. Null when no
+             *     component is disabled.
+             */
+            components?: components["schemas"]["ConfigComponentRuntime"][] | null;
+        };
+        /**
+         * @description A single startup configuration option projected under its
+         *     configuration-file key path, with the winning source layer.
+         */
+        SystemConfigOption: {
+            /** @description Configuration-file key path as an array of segments. */
+            key: string[];
+            /**
+             * @description Resolved value, JSON-compatible (string, number, boolean, array,
+             *     object or null). Null when the supported option has no effective
+             *     value.
+             */
+            value: unknown;
+            /**
+             * @description Winning source layer for this option: `default`, `managed`,
+             *     `config:<path>` for an explicit config file, `env`, or `cli`.
+             *     The highest-priority layer that explicitly sets a value owns it.
+             */
+            source: string;
+            /**
+             * @description Opaque backend identifier when the option belongs to a backend,
+             *     indexed from the entry's `id`. Null for non-backend options.
+             */
+            backend_id?: string | null;
+        };
+        /**
+         * @description Runtime state and a safe reason for a component disabled by a startup
+         *     platform or prerequisite check, reported separately from its options.
+         */
+        ConfigComponentRuntime: {
+            /** @description Opaque backend identifier. */
+            backend_id: string;
+            /**
+             * @description Runtime state of the component.
+             * @enum {string}
+             */
+            state: "enabled" | "disabled";
+            /** @description Safe reason for disablement, derived from the failure category. */
+            reason: string;
+        };
+        /** @description A single startup layer, ordered from lowest to highest priority. */
+        ConfigSource: {
+            /**
+             * @description Startup layer kind.
+             * @enum {string}
+             */
+            kind: "defaults" | "managed" | "config" | "env" | "cli";
+            /**
+             * @description Absolute path used at resolution for file layers; null for
+             *     defaults, env and CLI.
+             */
+            location?: string | null;
+            /** @description Whether startup read the file or applied the layer. */
+            used: boolean;
+        };
+        /** @description Ordered startup configuration sources from lowest to highest priority. */
+        SystemConfigSources: {
+            sources: components["schemas"]["ConfigSource"][];
         };
     };
     responses: never;
@@ -747,6 +874,66 @@ export interface operations {
             /** @description Inventory unavailable */
             500: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getSystemConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Effective startup configuration snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemConfig"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getSystemConfigSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ordered startup configuration sources */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemConfigSources"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {

@@ -14,6 +14,7 @@ class Capability(Enum):
     turn_events_resume = "turn-events-resume"
     backends = "backends"
     system_inventory = "system-inventory"
+    system_configuration = "system-configuration"
 
 
 class Info(BaseModel):

@@ -25,6 +25,8 @@ tags:
     description: API metadata and capabilities
   - name: inventory
     description: Runtime component inventory and sanitized startup configuration
+  - name: system-configuration
+    description: Read-only effective startup configuration, provenance and runtime disablement
   - name: backends
     description: Inference backend readiness and listing
   - name: sessions
@@ -106,6 +108,72 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '500':
           description: Inventory unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /system/config:
+    get:
+      tags: [system-configuration]
+      operationId: getSystemConfig
+      summary: Get effective startup configuration with provenance
+      description: |
+        Returns the sanitized startup configuration snapshot captured at
+        bootstrap: the managed file path, each supported startup option's
+        resolved value under its configuration-file key path, the winning
+        source for each option, and runtime metadata for components disabled
+        by a startup check. Secret values are masked before transmission.
+        The snapshot is captured during startup and stays stable for the
+        lifetime of the process; editing a startup file on disk does not
+        change the served response.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Effective startup configuration snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemConfig'
+        '401':
+          description: Unauthorized
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /system/config/sources:
+    get:
+      tags: [system-configuration]
+      operationId: getSystemConfigSources
+      summary: Get ordered startup configuration sources
+      description: |
+        Reports the startup layers from lowest to highest priority:
+        defaults, the managed file, each explicit config file in the order
+        supplied, the configuration environment, and the CLI. Each entry
+        includes its kind, location when applicable, and whether startup
+        read or applied the layer. A missing managed file appears with its
+        intended path and an unread status.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Ordered startup configuration sources
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemConfigSources'
+        '401':
+          description: Unauthorized
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
           content:
             application/problem+json:
               schema:
@@ -1178,7 +1246,7 @@ components:
           description: Set of supported capability names.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration]
           uniqueItems: true
       additionalProperties: false
 
@@ -1266,6 +1334,115 @@ components:
               type: ["string", "null"]
               description: Sanitized startup configuration contents (TOML), null when unavailable or defaults.
           additionalProperties: false
+      additionalProperties: false
+
+    SystemConfig:
+      type: object
+      required: [managed_path, options]
+      description: |
+        Sanitized startup configuration snapshot served by getSystemConfig.
+        Captured during bootstrap; stable for the lifetime of the process.
+      properties:
+        managed_path:
+          type: ["string", "null"]
+          description: Managed configuration file path selected at startup.
+        options:
+          type: array
+          description: Each supported startup option's resolved value.
+          items:
+            $ref: '#/components/schemas/SystemConfigOption'
+        components:
+          type: ["array", "null"]
+          description: |
+            Runtime metadata for components disabled by a startup check,
+            reported separately from their configured options. Null when no
+            component is disabled.
+          items:
+            $ref: '#/components/schemas/ConfigComponentRuntime'
+      additionalProperties: false
+
+    SystemConfigOption:
+      type: object
+      required: [key, value, source]
+      description: |
+        A single startup configuration option projected under its
+        configuration-file key path, with the winning source layer.
+      properties:
+        key:
+          type: array
+          description: Configuration-file key path as an array of segments.
+          items:
+            type: string
+        value:
+          description: |
+            Resolved value, JSON-compatible (string, number, boolean, array,
+            object or null). Null when the supported option has no effective
+            value.
+        source:
+          type: string
+          description: |
+            Winning source layer for this option: `default`, `managed`,
+            `config:<path>` for an explicit config file, `env`, or `cli`.
+            The highest-priority layer that explicitly sets a value owns it.
+        backend_id:
+          type: ["string", "null"]
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: |
+            Opaque backend identifier when the option belongs to a backend,
+            indexed from the entry's `id`. Null for non-backend options.
+      additionalProperties: false
+
+    ConfigComponentRuntime:
+      type: object
+      required: [backend_id, state, reason]
+      description: |
+        Runtime state and a safe reason for a component disabled by a startup
+        platform or prerequisite check, reported separately from its options.
+      properties:
+        backend_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque backend identifier.
+        state:
+          type: string
+          enum: [enabled, disabled]
+          description: Runtime state of the component.
+        reason:
+          type: string
+          description: |
+            Safe reason for disablement, derived from the failure category.
+      additionalProperties: false
+
+    ConfigSource:
+      type: object
+      required: [kind, used]
+      description: |
+        A single startup layer, ordered from lowest to highest priority.
+      properties:
+        kind:
+          type: string
+          enum: [defaults, managed, config, env, cli]
+          description: Startup layer kind.
+        location:
+          type: ["string", "null"]
+          description: |
+            Absolute path used at resolution for file layers; null for
+            defaults, env and CLI.
+        used:
+          type: boolean
+          description: Whether startup read the file or applied the layer.
+      additionalProperties: false
+
+    SystemConfigSources:
+      type: object
+      required: [sources]
+      description: |
+        Ordered startup configuration sources from lowest to highest priority.
+      properties:
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigSource'
       additionalProperties: false
 
   parameters:

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/system_config_sources.json",
+  "title": "SystemConfigSources",
+  "description": "Ordered startup configuration sources from lowest to highest priority.",
+  "type": "object",
+  "required": ["sources"],
+  "properties": {
+    "sources": {
+      "type": "array",
+      "description": "Startup layers from lowest to highest priority.",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/config_source.json"
+      }
+    }
+  },
+  "additionalProperties": false
+}

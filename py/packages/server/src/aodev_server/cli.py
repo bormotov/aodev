@@ -69,6 +69,11 @@ from aodev_server.managed_config import (
     resolve_configuration,
     setup_resolved_logging,
 )
+from aodev_server.system_config import (
+    build_system_config,
+    build_system_config_sources,
+    collect_component_runtime,
+)
 from aodev_server.wiring import build_graph
 
 app = typer.Typer(
@@ -1074,6 +1079,7 @@ def serve(
         load_workspace_exec_enabled(configuration.values)
         load_workspace_edit_enabled(configuration.values)
         load_workspace_write_enabled(configuration.values)
+        startup["components"] = collect_component_runtime(startup["loaded"].backends)
 
     resolved = _resolve_runtime_configuration(
         config,
@@ -1145,6 +1151,9 @@ def serve(
     else:
         config_snapshot = ConfigSnapshot(source="defaults", file=None, contents=None)
 
+    system_config = build_system_config(resolved, components=startup.get("components"))
+    system_config_sources = build_system_config_sources(resolved)
+
     app = create_app(
         settings=settings,
         backends=backends_map,
@@ -1159,6 +1168,8 @@ def serve(
         write_enabled=write_enabled,
         memory_obj=services.memory,
         config_snapshot=config_snapshot,
+        system_config=system_config,
+        system_config_sources=system_config_sources,
         clock=services.clock,
         ids=services.ids,
     )

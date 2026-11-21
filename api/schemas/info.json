@@ -19,7 +19,7 @@
       "description": "Set of supported capability names.",
       "items": {
         "type": "string",
-        "enum": ["sessions", "turns", "turn-events-resume", "backends", "system-inventory"]
+        "enum": ["sessions", "turns", "turn-events-resume", "backends", "system-inventory", "system-configuration"]
       },
       "uniqueItems": true
     }

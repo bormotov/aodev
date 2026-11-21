@@ -54,6 +54,7 @@ class ResolvedConfiguration:
     read_sources: tuple[tuple[str, str], ...]
     file_snapshots: tuple[tuple[str, str], ...]
     changes: tuple[ConfigurationChange, ...]
+    startup_sources: tuple[StartupSource, ...]
     default_db_path: Path
 
     def get(self, *path: str, default: Any = None) -> Any:
@@ -74,6 +75,20 @@ class ConfigurationChange:
     previous: Any
     value: Any
     source: str
+
+
+@dataclass(frozen=True, slots=True)
+class StartupSource:
+    """One ordered startup layer, from lowest to highest precedence."""
+
+    kind: str
+    """Layer kind: ``defaults``, ``managed``, ``config``, ``env`` or ``cli``."""
+
+    location: str | None
+    """Absolute path used at resolution for file layers; ``None`` for defaults, env and CLI."""
+
+    used: bool
+    """Whether startup read the file or applied the layer."""
 
 
 def _flat(value: Mapping[str, Any], prefix: tuple[str, ...] = ()):
@@ -219,8 +234,18 @@ def _merge_backends(
         if previous is not None and (kind is None or kind == previous.get("kind")):
             current = previous
         else:
+            # Kind changed (or a new backend with an explicit kind): reset to
+            # kind defaults and discard stale per-option provenance from the
+            # previous kind so a backend changing kind never inherits the
+            # earlier kind's source labels.
             current = copy.deepcopy(kind_defaults.get(kind, {"kind": kind}))
             current["id"] = backend_id
+            if previous is not None:
+                for option in previous:
+                    if option not in {"id", "kind"}:
+                        sources.pop(("backends", backend_id, option), None)
+                sources.pop(("backends", backend_id, "kind"), None)
+                sources.pop(("backends", backend_id, "id"), None)
         for option, option_value in entry.items():
             if option not in {"id", "kind"}:
                 current[str(option)] = option_value
@@ -572,6 +597,11 @@ def resolve_configuration(
     reads: list[tuple[str, str]] = []
     snapshots: list[tuple[str, str]] = []
     changes: list[ConfigurationChange] = []
+    startup_sources: list[StartupSource] = [
+        StartupSource(kind="defaults", location=None, used=True)
+    ]
+    env_used = False
+    cli_used = False
     if managed_path.exists():
         layer, captured = _read_with_text(managed_path, str(managed_path))
         before = copy.deepcopy(values)
@@ -580,6 +610,14 @@ def resolve_configuration(
         _record_layer(before, values, str(managed_path), changes)
         reads.append(("managed", str(managed_path)))
         snapshots.append((str(managed_path), captured))
+        startup_sources.append(StartupSource(kind="managed", location=str(managed_path), used=True))
+    else:
+        # Capture the managed path even when startup found no file, reported
+        # as unread so clients can distinguish it from a layer that supplied
+        # values.
+        startup_sources.append(
+            StartupSource(kind="managed", location=str(managed_path), used=False)
+        )
     for raw_path in config_paths:
         path = Path(raw_path)
         if not path.is_absolute():
@@ -593,6 +631,7 @@ def resolve_configuration(
         _record_layer(before, values, str(path), changes)
         reads.append(("explicit", str(path)))
         snapshots.append((str(path), captured))
+        startup_sources.append(StartupSource(kind="config", location=str(path), used=True))
 
     for key, current in list(_leaves(defaults)):
         if len(key) < 2:
@@ -602,6 +641,7 @@ def resolve_configuration(
             ("logging", "level"): "AODEV_LOG_LEVEL",
         }.get(key, "AODEV_" + "_".join(part.upper() for part in key))
         if env_name in env:
+            env_used = True
             before = copy.deepcopy(values)
             parent = values
             for part in key[:-1]:
@@ -610,6 +650,7 @@ def resolve_configuration(
             sources[key] = env_name
             _record_layer(before, values, env_name, changes)
     if "AODEV_DB" in env:
+        env_used = True
         before = copy.deepcopy(values)
         values.setdefault("storage", {})["path"] = env["AODEV_DB"]
         sources[("storage", "path")] = "AODEV_DB"
@@ -617,6 +658,7 @@ def resolve_configuration(
     for dotted, value in (cli or {}).items():
         if value is None:
             continue
+        cli_used = True
         key = tuple(dotted.split("."))
         before = copy.deepcopy(values)
         parent = values
@@ -633,6 +675,8 @@ def resolve_configuration(
             "server.web_dir": "--web-dir",
         }.get(dotted, "--" + dotted.replace(".", "-"))
         _record_layer(before, values, sources[key], changes)
+    startup_sources.append(StartupSource(kind="env", location=None, used=env_used))
+    startup_sources.append(StartupSource(kind="cli", location=None, used=cli_used))
     _validate_backend_values(values.get("backends", []), env)
     log_level = values.get("logging", {}).get("level", DEFAULT_LOG_LEVEL)
     try:
@@ -648,6 +692,7 @@ def resolve_configuration(
         tuple(reads),
         tuple(snapshots),
         tuple(changes),
+        tuple(startup_sources),
         selected_data_dir / "aodev.db",
     )
 

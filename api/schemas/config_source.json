@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/config_source.json",
+  "title": "ConfigSource",
+  "description": "A single startup layer, ordered from lowest to highest priority.",
+  "type": "object",
+  "required": ["kind", "used"],
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": ["defaults", "managed", "config", "env", "cli"],
+      "description": "Startup layer kind."
+    },
+    "location": {
+      "type": ["string", "null"],
+      "description": "Absolute path used at resolution for file layers; null for defaults, env and CLI."
+    },
+    "used": {
+      "type": "boolean",
+      "description": "Whether startup read the file or applied the layer."
+    }
+  },
+  "additionalProperties": false
+}

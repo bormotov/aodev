@@ -1,0 +1,29 @@
+{
+  "sources": [
+    {
+      "kind": "defaults",
+      "location": null,
+      "used": true
+    },
+    {
+      "kind": "managed",
+      "location": "/data/aodev.toml",
+      "used": true
+    },
+    {
+      "kind": "config",
+      "location": "/home/user/config.toml",
+      "used": true
+    },
+    {
+      "kind": "env",
+      "location": null,
+      "used": true
+    },
+    {
+      "kind": "cli",
+      "location": null,
+      "used": true
+    }
+  ]
+}

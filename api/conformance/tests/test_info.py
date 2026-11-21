@@ -36,7 +36,14 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
     """Capabilities are drawn from the known set."""
     body = _get_info(base_url)
 
-    known = {"sessions", "turns", "turn-events-resume", "backends", "system-inventory"}
+    known = {
+        "sessions",
+        "turns",
+        "turn-events-resume",
+        "backends",
+        "system-inventory",
+        "system-configuration",
+    }
     for cap in body["capabilities"]:
         assert cap in known, f"unknown capability {cap!r}"
 

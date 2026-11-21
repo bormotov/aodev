@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/system_config.json",
+  "title": "SystemConfig",
+  "description": "Sanitized startup configuration snapshot served by getSystemConfig.",
+  "type": "object",
+  "required": ["managed_path", "options"],
+  "properties": {
+    "managed_path": {
+      "type": ["string", "null"],
+      "description": "Managed configuration file path selected at startup."
+    },
+    "options": {
+      "type": "array",
+      "description": "Each supported startup option's resolved value.",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/system_config_option.json"
+      }
+    },
+    "components": {
+      "type": ["array", "null"],
+      "description": "Runtime metadata for components disabled by a startup check. Null when no component is disabled.",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/config_component_runtime.json"
+      }
+    }
+  },
+  "additionalProperties": false
+}

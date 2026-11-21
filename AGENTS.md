@@ -223,6 +223,18 @@ Rules for changing the API contract:
   preserved). It is advertised as the `system-inventory` capability in `GET /v1/info` and requires
   a bearer token when authentication is enabled. The configuration file is captured once at startup
   and never reread on refresh.
+- System configuration: the authenticated `GET /v1/system/config` operation returns effective
+  startup values under their configuration-file key paths (key segments as arrays, backend options
+  carry a separate `backend_id`), per-option winning sources (`default`, `managed`, `config:<path>`,
+  `env`, `cli`), the managed file path, and optional component runtime metadata for components
+  disabled by a startup check (safe reasons only). `GET /v1/system/config/sources` reports the
+  startup layers from lowest to highest priority with their locations and whether startup read or
+  applied them; a missing managed file appears with its intended path and an unread status. Both
+  operations mask secrets before transmission (credential-bearing URLs are redacted, environment
+  reference names are preserved, unclassified values are withheld) and serve a snapshot captured
+  during startup — editing a startup file on disk does not change the served responses. They are
+  advertised as the `system-configuration` capability in `GET /v1/info`, require a bearer token
+  when authentication is enabled, and are omitted (404) when no startup snapshot is supplied.
 - `llama-cpp-python` is a required dependency of `aodev-inference`, installed by default with
   `uv sync`. It is imported lazily, only when a `llamacpp` backend is created.
 - Backend capabilities and error policy: every `InferenceBackend` declares a `Capabilities`

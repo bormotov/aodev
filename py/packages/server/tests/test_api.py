@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from pathlib import Path
 
 import pytest
 from aodev_core.domain import (
@@ -180,9 +181,7 @@ def test_static_hosting_is_public_confined_and_keeps_api_auth(tmp_path, monkeypa
 def test_web_config_bootstrap_uses_selected_palette(tmp_path):
     root = tmp_path / "web"
     root.mkdir()
-    client = TestClient(
-        _build_app(settings=_settings(web_dir=str(root), web_palette="sand"))
-    )
+    client = TestClient(_build_app(settings=_settings(web_dir=str(root), web_palette="sand")))
     response = client.get("/web-config.js")
     assert response.status_code == 200
     assert 'dataset.palette = "sand"' in response.text
@@ -369,6 +368,125 @@ def test_inventory_response_shape():
     assert set(body["storage"]) == {"type", "path", "details"}
     assert set(body["memory"]) == {"implementation", "details"}
     assert set(body["config"]) == {"source", "file", "contents"}
+
+
+def _system_config_app(*, with_snapshot=True, **overrides):
+    from aodev_server.managed_config import resolve_configuration
+    from aodev_server.system_config import (
+        build_system_config,
+        build_system_config_sources,
+    )
+
+    settings = _settings(**overrides)
+    store = InMemorySessionStore()
+    backend = FakeBackend()
+    system_config = None
+    system_config_sources = None
+    if with_snapshot:
+        resolved = resolve_configuration(cwd=Path("/tmp"))
+        system_config = build_system_config(resolved)
+        system_config_sources = build_system_config_sources(resolved)
+    return create_app(
+        settings=settings,
+        backends={"stub": backend},
+        store=store,
+        turn_store=store,
+        tools=FakeTools(),
+        memory_obj=StubMemory(),
+        config_snapshot=capture_config_snapshot(None),
+        system_config=system_config,
+        system_config_sources=system_config_sources,
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+
+
+def test_system_config_requires_authentication():
+    client = TestClient(
+        _system_config_app(auth_enabled=True, token="secret-token", token_env="TEST_WEB_TOKEN")
+    )
+    response = client.get("/v1/system/config")
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"
+    assert "WWW-Authenticate" in response.headers
+
+    response = client.get("/v1/system/config", headers={"Authorization": "Bearer secret-token"})
+    assert response.status_code == 200
+
+    response = client.get("/v1/system/config/sources")
+    assert response.status_code == 401
+    assert "WWW-Authenticate" in response.headers
+
+    response = client.get(
+        "/v1/system/config/sources", headers={"Authorization": "Bearer secret-token"}
+    )
+    assert response.status_code == 200
+
+
+def test_system_config_auth_disabled():
+    client = TestClient(_system_config_app(auth_enabled=False))
+    response = client.get("/v1/system/config")
+    assert response.status_code == 200
+    body = response.json()
+    assert "managed_path" in body
+    assert isinstance(body["options"], list)
+    response = client.get("/v1/system/config/sources")
+    assert response.status_code == 200
+    body = response.json()
+    assert isinstance(body["sources"], list)
+    assert body["sources"][0]["kind"] == "defaults"
+
+
+def test_system_config_missing_snapshot_returns_404():
+    client = TestClient(_system_config_app(with_snapshot=False))
+    response = client.get("/v1/system/config")
+    assert response.status_code == 404
+    response = client.get("/v1/system/config/sources")
+    assert response.status_code == 404
+
+
+def test_info_advertises_system_configuration():
+    client = TestClient(_system_config_app())
+    response = client.get("/v1/info")
+    assert response.status_code == 200
+    body = response.json()
+    assert "system-configuration" in body["capabilities"]
+
+    # Without a snapshot, the capability is not advertised.
+    client_no_snapshot = TestClient(_system_config_app(with_snapshot=False))
+    response = client_no_snapshot.get("/v1/info")
+    assert "system-configuration" not in response.json()["capabilities"]
+
+
+def test_system_config_response_validates():
+    client = TestClient(_system_config_app())
+    response = client.get("/v1/system/config")
+    assert response.status_code == 200
+    body = response.json()
+    assert isinstance(body["managed_path"], str)
+    assert isinstance(body["options"], list)
+    for option in body["options"]:
+        assert "key" in option
+        assert isinstance(option["key"], list)
+        assert "value" in option
+        assert "source" in option
+        assert option["source"] in ("default", "managed", "env", "cli") or option[
+            "source"
+        ].startswith("config:")
+
+
+def test_system_config_sources_response_validates():
+    client = TestClient(_system_config_app())
+    response = client.get("/v1/system/config/sources")
+    assert response.status_code == 200
+    body = response.json()
+    assert isinstance(body["sources"], list)
+    kinds = [entry["kind"] for entry in body["sources"]]
+    assert kinds[0] == "defaults"
+    assert kinds[-1] == "cli"
+    for entry in body["sources"]:
+        assert "used" in entry
+        assert isinstance(entry["used"], bool)
 
 
 def test_backends(client_and_store):

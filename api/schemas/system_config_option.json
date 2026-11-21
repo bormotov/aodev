@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/system_config_option.json",
+  "title": "SystemConfigOption",
+  "description": "A single startup configuration option projected under its configuration-file key path, with the winning source layer.",
+  "type": "object",
+  "required": ["key", "value", "source"],
+  "properties": {
+    "key": {
+      "type": "array",
+      "description": "Configuration-file key path as an array of segments.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "value": {
+      "description": "Resolved value, JSON-compatible. Null when the supported option has no effective value."
+    },
+    "source": {
+      "type": "string",
+      "description": "Winning source layer for this option: `default`, `managed`, `config:<path>`, `env`, or `cli`."
+    },
+    "backend_id": {
+      "type": ["string", "null"],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Opaque backend identifier when the option belongs to a backend. Null for non-backend options."
+    }
+  },
+  "additionalProperties": false
+}

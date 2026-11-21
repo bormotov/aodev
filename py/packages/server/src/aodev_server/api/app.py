@@ -296,10 +296,7 @@ class _AuthMiddleware:
                 scope["method"] in {"GET", "HEAD"}
                 and (
                     _web_file(self._settings.web_dir, scope["path"]) is not None
-                    or (
-                        self._settings.web_dir is not None
-                        and scope["path"] == "/web-config.js"
-                    )
+                    or (self._settings.web_dir is not None and scope["path"] == "/web-config.js")
                 )
             )
         ):
@@ -486,6 +483,8 @@ def create_app(
     write_enabled: bool = False,
     memory_obj: Any = None,
     config_snapshot: ConfigSnapshot | None = None,
+    system_config: Any = None,
+    system_config_sources: Any = None,
     clock,
     ids,
 ) -> Starlette:
@@ -496,6 +495,11 @@ def create_app(
     backend's declared tool mode and the configured workspace root. ``inventory_tools``,
     when given, is used for the protected inventory endpoint; otherwise the
     default backend's registry is used.
+
+    When ``system_config`` is supplied (a sanitized ``SystemConfig`` snapshot
+    captured at startup), the protected ``getSystemConfig`` and
+    ``getSystemConfigSources`` routes are registered and the
+    ``system-configuration`` capability is advertised.
     """
 
     runner = TurnRunner(
@@ -525,18 +529,21 @@ def create_app(
     # ------------------------------------------------------------------ routes
 
     async def get_info(request: Request) -> Response:
+        capabilities = [
+            "sessions",
+            "turns",
+            "turn-events-resume",
+            "backends",
+            "system-inventory",
+        ]
+        if system_config is not None:
+            capabilities.append("system-configuration")
         return _json_response(
             request,
             info_dto(
                 version="1.0.0",
                 implementation="python-mvp",
-                capabilities=[
-                    "sessions",
-                    "turns",
-                    "turn-events-resume",
-                    "backends",
-                    "system-inventory",
-                ],
+                capabilities=capabilities,
             ).model_dump(mode="json"),
         )
 
@@ -565,6 +572,36 @@ def create_app(
             "config": config,
         }
         dto = inventory_models.Inventory.model_validate(payload)
+        return _json_response(request, dto.model_dump(mode="json"))
+
+    async def get_system_config(request: Request) -> Response:
+        """Protected effective startup configuration snapshot with provenance."""
+
+        if system_config is None:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/not-found",
+                title="Not found",
+                status=404,
+                code="not_found",
+                detail="system configuration snapshot is not available.",
+            )
+        dto = system_config
+        return _json_response(request, dto.model_dump(mode="json"))
+
+    async def get_system_config_sources(request: Request) -> Response:
+        """Protected ordered startup configuration sources."""
+
+        if system_config_sources is None:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/not-found",
+                title="Not found",
+                status=404,
+                code="not_found",
+                detail="system configuration sources are not available.",
+            )
+        dto = system_config_sources
         return _json_response(request, dto.model_dump(mode="json"))
 
     async def list_backends(request: Request) -> Response:
@@ -1017,10 +1054,7 @@ def create_app(
 
     async def web_config(request: Request) -> Response:
         """Return the selected public UI palette as a same-origin bootstrap."""
-        script = (
-            "document.documentElement.dataset.palette = "
-            f"{json.dumps(settings.web_palette)};\n"
-        )
+        script = f"document.documentElement.dataset.palette = {json.dumps(settings.web_palette)};\n"
         return Response(
             script,
             media_type="application/javascript",
@@ -1038,6 +1072,8 @@ def create_app(
         Route("/v1/info", get_info, methods=["GET"]),
         Route("/v1/me", get_me, methods=["GET"]),
         Route("/v1/inventory", get_inventory, methods=["GET"]),
+        Route("/v1/system/config", get_system_config, methods=["GET"]),
+        Route("/v1/system/config/sources", get_system_config_sources, methods=["GET"]),
         Route("/v1/backends", list_backends, methods=["GET"]),
         Route("/v1/backends/{backend_id}", get_backend, methods=["GET"]),
         Route("/v1/backends/{backend_id}/check", check_backend, methods=["POST"]),

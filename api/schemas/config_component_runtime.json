@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/config_component_runtime.json",
+  "title": "ConfigComponentRuntime",
+  "description": "Runtime state and a safe reason for a component disabled by a startup platform or prerequisite check.",
+  "type": "object",
+  "required": ["backend_id", "state", "reason"],
+  "properties": {
+    "backend_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Opaque backend identifier."
+    },
+    "state": {
+      "type": "string",
+      "enum": ["enabled", "disabled"],
+      "description": "Runtime state of the component."
+    },
+    "reason": {
+      "type": "string",
+      "description": "Safe reason for disablement, derived from the failure category."
+    }
+  },
+  "additionalProperties": false
+}
