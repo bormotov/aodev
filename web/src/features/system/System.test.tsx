@@ -26,13 +26,14 @@ const connection = {
   capabilities: ["sessions"],
 };
 
-function renderSystem() {
-  return render(<System connection={connection} />);
+function renderSystem(section?: string) {
+  return render(<System connection={connection} section={section} />);
 }
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  window.history.replaceState(null, "", "/#/system");
   mocks.get.mockClear();
   mocks.post.mockClear();
   mocks.patch.mockClear();
@@ -209,8 +210,7 @@ it("displays inventory storage, memory, config and tools when supported", async 
   await screen.findByText("data/aodev.db");
   await screen.findByText("in-memory");
   await screen.findByText("aodev.toml");
-  await screen.findByText("echo");
-  await screen.findByText("available");
+  await screen.findByText(/echo/);
 });
 
 it("renders sanitized configuration contents as text", async () => {
@@ -321,27 +321,32 @@ function mockConfigSystem(
 
 it("loads effective configuration only when its capability is advertised", async () => {
   mockConfigSystem(["sessions"]);
-  renderSystem();
-  await screen.findByText("aodev");
+  renderSystem("server");
+  await screen.findByRole("heading", { name: "System" });
   expect(mocks.get).not.toHaveBeenCalledWith("/system/config");
+  expect(mocks.get).not.toHaveBeenCalledWith("/system/config/sources");
 });
 
 it("renders source details, backend identity and the pending restart count", async () => {
   mockConfigSystem();
-  renderSystem();
+  renderSystem("server");
   await screen.findByText("Effective configuration");
   expect((await screen.findAllByText("File")).length).toBeGreaterThan(0);
-  expect(screen.getByText("team.toml")).toBeTruthy();
-  expect(screen.getByText("Backend: local")).toBeTruthy();
   expect(
-    screen.getByText("4 configuration options are staged for restart."),
+    await screen.findByText("4 configuration options are staged for restart."),
   ).toBeTruthy();
   expect(screen.getByText("runtime.toml")).toBeTruthy();
   expect(
     screen.getAllByText("Overridden by File (runtime.toml).").length,
   ).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole("tab", { name: /Backends/ }));
+  expect(screen.getByText("team.toml")).toBeTruthy();
+  expect(screen.getAllByText("Backend: local").length).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole("tab", { name: /Logging/ }));
   expect(screen.getByText("Masked value changed")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: /Storage/ }));
   expect(screen.getByText("Removal staged")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: /Server/ }));
   expect(screen.getByRole("button", { name: "Edit server.host" })).toBeTruthy();
   expect(
     screen.queryByRole("button", { name: "Edit server.exec_unknown" }),
@@ -351,9 +356,144 @@ it("renders source details, backend identity and the pending restart count", asy
   ).toBeNull();
 });
 
+it("shows ordered startup source locations and statuses on System", async () => {
+  mockConfigSystem();
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "aodev",
+          version: "1.0",
+          capabilities: ["system-configuration"],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/system/config")
+      return configResponse({ managed_path: "/data/aodev.toml", options: [] });
+    if (path === "/system/config/sources")
+      return {
+        data: {
+          sources: [
+            { kind: "defaults", used: true },
+            { kind: "managed", location: "/data/aodev.toml", used: false },
+            { kind: "config", location: "/etc/runtime.toml", used: true },
+            { kind: "config", location: "/etc/team.toml", used: true },
+            { kind: "env", used: true },
+          ],
+        },
+      };
+    return { data: undefined };
+  });
+  renderSystem();
+  await screen.findByText("/etc/runtime.toml");
+  expect(screen.getByText("/etc/team.toml")).toBeTruthy();
+  expect(screen.getByText("/data/aodev.toml")).toBeTruthy();
+  const lines =
+    screen.getByRole("heading", { name: "Startup sources" }).parentElement
+      ?.textContent ?? "";
+  expect(lines.indexOf("Built-in defaults")).toBeLessThan(
+    lines.indexOf("Managed"),
+  );
+  expect(lines.indexOf("Managed")).toBeLessThan(
+    lines.indexOf("/etc/runtime.toml"),
+  );
+  expect(lines.indexOf("/etc/runtime.toml")).toBeLessThan(
+    lines.indexOf("/etc/team.toml"),
+  );
+  expect(lines.indexOf("/etc/team.toml")).toBeLessThan(
+    lines.indexOf("Environment"),
+  );
+  expect(screen.getByText(/Not read/)).toBeTruthy();
+});
+
+it("uses a route selected section and falls back for an unavailable section", async () => {
+  mockConfigSystem();
+  renderSystem("storage");
+  expect(
+    (await screen.findByRole("tab", { name: /Storage/ })).getAttribute(
+      "aria-selected",
+    ),
+  ).toBe("true");
+  cleanup();
+  mockConfigSystem();
+  renderSystem("missing-section");
+  expect(
+    (await screen.findByRole("tab", { name: "System" })).getAttribute(
+      "aria-selected",
+    ),
+  ).toBe("true");
+});
+
+it("groups equal backend option names by ID and shows startup disablement reasons", async () => {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "aodev",
+          version: "1.0",
+          capabilities: ["system-configuration"],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/system/config")
+      return configResponse({
+        managed_path: null,
+        options: [
+          {
+            key: ["backends", "model"],
+            backend_id: "alpha",
+            value: "a",
+            source: "default",
+          },
+          {
+            key: ["backends", "model"],
+            backend_id: "beta",
+            value: "b",
+            source: "default",
+          },
+        ],
+        components: [
+          {
+            backend_id: "alpha",
+            state: "disabled",
+            reason: "Missing prerequisite.",
+          },
+        ],
+      });
+    return { data: undefined };
+  });
+  renderSystem("backends");
+  expect(await screen.findByText("Missing prerequisite.")).toBeTruthy();
+  expect(screen.getAllByText("Backend: alpha").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("Backend: beta").length).toBeGreaterThan(0);
+  expect(screen.getByText("a")).toBeTruthy();
+  expect(screen.getByText("b")).toBeTruthy();
+});
+
+it("keeps runtime details visible when startup source history fails", async () => {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "aodev",
+          version: "1.0",
+          capabilities: ["system-configuration"],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/system/config/sources") throw new Error("offline");
+    return { data: undefined };
+  });
+  renderSystem();
+  expect(await screen.findByText("aodev")).toBeTruthy();
+  expect(
+    await screen.findByText("Startup source history is unavailable."),
+  ).toBeTruthy();
+});
+
 it("infers a scalar editor from a default and opens a labelled accessible dialog", async () => {
   mockConfigSystem();
-  renderSystem();
+  renderSystem("server");
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit server.host" }),
   );
@@ -372,7 +512,8 @@ it("infers a scalar editor from a default and opens a labelled accessible dialog
 
 it("uses a switch for boolean options and leaves blank masked values unchanged", async () => {
   mockConfigSystem();
-  renderSystem();
+  renderSystem("server");
+  fireEvent.click(await screen.findByRole("tab", { name: "Workspace" }));
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit workspace.exec_enabled" }),
   );
@@ -382,6 +523,7 @@ it("uses a switch for boolean options and leaves blank masked values unchanged",
   fireEvent.keyDown(screen.getByRole("checkbox"), { key: "Escape" });
   await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
+  fireEvent.click(screen.getByRole("tab", { name: /Logging/ }));
   fireEvent.click(screen.getByRole("button", { name: "Edit logging.file" }));
   const secret = await screen.findByLabelText("file");
   expect((secret as HTMLInputElement).type).toBe("password");
@@ -397,7 +539,7 @@ it("submits one typed option with the exact revision and reset as null", async (
     data: { changes: [] },
     response: new Response(null, { headers: { ETag: '"rev-2"' } }),
   });
-  renderSystem();
+  renderSystem("server");
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit server.port" }),
   );
@@ -426,7 +568,7 @@ it("submits one typed option with the exact revision and reset as null", async (
 
 it("validates integer fields and sends backend edits with their ID", async () => {
   mockConfigSystem();
-  renderSystem();
+  renderSystem("server");
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit server.port" }),
   );
@@ -442,6 +584,7 @@ it("validates integer fields and sends backend edits with their ID", async () =>
     await new Promise((resolve) => setTimeout(resolve, 25));
     return { data: { changes: [] }, response: new Response(null) };
   });
+  fireEvent.click(screen.getByRole("tab", { name: /Backends/ }));
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit backends.model" }),
   );
@@ -513,7 +656,7 @@ it("reconciles a successful save with the latest running and pending values", as
     },
     response: new Response(null, { headers: { ETag: '"rev-2"' } }),
   });
-  renderSystem();
+  renderSystem("server");
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit server.port" }),
   );
@@ -553,7 +696,7 @@ it("does not show a restart notice after a no-op save", async () => {
     data: { changes: [] },
     response: new Response(null, { headers: { ETag: '"rev-1"' } }),
   });
-  renderSystem();
+  renderSystem("server");
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit server.host" }),
   );
@@ -590,7 +733,7 @@ it("reports a saved write when its refresh fails without repeating the PATCH", a
     data: { changes: [] },
     response: new Response(null, { headers: { ETag: '"rev-2"' } }),
   });
-  renderSystem();
+  renderSystem("server");
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit server.host" }),
   );
@@ -615,7 +758,7 @@ it("shows validation beside the field and clears it when the draft changes", asy
     error: { title: "Invalid", detail: "Port must be in range." },
     response: new Response(null, { status: 400 }),
   });
-  renderSystem();
+  renderSystem("server");
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit server.port" }),
   );
@@ -668,7 +811,7 @@ it("reloads a conflicted revision and requires an explicit resubmission", async 
     data: { changes: [] },
     response: new Response(null, { headers: { ETag: '"rev-3"' } }),
   });
-  renderSystem();
+  renderSystem("server");
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit server.port" }),
   );
@@ -723,7 +866,8 @@ it("clears a secret draft when a revision conflict reloads the row", async () =>
     error: { title: "Conflict" },
     response: new Response(null, { status: 412 }),
   });
-  renderSystem();
+  renderSystem("server");
+  fireEvent.click(await screen.findByRole("tab", { name: /Backends/ }));
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit backends.base_url" }),
   );
@@ -761,7 +905,7 @@ it("disables conflicted saves when the reload fails", async () => {
     error: { title: "Conflict" },
     response: new Response(null, { status: 412 }),
   });
-  renderSystem();
+  renderSystem("server");
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit server.port" }),
   );
@@ -782,7 +926,7 @@ it("keeps configuration visible but removes edit actions after read-only rejecti
     error: { title: "Read only", detail: "Managed writes are disabled." },
     response: new Response(null, { status: 403 }),
   });
-  renderSystem();
+  renderSystem("server");
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit server.host" }),
   );
@@ -820,7 +964,7 @@ it("withholds edit controls when the configuration has no strong revision", asyn
       };
     return { data: undefined };
   });
-  renderSystem();
+  renderSystem("server");
   expect(await screen.findByText("Effective configuration")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Edit server.port" })).toBeNull();
   expect(screen.getByText(/no usable managed revision/)).toBeTruthy();
@@ -842,7 +986,8 @@ it("keeps inventory visible when configuration loading fails", async () => {
     if (path === "/system/config") return { error: { title: "unavailable" } };
     return { data: undefined };
   });
-  renderSystem();
+  renderSystem("server");
+  fireEvent.click(await screen.findByRole("tab", { name: "System" }));
   expect(await screen.findByText("sqlite")).toBeTruthy();
   expect(
     await screen.findByText("Could not load effective configuration."),
@@ -851,12 +996,25 @@ it("keeps inventory visible when configuration loading fails", async () => {
 
 it("reloads effective configuration from the System refresh action", async () => {
   mockConfigSystem();
-  renderSystem();
+  renderSystem("server");
   await screen.findByText("Effective configuration");
+  fireEvent.click(await screen.findByRole("tab", { name: "Workspace" }));
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await vi.waitFor(() =>
     expect(
       mocks.get.mock.calls.filter(([path]) => path === "/system/config"),
     ).toHaveLength(2),
   );
+  await vi.waitFor(() =>
+    expect(
+      mocks.get.mock.calls.filter(
+        ([path]) => path === "/system/config/sources",
+      ),
+    ).toHaveLength(2),
+  );
+  expect(
+    screen
+      .getByRole("tab", { name: "Workspace" })
+      .getAttribute("aria-selected"),
+  ).toBe("true");
 });

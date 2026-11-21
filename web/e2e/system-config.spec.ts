@@ -74,6 +74,33 @@ test("System config editing works by keyboard at a narrow viewport in both theme
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
   await page.goto("/#/system");
+  await page.getByRole("tab", { name: "Server" }).click();
+  await expect(page).toHaveURL(/#\/system#server$/);
+  await page.getByRole("tab", { name: "Backends" }).click();
+  await expect(page).toHaveURL(/#\/system#backends$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/system#server$/);
+  await expect(page.getByRole("tab", { name: "Server" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.goBack();
+  await expect(page.getByRole("tab", { name: "System" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.goForward();
+  await expect(page.getByRole("tab", { name: "Server" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.goForward();
+  await expect(page.getByRole("tab", { name: "Backends" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.getByRole("tab", { name: "Server" }).click();
+  await page.goForward();
   await expect(
     page.getByRole("heading", { name: "Effective configuration" }),
   ).toBeVisible();

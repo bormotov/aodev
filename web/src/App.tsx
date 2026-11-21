@@ -172,7 +172,7 @@ export function App() {
       );
       break;
     case "system":
-      content = <System connection={connection} />;
+      content = <System connection={connection} section={route.section} />;
       break;
     case "backend":
       content = (

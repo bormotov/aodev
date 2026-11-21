@@ -12,7 +12,7 @@ export type Route =
   | { name: "landing" }
   | { name: "new" }
   | { name: "session"; sessionId: string }
-  | { name: "system" }
+  | { name: "system"; section?: string }
   | { name: "backend"; backendId: string }
   | { name: "not-found"; path: string };
 
@@ -77,7 +77,18 @@ function normalize(hash: string): string {
 
 /** Resolve the current hash (with or without `#`) into a typed route. */
 export function resolveRoute(hash: string): Route {
-  const path = normalize(hash);
+  const rawHash = hash.startsWith("#") ? hash.slice(1) : hash;
+  const [pathPart, sectionPart] = rawHash.split("#", 2);
+  const path = normalize(pathPart ?? rawHash);
+  if (path === "/system" && sectionPart !== undefined) {
+    let section = sectionPart;
+    try {
+      section = decodeURIComponent(sectionPart);
+    } catch {
+      section = "";
+    }
+    return section ? { name: "system", section } : { name: "system" };
+  }
   for (const definition of ROUTE_TABLE) {
     const route = definition.match(path);
     if (route) return route;
@@ -95,7 +106,9 @@ export function routeHref(route: Route): string {
     case "session":
       return `#/sessions/${encodeURIComponent(route.sessionId)}`;
     case "system":
-      return "#/system";
+      return route.section
+        ? `#/system#${encodeURIComponent(route.section)}`
+        : "#/system";
     case "backend":
       return `#/system/backends/${encodeURIComponent(route.backendId)}`;
     case "not-found":

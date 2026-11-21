@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApi, type Info } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
-import { Button, EmptyState, KeyValueList } from "../../components/ui";
+import { pushRoute, resolveRoute, routeHref } from "../../app/routes";
+import { Tooltip, TooltipProvider } from "../../components/overlays";
+import { EmptyState, IconButton, KeyValueList } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { BackendRow } from "./BackendRow";
@@ -12,9 +14,18 @@ declare const __UI_VERSION__: string;
 declare const __BUILD_TIME__: string | undefined;
 declare const __COMMIT__: string | undefined;
 
-export function System({ connection }: { connection: ConnectionInfo }) {
-  // Memoize the client so `load` stays stable; otherwise the effect below
-  // re-runs every render and the page never settles out of its refreshing state.
+type Option = components["schemas"]["SystemConfigOption"];
+type Change = components["schemas"]["SystemConfigChange"];
+type ConfigSource = components["schemas"]["ConfigSource"];
+type Tab = { key: string; label: string; description: string };
+
+export function System({
+  connection,
+  section,
+}: {
+  connection: ConnectionInfo;
+  section?: string;
+}) {
   const api = useMemo(
     () => createApi(connection.baseUrl, connection.token, () => {}),
     [connection.baseUrl, connection.token],
@@ -26,9 +37,30 @@ export function System({ connection }: { connection: ConnectionInfo }) {
   const [inventory, setInventory] = useState<
     components["schemas"]["Inventory"] | null
   >(null);
+  const [sources, setSources] = useState<ConfigSource[] | null>(null);
+  const [sourceError, setSourceError] = useState(false);
+  const [configOptions, setConfigOptions] = useState<Option[]>([]);
+  const [changes, setChanges] = useState<Change[]>([]);
+  const [runtimeComponents, setRuntimeComponents] = useState<
+    components["schemas"]["ConfigComponentRuntime"][]
+  >([]);
+  const [managedPath, setManagedPath] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState("");
+  const [requestedSection, setRequestedSection] = useState(section);
+  const lastHash = useRef(window.location.hash);
+  useEffect(() => setRequestedSection(section), [section]);
+  useEffect(() => {
+    const onHashChange = () => {
+      if (window.location.hash === lastHash.current) return;
+      lastHash.current = window.location.hash;
+      const route = resolveRoute(window.location.hash);
+      if (route.name === "system") setRequestedSection(route.section);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   const load = useCallback(async () => {
     setRefreshKey((key) => key + 1);
@@ -45,15 +77,30 @@ export function System({ connection }: { connection: ConnectionInfo }) {
           setBackends(backendsResult.data.backends ?? []);
         if (infoResult.data.capabilities?.includes("system-inventory")) {
           try {
-            const inventoryResult = await api.GET("/inventory");
-            if (inventoryResult.data) setInventory(inventoryResult.data);
+            const result = await api.GET("/inventory");
+            if (result.data) setInventory(result.data);
           } catch {
             setInventory(null);
           }
         }
-      } else if (backendsResult.data) {
+        if (infoResult.data.capabilities?.includes("system-configuration")) {
+          try {
+            const result = await api.GET("/system/config/sources");
+            if (result.data) {
+              setSources(result.data.sources);
+              setSourceError(false);
+            } else {
+              setSourceError(true);
+            }
+          } catch {
+            setSourceError(true);
+          }
+        } else {
+          setSources(null);
+          setSourceError(false);
+        }
+      } else if (backendsResult.data)
         setBackends(backendsResult.data.backends ?? []);
-      }
     } catch {
       setError(ui.infoLoadError);
     } finally {
@@ -65,136 +112,330 @@ export function System({ connection }: { connection: ConnectionInfo }) {
     void load();
   }, [load]);
 
+  const onConfigState = useCallback(
+    (
+      options: Option[],
+      pendingChanges: Change[],
+      runtime: components["schemas"]["ConfigComponentRuntime"][],
+      path: string | null,
+    ) => {
+      setConfigOptions(options);
+      setChanges(pendingChanges);
+      setRuntimeComponents(runtime);
+      setManagedPath(path);
+    },
+    [],
+  );
+  const knownTabs: Tab[] = [
+    { key: "system", label: ui.systemTab, description: ui.systemDescription },
+    { key: "server", label: ui.serverTab, description: ui.serverDescription },
+    {
+      key: "workspace",
+      label: ui.workspaceTab,
+      description: ui.workspaceDescription,
+    },
+    {
+      key: "backends",
+      label: ui.backendsTab,
+      description: ui.backendsDescription,
+    },
+  ];
+  const additional = [
+    ...new Set(
+      configOptions
+        .filter((o) => !o.backend_id)
+        .map((o) => o.key[0])
+        .filter(
+          (k): k is string => !!k && !knownTabs.some((tab) => tab.key === k),
+        ),
+    ),
+  ].sort();
+  const tabs = [
+    ...knownTabs,
+    ...additional.map((key) => ({
+      key,
+      label: key[0].toUpperCase() + key.slice(1),
+      description: ui.genericConfigDescription(key),
+    })),
+  ];
+  const selectedKey =
+    requestedSection && tabs.some((tab) => tab.key === requestedSection)
+      ? requestedSection
+      : "system";
+  const pendingCount = configOptions.filter((o) =>
+    Object.hasOwn(o, "pending_value"),
+  ).length;
+  const overrides = new Set(
+    changes
+      .filter((change) => change.overridden_by)
+      .map((change) => `${change.backend_id ?? ""}:${change.key.join(".")}`),
+  );
+  const tabHasChanges = (key: string) =>
+    configOptions.some((option) => {
+      const belongs =
+        key === "backends"
+          ? !!option.backend_id
+          : !option.backend_id && option.key[0] === key;
+      return (
+        belongs &&
+        (Object.hasOwn(option, "pending_value") ||
+          overrides.has(`${option.backend_id ?? ""}:${option.key.join(".")}`) ||
+          (Object.hasOwn(option, "pending_value") &&
+            (option.source.startsWith("config:") ||
+              ["env", "cli"].some(
+                (p) => option.source === p || option.source.startsWith(`${p}:`),
+              ))))
+      );
+    });
   const tokenInUse = connection.token ? "yes" : "no";
 
   return (
     <Page
       title={ui.systemTitle}
       actions={
-        <Button type="button" onClick={() => void load()} disabled={refreshing}>
-          {refreshing ? ui.refreshing : ui.refresh}
-        </Button>
+        <TooltipProvider>
+          <Tooltip text={ui.refresh}>
+            <IconButton
+              label={ui.refresh}
+              onClick={() => void load()}
+              disabled={refreshing}
+            >
+              ↻
+            </IconButton>
+          </Tooltip>
+        </TooltipProvider>
       }
     >
       {error && <p role="alert">{error}</p>}
       <div className="system-page">
-        <section className="system-section">
-          <h2>{ui.systemSnapshot}</h2>
-          <KeyValueList
-            items={[
-              {
-                label: ui.implementation,
-                value: info?.implementation ?? ui.notAvailable,
-              },
-              { label: ui.version, value: info?.version ?? ui.notAvailable },
-              {
-                label: ui.capabilities,
-                value: info?.capabilities?.join(", ") ?? ui.notAvailable,
-              },
-              { label: ui.uiVersion, value: __UI_VERSION__ },
-              { label: ui.buildTime, value: __BUILD_TIME__ ?? ui.notAvailable },
-              { label: ui.commit, value: __COMMIT__ ?? ui.notAvailable },
-            ]}
-          />
-        </section>
-        {info?.capabilities?.includes("system-configuration") && (
-          <ConfigurationSection api={api} info={info} refreshKey={refreshKey} />
+        {pendingCount > 0 && (
+          <output className="config-restart">
+            {ui.restartNotice(pendingCount)}
+          </output>
         )}
-        <section className="system-section">
-          <h2>{ui.backends}</h2>
-          {backends.length === 0 && (
-            <EmptyState title={ui.noSessions} headingLevel={3} />
-          )}
-          <ul className="system-backends">
-            {backends.map((backend) => (
-              <BackendRow
-                key={backend.id}
-                connection={connection}
-                backend={backend}
-                onNavigate={(id) => {
-                  window.location.hash = `#/system/backends/${encodeURIComponent(id)}`;
-                }}
-              />
-            ))}
-          </ul>
-        </section>
-        <section className="system-section">
-          <h2>{ui.connectionInfo}</h2>
-          <KeyValueList
-            items={[
-              { label: ui.baseUrl, value: connection.baseUrl },
-              { label: ui.tokenInUse, value: tokenInUse },
-            ]}
-          />
-        </section>
-        {info?.capabilities?.includes("system-inventory") ? (
-          <section className="system-section">
-            <h2>{ui.inventory}</h2>
-            <KeyValueList
-              items={[
-                {
-                  label: ui.storage,
-                  value: inventory?.storage.type ?? ui.notAvailable,
-                },
-                {
-                  label: ui.storagePath,
-                  value: inventory?.storage.path ?? ui.notAvailable,
-                },
-                {
-                  label: ui.memory,
-                  value: inventory?.memory.implementation ?? ui.notAvailable,
-                },
-                {
-                  label: ui.configFile,
-                  value: inventory?.config.file ?? ui.notAvailable,
-                },
-                {
-                  label: ui.configSource,
-                  value:
+        <div
+          className="system-tabs"
+          role="tablist"
+          aria-label={ui.systemTitle}
+          onKeyDown={(event) => {
+            const current = tabs.findIndex((tab) => tab.key === selectedKey);
+            let next = current;
+            if (event.key === "ArrowRight") next = (current + 1) % tabs.length;
+            else if (event.key === "ArrowLeft")
+              next = (current - 1 + tabs.length) % tabs.length;
+            else if (event.key === "Home") next = 0;
+            else if (event.key === "End") next = tabs.length - 1;
+            else return;
+            event.preventDefault();
+            document.getElementById(`system-tab-${tabs[next].key}`)?.focus();
+          }}
+        >
+          {tabs.map((tab) => (
+            <button
+              key={tab.key}
+              id={`system-tab-${tab.key}`}
+              type="button"
+              role="tab"
+              aria-selected={tab.key === selectedKey}
+              aria-controls={`system-panel-${tab.key}`}
+              tabIndex={tab.key === selectedKey ? 0 : -1}
+              onClick={() => {
+                const next = tab.key === "system" ? undefined : tab.key;
+                setRequestedSection(next);
+                lastHash.current = routeHref({ name: "system", section: next });
+                pushRoute({ name: "system", section: next });
+              }}
+            >
+              {tab.label}
+              {tabHasChanges(tab.key) && (
+                <>
+                  <span aria-hidden="true" className="system-tab-indicator">
+                    •
+                  </span>
+                  <span className="sr-only">{ui.tabHasChanges}</span>
+                </>
+              )}
+            </button>
+          ))}
+        </div>
+        <section
+          id={`system-panel-${selectedKey}`}
+          role="tabpanel"
+          aria-labelledby={`system-tab-${selectedKey}`}
+          className="system-tab-panel"
+        >
+          <p>{tabs.find((tab) => tab.key === selectedKey)?.description}</p>
+          {selectedKey === "system" && (
+            <>
+              <section className="system-section">
+                <h2>{ui.systemSnapshot}</h2>
+                <KeyValueList
+                  items={[
                     {
-                      file: ui.configSourceFile,
-                      defaults: ui.configSourceDefaults,
-                      unavailable: ui.configSourceUnavailable,
-                    }[inventory?.config.source ?? "unavailable"] ??
-                    ui.configSourceUnavailable,
-                },
-              ]}
-            />
-            {inventory?.config.contents ? (
-              <div className="system-section">
-                <h3>{ui.configContents}</h3>
-                <pre>{inventory.config.contents}</pre>
-              </div>
-            ) : (
-              inventory?.config.source === "defaults" && (
-                <p>{ui.configContentsPlaceholder}</p>
-              )
-            )}
-            <div className="system-section">
-              <h3>{ui.tools}</h3>
-              {inventory && inventory.tools.length > 0 ? (
-                <ul>
-                  {inventory.tools.map((tool) => (
-                    <li key={tool.name}>
-                      {tool.name}{" "}
-                      <span className="tag">
-                        {{
-                          available: ui.toolAvailable,
-                          unavailable: ui.toolUnavailable,
-                          unknown: ui.toolUnknown,
-                        }[tool.availability] ?? ui.toolUnknown}
-                      </span>
-                    </li>
+                      label: ui.implementation,
+                      value: info?.implementation ?? ui.notAvailable,
+                    },
+                    {
+                      label: ui.version,
+                      value: info?.version ?? ui.notAvailable,
+                    },
+                    {
+                      label: ui.capabilities,
+                      value: info?.capabilities?.join(", ") ?? ui.notAvailable,
+                    },
+                    { label: ui.uiVersion, value: __UI_VERSION__ },
+                    {
+                      label: ui.buildTime,
+                      value: __BUILD_TIME__ ?? ui.notAvailable,
+                    },
+                    { label: ui.commit, value: __COMMIT__ ?? ui.notAvailable },
+                  ]}
+                />
+              </section>
+              {info?.capabilities?.includes("system-configuration") && (
+                <section className="system-section">
+                  <h2>{ui.configSources}</h2>
+                  {sourceError ? (
+                    <output>{ui.configSourcesUnavailable}</output>
+                  ) : (
+                    <ol>
+                      {(sources ?? []).map((source) => (
+                        <li
+                          key={`${source.kind}:${source.location ?? ""}:${source.used}`}
+                        >
+                          {source.kind === "config"
+                            ? ui.configSourceConfig
+                            : {
+                                defaults: ui.configSourceDefaults,
+                                managed: ui.configSourceManaged,
+                                env: ui.configSourceEnv,
+                                cli: ui.configSourceCli,
+                              }[source.kind]}
+                          {source.location && (
+                            <>
+                              {" "}
+                              — <code>{source.location}</code>
+                            </>
+                          )}{" "}
+                          —{" "}
+                          {source.kind === "managed" || source.kind === "config"
+                            ? source.used
+                              ? ui.configSourceRead
+                              : ui.configSourceUnread
+                            : source.used
+                              ? ui.configSourceUsed
+                              : ui.configSourceUnused}
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                  <p>{ui.configSourcePrecedence}</p>
+                  {managedPath && (
+                    <p>
+                      {ui.configManagedFile}: <code>{managedPath}</code>
+                    </p>
+                  )}
+                </section>
+              )}
+              <section className="system-section">
+                <h2>{ui.backends}</h2>
+                {backends.length === 0 && (
+                  <EmptyState title={ui.noSessions} headingLevel={3} />
+                )}
+                <ul className="system-backends">
+                  {backends.map((backend) => (
+                    <BackendRow
+                      key={backend.id}
+                      connection={connection}
+                      backend={backend}
+                      onNavigate={(id) => {
+                        window.location.hash = `#/system/backends/${encodeURIComponent(id)}`;
+                      }}
+                    />
                   ))}
                 </ul>
-              ) : (
-                <p>{ui.configContentsPlaceholder}</p>
-              )}
-            </div>
-          </section>
-        ) : info ? (
-          <p>{ui.inventoryUnsupported}</p>
-        ) : null}
+              </section>
+              <section className="system-section">
+                <h2>{ui.connectionInfo}</h2>
+                <KeyValueList
+                  items={[
+                    { label: ui.baseUrl, value: connection.baseUrl },
+                    { label: ui.tokenInUse, value: tokenInUse },
+                  ]}
+                />
+              </section>
+              {info?.capabilities?.includes("system-inventory") ? (
+                <section className="system-section">
+                  <h2>{ui.inventory}</h2>
+                  <KeyValueList
+                    items={[
+                      {
+                        label: ui.storage,
+                        value: inventory?.storage.type ?? ui.notAvailable,
+                      },
+                      {
+                        label: ui.storagePath,
+                        value: inventory?.storage.path ?? ui.notAvailable,
+                      },
+                      {
+                        label: ui.memory,
+                        value:
+                          inventory?.memory.implementation ?? ui.notAvailable,
+                      },
+                      {
+                        label: ui.configFile,
+                        value: inventory?.config.file ?? ui.notAvailable,
+                      },
+                      {
+                        label: ui.configSource,
+                        value:
+                          {
+                            file: ui.configSourceFile,
+                            defaults: ui.configSourceDefaults,
+                            unavailable: ui.configSourceUnavailable,
+                          }[inventory?.config.source ?? "unavailable"] ??
+                          ui.configSourceUnavailable,
+                      },
+                    ]}
+                  />
+                  {inventory?.config.contents ? (
+                    <pre>{inventory.config.contents}</pre>
+                  ) : (
+                    inventory?.config.source === "defaults" && (
+                      <p>{ui.configContentsPlaceholder}</p>
+                    )
+                  )}
+                  <h3>{ui.tools}</h3>
+                  {inventory?.tools.map((tool) => (
+                    <p key={tool.name}>
+                      {tool.name} —{" "}
+                      {{
+                        available: ui.toolAvailable,
+                        unavailable: ui.toolUnavailable,
+                        unknown: ui.toolUnknown,
+                      }[tool.availability] ?? ui.toolUnknown}
+                    </p>
+                  ))}
+                </section>
+              ) : info ? (
+                <p>{ui.inventoryUnsupported}</p>
+              ) : null}
+            </>
+          )}
+          {info?.capabilities?.includes("system-configuration") ? (
+            <ConfigurationSection
+              api={api}
+              info={info}
+              refreshKey={refreshKey}
+              sectionKey={selectedKey}
+              components={runtimeComponents}
+              onStateChange={onConfigState}
+              hidden={selectedKey === "system"}
+            />
+          ) : (
+            selectedKey !== "system" && <p>{ui.configUnavailable}</p>
+          )}
+        </section>
       </div>
     </Page>
   );

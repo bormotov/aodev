@@ -9,6 +9,8 @@ it.each([
   ["#/sessions/", { name: "landing" }],
   ["#/new", { name: "new" }],
   ["#/system", { name: "system" }],
+  ["#/system#backends", { name: "system", section: "backends" }],
+  ["#/system#logging%20extra", { name: "system", section: "logging extra" }],
   ["#/sessions/abc-123", { name: "session", sessionId: "abc-123" }],
   ["#/sessions/abc%2D123?_=1", { name: "session", sessionId: "abc-123" }],
   ["#/system/backends/stub", { name: "backend", backendId: "stub" }],
@@ -39,6 +41,11 @@ it.each([
   [{ name: "new" } as const, "#/new"],
   [{ name: "session", sessionId: "a b" } as const, "#/sessions/a%20b"],
   [{ name: "system" } as const, "#/system"],
+  [{ name: "system", section: "backends" } as const, "#/system#backends"],
+  [
+    { name: "system", section: "logging extra" } as const,
+    "#/system#logging%20extra",
+  ],
   [{ name: "backend", backendId: "stub" } as const, "#/system/backends/stub"],
 ] as const)("builds the href for %o", (route, href) => {
   expect(routeHref(route)).toBe(href);

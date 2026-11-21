@@ -1,4 +1,5 @@
 import * as Dialog from "@radix-ui/react-dialog";
+import type { ReactNode } from "react";
 import {
   useCallback,
   useEffect,
@@ -25,6 +26,8 @@ type EditorSpec = {
   integer?: boolean;
 };
 type ResolvedEditorSpec = EditorSpec & { kind: EditorKind };
+const EMPTY_OPTIONS: Option[] = [];
+const EMPTY_COMPONENTS: components["schemas"]["ConfigComponentRuntime"][] = [];
 
 const EDITORS: Record<string, EditorSpec> = {
   "storage.path": { kind: "text" },
@@ -138,10 +141,23 @@ export function ConfigurationSection({
   api,
   info,
   refreshKey,
+  sectionKey,
+  components,
+  onStateChange,
+  hidden = false,
 }: {
   api: Api;
   info: Info;
   refreshKey: number;
+  sectionKey: string;
+  components: components["schemas"]["ConfigComponentRuntime"][];
+  onStateChange: (
+    options: Option[],
+    changes: components["schemas"]["SystemConfigChange"][],
+    runtime: components["schemas"]["ConfigComponentRuntime"][],
+    managedPath: string | null,
+  ) => void;
+  hidden?: boolean;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -194,16 +210,27 @@ export function ConfigurationSection({
     }
   }, [load, refreshKey]);
 
-  const options = snapshot?.data.options ?? [];
-  const pendingCount = options.filter((option) =>
-    Object.hasOwn(option, "pending_value"),
-  ).length;
+  const options = snapshot?.data.options ?? EMPTY_OPTIONS;
+  useEffect(
+    () =>
+      onStateChange(
+        options,
+        mutationChanges,
+        snapshot?.data.components ?? EMPTY_COMPONENTS,
+        snapshot?.data.managed_path ?? null,
+      ),
+    [options, mutationChanges, onStateChange, snapshot],
+  );
   const selectedSpec = selected ? editorFor(selected) : null;
   const closeEditor = () => {
     setSelected(null);
     setConflict(false);
     setConflictReady(false);
-    window.setTimeout(() => lastEditTrigger.current?.focus(), 0);
+    window.setTimeout(() => {
+      const trigger = lastEditTrigger.current;
+      if (trigger?.isConnected && !trigger.closest("[hidden]")) trigger.focus();
+      else document.getElementById(`system-tab-${sectionKey}`)?.focus();
+    }, 0);
   };
 
   async function save(
@@ -312,15 +339,80 @@ export function ConfigurationSection({
     }
   }
 
+  const visibleOptions =
+    sectionKey === "backends"
+      ? options.filter((option) => option.backend_id)
+      : options.filter(
+          (option) => !option.backend_id && option.key[0] === sectionKey,
+        );
+  const backendIds = [
+    ...new Set([
+      ...options.flatMap((option) =>
+        option.backend_id ? [option.backend_id] : [],
+      ),
+      ...components.map((component) => component.backend_id),
+    ]),
+  ].sort();
+  const configuredContent: ReactNode =
+    sectionKey === "backends" ? (
+      backendIds.length ? (
+        backendIds.map((id) => (
+          <section className="system-section" key={id}>
+            <h3>{ui.configBackend(id)}</h3>
+            {components.find(
+              (component) =>
+                component.backend_id === id && component.state === "disabled",
+            )?.reason && (
+              <output>
+                {
+                  components.find(
+                    (component) =>
+                      component.backend_id === id &&
+                      component.state === "disabled",
+                  )?.reason
+                }
+              </output>
+            )}
+            {visibleOptions
+              .filter((option) => option.backend_id === id)
+              .map(renderOption)}
+          </section>
+        ))
+      ) : (
+        <p>{ui.configSectionEmpty}</p>
+      )
+    ) : visibleOptions.length ? (
+      visibleOptions.map(renderOption)
+    ) : (
+      <p>{ui.configSectionEmpty}</p>
+    );
+
+  function renderOption(option: Option) {
+    return (
+      <ConfigOptionRow
+        key={`${option.key.join("/")}:${option.backend_id ?? ""}`}
+        option={option}
+        changes={mutationChanges}
+        editable={!!canWrite && !!editorFor(option)}
+        onEdit={(target) => {
+          lastEditTrigger.current = target;
+          setConflict(false);
+          setConflictReady(false);
+          setSaveError("");
+          setSelected(option);
+        }}
+      />
+    );
+  }
+
   return (
-    <section className="system-section" aria-labelledby="system-config-title">
+    <section
+      hidden={hidden}
+      className="system-section"
+      aria-labelledby="system-config-title"
+    >
       <h2 id="system-config-title">{ui.effectiveConfiguration}</h2>
       {loadError && <p role="alert">{loadError}</p>}
-      {pendingCount > 0 && (
-        <output className="config-restart">
-          {ui.restartNotice(pendingCount)}
-        </output>
-      )}
       {readOnly && <output>{ui.configReadOnly}</output>}
       {!canWrite &&
         !readOnly &&
@@ -332,21 +424,7 @@ export function ConfigurationSection({
           {ui.configManagedFile}: {snapshot.data.managed_path}
         </p>
       )}
-      {options.map((option) => (
-        <ConfigOptionRow
-          key={`${option.key.join("/")}:${option.backend_id ?? ""}`}
-          option={option}
-          changes={mutationChanges}
-          editable={!!canWrite && !!editorFor(option)}
-          onEdit={(target) => {
-            lastEditTrigger.current = target;
-            setConflict(false);
-            setConflictReady(false);
-            setSaveError("");
-            setSelected(option);
-          }}
-        />
-      ))}
+      {configuredContent}
       {selected && selectedSpec && (
         <ConfigEditor
           option={selected}
