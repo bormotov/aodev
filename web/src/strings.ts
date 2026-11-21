@@ -70,6 +70,7 @@ export const text = {
   getStarted: "Create or select a session to get started.",
   copyCode: "Copy code",
   toolResult: "Tool result",
+  unsupportedContent: (type: string) => `Unsupported content: ${type}`,
   tool: "Tool",
   loadSessionError: "Could not load session",
   loadMessagesError: "Could not load messages",

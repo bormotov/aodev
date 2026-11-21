@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
  * - Serves the built WebUI from `web/dist`.
  * - Serves fixed API fixtures (fixed timestamps) so the output is reproducible.
  * - Fixes the browser clock, locale and time zone so dates render identically.
- * - Captures eight images (four subjects across both themes) into `web/screenshots/`
+ * - Captures 24 images (four subjects across three palettes and both themes) into `web/screenshots/`
  *   with stable names. The output directory is git-ignored.
  */
 import { chromium } from "@playwright/test";
@@ -23,6 +23,7 @@ const BASE = `http://127.0.0.1:${PORT}`;
 
 const NOW = new Date("2026-01-15T12:00:00.000Z");
 const CONTEXT = { locale: "en-US", timezoneId: "UTC" };
+const PALETTES = ["blue", "brown", "sand"];
 
 // --- deterministic API fixtures -------------------------------------------
 const T = (iso) => iso;
@@ -220,46 +221,55 @@ async function main() {
   const browser = await chromium.launch();
   try {
     for (const subject of SUBJECTS) {
-      for (const theme of ["light", "dark"]) {
-        const context = await browser.newContext({
-          ...CONTEXT,
-          viewport: subject.viewport,
-          colorScheme: theme,
-        });
-        const page = await context.newPage();
-        await page.clock.install({ time: NOW });
-        await page.addInitScript(
-          ([url, token]) => {
-            localStorage.setItem("aodev.url", url);
-            localStorage.setItem("aodev.token", token);
-          },
-          [BASE, "shots-token"],
-        );
-        await page.route("**/v1/**", (route) => {
-          const url = new URL(route.request().url());
-          const body = fixtures(url);
-          if (body === null) return route.fulfill({ status: 404, body: "{}" });
-          return route.fulfill({
-            status: 200,
-            contentType: "application/json",
-            body: JSON.stringify(body),
+      for (const palette of PALETTES) {
+        for (const theme of ["light", "dark"]) {
+          const context = await browser.newContext({
+            ...CONTEXT,
+            viewport: subject.viewport,
+            colorScheme: theme,
           });
-        });
-        await page.goto(`${BASE}/${subject.hash}`, { waitUntil: "load" });
-        // Wait for the app shell to render, then let layout settle (fonts).
-        await page.waitForSelector("main", { timeout: 10_000 });
-        await page.waitForTimeout(250);
-        const name = `${subject.name}-${theme}.png`;
-        await page.screenshot({ path: join(OUT, name) });
-        console.log(`web-shots: wrote ${name}`);
-        await context.close();
+          const page = await context.newPage();
+          await page.clock.install({ time: NOW });
+          await page.addInitScript(
+            ([url, token]) => {
+              localStorage.setItem("aodev.url", url);
+              localStorage.setItem("aodev.token", token);
+            },
+            [BASE, "shots-token"],
+          );
+          await page.route("**/v1/**", (route) => {
+            const url = new URL(route.request().url());
+            const body = fixtures(url);
+            if (body === null)
+              return route.fulfill({ status: 404, body: "{}" });
+            return route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify(body),
+            });
+          });
+          await page.route("**/web-config.js", (route) =>
+            route.fulfill({
+              contentType: "application/javascript",
+              body: `document.documentElement.dataset.palette = "${palette}";`,
+            }),
+          );
+          await page.goto(`${BASE}/${subject.hash}`, { waitUntil: "load" });
+          // Wait for the app shell to render, then let layout settle (fonts).
+          await page.waitForSelector("main", { timeout: 10_000 });
+          await page.waitForTimeout(250);
+          const name = `${subject.name}-${palette}-${theme}.png`;
+          await page.screenshot({ path: join(OUT, name) });
+          console.log(`web-shots: wrote ${name}`);
+          await context.close();
+        }
       }
     }
   } finally {
     await browser.close();
     server.close();
   }
-  console.log(`web-shots: 8 images in ${OUT}`);
+  console.log(`web-shots: 24 images in ${OUT}`);
 }
 
 main().catch((err) => {

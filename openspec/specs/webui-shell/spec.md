@@ -14,11 +14,12 @@ Authenticated routes SHALL share a sidebar, a single page header, main content a
 - **THEN** the chat composer appears in the footer and the footer collapses on System
 
 ### Requirement: Compact page header
-The page header SHALL contain the page title, breadcrumbs for nested pages and any page actions. The product mark and wide-screen collapse control SHALL appear in the sidebar. At narrow widths the drawer opener SHALL be available in the page header.
+The page header SHALL contain the page title, breadcrumbs for nested pages and any page actions. The product mark and wide-screen collapse control SHALL appear in the sidebar. At narrow widths the drawer opener SHALL be available in the page header. The product header SHALL use minimal vertical space while keeping the app name visible.
 
 #### Scenario: Desktop header height
 - **WHEN** an authenticated page is viewed at 1280 × 800 CSS pixels with default browser text settings
 - **THEN** there is one page header of at most 48 CSS pixels and no global top bar above it
+- **AND** the app-name header remains compact
 
 ### Requirement: Responsive navigation
 The sidebar SHALL offer New chat, a session filter, grouped sessions, System with a connection indicator, and Sign out. Its collapsed state SHALL persist on wide screens. On narrow screens it SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.

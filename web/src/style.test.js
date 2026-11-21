@@ -60,3 +60,47 @@ it("styles the shared primitives", () => {
   ])
     expect(css).toContain(selector);
 });
+
+it("keeps the product and conversation headers compact", () => {
+  const css = readFileSync("src/style.css", "utf8");
+  expect(css).toContain("--header-height: 2.5rem");
+  expect(css).toContain(".page-actions .icon-btn");
+  expect(css).toContain("width: 1.75rem;");
+  expect(css).toContain(".chip");
+  expect(css).toContain("padding: 0.05rem 0.375rem;");
+});
+
+it("assigns transcript roles through semantic palette variables", () => {
+  const css = readFileSync("src/style.css", "utf8");
+  for (const token of [
+    "--chat-user-bg",
+    "--chat-assistant-bg",
+    "--chat-tool-bg",
+    "--chat-auxiliary-bg",
+    "background: var(--chat-user-bg)",
+    "background: var(--chat-assistant-bg)",
+    "background: var(--chat-tool-bg)",
+    "background: var(--chat-auxiliary-bg)",
+  ])
+    expect(css).toContain(token);
+});
+
+it("uses the blue palette by default in light and dark system themes", () => {
+  const css = readFileSync("src/style.css", "utf8");
+  expect(css).toContain(":root:not([data-palette])");
+  expect(css).toContain(':root[data-palette="blue"]');
+  expect(css).toContain("--chat-user-bg: #e8efff");
+  expect(css).toContain("--chat-user-bg: #23365b");
+});
+
+it("defines brown and sand palettes through semantic theme variables", () => {
+  const css = readFileSync("src/style.css", "utf8");
+  for (const palette of ['[data-palette="brown"]', '[data-palette="sand"]'])
+    expect(css).toContain(palette);
+  expect(css).toContain("--chat-user-bg: #e5d5c5");
+  expect(css).toContain("--chat-user-bg: #493626");
+  expect(css).toContain("--chat-user-bg: #eee2c7");
+  expect(css).toContain("--chat-ink: #332b1d");
+  expect(css).toContain("color: var(--chat-ink)");
+  expect(css).toContain("color: var(--chat-link)");
+});

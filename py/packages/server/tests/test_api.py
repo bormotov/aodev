@@ -165,11 +165,27 @@ def test_static_hosting_is_public_confined_and_keeps_api_auth(tmp_path, monkeypa
     assert response.status_code == 200 and response.text == "hello"
     assert "default-src 'none'" in response.headers["content-security-policy"]
     assert client.get("/app.js").text == "export {}"
+    config = client.get("/web-config.js")
+    assert config.status_code == 200
+    assert 'dataset.palette = "blue"' in config.text
+    assert config.headers["cache-control"] == "no-store"
+    assert client.get("/web-config.js").status_code == 200
     assert client.get("/v1/sessions").status_code == 401
     assert client.get("/link.txt").status_code != 200
     assert client.get("/missing.js").status_code != 200
     assert client.get("/%2e%2e/secret.txt").status_code != 200
     assert TestClient(_build_app()).get("/").status_code == 404
+
+
+def test_web_config_bootstrap_uses_selected_palette(tmp_path):
+    root = tmp_path / "web"
+    root.mkdir()
+    client = TestClient(
+        _build_app(settings=_settings(web_dir=str(root), web_palette="sand"))
+    )
+    response = client.get("/web-config.js")
+    assert response.status_code == 200
+    assert 'dataset.palette = "sand"' in response.text
 
 
 def test_session_list_cursor_advances_to_distinct_page():

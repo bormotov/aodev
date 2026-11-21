@@ -34,6 +34,7 @@ KNOWN_SERVER_FIELDS = {
     "cancel_wait_seconds",
     "shutdown_grace_seconds",
     "web_dir",
+    "web_palette",
 }
 
 KNOWN_STORAGE_FIELDS = {"path"}

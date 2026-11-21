@@ -80,8 +80,9 @@ function MarkdownText({ value }: { value: string }) {
 }
 
 type ContentBlock =
-  | { kind: "text"; text: string }
-  | { kind: "reasoning"; text: string };
+  | { key: string; kind: "text"; text: string }
+  | { key: string; kind: "reasoning"; text: string }
+  | { key: string; kind: "unknown"; type: string };
 
 /**
  * Group message content into renderable blocks.
@@ -96,21 +97,31 @@ type ContentBlock =
 function contentBlocks(content: Message["content"]): ContentBlock[] {
   const blocks: ContentBlock[] = [];
   let textRun = "";
+  let textStart = 0;
   const flush = () => {
     if (textRun) {
-      blocks.push({ kind: "text", text: textRun });
+      blocks.push({ key: `text-${textStart}`, kind: "text", text: textRun });
       textRun = "";
     }
   };
-  for (const part of content) {
+  for (const [partIndex, part] of content.entries()) {
     if (part.type === "text" && typeof part.text === "string") {
+      if (!textRun) textStart = partIndex;
       textRun += part.text;
     } else if (part.type === "reasoning" && typeof part.text === "string") {
       flush();
-      blocks.push({ kind: "reasoning", text: part.text });
+      blocks.push({
+        key: `reasoning-${partIndex}`,
+        kind: "reasoning",
+        text: part.text,
+      });
     } else {
-      // Unknown/other typed parts are boundaries but are not rendered.
       flush();
+      blocks.push({
+        key: `unknown-${partIndex}`,
+        kind: "unknown",
+        type: part.type,
+      });
     }
   }
   flush();
@@ -125,38 +136,91 @@ export function TranscriptMessage({ message }: { message: Message }) {
   const generation =
     message.role === "assistant" ? message.generation : undefined;
   return (
-    <article>
+    <article
+      className={`transcript-message transcript-message-${message.role}`}
+      data-message-role={message.role}
+    >
       <strong>{message.role}</strong>
       {message.role === "assistant" ? (
-        contentBlocks(message.content).map((block, i) =>
+        contentBlocks(message.content).map((block) =>
           block.kind === "reasoning" ? (
-            // biome-ignore lint/suspicious/noArrayIndexKey: Blocks are immutable and have no contract identifiers.
-            <details key={`${message.id}-${i}`}>
+            <details
+              key={`${message.id}-${block.key}`}
+              className="transcript-block transcript-block-auxiliary"
+            >
               <summary>{ui.thinking}</summary>
               {block.text}
             </details>
+          ) : block.kind === "unknown" ? (
+            <details
+              key={`${message.id}-${block.key}`}
+              className="transcript-block transcript-block-auxiliary"
+            >
+              <summary>{ui.unsupportedContent(block.type)}</summary>
+            </details>
           ) : (
-            // biome-ignore lint/suspicious/noArrayIndexKey: Blocks are immutable and have no contract identifiers.
-            <MarkdownText key={`${message.id}-${i}`} value={block.text} />
+            <div
+              key={`${message.id}-${block.key}`}
+              className="transcript-block transcript-block-assistant"
+            >
+              <MarkdownText value={block.text} />
+            </div>
           ),
         )
       ) : message.role === "tool" ? (
-        <details>
-          <summary>{ui.toolResult}</summary>
-          <pre>{formatToolResult(text)}</pre>
-        </details>
+        <>
+          {text && (
+            <details className="transcript-block transcript-block-tool">
+              <summary>{ui.toolResult}</summary>
+              <pre>{formatToolResult(text)}</pre>
+            </details>
+          )}
+          {contentBlocks(message.content)
+            .filter((block) => block.kind === "unknown")
+            .map((block) => (
+              <details
+                key={`${message.id}-${block.key}`}
+                className="transcript-block transcript-block-auxiliary"
+              >
+                <summary>
+                  {ui.unsupportedContent(
+                    block.kind === "unknown" ? block.type : "unknown",
+                  )}
+                </summary>
+              </details>
+            ))}
+        </>
       ) : (
-        <p>{text}</p>
+        contentBlocks(message.content).map((block) =>
+          block.kind === "unknown" ? (
+            <details
+              key={`${message.id}-${block.key}`}
+              className="transcript-block transcript-block-auxiliary"
+            >
+              <summary>{ui.unsupportedContent(block.type)}</summary>
+            </details>
+          ) : (
+            <div
+              key={`${message.id}-${block.key}`}
+              className="transcript-block transcript-block-user"
+            >
+              <p>{block.text}</p>
+            </div>
+          ),
+        )
       )}
       {message.role === "assistant" &&
         message.tool_calls?.map((call) => (
-          <details key={call.id}>
+          <details
+            key={call.id}
+            className="transcript-block transcript-block-auxiliary"
+          >
             <summary>{ui.toolName(call.name)}</summary>
             <pre>{JSON.stringify(call.arguments, null, 2)}</pre>
           </details>
         ))}
       {generation && (
-        <small>
+        <small className="transcript-block transcript-block-auxiliary">
           {[
             generation.backend_id,
             generation.model,
@@ -790,15 +854,21 @@ export function Chat({
                   const step = draft.steps[block.index];
                   if (!step) return null;
                   return (
-                    <article key={`step-${block.index}`}>
+                    <article
+                      className="transcript-message transcript-message-assistant"
+                      data-message-role="assistant"
+                      key={`step-${block.index}`}
+                    >
                       <strong>{ui.assistant}</strong>
                       {step.reasoning && (
-                        <details>
+                        <details className="transcript-block transcript-block-auxiliary">
                           <summary>{ui.thinking}</summary>
                           {step.reasoning}
                         </details>
                       )}
-                      <p>{step.text || ui.waiting}</p>
+                      <div className="transcript-block transcript-block-assistant">
+                        <p>{step.text || ui.waiting}</p>
+                      </div>
                     </article>
                   );
                 })()
@@ -806,14 +876,17 @@ export function Chat({
                   const tool = draft.tools.find((item) => item.id === block.id);
                   if (!tool) return null;
                   return (
-                    <details key={`tool-${tool.id}`}>
+                    <details
+                      key={`tool-${tool.id}`}
+                      className="transcript-block transcript-block-auxiliary"
+                    >
                       <summary>{ui.toolName(tool.name)}</summary>
                       <pre>{JSON.stringify(tool.arguments, null, 2)}</pre>
-                      <pre>
-                        {tool.result === undefined
-                          ? ""
-                          : formatToolResult(tool.result)}
-                      </pre>
+                      {tool.result !== undefined && (
+                        <pre className="transcript-block transcript-block-tool">
+                          {formatToolResult(tool.result)}
+                        </pre>
+                      )}
                     </details>
                   );
                 })(),

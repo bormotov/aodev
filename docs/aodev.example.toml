@@ -38,6 +38,8 @@ n_gpu_layers = -1
 [server]
 # Optional: serve a built WebUI from this directory.
 # web_dir = "web/dist"
+# WebUI chat palette: blue (default), brown, or sand.
+web_palette = "blue"
 host = "127.0.0.1"
 port = 8000
 # When this environment variable is unset, use a private .token file beside

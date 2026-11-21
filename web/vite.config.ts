@@ -4,7 +4,10 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   plugins: [react()],
   server: {
-    proxy: { "/v1": process.env.AODEV_API_ORIGIN ?? "http://127.0.0.1:8000" },
+    proxy: {
+      "/v1": process.env.AODEV_API_ORIGIN ?? "http://127.0.0.1:8000",
+      "/web-config.js": process.env.AODEV_API_ORIGIN ?? "http://127.0.0.1:8000",
+    },
   },
   define: {
     __UI_VERSION__: JSON.stringify(process.env.npm_package_version ?? "0.0.0"),

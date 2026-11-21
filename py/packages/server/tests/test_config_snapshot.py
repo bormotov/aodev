@@ -48,6 +48,7 @@ def test_valid_config_is_sanitized(tmp_path) -> None:
         'base_url = "http://user:secret@localhost:11434"\napi_key_env = "OLLAMA_API_KEY"\n'
         '[server]\nhost = "127.0.0.1"\nport = 8000\n'
         'token_env = "AODEV_TOKEN"\n'
+        'web_palette = "sand"\n'
         'unknown_field = "should be redacted"\n'
         '[storage]\npath = "data/aodev.db"\n'
         'nested_unknown = { secret = "x" }\n',
@@ -59,6 +60,7 @@ def test_valid_config_is_sanitized(tmp_path) -> None:
     assert snapshot.contents is not None
     assert "OLLAMA_API_KEY" in snapshot.contents  # env var name preserved
     assert "AODEV_TOKEN" in snapshot.contents  # env var name preserved
+    assert 'web_palette = "sand"' in snapshot.contents
     assert "secret" not in snapshot.contents  # URL password redacted
     assert "should be redacted" not in snapshot.contents  # unknown field redacted
     assert "[redacted]" in snapshot.contents

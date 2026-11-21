@@ -52,6 +52,20 @@ def test_web_dir_precedence_and_invalid_directory(tmp_path, monkeypatch) -> None
         load_server_settings({}, web_dir=str(tmp_path / "missing"))
 
 
+def test_web_palette_default_supported_values_and_validation(monkeypatch) -> None:
+    assert load_server_settings({}).web_palette == "blue"
+    for palette in ("blue", "brown", "sand"):
+        assert load_server_settings({"server": {"web_palette": palette}}).web_palette == palette
+    with pytest.raises(ConfigError, match="server.web_palette"):
+        load_server_settings({"server": {"web_palette": "purple"}})
+
+    monkeypatch.setenv("AODEV_SERVER_WEB_PALETTE", "brown")
+    assert load_server_settings({"server": {"web_palette": "sand"}}).web_palette == "brown"
+    assert load_server_settings(
+        {"server": {"web_palette": "sand"}}, web_palette="blue"
+    ).web_palette == "blue"
+
+
 def test_option_beats_environment_and_default(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("AODEV_CONFIG", str(tmp_path / "env.toml"))
     option = tmp_path / "option.toml"

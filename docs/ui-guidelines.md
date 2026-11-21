@@ -40,5 +40,5 @@ Use backend IDs as labels where the API supplies those IDs. Leave participant na
 
 ## Visual review
 
-- Run `just web-shots` to capture deterministic review screenshots into the git-ignored `web/screenshots/`. It serves the built UI over fixed API fixtures with a fixed browser clock, locale and time zone, so the images are reproducible.
+- Run `just web-shots` to capture 24 deterministic review screenshots into the git-ignored `web/screenshots/`: conversation, empty chat, System and a narrow viewport across blue, brown and sand palettes in both themes. It serves the built UI over fixed API fixtures with a fixed browser clock, locale and time zone, so the images are reproducible.
 - The command writes eight images covering conversation, empty chat, System and a narrow viewport, each in light and dark themes. Inspect them after visual changes to check information placement, spacing, density and both themes at a glance.

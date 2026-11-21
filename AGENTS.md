@@ -202,7 +202,8 @@ Rules for changing the API contract:
 - HTTP server configuration: the `[server]` table in the config file (overridable via CLI options or
   `AODEV_SERVER_*` environment variables) sets `host`, `port`, `token_env`, `cors_origins`,
   `event_retention_seconds`, `max_retained_turns`, `max_events_per_turn`, `max_request_bytes`,
-  `cancel_wait_seconds`, `shutdown_grace_seconds` and optional `web_dir` (also `--web-dir` or
+  `cancel_wait_seconds`, `shutdown_grace_seconds`, `web_palette` (`blue`, `brown` or `sand`, default
+  `blue`, also `AODEV_SERVER_WEB_PALETTE`) and optional `web_dir` (also `--web-dir` or
   `AODEV_SERVER_WEB_DIR`), which serves a built UI from `/`. The default bind is loopback (`127.0.0.1`);
   bearer auth is enabled by default. The environment variable named by `token_env` takes precedence
   over the private `.token` file beside the database. `aodev token` prints the credential,
@@ -337,8 +338,9 @@ Product code never imports `devtools` or `xtask`.
   `api/openapi.yaml`; never edit them by hand. Fix contract gaps in `api/` first.
 - `just web-install`, `web-gen`, `web-gen-check`, `web-dev`, `web-build`, `web-test`,
   `web-lint`, `web-e2e` and `web-shots` are the web workflow entry points.
-- `just web-shots` writes eight deterministic review screenshots (conversation, empty chat,
-  System and a narrow viewport, in both themes) to the git-ignored `web/screenshots/`. It serves
+- `just web-shots` writes 24 deterministic review screenshots (conversation, empty chat,
+  System and a narrow viewport, across blue, brown and sand palettes in both themes) to the
+  git-ignored `web/screenshots/`. It serves
   the built UI over fixed API fixtures with a fixed browser clock, locale and time zone so the
   images are reproducible. Use it for visual review; see [the WebUI guidelines](docs/ui-guidelines.md).
 - The UI consumes `#token=` login links before hash routing, persists the server URL and token in

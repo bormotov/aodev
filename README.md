@@ -86,6 +86,11 @@ just up --config aodev.toml
 
 Select the backend in the WebUI and send a message to verify the connection.
 
+To choose the WebUI chat colors, set `[server].web_palette` to `blue` (default),
+`brown` or `sand` in `aodev.toml`. The same setting can be provided as
+`AODEV_SERVER_WEB_PALETTE`; the server validates it at startup. The palette is
+loaded when the WebUI opens and cannot be changed from within the UI.
+
 ## Prepare a change for review
 
 Review the patch with `git status`, `git diff` and `git diff --check`. Run

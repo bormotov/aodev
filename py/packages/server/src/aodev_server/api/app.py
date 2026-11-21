@@ -294,7 +294,13 @@ class _AuthMiddleware:
             or _is_public_path(scope["path"])
             or (
                 scope["method"] in {"GET", "HEAD"}
-                and _web_file(self._settings.web_dir, scope["path"]) is not None
+                and (
+                    _web_file(self._settings.web_dir, scope["path"]) is not None
+                    or (
+                        self._settings.web_dir is not None
+                        and scope["path"] == "/web-config.js"
+                    )
+                )
             )
         ):
             await self._app(scope, receive, send)
@@ -1009,6 +1015,25 @@ def create_app(
             },
         )
 
+    async def web_config(request: Request) -> Response:
+        """Return the selected public UI palette as a same-origin bootstrap."""
+        script = (
+            "document.documentElement.dataset.palette = "
+            f"{json.dumps(settings.web_palette)};\n"
+        )
+        return Response(
+            script,
+            media_type="application/javascript",
+            headers={
+                "cache-control": "no-store",
+                "content-security-policy": (
+                    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'none'; "
+                    "connect-src 'self' http: https:; base-uri 'none'; object-src 'none'; "
+                    "frame-ancestors 'none'"
+                ),
+            },
+        )
+
     routes = [
         Route("/v1/info", get_info, methods=["GET"]),
         Route("/v1/me", get_me, methods=["GET"]),
@@ -1036,6 +1061,7 @@ def create_app(
         ),
     ]
     if settings.web_dir:
+        routes.append(Route("/web-config.js", web_config, methods=["GET", "HEAD"]))
         routes.append(Route("/{path:path}", static_file, methods=["GET", "HEAD"]))
 
     middleware = [

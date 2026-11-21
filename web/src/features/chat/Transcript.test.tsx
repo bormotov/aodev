@@ -36,7 +36,7 @@ it("renders Markdown without HTML, unsafe links or remote images, and copies cod
   fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
   expect(writeText).toHaveBeenCalledWith("const a = 1;\n");
 });
-it("collapses reasoning, ignores unknown parts and displays generation metadata", () => {
+it("collapses reasoning and unknown parts and displays generation metadata", () => {
   const { container } = render(
     <TranscriptMessage
       message={{
@@ -45,7 +45,7 @@ it("collapses reasoning, ignores unknown parts and displays generation metadata"
         author: { kind: "agent", id: "agent-1" },
         content: [
           { type: "reasoning", text: "private thought" },
-          { type: "future", payload: "ignored" },
+          { type: "future", payload: "private unknown payload" },
           { type: "text", text: "answer" },
         ],
         generation: {
@@ -54,6 +54,9 @@ it("collapses reasoning, ignores unknown parts and displays generation metadata"
           finish_reason: "stop",
           usage: { prompt_tokens: 3, completion_tokens: 2 },
         },
+        tool_calls: [
+          { id: "call-1", name: "search", arguments: { q: "test" } },
+        ],
       }}
     />,
   );
@@ -63,7 +66,32 @@ it("collapses reasoning, ignores unknown parts and displays generation metadata"
   expect(container.textContent).toContain(
     "stub · model-x · stop · 3 input tokens · 2 output tokens",
   );
-  expect(container.textContent).not.toContain("ignored");
+  expect(container.querySelector(".transcript-block-assistant")).toBeTruthy();
+  expect(
+    container.querySelectorAll(".transcript-block-auxiliary").length,
+  ).toBeGreaterThanOrEqual(3);
+  expect(screen.getByText("Tool: search").parentElement?.tagName).toBe(
+    "DETAILS",
+  );
+  const unsupported = screen.getByText("Unsupported content: future");
+  expect(unsupported.parentElement?.tagName).toBe("DETAILS");
+  expect(container.querySelector(".transcript-block-auxiliary")).toBeTruthy();
+  expect(container.textContent).not.toContain("private unknown payload");
+});
+
+it("marks tool results as their own transcript block kind", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "test-tool" },
+        tool_call_id: "call-1",
+        content: [{ type: "text", text: '{"ok":true}' }],
+      }}
+    />,
+  );
+  expect(container.querySelector(".transcript-block-tool")).toBeTruthy();
 });
 it("joins adjacent legacy text parts into a single paragraph", () => {
   const { container } = render(

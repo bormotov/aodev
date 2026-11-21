@@ -34,6 +34,8 @@ DEFAULT_SERVER_MAX_EVENTS_PER_TURN = 100_000
 DEFAULT_SERVER_MAX_REQUEST_BYTES = 1_048_576
 DEFAULT_SERVER_CANCEL_WAIT_SECONDS = 5
 DEFAULT_SERVER_SHUTDOWN_GRACE_SECONDS = 10
+DEFAULT_SERVER_WEB_PALETTE = "blue"
+SERVER_WEB_PALETTES = frozenset({"blue", "brown", "sand"})
 
 __all__ = [
     "ConfigError",
@@ -52,8 +54,10 @@ __all__ = [
     "DEFAULT_SERVER_PORT",
     "DEFAULT_SERVER_SHUTDOWN_GRACE_SECONDS",
     "DEFAULT_SERVER_TOKEN_ENV",
+    "DEFAULT_SERVER_WEB_PALETTE",
     "LoadedBackends",
     "ServerSettings",
+    "SERVER_WEB_PALETTES",
     "load_backends",
     "load_server_settings",
     "load_workspace_edit_enabled",
@@ -373,6 +377,7 @@ class ServerSettings:
     shutdown_grace_seconds: int
     web_dir: str | None = None
     token_file: Path | None = None
+    web_palette: str = DEFAULT_SERVER_WEB_PALETTE
 
 
 def _env(name: str) -> str | None:
@@ -431,6 +436,7 @@ def load_server_settings(
     cancel_wait_seconds: int | None = None,
     shutdown_grace_seconds: int | None = None,
     web_dir: str | None = None,
+    web_palette: str | None = None,
 ) -> ServerSettings:
     """Resolve server settings from option, environment, file, default.
 
@@ -484,6 +490,15 @@ def load_server_settings(
     resolved_web_dir = resolved(web_dir, None, "AODEV_SERVER_WEB_DIR")
     if resolved_web_dir is not None and not Path(resolved_web_dir).is_dir():
         raise ConfigError(f"web directory does not exist or is not a directory: {resolved_web_dir}")
+
+    resolved_web_palette = resolved(
+        web_palette,
+        DEFAULT_SERVER_WEB_PALETTE,
+        "AODEV_SERVER_WEB_PALETTE",
+    )
+    if not isinstance(resolved_web_palette, str) or resolved_web_palette not in SERVER_WEB_PALETTES:
+        choices = ", ".join(sorted(SERVER_WEB_PALETTES))
+        raise ConfigError(f"server.web_palette must be one of: {choices}")
 
     resolved_token_env = resolved(token_env, DEFAULT_SERVER_TOKEN_ENV, "AODEV_SERVER_TOKEN_ENV")
 
@@ -544,6 +559,7 @@ def load_server_settings(
             cast=int,
         ),
         web_dir=resolved_web_dir,
+        web_palette=resolved_web_palette,
     )
 
 
