@@ -293,6 +293,16 @@ const configData = {
       value: ["https://example.test"],
       source: "default",
     },
+    { key: ["server", "allowed_hosts"], value: [], source: "default" },
+    { key: ["server", "web_dir"], value: null, source: "default" },
+    { key: ["options"], backend_id: "ollama", value: {}, source: "default" },
+    {
+      key: ["api_key_env"],
+      backend_id: "ollama",
+      value: null,
+      source: "default",
+    },
+    { key: ["workspace", "root"], value: null, source: "default" },
     { key: ["workspace", "exec_enabled"], value: false, source: "default" },
   ],
 };
@@ -354,6 +364,18 @@ it("renders source details, backend identity and the pending restart count", asy
   expect(
     screen.queryByRole("button", { name: "Edit server.cors_origins" }),
   ).toBeNull();
+});
+
+it("displays unset and structured options in their tabs", async () => {
+  mockConfigSystem();
+  renderSystem("server");
+  expect(await screen.findByText("server › web_dir")).toBeTruthy();
+  expect(screen.getByText("server › allowed_hosts")).toBeTruthy();
+  expect(screen.getByText("[]")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: /Backends/ }));
+  expect(screen.getByText("api_key_env")).toBeTruthy();
+  expect(screen.getByText("options")).toBeTruthy();
+  expect(screen.getByText("{}")).toBeTruthy();
 });
 
 it("shows ordered startup source locations and statuses on System", async () => {
@@ -508,6 +530,27 @@ it("infers a scalar editor from a default and opens a labelled accessible dialog
       screen.getByRole("button", { name: "Edit server.host" }),
     ),
   );
+});
+
+it("can set the workspace root from an unset running value", async () => {
+  mockConfigSystem();
+  mocks.patch.mockResolvedValue({
+    data: { changes: [] },
+    response: new Response(null, { headers: { ETag: '"rev-1"' } }),
+  });
+  renderSystem("workspace");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Edit workspace.root" }),
+  );
+  const input = await screen.findByLabelText("root");
+  expect((input as HTMLInputElement).value).toBe("");
+  fireEvent.change(input, { target: { value: "/work/project" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(mocks.patch).toHaveBeenCalledWith("/system/config", {
+    params: { header: { "If-Match": '"rev-1"' } },
+    body: { workspace: { root: "/work/project" } },
+  });
 });
 
 it("uses a switch for boolean options and leaves blank masked values unchanged", async () => {

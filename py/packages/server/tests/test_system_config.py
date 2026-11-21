@@ -131,6 +131,26 @@ def test_build_system_config_includes_derived_db_path(tmp_path: Path) -> None:
     assert db_option.source == "default"
 
 
+def test_build_system_config_includes_optional_values_and_runtime_defaults(tmp_path: Path) -> None:
+    config = build_system_config(_resolved(tmp_path))
+    options = {(option.backend_id, *option.key): option for option in config.options}
+    for path, value in {
+        (None, "workspace", "root"): None,
+        (None, "server", "web_dir"): None,
+        (None, "server", "allowed_hosts"): [],
+        ("stub", "name"): "stub",
+        ("ollama-local", "api_key_env"): None,
+        ("ollama-local", "keep_alive"): None,
+        ("ollama-local", "options"): {},
+        ("ollama-local", "think"): None,
+        ("llamacpp-local", "chat_format"): None,
+    }.items():
+        assert options[path].value == value
+        assert options[path].source == "default"
+    assert ("llamacpp-local", "api_key_env") not in options
+    assert ("apple-fm", "options") not in options
+
+
 def test_build_system_config_backend_key_paths(tmp_path: Path) -> None:
     """Backend options carry backend_id and TOML key paths without the prefix."""
     first = tmp_path / "first.toml"

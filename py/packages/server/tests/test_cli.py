@@ -997,6 +997,7 @@ def test_chat_continues_existing_session(tmp_path):
 
 def _aodev_db_env(tmp_path, db):
     env = dict(os.environ)
+    env["AODEV_DATA_DIR"] = str(tmp_path / "data")
     env["AODEV_DB"] = str(db)
     return env
 

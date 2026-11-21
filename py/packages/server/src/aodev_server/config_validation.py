@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Set
+from collections.abc import Iterator, Mapping, Set
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +60,16 @@ def is_known_option(path: tuple[str, ...]) -> bool:
     if path[0] == "backends":
         return len(path) == 3 and path[2] in _BACKEND_OPTIONS
     return len(path) == 2 and path[1] in _FILE_FIELDS.get(path[0], {})
+
+
+def supported_option_paths(data: Mapping[str, Any]) -> Iterator[tuple[str, ...]]:
+    """List file options, including unset fields for each configured backend kind."""
+    for section, fields in _FILE_FIELDS.items():
+        for field in fields:
+            yield section, field
+    for entry in data.get("backends", ()):
+        for field in sorted(_BACKEND_FIELDS.get(entry["kind"], ())):
+            yield "backends", entry["id"], field
 
 
 def validate_configuration_relationships(data: dict[str, Any], *, auth_enabled: bool) -> None:

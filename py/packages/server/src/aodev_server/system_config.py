@@ -13,6 +13,7 @@ copying their resolved contents.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from aodev_server.api.models.system_config import (
@@ -28,7 +29,9 @@ from aodev_server.api.models.system_config_sources import (
     ConfigSource,
     SystemConfigSources,
 )
+from aodev_server.config import DEFAULT_SERVER_ALLOWED_HOSTS
 from aodev_server.config_redaction import mask_option
+from aodev_server.config_validation import supported_option_paths
 from aodev_server.managed_config import (
     ResolvedConfiguration,
     config_options,
@@ -58,9 +61,19 @@ def _option_identity(path: tuple[str, ...]) -> tuple[list[str], str | None]:
     return list(path), None
 
 
-def _running_options(resolved: ResolvedConfiguration) -> dict[tuple[str, ...], Any]:
-    options = dict(config_options(resolved.values))
-    options.setdefault(("storage", "path"), str(resolved.default_db_path))
+def _effective_options(
+    values: Mapping[str, Any], default_db_path: Path
+) -> dict[tuple[str, ...], Any]:
+    options = dict(config_options(values))
+    options.setdefault(("storage", "path"), str(default_db_path))
+    options.setdefault(("server", "allowed_hosts"), list(DEFAULT_SERVER_ALLOWED_HOSTS))
+    for entry in values.get("backends", ()):
+        if entry["kind"] == "stub":
+            options.setdefault(("backends", entry["id"], "name"), entry["id"])
+        elif entry["kind"] == "ollama":
+            options.setdefault(("backends", entry["id"], "options"), {})
+    for path in supported_option_paths(values):
+        options.setdefault(path, None)
     return options
 
 
@@ -79,7 +92,7 @@ def build_system_config(
     managed_path_str = str(resolved.managed_path)
     options: list[SystemConfigOption] = []
 
-    for path, value in _running_options(resolved).items():
+    for path, value in _effective_options(resolved.values, resolved.default_db_path).items():
         key, backend_id = _option_identity(path)
         options.append(
             SystemConfigOption(
@@ -108,7 +121,7 @@ def project_pending_config(
         else tuple(row["key"]): row
         for row in result["options"]
     }
-    running = _running_options(startup)
+    running = _effective_options(startup.values, startup.default_db_path)
     current = dict(config_options(managed))
     baseline = dict(config_options(startup.managed_values))
     for path, value in current.items():
@@ -123,8 +136,9 @@ def project_pending_config(
 
     removed = baseline.keys() - current.keys()
     if removed:
-        fallback = dict(config_options(managed_fallback_values(startup, managed)))
-        fallback.setdefault(("storage", "path"), str(startup.default_db_path))
+        fallback = _effective_options(
+            managed_fallback_values(startup, managed), startup.default_db_path
+        )
         for path in removed & by_path.keys():
             if not option_values_equal(fallback.get(path), running.get(path)):
                 by_path[path]["pending_value"] = None
@@ -134,7 +148,7 @@ def project_pending_config(
 def project_config_changes(
     startup: ResolvedConfiguration, result: ManagedPatchResult
 ) -> dict[str, Any]:
-    running = _running_options(startup)
+    running = _effective_options(startup.values, startup.default_db_path)
     changes = []
     for change in result.changes:
         key, backend_id = _option_identity(change.path)

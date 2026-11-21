@@ -139,6 +139,58 @@ def test_system_config_response_validates_against_schema(base_url: str) -> None:
     jsonschema.validate(response.json(), CONFIG_SCHEMA, registry=SCHEMA_REGISTRY)
 
 
+def test_system_config_lists_supported_options_even_when_unset(base_url: str) -> None:
+    if not _supports_configuration(_info(base_url)):
+        pytest.skip("server does not advertise system-configuration capability")
+    response = _get(base_url, "/system/config")
+    assert response.status_code == 200, response.text
+    sections: dict[str, set[str]] = {}
+    backends: dict[str, dict] = {}
+    for option in response.json()["options"]:
+        key = option["key"]
+        backend_id = option.get("backend_id")
+        if backend_id is None and len(key) == 2:
+            sections.setdefault(key[0], set()).add(key[1])
+        elif backend_id is not None and len(key) == 1:
+            backends.setdefault(backend_id, {})[key[0]] = option["value"]
+
+    patch_sections = _load_schema("system_config_patch")["properties"]
+    for section in sections.keys() & (patch_sections.keys() - {"backends"}):
+        expected = patch_sections[section]["properties"].keys()
+        assert expected <= sections[section], (section, expected - sections[section])
+
+    fields_by_kind = {
+        "stub": {"name"},
+        "ollama": {
+            "api_key_env",
+            "base_url",
+            "connect_timeout",
+            "keep_alive",
+            "model",
+            "options",
+            "read_timeout",
+            "think",
+        },
+        "llamacpp": {
+            "chat_format",
+            "model",
+            "model_path",
+            "n_batch",
+            "n_ctx",
+            "n_gpu_layers",
+            "n_threads",
+            "seed",
+            "supports_tools",
+            "verbose",
+        },
+        "apple-fm": {"max_sessions", "model"},
+    }
+    for backend_id, fields in backends.items():
+        assert "kind" in fields, backend_id
+        expected = fields_by_kind.get(fields["kind"], set())
+        assert expected <= fields.keys(), (backend_id, expected - fields.keys())
+
+
 def test_system_config_option_provenance(base_url: str) -> None:
     """Each option reports a known winning source layer."""
     body = _info(base_url)
