@@ -29,6 +29,7 @@ from aodev_core.domain import (
 from aodev_core.errors import (
     AgentArchived,
     AgentConflict,
+    AgentNameConflict,
     AgentNotFound,
     AmbiguousSessionId,
     SessionConflict,
@@ -73,6 +74,113 @@ async def test_session_store_satisfies_the_protocol(session_store: SessionStore)
     assert isinstance(session_store, SessionStore)
 
 
+async def test_agent_listing_uses_stable_id_order_and_includes_archived(
+    session_store: AgentStore,
+) -> None:
+    empty = await session_store.list_agents()
+    assert not empty.items and empty.cursor is None
+    for agent_id in ("c", "a", "b"):
+        await session_store.create_agent(Agent(id=agent_id, name=agent_id))
+    await session_store.archive_agent("b")
+
+    first = await session_store.list_agents(limit=1)
+    assert [agent.id for agent in first.items] == ["a"]
+    assert first.cursor is not None
+    await session_store.update_agent(replace(first.items[0], name="Renamed"))
+    await session_store.archive_agent("a")
+
+    second = await session_store.list_agents(limit=2, cursor=first.cursor)
+    assert [(agent.id, agent.archived) for agent in second.items] == [("b", True), ("c", False)]
+    assert second.cursor is None
+    assert [agent.id for agent in (await session_store.list_agents(limit=200)).items] == [
+        "a",
+        "b",
+        "c",
+    ]
+
+
+@pytest.mark.parametrize("limit", [0, 201])
+async def test_agent_listing_rejects_invalid_limits(session_store: AgentStore, limit: int) -> None:
+    with pytest.raises(ValueError, match="between 1 and 200"):
+        await session_store.list_agents(limit=limit)
+
+
+async def test_managed_agent_names_conflict_only_with_other_active_agents(
+    session_store: AgentStore,
+) -> None:
+    first = await session_store.create_agent(Agent(id="first", name="\u2003Research\t"))
+    second = await session_store.create_agent(Agent(id="second", name="research"))
+    assert first.name == "Research"
+
+    with pytest.raises(AgentNameConflict):
+        await session_store.create_agent(Agent(id="third", name=" Research "))
+    with pytest.raises(AgentNameConflict):
+        await session_store.patch_agent(second.id, lambda agent: replace(agent, name=" Research "))
+    assert await session_store.get_agent(second.id) == second
+    with pytest.raises(AgentNotFound):
+        await session_store.get_agent("third")
+
+    await session_store.archive_agent(first.id)
+    with pytest.raises(AgentArchived):
+        await session_store.patch_agent(first.id, lambda agent: replace(agent, name="Renamed"))
+    replacement = await session_store.create_agent(Agent(id="third", name=first.name))
+    assert replacement.name == first.name and replacement.id != first.id
+
+
+async def test_competing_managed_creates_cannot_claim_the_same_name(
+    session_store: AgentStore,
+) -> None:
+    # Open the SQLite schema before racing independent write transactions.
+    await session_store.list_agents()
+    results = await asyncio.gather(
+        session_store.create_agent(Agent(id="first", name="Same")),
+        session_store.create_agent(Agent(id="second", name=" Same ")),
+        return_exceptions=True,
+    )
+    created = [result for result in results if isinstance(result, Agent)]
+    assert len(created) == 1
+    assert sum(isinstance(result, AgentNameConflict) for result in results) == 1
+    assert list((await session_store.list_agents()).items) == created
+
+
+async def test_concurrent_agent_patches_preserve_disjoint_changes(
+    session_store: AgentStore,
+) -> None:
+    agent = await session_store.create_agent(Agent(id="agent", name="Original", model="model"))
+    await asyncio.gather(
+        session_store.patch_agent(agent.id, lambda current: replace(current, model=None)),
+        session_store.patch_agent(agent.id, lambda current: replace(current, max_steps=2)),
+    )
+    merged = replace(agent, model=None, max_steps=2)
+    assert await session_store.get_agent(agent.id) == merged
+
+    def fail_validation(current: Agent) -> Agent:
+        raise ValueError(f"invalid configuration for {current.id}")
+
+    with pytest.raises(ValueError, match="invalid configuration"):
+        await session_store.patch_agent(agent.id, fail_validation)
+    assert await session_store.get_agent(agent.id) == merged
+
+
+async def test_agent_patch_preserves_legacy_duplicates_and_inline_successors(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    first = await session_store.create(AgentConfig(id="inline-first", name="Legacy"))
+    second = await session_store.create(AgentConfig(id="inline-second", name="Legacy"))
+    assert first.agent is not None and second.agent is not None
+    assert first.agent_id != second.agent_id
+    updated = await session_store.patch_agent(
+        first.agent.id, lambda agent: replace(agent, system_prompt="Updated")
+    )
+    assert updated.name == "Legacy" and updated.id == first.agent_id
+    assert (await session_store.get(first.id)).agent == first.agent
+
+    await session_store.archive_agent(first.agent.id)
+    successor = await session_store.create(first.agent)
+    assert successor.agent_id not in {first.agent_id, second.agent_id}
+    assert (await session_store.create(first.agent)).agent_id == successor.agent_id
+
+
 async def test_agent_edits_apply_to_later_sessions(
     session_store: InMemorySessionStore | SqliteSessionStore,
 ) -> None:
@@ -105,6 +213,9 @@ async def test_agent_edits_apply_to_later_sessions(
     assert (await session_store.get(initial.id)).agent == initial.agent
     assert later.agent == edited.snapshot()
     assert (await session_store.get(later.id)).agent == later.agent
+    page = await session_store.list(limit=10, agent_id=original.id)
+    assert {summary.id for summary in page.items} == {initial.id, later.id}
+    assert {summary.agent_id for summary in page.items} == {original.id}
 
 
 async def test_agent_archive_and_guarded_delete(

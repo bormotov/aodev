@@ -57,15 +57,22 @@ class AgentNotFound(LookupError):
 
 
 class AgentConflict(RuntimeError):
-    """Raised when an agent identity already exists or still has sessions."""
+    """Raised when an agent mutation conflicts with persisted state."""
 
     def __init__(self, agent_id: str, detail: str) -> None:
         self.agent_id = agent_id
         super().__init__(f"agent conflict for {agent_id!r}: {detail}")
 
 
+class AgentNameConflict(AgentConflict):
+    """Raised when another active agent already uses a requested name."""
+
+    def __init__(self, agent_id: str) -> None:
+        super().__init__(agent_id, "name is already used by another active agent")
+
+
 class AgentArchived(RuntimeError):
-    """Raised when a new session tries to select an archived agent."""
+    """Raised when a new session or a managed update selects an archived agent."""
 
     def __init__(self, agent_id: str) -> None:
         self.agent_id = agent_id

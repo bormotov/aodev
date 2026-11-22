@@ -15,11 +15,13 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from aodev_core.authors import local_human_author
 from aodev_core.domain import (
+    Agent,
     Author,
     BackendConfig,
     SessionSummary,
@@ -27,10 +29,17 @@ from aodev_core.domain import (
     Turn,
     UserMessage,
 )
-from aodev_core.errors import SessionConflict, SessionNotFound
-from aodev_core.protocols import SessionStore, ToolRegistry, TurnStore
+from aodev_core.errors import (
+    AgentArchived,
+    AgentNameConflict,
+    AgentNotFound,
+    SessionConflict,
+    SessionNotFound,
+)
+from aodev_core.protocols import AgentStore, SessionStore, ToolRegistry, TurnStore
 from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
 from loguru import logger
+from pydantic import ValidationError
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
@@ -46,6 +55,7 @@ from starlette.responses import (
 from starlette.routing import Match, Route
 
 from aodev_server.api.mappers import (
+    agent_to_dto,
     info_dto,
     message_to_dto,
     problem_dto,
@@ -54,6 +64,9 @@ from aodev_server.api.mappers import (
 )
 from aodev_server.api.models import inventory as inventory_models
 from aodev_server.api.models import session as session_models
+from aodev_server.api.models import session_create as session_create_models
+from aodev_server.api.models.agent_create import AgentCreate
+from aodev_server.api.models.agent_patch import AgentPatch
 from aodev_server.api.models.system_config import SystemConfig
 from aodev_server.api.models.system_config_sources import SystemConfigSources
 from aodev_server.composition import backend_model_bindings, inline_agent_config
@@ -70,6 +83,19 @@ from aodev_server.system_config import project_config_changes, project_pending_c
 
 def _request_id(request: Request) -> str:
     return request.headers.get("x-request-id") or uuid.uuid4().hex
+
+
+class _AgentPatchValidationError(Exception):
+    """Raised inside the store's patch transaction for an invalid merge patch.
+
+    The store rolls the transaction back and propagates the error, so a failed
+    validation leaves the saved agent unchanged.
+    """
+
+    def __init__(self, field: str, detail: str) -> None:
+        self.field = field
+        self.detail = detail
+        super().__init__(detail)
 
 
 def _problem_response(
@@ -556,6 +582,19 @@ def create_app(
         finally:
             await runner.shutdown(settings.shutdown_grace_seconds)
 
+    # The shared store doubles as the agent store when it implements the agent
+    # operations; both the in-memory and SQLite stores do. Agent routes and the
+    # ``agents`` capability are only wired when the feature is present.
+    agents_supported = isinstance(store, AgentStore)
+    effective_backend_configs: Mapping[str, BackendConfig] = (
+        backend_configs
+        if backend_configs is not None
+        else {
+            backend_id: BackendConfig(id=backend_id, kind="", params={}) for backend_id in backends
+        }
+    )
+    backend_bindings = backend_model_bindings(effective_backend_configs)
+
     # ------------------------------------------------------------------ routes
 
     async def get_info(request: Request) -> Response:
@@ -566,6 +605,8 @@ def create_app(
             "backends",
             "system-inventory",
         ]
+        if agents_supported:
+            capabilities.append("agents")
         if system_config is not None:
             capabilities.append("system-configuration")
             if managed_config_store is not None:
@@ -769,6 +810,190 @@ def create_app(
         status = await backend.check(load=False)
         return _json_response(request, {"ok": status.ok, "detail": status.detail})
 
+    def _agent_validation_problem(request: Request, detail: str, errors: list[str]) -> JSONResponse:
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/validation-error",
+            title="Validation error",
+            status=400,
+            code="validation_error",
+            detail=detail,
+            errors=errors,
+        )
+
+    def _agent_not_found_problem(request: Request, agent_id: str) -> JSONResponse:
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/agent-not-found",
+            title="Agent not found",
+            status=404,
+            code="agent_not_found",
+            detail=f"No agent exists with id {agent_id!r}.",
+        )
+
+    async def create_agent(request: Request) -> Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return _agent_validation_problem(request, "invalid JSON body", [])
+        try:
+            payload = AgentCreate.model_validate(body, strict=True)
+        except ValidationError as exc:
+            errors = sorted(
+                {
+                    ".".join(str(part) for part in error["loc"] if part not in ("body", "root"))
+                    or "body"
+                    for error in exc.errors()
+                }
+            )
+            return _agent_validation_problem(request, "invalid agent request", errors)
+        for field in ("system_prompt", "max_steps"):
+            if field in payload.model_fields_set and getattr(payload, field) is None:
+                return _agent_validation_problem(request, f"{field} must not be null", [field])
+        if payload.backend_id not in effective_backend_configs:
+            return _agent_validation_problem(
+                request, "backend_id is not a configured backend", ["backend_id"]
+            )
+        if payload.model is not None:
+            binding = backend_bindings.get(payload.backend_id)
+            if binding is None or payload.model != binding:
+                return _agent_validation_problem(
+                    request,
+                    "model does not match the backend's configured binding",
+                    ["model"],
+                )
+        agent = Agent(
+            id=ids.new_id(),
+            name=payload.name.strip(),
+            backend_id=payload.backend_id,
+            model=payload.model,
+            system_prompt=payload.system_prompt if payload.system_prompt is not None else "",
+            max_steps=payload.max_steps if payload.max_steps is not None else 8,
+        )
+        try:
+            created = await store.create_agent(agent)
+        except AgentNameConflict:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/agent-name-conflict",
+                title="Agent name conflict",
+                status=409,
+                code="agent_name_conflict",
+                detail="Another active agent already uses this name.",
+            )
+        dto = agent_to_dto(created)
+        return _json_response(
+            request,
+            dto.model_dump(mode="json"),
+            status=201,
+            headers={"location": f"/v1/agents/{created.id}"},
+        )
+
+    async def list_agents_route(request: Request) -> Response:
+        try:
+            limit = int(request.query_params.get("limit", 50))
+        except ValueError:
+            return _agent_validation_problem(request, "limit must be an integer", ["limit"])
+        if not 1 <= limit <= 200:
+            return _agent_validation_problem(request, "limit must be between 1 and 200", ["limit"])
+        cursor = request.query_params.get("cursor")
+        page = await store.list_agents(limit=limit, cursor=cursor)
+        items = [agent_to_dto(agent).model_dump(mode="json") for agent in page.items]
+        return _json_response(request, {"items": items, "next_cursor": page.cursor})
+
+    async def get_agent(request: Request) -> Response:
+        agent_id = request.path_params["agent_id"]
+        try:
+            agent = await store.get_agent(agent_id)
+        except AgentNotFound:
+            return _agent_not_found_problem(request, agent_id)
+        return _json_response(request, agent_to_dto(agent).model_dump(mode="json"))
+
+    async def update_agent(request: Request) -> Response:
+        agent_id = request.path_params["agent_id"]
+        try:
+            body = await request.json()
+        except Exception:
+            return _agent_validation_problem(request, "invalid JSON body", [])
+        try:
+            patch = AgentPatch.model_validate(body, strict=True)
+        except ValidationError as exc:
+            errors = sorted(
+                {
+                    ".".join(str(part) for part in error["loc"] if part not in ("body", "root"))
+                    or "body"
+                    for error in exc.errors()
+                }
+            )
+            return _agent_validation_problem(request, "invalid agent patch", errors)
+        for field in ("name", "backend_id", "system_prompt", "max_steps"):
+            if field in patch.model_fields_set and getattr(patch, field) is None:
+                return _agent_validation_problem(request, f"{field} must not be null", [field])
+
+        def apply_patch(current: Agent) -> Agent:
+            resulting_backend = (
+                patch.backend_id if "backend_id" in patch.model_fields_set else current.backend_id
+            )
+            if (
+                "backend_id" in patch.model_fields_set
+                and resulting_backend not in effective_backend_configs
+            ):
+                raise _AgentPatchValidationError(
+                    "backend_id", "backend_id is not a configured backend"
+                )
+            if "model" in patch.model_fields_set and patch.model is not None:
+                binding = backend_bindings.get(resulting_backend)
+                if binding is None or patch.model != binding:
+                    raise _AgentPatchValidationError(
+                        "model", "model does not match the backend's configured binding"
+                    )
+            updates: dict[str, object] = {}
+            if "name" in patch.model_fields_set:
+                updates["name"] = patch.name.strip()
+            if "backend_id" in patch.model_fields_set:
+                updates["backend_id"] = patch.backend_id
+            if "model" in patch.model_fields_set:
+                updates["model"] = patch.model
+            if "system_prompt" in patch.model_fields_set:
+                updates["system_prompt"] = patch.system_prompt
+            if "max_steps" in patch.model_fields_set:
+                updates["max_steps"] = patch.max_steps
+            return replace(current, **updates)
+
+        try:
+            updated = await store.patch_agent(agent_id, apply_patch)
+        except _AgentPatchValidationError as error:
+            return _agent_validation_problem(request, error.detail, [error.field])
+        except AgentArchived:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/agent-archived",
+                title="Agent archived",
+                status=409,
+                code="agent_archived",
+                detail=f"Agent {agent_id!r} is archived.",
+            )
+        except AgentNameConflict:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/agent-name-conflict",
+                title="Agent name conflict",
+                status=409,
+                code="agent_name_conflict",
+                detail="Another active agent already uses this name.",
+            )
+        except AgentNotFound:
+            return _agent_not_found_problem(request, agent_id)
+        return _json_response(request, agent_to_dto(updated).model_dump(mode="json"))
+
+    async def archive_agent(request: Request) -> Response:
+        agent_id = request.path_params["agent_id"]
+        try:
+            archived = await store.archive_agent(agent_id)
+        except AgentNotFound:
+            return _agent_not_found_problem(request, agent_id)
+        return _json_response(request, agent_to_dto(archived).model_dump(mode="json"))
+
     async def create_session(request: Request) -> Response:
         try:
             body = await request.json()
@@ -781,47 +1006,93 @@ def create_app(
                 code="validation_error",
                 detail="invalid JSON body",
             )
-        system_prompt = body.get("system_prompt", "")
-        backend_id = body.get("backend_id")
-        max_steps = body.get("max_steps", 8)
-        # Strict request body: reject unknown fields.
-        known_fields = {"system_prompt", "backend_id", "max_steps", "title"}
-        unknown = set(body) - known_fields
-        if unknown:
+        try:
+            parsed = session_create_models.SessionCreate.model_validate(body, strict=True)
+        except ValidationError as exc:
+            errors = sorted(
+                {
+                    ".".join(str(part) for part in error["loc"] if part not in ("body", "root"))
+                    or "body"
+                    for error in exc.errors()
+                }
+            )
             return _problem_response(
                 request,
                 typ="https://aodev.dev/problems/validation-error",
                 title="Validation error",
                 status=400,
                 code="validation_error",
-                detail=f"unknown field(s): {', '.join(sorted(unknown))}",
-                errors=sorted(unknown),
+                detail="invalid session creation request",
+                errors=errors,
             )
-        if not isinstance(backend_id, str) or not backend_id:
-            return _problem_response(
-                request,
-                typ="https://aodev.dev/problems/validation-error",
-                title="Validation error",
-                status=400,
-                code="validation_error",
-                detail="backend_id is required",
-                errors=["backend_id"],
+        root = parsed.root
+        if isinstance(root, session_create_models.SessionCreateByAgent):
+            if not agents_supported:
+                return _problem_response(
+                    request,
+                    typ="https://aodev.dev/problems/validation-error",
+                    title="Validation error",
+                    status=400,
+                    code="validation_error",
+                    detail="creation by agent reference requires the agents capability",
+                    errors=["agent_id"],
+                )
+            try:
+                session = await store.create_for_agent(
+                    root.agent_id,
+                    title=root.title,
+                    backend_models=backend_bindings,
+                )
+            except AgentNotFound:
+                return _problem_response(
+                    request,
+                    typ="https://aodev.dev/problems/agent-not-found",
+                    title="Agent not found",
+                    status=404,
+                    code="agent_not_found",
+                    detail=f"No agent exists with id {root.agent_id!r}.",
+                )
+            except AgentArchived:
+                return _problem_response(
+                    request,
+                    typ="https://aodev.dev/problems/agent-archived",
+                    title="Agent archived",
+                    status=409,
+                    code="agent_archived",
+                    detail=f"Agent {root.agent_id!r} is archived.",
+                )
+        else:
+            # Read the deprecated inline fields from the raw body rather than
+            # the DTO so accessing them does not emit deprecation warnings.
+            for field in ("system_prompt", "max_steps"):
+                if field in body and body[field] is None:
+                    return _agent_validation_problem(request, f"{field} must not be null", [field])
+            backend_id = body["backend_id"]
+            system_prompt = body.get("system_prompt", "")
+            max_steps = body.get("max_steps", 8)
+            model = body.get("model")
+            if model is not None:
+                binding = backend_bindings.get(backend_id)
+                if binding is None or model != binding:
+                    return _agent_validation_problem(
+                        request,
+                        "model does not match the backend's configured binding",
+                        ["model"],
+                    )
+            agent = inline_agent_config(
+                backend_id,
+                system_prompt=system_prompt,
+                max_steps=max_steps,
+                backend_models=backend_bindings,
             )
-        agent = inline_agent_config(
-            backend_id,
-            system_prompt=system_prompt,
-            max_steps=int(max_steps),
-            backend_models=backend_model_bindings(backend_configs or {}),
-        )
-        session = await store.create(agent, title=body.get("title"))
-        now = clock.now().isoformat()
+            session = await store.create(agent, title=body.get("title"))
         summary = SessionSummary(
             id=session.id,
-            agent_id=agent.id,
+            agent_id=session.agent_id or "",
             title=session.title,
-            created_at=now,
-            updated_at=now,
-            message_count=0,
+            created_at=session.created_at or "",
+            updated_at=session.updated_at or "",
+            message_count=len(session.messages),
         )
         payload = session_to_json(session, summary)
         headers = {"location": f"/v1/sessions/{session.id}"}
@@ -1207,6 +1478,17 @@ def create_app(
     ]
     if managed_config_store is not None and system_config is not None:
         routes.append(Route("/v1/system/config", patch_system_config, methods=["PATCH"]))
+
+    if agents_supported:
+        routes.extend(
+            [
+                Route("/v1/agents", create_agent, methods=["POST"]),
+                Route("/v1/agents", list_agents_route, methods=["GET"]),
+                Route("/v1/agents/{agent_id}", get_agent, methods=["GET"]),
+                Route("/v1/agents/{agent_id}", update_agent, methods=["PATCH"]),
+                Route("/v1/agents/{agent_id}/archive", archive_agent, methods=["POST"]),
+            ]
+        )
 
     if settings.web_dir:
         routes.append(Route("/web-config.js", web_config, methods=["GET", "HEAD"]))

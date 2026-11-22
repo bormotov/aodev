@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -19,6 +19,7 @@ from aodev_core.domain import (
 from aodev_core.errors import (
     AgentArchived,
     AgentConflict,
+    AgentNameConflict,
     AgentNotFound,
     AmbiguousSessionId,
     SessionConflict,
@@ -73,15 +74,53 @@ class InMemorySessionStore:
         self._ensure_open()
         if agent.id in self._agents:
             raise AgentConflict(agent.id, "identity already exists")
+        agent = replace(agent, name=agent.name.strip())
+        self._require_available_agent_name(agent)
         self._agents[agent.id] = agent
         return agent
+
+    def _require_available_agent_name(self, agent: Agent) -> None:
+        if agent.archived:
+            return
+        if any(
+            other.id != agent.id and not other.archived and other.name.strip() == agent.name
+            for other in self._agents.values()
+        ):
+            raise AgentNameConflict(agent.id)
 
     async def get_agent(self, agent_id: str) -> Agent:
         return self._require_agent(agent_id)
 
+    async def list_agents(self, limit: int = 50, cursor: str | None = None) -> Page[Agent]:
+        self._ensure_open()
+        if not 1 <= limit <= 200:
+            raise ValueError("agent page limit must be between 1 and 200")
+        after = cursor if cursor is not None else ""
+        ids = sorted(agent_id for agent_id in self._agents if agent_id > after)
+        return Page(
+            items=tuple(self._agents[agent_id] for agent_id in ids[:limit]),
+            cursor=ids[limit - 1] if len(ids) > limit else None,
+        )
+
     async def update_agent(self, agent: Agent) -> Agent:
         self._ensure_open()
-        updated = replace(agent, archived=self._require_agent(agent.id).archived)
+        current = self._require_agent(agent.id)
+        return self._replace_agent(current, replace(agent, archived=current.archived))
+
+    async def patch_agent(self, agent_id: str, update: Callable[[Agent], Agent]) -> Agent:
+        self._ensure_open()
+        current = self._require_agent(agent_id)
+        if current.archived:
+            raise AgentArchived(agent_id)
+        return self._replace_agent(current, update(current))
+
+    def _replace_agent(self, current: Agent, updated: Agent) -> Agent:
+        if updated.id != current.id or updated.archived != current.archived:
+            raise ValueError("an agent edit cannot change its ID or archival state")
+        if updated.name != current.name:
+            updated = replace(updated, name=updated.name.strip())
+            if updated.name != current.name.strip():
+                self._require_available_agent_name(updated)
         self._agents[updated.id] = updated
         return updated
 

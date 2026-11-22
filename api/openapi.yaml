@@ -29,6 +29,8 @@ tags:
     description: Effective startup configuration, provenance, runtime disablement and managed edits
   - name: backends
     description: Inference backend readiness and listing
+  - name: agents
+    description: Persistent agent lifecycle
   - name: sessions
     description: Session lifecycle and history
   - name: turns
@@ -366,6 +368,157 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
 
+  /agents:
+    get:
+      tags:
+        - agents
+      operationId: listAgents
+      summary: List agents
+      description: Returns agents in ascending ID order, including archived agents.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: Page of agents
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentPage'
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+    post:
+      tags:
+        - agents
+      operationId: createAgent
+      summary: Create an agent
+      description: The backend must be configured. An explicit model must match the selected backend's configured
+        binding.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentCreate'
+      responses:
+        '201':
+          description: Created agent
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '409':
+          description: Another active agent uses the name (agent_name_conflict)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /agents/{agent_id}:
+    parameters:
+      - $ref: '#/components/parameters/agentIdPath'
+    get:
+      tags:
+        - agents
+      operationId: getAgent
+      summary: Get an agent
+      description: Returns active and archived agents.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Requested agent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          $ref: '#/components/responses/AgentNotFound'
+    patch:
+      tags:
+        - agents
+      operationId: updateAgent
+      summary: Update an active agent
+      description: Omitted values are preserved. Null model selects the backend default. An explicit model
+        must match the resulting backend.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/AgentPatch'
+      responses:
+        '200':
+          description: Updated agent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          $ref: '#/components/responses/AgentNotFound'
+        '409':
+          description: Duplicate active name (agent_name_conflict) or archived agent (agent_archived)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /agents/{agent_id}/archive:
+    parameters:
+      - $ref: '#/components/parameters/agentIdPath'
+    post:
+      tags:
+        - agents
+      operationId: archiveAgent
+      summary: Archive an agent
+      description: Idempotently archives the agent. Existing sessions remain usable.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Archived agent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          $ref: '#/components/responses/AgentNotFound'
+
   /sessions:
     get:
       tags: [sessions]
@@ -403,8 +556,9 @@ paths:
       operationId: createSession
       summary: Create a session
       description: |
-        Creates a session with an inline agent configuration, stored with the
-        session as an immutable snapshot. Returns 201 with the new session.
+        Creates a session from an active agent or deprecated inline settings.
+        Creation by reference requires the agents capability. Both forms
+        capture an immutable configuration and return 201 with the session.
       security:
         - bearerAuth: []
       requestBody:
@@ -412,28 +566,12 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              required: [system_prompt, backend_id]
-              properties:
-                system_prompt:
-                  type: string
-                  description: System prompt prepended to every turn.
-                backend_id:
-                  type: string
-                  pattern: ^[A-Za-z0-9_-]{1,128}$
-                  description: Backend id used for turns in this session.
-                max_steps:
-                  type: integer
-                  minimum: 1
-                  default: 8
-                  description: |
-                    Maximum number of backend calls per turn. Defaults to 8
-                    when omitted. In client mode this is the per-turn call
-                    limit. In native mode the initial call consumes one step
-                    and each attempted native tool call reserves one further
-                    step before execution; the first over-budget call aborts
-                    generation with `max_steps_exceeded`.
-              additionalProperties: false
+              $ref: '#/components/schemas/SessionCreate'
+            examples:
+              reference:
+                value: {agent_id: agent-42, title: My conversation}
+              inline:
+                value: {backend_id: stub, system_prompt: Answer concisely.}
       responses:
         '201':
           description: The created session
@@ -455,6 +593,14 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           description: Unauthorized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          $ref: '#/components/responses/AgentNotFound'
+        '409':
+          description: The selected agent is archived (agent_archived)
           content:
             application/problem+json:
               schema:
@@ -781,6 +927,118 @@ paths:
 
 components:
   schemas:
+    Agent:
+      type: object
+      required:
+        - id
+        - name
+        - backend_id
+        - model
+        - system_prompt
+        - max_steps
+        - archived
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        name:
+          type: string
+          description: Display name.
+        backend_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Configured backend identifier.
+        model:
+          type:
+            - string
+            - 'null'
+          minLength: 1
+          description: Configured model reference. Null selects the backend default.
+        system_prompt:
+          type: string
+          description: System prompt prepended to every turn.
+        max_steps:
+          type: integer
+          minimum: 1
+          description: Maximum number of backend calls per turn.
+        archived:
+          type: boolean
+      additionalProperties: false
+    AgentCreate:
+      type: object
+      required:
+        - name
+        - backend_id
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: \S
+          description: Display name. Surrounding whitespace is trimmed on writes.
+        backend_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Configured backend identifier.
+        model:
+          type:
+            - string
+            - 'null'
+          minLength: 1
+          description: Configured model reference. Null selects the backend default.
+          default: null
+        system_prompt:
+          type: string
+          description: System prompt prepended to every turn.
+          default: ''
+        max_steps:
+          type: integer
+          minimum: 1
+          description: Maximum number of backend calls per turn.
+          default: 8
+      additionalProperties: false
+    AgentPatch:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: \S
+          description: Display name. Surrounding whitespace is trimmed on writes.
+        backend_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Configured backend identifier.
+        model:
+          type:
+            - string
+            - 'null'
+          minLength: 1
+          description: Configured model reference. Null selects the backend default.
+        system_prompt:
+          type: string
+          description: System prompt prepended to every turn.
+        max_steps:
+          type: integer
+          minimum: 1
+          description: Maximum number of backend calls per turn.
+      additionalProperties: false
+    AgentPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Agent'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: Opaque continuation cursor, null on the final page.
+      additionalProperties: false
+
     Problem:
       type: object
       required: [type, title, status, code]
@@ -811,6 +1069,9 @@ components:
             - session_not_found
             - turn_not_found
             - backend_not_found
+            - agent_not_found
+            - agent_name_conflict
+            - agent_archived
             - session_busy
             - session_conflict
             - events_expired
@@ -902,6 +1163,62 @@ components:
           description: Display label when known.
       additionalProperties: false
 
+    SessionCreate:
+      oneOf:
+        - $ref: '#/components/schemas/SessionCreateByAgent'
+        - $ref: '#/components/schemas/SessionCreateInline'
+
+    SessionCreateByAgent:
+      type: object
+      required: [agent_id]
+      properties:
+        agent_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque identifier of the active agent to select.
+        title:
+          type: ["string", "null"]
+          description: Optional session title. Omission or null produces an empty title.
+      additionalProperties: false
+
+    SessionCreateInline:
+      type: object
+      deprecated: true
+      required: [backend_id]
+      properties:
+        backend_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Backend id used for turns in this session.
+          deprecated: true
+        system_prompt:
+          type: string
+          default: ''
+          description: System prompt prepended to every turn.
+          deprecated: true
+        max_steps:
+          type: integer
+          minimum: 1
+          default: 8
+          description: |
+            Maximum number of backend calls per turn. In client mode this is
+            the per-turn call limit. In native mode the initial call consumes
+            one step and each attempted native tool call reserves one further
+            step before execution. The first over-budget call aborts generation
+            with `max_steps_exceeded`.
+          deprecated: true
+        model:
+          type: ["string", "null"]
+          minLength: 1
+          description: |
+            An explicit model must match the backend's configured binding.
+            Omission or null captures the configured model when available.
+          deprecated: true
+        title:
+          type: ["string", "null"]
+          description: Optional session title. Omission or null produces an empty title.
+      additionalProperties: false
+
     Session:
       type: object
       required: [id, title, created_at, updated_at, message_count, participants]
@@ -910,9 +1227,13 @@ components:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
           description: Opaque session identifier.
+        agent_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Persisted agent identifier. Present when the agents capability is advertised.
         agent:
-          type: object
-          description: Immutable agent configuration snapshot used to create the session.
+          type: ["object", "null"]
+          description: Immutable agent configuration snapshot, or null when history has no usable snapshot.
           required: [system_prompt, backend_id, max_steps]
           properties:
             system_prompt:
@@ -926,6 +1247,9 @@ components:
               type: integer
               minimum: 1
               description: Maximum number of backend calls per turn.
+            model:
+              type: ["string", "null"]
+              description: Captured model reference. Null uses the backend default.
           additionalProperties: false
         title:
           type: string
@@ -1353,7 +1677,7 @@ components:
           description: Set of supported capability names.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents]
           uniqueItems: true
       additionalProperties: false
 
@@ -1729,7 +2053,34 @@ components:
             $ref: '#/components/schemas/ConfigSource'
       additionalProperties: false
 
+  responses:
+    UnauthorizedAgentRequest:
+      description: Missing or invalid bearer token (unauthorized)
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    AgentNotFound:
+      description: Agent does not exist (agent_not_found)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
   parameters:
+    agentIdPath:
+      name: agent_id
+      in: path
+      required: true
+      description: Opaque agent identifier.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+
     backendId:
       name: backend_id
       in: path

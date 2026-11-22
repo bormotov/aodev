@@ -60,6 +60,9 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `session_not_found` | 404 | Session does not exist |
 | `turn_not_found` | 404 | Turn does not exist |
 | `backend_not_found` | 404 | Backend does not exist |
+| `agent_not_found` | 404 | Agent does not exist |
+| `agent_name_conflict` | 409 | Another active agent uses the requested name |
+| `agent_archived` | 409 | An archived agent cannot be updated or selected for a new session |
 | `session_busy` | 409 | A turn is already running on the session |
 | `session_conflict` | 409 | Concurrent write conflict on the session |
 | `events_expired` | 410 | Requested event stream events are no longer retained |
@@ -77,9 +80,22 @@ or bind addresses.
 
 ## Session and Turn Lifecycle
 
-- `createSession` returns `201` with the session; the body carries the inline
-  agent configuration, stored with the session as a snapshot. `max_steps` is
-  optional and defaults to `8` when omitted.
+- `createSession` returns `201` with the session and a `Location` header.
+  Send `agent_id` to select an active agent on implementations advertising
+  `agents`. Unknown and archived agents return `404 agent_not_found` and
+  `409 agent_archived`, respectively.
+- The deprecated inline form accepts `backend_id` and optionally
+  `system_prompt`, `max_steps`, and `model`. The prompt defaults to an empty
+  string and the step limit defaults to `8`. An explicit model must match the
+  selected backend's configured binding. Both forms accept an optional `title`.
+  Mixing inline fields with `agent_id` returns `400 validation_error`.
+- Servers advertising `agents` include the persisted `agent_id` and the
+  captured configuration in `agent`. Edits and archival affect future selection
+  while existing snapshots retain their original settings. A default model is
+  resolved to the configured binding when available. A null snapshot model
+  uses the backend default. An unrecoverable historical snapshot is returned
+  as `agent: null` with its stored reference. The `listSessions` agent filter
+  accepts the returned reference and preserves historical filter matches.
 - `createTurn` returns `202` immediately with a `Turn` (status `running`) and
   the id of the appended user message. Progress is observed through
   `streamTurnEvents`. Closing or losing that connection does NOT cancel the
@@ -104,11 +120,19 @@ or bind addresses.
 
 ## Agents and Memory
 
-Agents and memory are not resources in this version. A session is created with
-an inline agent configuration `{system_prompt, backend_id, max_steps}` stored
-with the session as a snapshot. The `agent` property is designed so a reference
-to a future agent resource can be added alongside it without breaking existing
-clients.
+Implementations that support the Agent lifecycle and session creation by agent
+reference advertise `agents` in `getInfo`. Agent operations use bearer security.
+`createAgent` returns `201` and a `Location` header. `getAgent` returns the record
+by ID. `listAgents` returns records in ascending ID order with opaque cursor
+pagination, including archived records.
+
+`updateAgent` accepts a JSON merge patch containing configuration fields.
+Omitted values are preserved, and `model: null` selects the backend default.
+Names are trimmed and compared case-sensitively among active agents. Archival
+releases the name for reuse. `archiveAgent` is idempotent and returns the
+archived record. Existing sessions can still run turns after archival.
+
+Memory is available through the turn lifecycle.
 
 ## Event Stream
 

@@ -17,6 +17,7 @@ import sys
 import time
 
 from aodev_core.domain import (
+    BackendConfig,
     Capabilities,
     Done,
     TextDelta,
@@ -98,7 +99,7 @@ def _build_client(tmp_path, backend):
             create_app(
                 settings=_settings(),
                 backends={"stub": backend},
-                backend_configs={"stub": {"id": "stub", "kind": "stub", "params": {}}},
+                backend_configs={"stub": BackendConfig(id="stub", kind="stub")},
                 store=store,
                 turn_store=store,
                 tools=None,

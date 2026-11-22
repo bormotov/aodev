@@ -123,6 +123,32 @@ async def test_migrated_sqlite_requires_an_immutable_valid_agent_reference(tmp_p
             db.execute("DELETE FROM agents WHERE id = 'agent-1'")
 
 
+async def test_session_filters_match_durable_references_and_historical_keys(tmp_path: Path) -> None:
+    path = tmp_path / "sessions.db"
+    _create_v5(path)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE sessions SET agent_id = 'historical-alias' WHERE id = 'z'")
+
+    store = SqliteSessionStore(path)
+    alias = await store.list(limit=1, agent_id="historical-alias")
+    assert [(summary.id, summary.agent_id) for summary in alias.items] == [("z", LATE.id)]
+    assert alias.cursor is None
+
+    first = await store.list(limit=1, agent_id=LATE.id)
+    assert first.items == alias.items and first.cursor is not None
+    second = await store.list(limit=1, cursor=first.cursor, agent_id=LATE.id)
+    assert [(summary.id, summary.agent_id) for summary in second.items] == [("a", EARLY.id)]
+    assert second.cursor is None
+
+    legacy_session = await store.get("unknown")
+    assert legacy_session.agent_id is not None
+    by_reference = await store.list(limit=1, agent_id=legacy_session.agent_id)
+    assert by_reference == await store.list(limit=1, agent_id="")
+    assert [(summary.id, summary.agent_id) for summary in by_reference.items] == [
+        (legacy_session.id, legacy_session.agent_id)
+    ]
+
+
 @pytest.mark.parametrize("failure", ["existing backup", "backfill"])
 async def test_agent_migration_failure_preserves_v5(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str

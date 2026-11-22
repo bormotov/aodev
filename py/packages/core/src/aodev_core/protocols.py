@@ -6,7 +6,7 @@ inheriting from anything in this package.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
@@ -76,12 +76,30 @@ class ToolExecutor(Protocol):
 class AgentStore(Protocol):
     """Manages agents and atomically captures a selected agent for a session."""
 
-    async def create_agent(self, agent: Agent) -> Agent: ...
+    async def create_agent(self, agent: Agent) -> Agent:
+        """Create a record and atomically check its active name for conflicts."""
+        ...
 
     async def get_agent(self, agent_id: str) -> Agent: ...
 
+    async def list_agents(self, limit: int = 50, cursor: str | None = None) -> Page[Agent]:
+        """Page through active and archived agents in ascending ID order.
+
+        The limit must be between 1 and 200. Treat the cursor as opaque.
+        """
+        ...
+
     async def update_agent(self, agent: Agent) -> Agent:
         """Replace settings for the same ID while preserving archival state."""
+        ...
+
+    async def patch_agent(self, agent_id: str, update: Callable[[Agent], Agent]) -> Agent:
+        """Apply a synchronous configuration update to the current active agent.
+
+        The callback can validate against current settings before returning a
+        revised record with the same ID and archival state. Callback failures
+        leave the saved record unchanged.
+        """
         ...
 
     async def archive_agent(self, agent_id: str) -> Agent: ...

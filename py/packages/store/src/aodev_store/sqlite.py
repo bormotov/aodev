@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
@@ -33,6 +33,7 @@ from aodev_core.domain import (
 from aodev_core.errors import (
     AgentArchived,
     AgentConflict,
+    AgentNameConflict,
     AgentNotFound,
     AmbiguousSessionId,
     SessionConflict,
@@ -529,13 +530,8 @@ class SqliteSessionStore:
             raise AgentConflict(agent.id, "identity already exists")
 
     @staticmethod
-    async def _require_agent(conn: aiosqlite.Connection, agent_id: str) -> Agent:
-        cursor = await conn.execute(
-            "SELECT config, project_label, archived FROM agents WHERE id = ?", (agent_id,)
-        )
-        row = await cursor.fetchone()
-        if row is None:
-            raise AgentNotFound(agent_id)
+    def _agent_from_row(row: aiosqlite.Row) -> Agent:
+        agent_id = row["id"]
         snapshot = _agent_from_json(row["config"])
         if snapshot is None or snapshot.id != agent_id:
             raise StorageError(f"invalid configuration for agent {agent_id!r}")
@@ -545,23 +541,82 @@ class SqliteSessionStore:
             archived=bool(row["archived"]),
         )
 
+    async def _require_agent(self, conn: aiosqlite.Connection, agent_id: str) -> Agent:
+        cursor = await conn.execute(
+            "SELECT id, config, project_label, archived FROM agents WHERE id = ?", (agent_id,)
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            raise AgentNotFound(agent_id)
+        return self._agent_from_row(row)
+
     async def create_agent(self, agent: Agent) -> Agent:
+        agent = replace(agent, name=agent.name.strip())
         async with self._agent_transaction() as conn:
+            await self._require_available_agent_name(conn, agent)
             await self._insert_agent(conn, agent)
             return agent
+
+    @staticmethod
+    async def _require_available_agent_name(conn: aiosqlite.Connection, agent: Agent) -> None:
+        if agent.archived:
+            return
+        async with conn.execute(
+            "SELECT json_extract(config, '$.name') FROM agents WHERE archived = 0 AND id <> ?",
+            (agent.id,),
+        ) as rows:
+            async for (name,) in rows:
+                if isinstance(name, str) and name.strip() == agent.name:
+                    raise AgentNameConflict(agent.id)
 
     async def get_agent(self, agent_id: str) -> Agent:
         async with self._connect() as conn:
             return await self._require_agent(conn, agent_id)
 
+    async def list_agents(self, limit: int = 50, cursor: str | None = None) -> Page[Agent]:
+        if not 1 <= limit <= 200:
+            raise ValueError("agent page limit must be between 1 and 200")
+        after = cursor if cursor is not None else ""
+        async with self._connect() as conn:
+            result = await conn.execute(
+                "SELECT id, config, project_label, archived FROM agents "
+                "WHERE id > ? ORDER BY id LIMIT ?",
+                (after, limit + 1),
+            )
+            rows = await result.fetchall()
+        return Page(
+            items=tuple(self._agent_from_row(row) for row in rows[:limit]),
+            cursor=rows[limit - 1]["id"] if len(rows) > limit else None,
+        )
+
     async def update_agent(self, agent: Agent) -> Agent:
         async with self._agent_transaction() as conn:
             current = await self._require_agent(conn, agent.id)
-            await conn.execute(
-                "UPDATE agents SET config = ?, project_label = ? WHERE id = ?",
-                (_agent_to_json(agent.snapshot()), agent.project_label, agent.id),
+            return await self._replace_agent(
+                conn, current, replace(agent, archived=current.archived)
             )
-            return replace(agent, archived=current.archived)
+
+    async def patch_agent(self, agent_id: str, update: Callable[[Agent], Agent]) -> Agent:
+        async with self._agent_transaction() as conn:
+            current = await self._require_agent(conn, agent_id)
+            if current.archived:
+                raise AgentArchived(agent_id)
+            return await self._replace_agent(conn, current, update(current))
+
+    async def _replace_agent(
+        self, conn: aiosqlite.Connection, current: Agent, updated: Agent
+    ) -> Agent:
+        if updated.id != current.id or updated.archived != current.archived:
+            raise ValueError("an agent edit cannot change its ID or archival state")
+        if updated.name != current.name:
+            updated = replace(updated, name=updated.name.strip())
+            if updated.name != current.name.strip():
+                await self._require_available_agent_name(conn, updated)
+        await conn.execute(
+            "UPDATE agents SET config = ?, project_label = ? WHERE id = ?",
+            (_agent_to_json(updated.snapshot()), updated.project_label, updated.id),
+        )
+        return updated
 
     async def archive_agent(self, agent_id: str) -> Agent:
         async with self._agent_transaction() as conn:
@@ -922,8 +977,10 @@ class SqliteSessionStore:
             conditions: list[str] = []
             params: list[str | int] = []
             if agent_id is not None:
-                conditions.append("agent_id = ?")
-                params.append(agent_id)
+                # The v6 migration kept the original filter key alongside the
+                # durable reference, which can differ on historical rows.
+                conditions.append("(s.agent_ref = ? OR s.agent_id = ?)")
+                params.extend([agent_id, agent_id])
             if cursor is not None:
                 cursor_updated, cursor_id = _parse_cursor(cursor)
                 conditions.append("(updated_at < ? OR (updated_at = ? AND id < ?))")
@@ -931,7 +988,7 @@ class SqliteSessionStore:
             query = """
                 SELECT
                     s.id,
-                    s.agent_id,
+                    s.agent_ref AS agent_id,
                     s.title,
                     s.created_at,
                     s.updated_at,

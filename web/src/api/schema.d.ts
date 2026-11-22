@@ -189,6 +189,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List agents
+         * @description Returns agents in ascending ID order, including archived agents.
+         */
+        get: operations["listAgents"];
+        put?: never;
+        /**
+         * Create an agent
+         * @description The backend must be configured. An explicit model must match the selected backend's configured binding.
+         */
+        post: operations["createAgent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque agent identifier. */
+                agent_id: components["parameters"]["agentIdPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get an agent
+         * @description Returns active and archived agents.
+         */
+        get: operations["getAgent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update an active agent
+         * @description Omitted values are preserved. Null model selects the backend default. An explicit model must match the resulting backend.
+         */
+        patch: operations["updateAgent"];
+        trace?: never;
+    };
+    "/agents/{agent_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque agent identifier. */
+                agent_id: components["parameters"]["agentIdPath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Archive an agent
+         * @description Idempotently archives the agent. Existing sessions remain usable.
+         */
+        post: operations["archiveAgent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions": {
         parameters: {
             query?: never;
@@ -205,8 +279,9 @@ export interface paths {
         put?: never;
         /**
          * Create a session
-         * @description Creates a session with an inline agent configuration, stored with the
-         *     session as an immutable snapshot. Returns 201 with the new session.
+         * @description Creates a session from an active agent or deprecated inline settings.
+         *     Creation by reference requires the agents capability. Both forms
+         *     capture an immutable configuration and return 201 with the session.
          */
         post: operations["createSession"];
         delete?: never;
@@ -360,6 +435,58 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Agent: {
+            id: string;
+            /** @description Display name. */
+            name: string;
+            /** @description Configured backend identifier. */
+            backend_id: string;
+            /** @description Configured model reference. Null selects the backend default. */
+            model: string | null;
+            /** @description System prompt prepended to every turn. */
+            system_prompt: string;
+            /** @description Maximum number of backend calls per turn. */
+            max_steps: number;
+            archived: boolean;
+        };
+        AgentCreate: {
+            /** @description Display name. Surrounding whitespace is trimmed on writes. */
+            name: string;
+            /** @description Configured backend identifier. */
+            backend_id: string;
+            /**
+             * @description Configured model reference. Null selects the backend default.
+             * @default null
+             */
+            model: string | null;
+            /**
+             * @description System prompt prepended to every turn.
+             * @default
+             */
+            system_prompt: string;
+            /**
+             * @description Maximum number of backend calls per turn.
+             * @default 8
+             */
+            max_steps: number;
+        };
+        AgentPatch: {
+            /** @description Display name. Surrounding whitespace is trimmed on writes. */
+            name?: string;
+            /** @description Configured backend identifier. */
+            backend_id?: string;
+            /** @description Configured model reference. Null selects the backend default. */
+            model?: string | null;
+            /** @description System prompt prepended to every turn. */
+            system_prompt?: string;
+            /** @description Maximum number of backend calls per turn. */
+            max_steps?: number;
+        };
+        AgentPage: {
+            items: components["schemas"]["Agent"][];
+            /** @description Opaque continuation cursor, null on the final page. */
+            next_cursor: string | null;
+        };
         Problem: {
             /**
              * Format: uri-reference
@@ -381,7 +508,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required";
+            code: "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required";
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
         };
@@ -425,10 +552,51 @@ export interface components {
             /** @description Display label when known. */
             label?: string;
         };
+        SessionCreate: components["schemas"]["SessionCreateByAgent"] | components["schemas"]["SessionCreateInline"];
+        SessionCreateByAgent: {
+            /** @description Opaque identifier of the active agent to select. */
+            agent_id: string;
+            /** @description Optional session title. Omission or null produces an empty title. */
+            title?: string | null;
+        };
+        /** @deprecated */
+        SessionCreateInline: {
+            /**
+             * @deprecated
+             * @description Backend id used for turns in this session.
+             */
+            backend_id: string;
+            /**
+             * @deprecated
+             * @description System prompt prepended to every turn.
+             * @default
+             */
+            system_prompt: string;
+            /**
+             * @deprecated
+             * @description Maximum number of backend calls per turn. In client mode this is
+             *     the per-turn call limit. In native mode the initial call consumes
+             *     one step and each attempted native tool call reserves one further
+             *     step before execution. The first over-budget call aborts generation
+             *     with `max_steps_exceeded`.
+             * @default 8
+             */
+            max_steps: number;
+            /**
+             * @deprecated
+             * @description An explicit model must match the backend's configured binding.
+             *     Omission or null captures the configured model when available.
+             */
+            model?: string | null;
+            /** @description Optional session title. Omission or null produces an empty title. */
+            title?: string | null;
+        };
         Session: {
             /** @description Opaque session identifier. */
             id: string;
-            /** @description Immutable agent configuration snapshot used to create the session. */
+            /** @description Persisted agent identifier. Present when the agents capability is advertised. */
+            agent_id?: string;
+            /** @description Immutable agent configuration snapshot, or null when history has no usable snapshot. */
             agent?: {
                 /** @description System prompt prepended to every turn. */
                 system_prompt: string;
@@ -436,7 +604,9 @@ export interface components {
                 backend_id: string;
                 /** @description Maximum number of backend calls per turn. */
                 max_steps: number;
-            };
+                /** @description Captured model reference. Null uses the backend default. */
+                model?: string | null;
+            } | null;
             /** @description User-facing session title. */
             title: string;
             /** @description Id of the currently active turn, if any. */
@@ -642,7 +812,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Set of supported capability names. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents")[];
         };
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {
@@ -854,8 +1024,30 @@ export interface components {
             sources: components["schemas"]["ConfigSource"][];
         };
     };
-    responses: never;
+    responses: {
+        /** @description Missing or invalid bearer token (unauthorized) */
+        UnauthorizedAgentRequest: {
+            headers: {
+                "WWW-Authenticate"?: string;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Agent does not exist (agent_not_found) */
+        AgentNotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+    };
     parameters: {
+        /** @description Opaque agent identifier. */
+        agentIdPath: string;
         /** @description Opaque backend identifier. */
         backendId: string;
         /** @description Opaque session identifier. */
@@ -1235,6 +1427,182 @@ export interface operations {
             };
         };
     };
+    listAgents: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor for the next page. */
+                cursor?: components["parameters"]["cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of agents */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPage"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+        };
+    };
+    createAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentCreate"];
+            };
+        };
+        responses: {
+            /** @description Created agent */
+            201: {
+                headers: {
+                    Location: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Another active agent uses the name (agent_name_conflict) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque agent identifier. */
+                agent_id: components["parameters"]["agentIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Requested agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            404: components["responses"]["AgentNotFound"];
+        };
+    };
+    updateAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque agent identifier. */
+                agent_id: components["parameters"]["agentIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/merge-patch+json": components["schemas"]["AgentPatch"];
+            };
+        };
+        responses: {
+            /** @description Updated agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            404: components["responses"]["AgentNotFound"];
+            /** @description Duplicate active name (agent_name_conflict) or archived agent (agent_archived) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    archiveAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque agent identifier. */
+                agent_id: components["parameters"]["agentIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Archived agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            404: components["responses"]["AgentNotFound"];
+        };
+    };
     listSessions: {
         parameters: {
             query?: {
@@ -1275,22 +1643,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    /** @description System prompt prepended to every turn. */
-                    system_prompt: string;
-                    /** @description Backend id used for turns in this session. */
-                    backend_id: string;
-                    /**
-                     * @description Maximum number of backend calls per turn. Defaults to 8
-                     *     when omitted. In client mode this is the per-turn call
-                     *     limit. In native mode the initial call consumes one step
-                     *     and each attempted native tool call reserves one further
-                     *     step before execution; the first over-budget call aborts
-                     *     generation with `max_steps_exceeded`.
-                     * @default 8
-                     */
-                    max_steps?: number;
-                };
+                "application/json": components["schemas"]["SessionCreate"];
             };
         };
         responses: {
@@ -1316,6 +1669,16 @@ export interface operations {
             };
             /** @description Unauthorized */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            404: components["responses"]["AgentNotFound"];
+            /** @description The selected agent is archived (agent_archived) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

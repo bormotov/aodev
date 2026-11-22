@@ -51,7 +51,10 @@
         "unsupported_language",
         "config_read_only",
         "config_conflict",
-        "config_precondition_required"
+        "config_precondition_required",
+        "agent_not_found",
+        "agent_name_conflict",
+        "agent_archived"
       ]
     },
     "errors": {

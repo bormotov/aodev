@@ -1390,6 +1390,7 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
     with TestClient(applications[0], base_url="http://127.0.0.1") as client:
         capabilities = client.get("/v1/info").json()["capabilities"]
         assert "system-configuration" in capabilities
+        assert "agents" in capabilities
         assert ("system-configuration-write" in capabilities) == (profile != "conformance")
         if profile == "conformance":
             assert "ETag" not in client.get(url).headers

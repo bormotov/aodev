@@ -227,6 +227,255 @@ def test_create_session_captures_backend_model_binding():
     assert stored.agent.system_prompt == "You are helpful."
 
 
+def _agent_app(**overrides):
+    """Build an app with a configured backend and store for agent tests."""
+
+    backends = overrides.pop("backends", None) or {"stub": FakeBackend()}
+    backend_configs = overrides.pop("backend_configs", None) or {
+        "stub": BackendConfig(id="stub", kind="stub")
+    }
+    store = overrides.pop("store", None) or InMemorySessionStore()
+    return _build_app(backends=backends, backend_configs=backend_configs, store=store, **overrides)
+
+
+MERGE_PATCH = {"Content-Type": "application/merge-patch+json"}
+
+
+def test_agent_lifecycle():
+    store = InMemorySessionStore()
+    client = TestClient(_agent_app(store=store))
+
+    response = client.post("/v1/agents", json={"name": "Helper", "backend_id": "stub"})
+    assert response.status_code == 201, response.text
+    agent = response.json()
+    assert response.headers["location"].endswith(f"/v1/agents/{agent['id']}")
+    assert (
+        agent["name"],
+        agent["backend_id"],
+        agent["model"],
+        agent["system_prompt"],
+        agent["max_steps"],
+        agent["archived"],
+    ) == ("Helper", "stub", None, "", 8, False)
+
+    path = f"/v1/agents/{agent['id']}"
+    assert client.get(path).json() == agent
+
+    page = client.get("/v1/agents", params={"limit": 50}).json()
+    assert agent["id"] in {item["id"] for item in page["items"]}
+    assert page["next_cursor"] is None
+
+    patch = {"name": "  Renamed  ", "system_prompt": "Be concise.", "model": None}
+    updated = client.patch(path, json=patch, headers=MERGE_PATCH)
+    assert updated.status_code == 200, updated.text
+    body = updated.json()
+    assert body["name"] == "Renamed"
+    assert body["system_prompt"] == "Be concise."
+    assert body["model"] is None
+    assert body["id"] == agent["id"]
+    assert body["backend_id"] == "stub"
+    assert body["max_steps"] == 8
+
+    archived = {**body, "archived": True}
+    assert client.post(f"{path}/archive").json() == archived
+    assert client.post(f"{path}/archive").json() == archived
+    assert client.get(path).json() == archived
+
+
+def test_agent_write_errors():
+    client = TestClient(_agent_app())
+    first = client.post("/v1/agents", json={"name": "First", "backend_id": "stub"}).json()
+    second = client.post("/v1/agents", json={"name": "Second", "backend_id": "stub"}).json()
+
+    for invalid in (
+        {"name": "  "},
+        {"max_steps": 0},
+        {"max_steps": "8"},
+        {"archived": True},
+        {"backend_id": "missing"},
+        {"model": "missing-model"},
+    ):
+        response = client.post(
+            "/v1/agents", json={"name": "Valid", "backend_id": "stub", **invalid}
+        )
+        assert response.status_code == 400, (invalid, response.text)
+        assert response.json()["code"] == "validation_error"
+
+    response = client.post("/v1/agents", json={"name": " First ", "backend_id": "stub"})
+    assert response.status_code == 409
+    assert response.json()["code"] == "agent_name_conflict"
+
+    response = client.patch(
+        f"/v1/agents/{second['id']}",
+        json={"name": first["name"]},
+        headers=MERGE_PATCH,
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "agent_name_conflict"
+
+    response = client.patch(
+        f"/v1/agents/{second['id']}",
+        json={"archived": True},
+        headers=MERGE_PATCH,
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
+
+    missing = "/v1/agents/missing-xyz"
+    assert client.get(missing).status_code == 404
+    assert client.get(missing).json()["code"] == "agent_not_found"
+    assert client.patch(missing, json={}, headers=MERGE_PATCH).status_code == 404
+    assert client.post(f"{missing}/archive").status_code == 404
+
+    client.post(f"/v1/agents/{first['id']}/archive")
+    response = client.patch(
+        f"/v1/agents/{first['id']}",
+        json={"system_prompt": "Change"},
+        headers=MERGE_PATCH,
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "agent_archived"
+
+
+def test_agent_operations_require_bearer_auth():
+    settings = _settings(auth_enabled=True, token="secret-token")
+    client = TestClient(_agent_app(settings=settings))
+    for method, path in (
+        ("GET", "/v1/agents"),
+        ("POST", "/v1/agents"),
+        ("GET", "/v1/agents/missing"),
+        ("PATCH", "/v1/agents/missing"),
+        ("POST", "/v1/agents/missing/archive"),
+    ):
+        json_body = {} if method in ("POST", "PATCH") else None
+        response = client.request(method, path, json=json_body)
+        assert response.status_code == 401, (method, path, response.text)
+        assert response.json()["code"] == "unauthorized"
+        assert response.headers.get("www-authenticate", "").lower().startswith("bearer")
+
+
+def test_create_session_by_agent_reference():
+    backend_configs = {
+        "stub": BackendConfig(id="stub", kind="stub"),
+        "ollama": BackendConfig(id="ollama", kind="ollama", params={"model": "gemma4:12b"}),
+    }
+    backends = {"stub": FakeBackend(), "ollama": FakeBackend(backend_id="ollama")}
+    client = TestClient(
+        _build_app(backends=backends, backend_configs=backend_configs, store=InMemorySessionStore())
+    )
+    agent = client.post(
+        "/v1/agents",
+        json={
+            "name": "Helper",
+            "backend_id": "ollama",
+            "system_prompt": "Be brief.",
+            "max_steps": 5,
+        },
+    ).json()
+    response = client.post("/v1/sessions", json={"agent_id": agent["id"], "title": "Chat"})
+    assert response.status_code == 201, response.text
+    session = response.json()
+    assert response.headers["location"].endswith(f"/v1/sessions/{session['id']}")
+    assert session["title"] == "Chat"
+    assert session["agent_id"] == agent["id"]
+    assert session["agent"] == {
+        "backend_id": "ollama",
+        "system_prompt": "Be brief.",
+        "max_steps": 5,
+        "model": "gemma4:12b",
+    }
+
+
+def test_create_session_rejects_mixed_modes():
+    client = TestClient(_agent_app())
+    agent = client.post("/v1/agents", json={"name": "Mixed", "backend_id": "stub"}).json()
+    for mixed in (
+        {"backend_id": "stub"},
+        {"system_prompt": ""},
+        {"model": None},
+        {"max_steps": 8},
+    ):
+        response = client.post("/v1/sessions", json={"agent_id": agent["id"], **mixed})
+        assert response.status_code == 400, (mixed, response.text)
+        assert response.json()["code"] == "validation_error"
+    page = client.get("/v1/sessions", params={"agent_id": agent["id"]}).json()
+    assert page["items"] == []
+
+
+def test_create_session_by_reference_errors():
+    client = TestClient(_agent_app())
+    response = client.post("/v1/sessions", json={"agent_id": "missing-xyz"})
+    assert response.status_code == 404
+    assert response.json()["code"] == "agent_not_found"
+    agent = client.post("/v1/agents", json={"name": "Arch", "backend_id": "stub"}).json()
+    client.post(f"/v1/agents/{agent['id']}/archive")
+    response = client.post("/v1/sessions", json={"agent_id": agent["id"]})
+    assert response.status_code == 409
+    assert response.json()["code"] == "agent_archived"
+
+
+def test_session_filter_by_agent_and_survive_archive():
+    store = InMemorySessionStore()
+    client = TestClient(_agent_app(store=store))
+    agent = client.post("/v1/agents", json={"name": "Filter", "backend_id": "stub"}).json()
+    first = client.post("/v1/sessions", json={"agent_id": agent["id"], "title": "One"}).json()
+    second = client.post("/v1/sessions", json={"agent_id": agent["id"], "title": "Two"}).json()
+
+    page = client.get("/v1/sessions", params={"agent_id": agent["id"]}).json()
+    assert {item["id"] for item in page["items"]} == {first["id"], second["id"]}
+    for item in page["items"]:
+        assert item["agent_id"] == agent["id"]
+
+    client.post(f"/v1/agents/{agent['id']}/archive")
+    fetched = client.get(f"/v1/sessions/{first['id']}").json()
+    assert fetched["agent_id"] == agent["id"]
+    assert fetched["agent"] == first["agent"]
+    page = client.get("/v1/sessions", params={"agent_id": agent["id"]}).json()
+    assert {item["id"] for item in page["items"]} == {first["id"], second["id"]}
+
+
+def test_inline_session_explicit_model_binding():
+    backend_configs = {
+        "stub": BackendConfig(id="stub", kind="stub"),
+        "ollama": BackendConfig(id="ollama", kind="ollama", params={"model": "gemma4:12b"}),
+    }
+    backends = {"stub": FakeBackend(), "ollama": FakeBackend(backend_id="ollama")}
+    client = TestClient(_build_app(backends=backends, backend_configs=backend_configs))
+    response = client.post("/v1/sessions", json={"backend_id": "ollama", "model": "gemma4:12b"})
+    assert response.status_code == 201, response.text
+    assert response.json()["agent"]["model"] == "gemma4:12b"
+    response = client.post("/v1/sessions", json={"backend_id": "ollama", "model": "other"})
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
+
+
+def test_by_reference_session_captures_backend_binding():
+    backend_configs = {
+        "stub": BackendConfig(id="stub", kind="stub"),
+        "ollama": BackendConfig(id="ollama", kind="ollama", params={"model": "gemma4:12b"}),
+    }
+    backends = {"stub": FakeBackend(), "ollama": FakeBackend(backend_id="ollama")}
+    client = TestClient(_build_app(backends=backends, backend_configs=backend_configs))
+    agent = client.post("/v1/agents", json={"name": "Bind", "backend_id": "ollama"}).json()
+    assert agent["model"] is None
+    session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()
+    assert session["agent"]["model"] == "gemma4:12b"
+
+
+def test_session_turn_works_after_agent_archive():
+    store = InMemorySessionStore()
+    backend = FakeBackend(completions=[Completion(content="reply")])
+    client = TestClient(_build_app(backends={"stub": backend}, store=store))
+    agent = client.post("/v1/agents", json={"name": "Resume", "backend_id": "stub"}).json()
+    session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()
+    client.post(f"/v1/agents/{agent['id']}/archive")
+    response = client.post(f"/v1/sessions/{session['id']}/turns", json={"text": "hello"})
+    assert response.status_code == 202, response.text
+    fetched = client.get(f"/v1/sessions/{session['id']}").json()
+    assert fetched["agent_id"] == agent["id"]
+    assert fetched["agent"] == session["agent"]
+
+
 @pytest.fixture
 def client_and_store():
     store = InMemorySessionStore()
@@ -248,6 +497,7 @@ def test_get_info(client_and_store):
         "turn-events-resume",
         "backends",
         "system-inventory",
+        "agents",
     }
 
 

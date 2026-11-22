@@ -26,7 +26,8 @@
           "backends",
           "system-inventory",
           "system-configuration",
-          "system-configuration-write"
+          "system-configuration-write",
+          "agents"
         ]
       },
       "uniqueItems": true

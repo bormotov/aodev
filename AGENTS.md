@@ -245,6 +245,12 @@ Rules for changing the API contract:
   restart under normal precedence. Existing unknown file keys are preserved and masked.
   `--config-no-save` allows reads and returns `403 config_read_only` for PATCH.
   INFO audit records include sanitized option changes and the persistence and backup outcome.
+- Agent HTTP API: the authenticated `POST /v1/agents`, `GET /v1/agents`, `GET /v1/agents/{agent_id}`,
+  `PATCH /v1/agents/{agent_id}` and `POST /v1/agents/{agent_id}/archive` operations manage durable agent
+  records with a paginated list, merge patch and idempotent archive; archived records remain readable.
+  `createSession` accepts `agent_id` for creation by reference alongside the deprecated inline form, and
+  both capture an immutable configuration snapshot. These are advertised as the `agents` capability in
+  `GET /v1/info` when the store supports them, and require a bearer token when authentication is enabled.
 - `llama-cpp-python` is a required dependency of `aodev-inference`, installed by default with
   `uv sync`. It is imported lazily, only when a `llamacpp` backend is created.
 - Backend capabilities and error policy: every `InferenceBackend` declares a `Capabilities`

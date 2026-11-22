@@ -29,6 +29,9 @@ class Code(Enum):
     config_read_only = "config_read_only"
     config_conflict = "config_conflict"
     config_precondition_required = "config_precondition_required"
+    agent_not_found = "agent_not_found"
+    agent_name_conflict = "agent_name_conflict"
+    agent_archived = "agent_archived"
 
 
 class Problem(BaseModel):

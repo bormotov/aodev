@@ -18,9 +18,17 @@
       "pattern": "^[A-Za-z0-9_-]{1,128}$",
       "description": "Opaque session identifier."
     },
+    "agent_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Persisted agent identifier. Present when the agents capability is advertised."
+    },
     "agent": {
-      "type": "object",
-      "description": "Immutable agent configuration snapshot used to create the session.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Immutable agent configuration snapshot, or null when history has no usable snapshot.",
       "required": [
         "system_prompt",
         "backend_id",
@@ -40,6 +48,13 @@
           "type": "integer",
           "minimum": 1,
           "description": "Maximum number of backend calls per turn."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Captured model reference. Null uses the backend default."
         }
       },
       "additionalProperties": false

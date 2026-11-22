@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/agent_page.json",
+  "title": "AgentPage",
+  "type": "object",
+  "required": [
+    "items",
+    "next_cursor"
+  ],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Agent"
+      }
+    },
+    "next_cursor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Opaque continuation cursor, null on the final page."
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Agent": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "backend_id",
+        "model",
+        "system_prompt",
+        "max_steps",
+        "archived"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name."
+        },
+        "backend_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Configured backend identifier."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "Configured model reference. Null selects the backend default."
+        },
+        "system_prompt": {
+          "type": "string",
+          "description": "System prompt prepended to every turn."
+        },
+        "max_steps": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum number of backend calls per turn."
+        },
+        "archived": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

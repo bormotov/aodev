@@ -21,6 +21,7 @@ from aodev_core.authors import (
     unknown_author,
 )
 from aodev_core.domain import (
+    Agent,
     AgentConfig,
     AssistantMessage,
     Author,
@@ -39,6 +40,9 @@ from aodev_core.domain import (
     UserMessage,
 )
 
+from aodev_server.api.models import (
+    agent as agent_models,
+)
 from aodev_server.api.models import (
     backend as backend_models,
 )
@@ -84,6 +88,19 @@ def agent_config_to_dto(agent: AgentConfig) -> session_models.Agent:
         system_prompt=agent.system_prompt,
         backend_id=agent.backend_id,
         max_steps=agent.max_steps,
+        model=agent.model,
+    )
+
+
+def agent_to_dto(agent: Agent) -> agent_models.Agent:
+    return agent_models.Agent(
+        id=agent.id,
+        name=agent.name,
+        backend_id=agent.backend_id,
+        model=agent.model,
+        system_prompt=agent.system_prompt,
+        max_steps=agent.max_steps,
+        archived=agent.archived,
     )
 
 
@@ -143,6 +160,7 @@ def session_to_dto(
 ) -> session_models.Session:
     return session_models.Session(
         id=session.id,
+        agent_id=session.agent_id,
         agent=agent_config_to_dto(session.agent) if session.agent is not None else None,
         title=session.title,
         active_turn_id=active_turn_id,
@@ -165,7 +183,9 @@ def session_to_json(
     nullable fields keep their explicit ``null``.
     """
 
-    data = session_to_dto(session, summary, active_turn_id=active_turn_id).model_dump(mode="json")
+    data = session_to_dto(session, summary, active_turn_id=active_turn_id).model_dump(
+        mode="json", exclude_unset=True
+    )
     data["participants"] = [
         {key: value for key, value in participant.items() if value is not None}
         for participant in data["participants"]

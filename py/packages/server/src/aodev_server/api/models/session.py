@@ -17,6 +17,9 @@ class Agent(BaseModel):
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
     max_steps: int = Field(..., description="Maximum number of backend calls per turn.", ge=1)
+    model: str | None = Field(
+        None, description=("Captured model reference. Null uses the backend default.")
+    )
 
 
 class Participant(BaseModel):
@@ -33,8 +36,18 @@ class Session(BaseModel):
         extra="forbid",
     )
     id: str = Field(..., description="Opaque session identifier.", pattern="^[A-Za-z0-9_-]{1,128}$")
+    agent_id: str | None = Field(
+        None,
+        description=(
+            "Persisted agent identifier. Present when the agents capability is advertised."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
     agent: Agent | None = Field(
-        None, description=("Immutable agent configuration snapshot used to create the session.")
+        None,
+        description=(
+            "Immutable agent configuration snapshot, or null when history has no usable snapshot."
+        ),
     )
     title: str = Field(..., description="User-facing session title.")
     active_turn_id: str | None = Field(

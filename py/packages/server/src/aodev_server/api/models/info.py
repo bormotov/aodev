@@ -16,6 +16,7 @@ class Capability(Enum):
     system_inventory = "system-inventory"
     system_configuration = "system-configuration"
     system_configuration_write = "system-configuration-write"
+    agents = "agents"
 
 
 class Info(BaseModel):

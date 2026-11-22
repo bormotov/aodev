@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/session_create.json",
+  "title": "SessionCreate",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/SessionCreateByAgent"
+    },
+    {
+      "$ref": "#/$defs/SessionCreateInline"
+    }
+  ],
+  "$defs": {
+    "SessionCreateByAgent": {
+      "type": "object",
+      "required": [
+        "agent_id"
+      ],
+      "properties": {
+        "agent_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Opaque identifier of the active agent to select."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional session title. Omission or null produces an empty title."
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionCreateInline": {
+      "type": "object",
+      "deprecated": true,
+      "required": [
+        "backend_id"
+      ],
+      "properties": {
+        "backend_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Backend id used for turns in this session.",
+          "deprecated": true
+        },
+        "system_prompt": {
+          "type": "string",
+          "default": "",
+          "description": "System prompt prepended to every turn.",
+          "deprecated": true
+        },
+        "max_steps": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 8,
+          "description": "Maximum number of backend calls per turn. In client mode this is\nthe per-turn call limit. In native mode the initial call consumes\none step and each attempted native tool call reserves one further\nstep before execution. The first over-budget call aborts generation\nwith `max_steps_exceeded`.\n",
+          "deprecated": true
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "An explicit model must match the backend's configured binding.\nOmission or null captures the configured model when available.\n",
+          "deprecated": true
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional session title. Omission or null produces an empty title."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

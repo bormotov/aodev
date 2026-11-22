@@ -73,6 +73,14 @@ def test_create_session_returns_201(base_url: str) -> None:
     assert body["message_count"] == 0
 
 
+def test_legacy_session_creation_uses_inline_defaults(base_url: str) -> None:
+    body = _post(base_url, "/sessions", {"backend_id": "stub"})
+    jsonschema.validate(body, SESSION_SCHEMA)
+    assert body["agent"]["backend_id"] == "stub"
+    assert body["agent"]["system_prompt"] == ""
+    assert body["agent"]["max_steps"] == 8
+
+
 def test_list_sessions_newest_updated_first(base_url: str) -> None:
     """GET /v1/sessions returns sessions newest-updated first."""
     _post(base_url, "/sessions", {"system_prompt": "", "backend_id": "stub"})

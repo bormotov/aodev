@@ -1,0 +1,9 @@
+{
+  "id": "agent-42",
+  "name": "Assistant",
+  "backend_id": "stub",
+  "model": null,
+  "system_prompt": "",
+  "max_steps": 8,
+  "archived": false
+}
