@@ -1,0 +1,333 @@
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { ApiError, createApi, type Problem } from "../../api/client";
+import type { components } from "../../api/schema";
+import { Page } from "../../app/Page";
+import { ConfirmDialog } from "../../components/overlays";
+import { ProblemNotice } from "../../components/ProblemNotice";
+import { Button, EmptyState } from "../../components/ui";
+import { text as ui } from "../../strings";
+import type { ConnectionInfo } from "../connection/Connection";
+
+type Agent = components["schemas"]["Agent"];
+
+export function Agents({
+  connection,
+  onUnauthorized,
+}: {
+  connection: ConnectionInfo;
+  onUnauthorized: () => void;
+}) {
+  const api = useMemo(
+    () => createApi(connection.baseUrl, connection.token, onUnauthorized),
+    [connection, onUnauthorized],
+  );
+  const cache = useQueryClient();
+  const [editing, setEditing] = useState<Agent | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [archiving, setArchiving] = useState<Agent | null>(null);
+  const [error, setError] = useState("");
+  const [problem, setProblem] = useState<Problem>();
+  const agents = useInfiniteQuery({
+    queryKey: ["agents", connection.baseUrl],
+    initialPageParam: "",
+    queryFn: async ({ pageParam }) => {
+      const result = await api.GET("/agents", {
+        params: { query: pageParam ? { cursor: pageParam } : {} },
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+    getNextPageParam: (page) => page.next_cursor || undefined,
+  });
+  const backends = useQuery({
+    queryKey: ["backends", connection.baseUrl],
+    queryFn: async () => {
+      const result = await api.GET("/backends");
+      if (!result.data) throw new ApiError(result.response.status);
+      return result.data.backends;
+    },
+  });
+  const items = Array.from(
+    new Map(
+      (agents.data?.pages.flatMap((page) => page.items) ?? []).map((item) => [
+        item.id,
+        item,
+      ]),
+    ).values(),
+  );
+  async function archive(agent: Agent) {
+    setError("");
+    setProblem(undefined);
+    try {
+      const result = await api.POST("/agents/{agent_id}/archive", {
+        params: { path: { agent_id: agent.id } },
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      cache.invalidateQueries({ queryKey: ["agents", connection.baseUrl] });
+      setArchiving(null);
+    } catch (e) {
+      e instanceof ApiError && e.problem
+        ? setProblem(e.problem)
+        : setError(e instanceof Error ? e.message : ui.agentSaveError);
+    }
+  }
+  return (
+    <Page
+      title={ui.agents}
+      actions={
+        <Button
+          onClick={() => {
+            setEditing(null);
+            setCreating(true);
+          }}
+        >
+          {ui.createAgent}
+        </Button>
+      }
+    >
+      {error && <p role="alert">{error}</p>}
+      {problem && <ProblemNotice problem={problem} />}
+      {agents.isPending && <p>{ui.loadingAgents}</p>}
+      {agents.isError && (
+        <p role="alert">
+          {ui.agentsLoadError}{" "}
+          <Button size="sm" onClick={() => agents.refetch()}>
+            {ui.retry}
+          </Button>
+        </p>
+      )}
+      {!agents.isPending && !agents.isError && items.length === 0 && (
+        <EmptyState title={ui.noAgents} headingLevel={2} />
+      )}
+      <ul className="agent-list">
+        {items.map((agent) => (
+          <li className="agent-row" key={agent.id}>
+            <div>
+              <strong>{agent.name}</strong>
+              <div className="session-meta">
+                {agent.backend_id} · {agent.model ?? ui.backendDefaultModel} ·{" "}
+                {agent.archived ? ui.archived : ui.active}
+              </div>
+            </div>
+            {!agent.archived && (
+              <div className="agent-actions">
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setEditing(agent);
+                    setCreating(false);
+                  }}
+                >
+                  {ui.edit}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => setArchiving(agent)}
+                >
+                  {ui.archive}
+                </Button>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      {agents.hasNextPage && (
+        <Button
+          onClick={() => void agents.fetchNextPage()}
+          disabled={agents.isFetchingNextPage}
+        >
+          {agents.isFetchingNextPage ? ui.loadingAgents : ui.loadMore}
+        </Button>
+      )}
+      {(creating || editing) && (
+        <AgentForm
+          key={editing?.id ?? "new"}
+          agent={editing}
+          backends={backends.data ?? []}
+          api={api}
+          onClose={() => {
+            setCreating(false);
+            setEditing(null);
+          }}
+          onSaved={() => {
+            setCreating(false);
+            setEditing(null);
+            cache.invalidateQueries({
+              queryKey: ["agents", connection.baseUrl],
+            });
+          }}
+        />
+      )}
+      <ConfirmDialog
+        open={!!archiving}
+        onOpenChange={(open) => {
+          if (!open) setArchiving(null);
+        }}
+        title={ui.archiveAgent}
+        description={ui.archiveAgentDescription(archiving?.name ?? "")}
+        cancelLabel={ui.cancel}
+        confirmLabel={ui.archive}
+        onConfirm={() => archiving && void archive(archiving)}
+      />
+    </Page>
+  );
+}
+
+function AgentForm({
+  agent,
+  backends,
+  api,
+  onClose,
+  onSaved,
+}: {
+  agent: Agent | null;
+  backends: components["schemas"]["Backend"][];
+  api: ReturnType<typeof createApi>;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const cache = useQueryClient();
+  const [name, setName] = useState(agent?.name ?? "");
+  const [backend, setBackend] = useState(
+    agent?.backend_id ?? backends[0]?.id ?? "",
+  );
+  const [model, setModel] = useState(agent?.model ?? "");
+  const [prompt, setPrompt] = useState(agent?.system_prompt ?? "");
+  const [steps, setSteps] = useState(agent?.max_steps ?? 8);
+  const [error, setError] = useState("");
+  const [problem, setProblem] = useState<Problem>();
+  const selectedBackend = backends.find((item) => item.id === backend);
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setError("");
+    setProblem(undefined);
+    if (!name.trim() || !Number.isInteger(steps) || steps < 1) {
+      setError(ui.agentInvalidForm);
+      return;
+    }
+    try {
+      if (!agent) {
+        const result = await api.POST("/agents", {
+          body: {
+            name: name.trim(),
+            backend_id: backend,
+            model: model || null,
+            system_prompt: prompt,
+            max_steps: steps,
+          },
+        });
+        if (!result.data)
+          throw new ApiError(result.response.status, result.error);
+      } else {
+        const body: components["schemas"]["AgentPatch"] = {};
+        if (name.trim() !== agent.name) body.name = name.trim();
+        if (backend !== agent.backend_id) body.backend_id = backend;
+        if ((model || null) !== agent.model || backend !== agent.backend_id)
+          body.model = model || null;
+        if (prompt !== agent.system_prompt) body.system_prompt = prompt;
+        if (steps !== agent.max_steps) body.max_steps = steps;
+        if (Object.keys(body).length) {
+          const result = await api.PATCH("/agents/{agent_id}", {
+            params: { path: { agent_id: agent.id } },
+            headers: { "Content-Type": "application/merge-patch+json" },
+            body,
+          });
+          if (!result.data)
+            throw new ApiError(result.response.status, result.error);
+        }
+      }
+      await cache.invalidateQueries({ queryKey: ["agents"] });
+      onSaved();
+    } catch (e) {
+      e instanceof ApiError && e.problem
+        ? setProblem(e.problem)
+        : setError(e instanceof Error ? e.message : ui.agentSaveError);
+    }
+  }
+  return (
+    <section className="agent-form">
+      <h2>{agent ? ui.editAgent : ui.createAgent}</h2>
+      {error && <p role="alert">{error}</p>}
+      {problem && <ProblemNotice problem={problem} />}
+      <form onSubmit={(event) => void submit(event)}>
+        <label>
+          {ui.agentName}
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
+          />
+        </label>
+        <label>
+          {ui.backend}
+          <select
+            value={backend}
+            onChange={(e) => {
+              const next = e.target.value;
+              if (next !== backend) setModel("");
+              setBackend(next);
+            }}
+            required
+          >
+            {agent &&
+              !backends.some((item) => item.id === agent.backend_id) && (
+                <option value={agent.backend_id} key={agent.backend_id}>
+                  {agent.backend_id}
+                </option>
+              )}
+            {backends.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.id}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          {ui.agentModel}
+          <select value={model} onChange={(e) => setModel(e.target.value)}>
+            <option value="">{ui.backendDefaultModel}</option>
+            {selectedBackend?.model && (
+              <option value={selectedBackend.model}>
+                {selectedBackend.model}
+              </option>
+            )}
+            {agent?.backend_id === backend &&
+              agent.model &&
+              agent.model !== selectedBackend?.model && (
+                <option value={agent.model}>{agent.model}</option>
+              )}
+          </select>
+        </label>
+        <label>
+          {ui.systemPrompt}
+          <textarea
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+          />
+        </label>
+        <label>
+          {ui.maxSteps}
+          <input
+            type="number"
+            min="1"
+            step="1"
+            value={steps}
+            onChange={(e) => setSteps(Number(e.target.value))}
+          />
+        </label>
+        <Button type="submit">{ui.save}</Button>{" "}
+        <Button type="button" onClick={onClose}>
+          {ui.cancel}
+        </Button>
+      </form>
+    </section>
+  );
+}

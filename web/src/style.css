@@ -528,7 +528,7 @@ a {
   margin: 0 0 0.5rem;
 }
 .session-nav .new-chat-link {
-  display: inline-block;
+  display: block;
   margin-bottom: 0.75rem;
 }
 .filter {
@@ -724,6 +724,12 @@ a {
   background: var(--panel-muted);
   color: var(--muted);
   font-size: 0.75rem;
+}
+.agent-chip {
+  max-width: 8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .page-content {
   flex: 1;
@@ -1038,6 +1044,18 @@ a {
   .page-header {
     padding: 0.5rem 0.75rem;
   }
+  .page-heading {
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+  }
+  .page-heading > .page-actions {
+    min-width: 0;
+  }
+  .page-heading > .page-actions > .page-actions {
+    min-width: 0;
+    flex-wrap: nowrap;
+  }
   .page-content {
     padding: 1rem;
   }
@@ -1107,5 +1125,43 @@ a {
     display: flex;
     gap: 0.5rem;
     flex-wrap: wrap;
+  }
+}
+.agent-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-width: 64rem;
+}
+.agent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.85rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.agent-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+.agent-form {
+  max-width: 38rem;
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+.agent-form form {
+  display: grid;
+  gap: 0.75rem;
+}
+.agent-form label {
+  display: grid;
+  gap: 0.25rem;
+}
+@media (max-width: 40rem) {
+  .agent-row {
+    align-items: flex-start;
+    flex-direction: column;
   }
 }

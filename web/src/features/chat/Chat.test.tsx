@@ -11,7 +11,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import example from "../../../../api/examples/message.example.json";
-import { Chat } from "./Chat";
+import { Chat, ConversationDetails } from "./Chat";
 import type { Event } from "./turnReducer";
 
 const mocks = vi.hoisted(() => ({
@@ -102,6 +102,71 @@ it("shows a missing session view with a link back", async () => {
     screen.getByRole("link", { name: "Back to sessions" }).getAttribute("href"),
   ).toBe("#/");
   expect(screen.queryByLabelText("Message")).toBeNull();
+});
+
+it("shows the configured agent label and captured identity and model in Details", async () => {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "",
+          agent_id: "agent-1",
+          agent: {
+            backend_id: "stub",
+            system_prompt: "captured",
+            max_steps: 4,
+            model: "model-v1",
+          },
+          participants: [{ kind: "agent", id: "agent-1", label: "Writer" }],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    return { data: { items: [], next_cursor: null } };
+  });
+  renderChat();
+  expect(await screen.findByText("Agent Writer")).toBeTruthy();
+  render(
+    <ConversationDetails
+      session={
+        {
+          id: "s1",
+          title: "",
+          agent_id: "agent-1",
+          agent: {
+            backend_id: "stub",
+            system_prompt: "captured",
+            max_steps: 4,
+            model: "model-v1",
+          },
+          participants: [{ kind: "agent", id: "agent-1", label: "Writer" }],
+        } as never
+      }
+      onCopySessionId={() => {}}
+    />,
+  );
+  expect(await screen.findByText("agent-1")).toBeTruthy();
+  expect(screen.getByText("model-v1")).toBeTruthy();
+  expect(screen.getByText("captured")).toBeTruthy();
+});
+
+it("uses the agent ID as the header fallback and keeps legacy sessions valid", async () => {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "",
+          agent_id: "agent-fallback",
+          agent: null,
+          participants: [],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    return { data: { items: [], next_cursor: null } };
+  });
+  renderChat();
+  expect(await screen.findByText("Agent agent-fallback")).toBeTruthy();
 });
 
 it("renders the composer in the page footer and keeps its draft", async () => {

@@ -330,7 +330,7 @@ const EditableTitle = forwardRef<
 });
 EditableTitle.displayName = "EditableTitle";
 
-function ConversationDetails({
+export function ConversationDetails({
   session,
   onCopySessionId,
 }: {
@@ -363,6 +363,12 @@ function ConversationDetails({
         </div>
         {session.agent && (
           <>
+            {session.agent_id && (
+              <div className="kv-row">
+                <dt>{ui.agent}</dt>
+                <dd>{session.agent_id}</dd>
+              </div>
+            )}
             <div className="kv-row">
               <dt>{ui.backend}</dt>
               <dd>{session.agent.backend_id}</dd>
@@ -375,11 +381,29 @@ function ConversationDetails({
               <dt>{ui.maxSteps}</dt>
               <dd>{session.agent.max_steps}</dd>
             </div>
+            {Object.hasOwn(session.agent, "model") && (
+              <div className="kv-row">
+                <dt>{ui.agentModel}</dt>
+                <dd>{session.agent.model ?? ui.backendDefaultModel}</dd>
+              </div>
+            )}
           </>
+        )}
+        {session.agent_id && !session.agent && (
+          <div className="kv-row">
+            <dt>{ui.agent}</dt>
+            <dd>{session.agent_id}</dd>
+          </div>
         )}
         <div className="kv-row">
           <dt>{ui.participants}</dt>
-          <dd>{ui.notAvailable}</dd>
+          <dd>
+            {session.participants?.length
+              ? session.participants
+                  .map((p) => p.label || `${p.kind}:${p.id}`)
+                  .join(", ")
+              : ui.notAvailable}
+          </dd>
         </div>
       </dl>
     </section>
@@ -626,6 +650,13 @@ export function Chat({
   const shown = messages.data || [];
   const sessionData = session.data;
   const backendId = sessionData?.agent?.backend_id;
+  const agentParticipant = sessionData?.participants?.find(
+    (participant) =>
+      participant.kind === "agent" && participant.id === sessionData.agent_id,
+  );
+  const agentLabel = sessionData?.agent_id
+    ? agentParticipant?.label || sessionData.agent_id
+    : "";
   // Track rendered transcript growth so auto-scroll follows a live reply as its
   // text accumulates within a step, not only when new blocks appear.
   const transcriptSize =
@@ -664,6 +695,11 @@ export function Chat({
       {backendId && (
         <span className="chip" title={`${ui.backend}: ${backendId}`}>
           {ui.backend} {backendId}
+        </span>
+      )}
+      {agentLabel && (
+        <span className="chip agent-chip" title={`${ui.agent}: ${agentLabel}`}>
+          {ui.agent} {agentLabel}
         </span>
       )}
       {sessionData && (

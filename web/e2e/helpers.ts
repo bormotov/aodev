@@ -2,6 +2,24 @@ import { type APIRequestContext, expect } from "@playwright/test";
 
 export const AUTH = { Authorization: "Bearer e2e-secret" };
 
+export async function seedAgent(
+  request: APIRequestContext,
+  name = `E2E agent ${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+): Promise<{ id: string; name: string }> {
+  const res = await request.post("/v1/agents", {
+    headers: AUTH,
+    data: {
+      name,
+      backend_id: "conformance",
+      model: null,
+      system_prompt: "",
+      max_steps: 8,
+    },
+  });
+  expect(res.ok()).toBeTruthy();
+  return (await res.json()) as { id: string; name: string };
+}
+
 /** Delete every session through the API so a spec starts from a clean store. */
 export async function resetSessions(request: APIRequestContext): Promise<void> {
   const ids: string[] = [];
@@ -28,9 +46,10 @@ export async function resetSessions(request: APIRequestContext): Promise<void> {
 export async function seedSession(
   request: APIRequestContext,
 ): Promise<{ id: string }> {
+  const agent = await seedAgent(request);
   const res = await request.post("/v1/sessions", {
     headers: AUTH,
-    data: { backend_id: "conformance", system_prompt: "", max_steps: 8 },
+    data: { agent_id: agent.id },
   });
   expect(res.ok()).toBeTruthy();
   return (await res.json()) as { id: string };

@@ -411,6 +411,9 @@ Product code never imports `devtools` or `xtask`.
 - Sidebar sessions are grouped by local calendar date (Today, Yesterday, Previous 7 days, Older) via
   `web/src/features/sessions/groupSessions.ts`, and filtering searches only already-loaded pages and
   says so; it is not server-side search. Keep paging, rename and delete working alongside them.
+- When the server advertises `agents`, the sidebar exposes Agents and New chat. New chat selects an
+  active agent by ID and remembers the last successful choice per API base URL. Conversation identity
+  and captured settings come from the session response, not a fresh agent lookup.
 
 ## 9. Commands
 

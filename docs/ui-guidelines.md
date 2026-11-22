@@ -7,6 +7,8 @@ Give each datum a home. Show primary information where users act on it. Use quie
 | Information | Where it belongs |
 | --- | --- |
 | Session title | Primary label in the sidebar and editable title in the conversation header |
+| Agent name and reusable settings | Agents management page; selected agent in New chat; session's configured agent and captured settings in conversation Details |
+| Configured agent identity | Conversation header, matched to the session's agent participant label, with the agent ID as fallback |
 | Participants | Second line in the sidebar and chips in the conversation header, when the API supplies names |
 | Message count and last activity | Secondary text in the sidebar and conversation header |
 | Backend | Configured backend in the header, backend for the next message on the composer chip, and configuration in Details |

@@ -10,6 +10,7 @@ import {
   resolveRoute,
 } from "./app/routes";
 import { Shell } from "./app/Shell";
+import { Agents } from "./features/agents/Agents";
 import { Chat } from "./features/chat/Chat";
 import {
   Connection,
@@ -163,12 +164,25 @@ export function App() {
       );
       break;
     case "new":
-      content = (
+      content = !connection.capabilities.includes("agents") ? (
+        <Page title={ui.newChat}>
+          <p>{ui.agentsUnavailable}</p>
+        </Page>
+      ) : (
         <NewChat
           connection={connection}
           onCreated={select}
           onUnauthorized={unauthorized}
         />
+      );
+      break;
+    case "agents":
+      content = connection.capabilities.includes("agents") ? (
+        <Agents connection={connection} onUnauthorized={unauthorized} />
+      ) : (
+        <Page title={ui.agents}>
+          <p>{ui.agentsUnavailable}</p>
+        </Page>
       );
       break;
     case "system":
@@ -209,6 +223,8 @@ export function App() {
             select(id);
           }}
           onUnauthorized={unauthorized}
+          agentsAvailable={connection.capabilities.includes("agents")}
+          closeNavigation={closeNavigation}
         />
       )}
     >

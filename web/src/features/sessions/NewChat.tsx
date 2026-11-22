@@ -1,4 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import { Page } from "../../app/Page";
@@ -6,17 +10,20 @@ import { ProblemNotice } from "../../components/ProblemNotice";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 
-export const LAST_BACKEND_KEY = "aodev.backend";
-
-/** Read the backend that last created a session successfully. */
-export function readLastBackend(): string {
-  return window.localStorage.getItem(LAST_BACKEND_KEY) || "";
+export const LAST_AGENT_KEY = "aodev.agent";
+export function readLastAgent(baseUrl: string): string {
+  try {
+    return window.localStorage.getItem(`${LAST_AGENT_KEY}:${baseUrl}`) || "";
+  } catch {
+    return "";
+  }
 }
-
-/** Remember a successfully used backend, clearing the value for the default. */
-export function rememberBackend(id: string): void {
-  if (id) window.localStorage.setItem(LAST_BACKEND_KEY, id);
-  else window.localStorage.removeItem(LAST_BACKEND_KEY);
+export function rememberAgent(baseUrl: string, id: string): void {
+  try {
+    window.localStorage.setItem(`${LAST_AGENT_KEY}:${baseUrl}`, id);
+  } catch {
+    /* Preference is optional. */
+  }
 }
 
 export function NewChat({
@@ -36,52 +43,79 @@ export function NewChat({
     () => createApi(connection.baseUrl, connection.token, onUnauthorized),
     [connection, onUnauthorized],
   );
-  const client = useQueryClient();
-  const [backend, setBackend] = useState(readLastBackend);
-  const [prompt, setPrompt] = useState("");
-  const [steps, setSteps] = useState(8);
+  const cache = useQueryClient();
+  const [agentId, setAgentId] = useState(() =>
+    readLastAgent(connection.baseUrl),
+  );
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
-  const backends = useQuery({
-    queryKey: ["backends", connection.baseUrl],
-    queryFn: async () => {
-      const result = await api.GET("/backends");
-      if (!result.data) throw new ApiError(result.response.status);
-      return result.data.backends;
+  const agents = useInfiniteQuery({
+    queryKey: ["agents", connection.baseUrl],
+    initialPageParam: "",
+    queryFn: async ({ pageParam }) => {
+      const result = await api.GET("/agents", {
+        params: { query: pageParam ? { cursor: pageParam } : {} },
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
     },
+    getNextPageParam: (page) => page.next_cursor || undefined,
   });
-  const available = backends.data?.map((item) => item.id) ?? [];
-  // Preselect the last successfully used backend, falling back to the first
-  // backend the server offers. A stored backend that disappeared is replaced.
+  const all = Array.from(
+    new Map(
+      (agents.data?.pages.flatMap((page) => page.items) ?? []).map((agent) => [
+        agent.id,
+        agent,
+      ]),
+    ).values(),
+  );
+  const active = all.filter((agent) => !agent.archived);
   useEffect(() => {
-    if (!backends.data) return;
-    const ids = backends.data.map((item) => item.id);
-    if (!backend || !ids.includes(backend)) setBackend(ids[0] ?? "");
-  }, [backends.data, backend]);
+    if (agents.hasNextPage && !agents.isFetchingNextPage && !agents.isError)
+      void agents.fetchNextPage();
+  }, [
+    agents.hasNextPage,
+    agents.isFetchingNextPage,
+    agents.isError,
+    agents.fetchNextPage,
+  ]);
+  useEffect(() => {
+    if (
+      agents.isSuccess &&
+      agentId &&
+      !active.some((agent) => agent.id === agentId)
+    )
+      setAgentId("");
+  }, [agents.isSuccess, agentId, active]);
   const create = useMutation({
     mutationFn: async () => {
       const result = await api.POST("/sessions", {
-        body: { backend_id: backend, system_prompt: prompt, max_steps: steps },
+        body: { agent_id: agentId },
       });
       if (!result.data)
         throw new ApiError(result.response.status, result.error);
       return result.data;
     },
     onSuccess: (session) => {
-      rememberBackend(backend);
-      client.invalidateQueries({ queryKey: ["sessions"] });
+      rememberAgent(connection.baseUrl, agentId);
+      void cache.invalidateQueries({ queryKey: ["sessions"] });
       onCreated(session.id);
     },
-    onError: (e) =>
+    onError: (e) => {
+      if (
+        e instanceof ApiError &&
+        (e.problem?.code === "agent_archived" ||
+          e.problem?.code === "agent_not_found")
+      ) {
+        setAgentId("");
+        void agents.refetch();
+      }
       e instanceof ApiError && e.problem
         ? setProblem(e.problem)
-        : setError(e.message || ui.createError),
+        : setError(e.message || ui.createError);
+    },
   });
-  function submit() {
-    setError("");
-    setProblem(undefined);
-    create.mutate();
-  }
   return (
     <Page title={ui.newChat}>
       {notice && (
@@ -94,57 +128,53 @@ export function NewChat({
           )}
         </p>
       )}
-      {backends.isError && (
+      {error && <p role="alert">{error}</p>}
+      {problem && <ProblemNotice problem={problem} />}
+      {agents.isPending && <p>{ui.loadingAgents}</p>}
+      {agents.isError && (
         <p role="alert">
-          {ui.backendLoadError}{" "}
-          <button type="button" onClick={() => backends.refetch()}>
+          {ui.agentsLoadError}{" "}
+          <button type="button" onClick={() => void agents.refetch()}>
             {ui.retry}
           </button>
         </p>
       )}
-      {error && <p role="alert">{error}</p>}
-      {problem && <ProblemNotice problem={problem} />}
+      {agents.isSuccess && active.length === 0 && (
+        <p>
+          {ui.noActiveAgents} <a href="#/agents">{ui.createAgent}</a>
+        </p>
+      )}
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          submit();
+          setError("");
+          setProblem(undefined);
+          create.mutate();
         }}
       >
         <label>
-          {ui.backend}
+          {ui.agent}
           <select
-            value={backend}
-            onChange={(event) => setBackend(event.target.value)}
-            disabled={!available.length}
+            value={agentId}
+            onChange={(event) => setAgentId(event.target.value)}
+            disabled={agents.isPending || agents.isError || active.length === 0}
+            required
           >
-            {available.length === 0 && (
-              <option value="">{ui.defaultBackend}</option>
-            )}
-            {backends.data?.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.id}
+            <option value="">{ui.selectAgent}</option>
+            {active.map((agent) => (
+              <option key={agent.id} value={agent.id}>
+                {agent.name}
               </option>
             ))}
           </select>
         </label>
-        <label>
-          {ui.systemPrompt}
-          <textarea
-            value={prompt}
-            onChange={(event) => setPrompt(event.target.value)}
-          />
-        </label>
-        <label>
-          {ui.maxSteps}
-          <input
-            type="number"
-            min="1"
-            value={steps}
-            onChange={(event) => setSteps(Number(event.target.value))}
-          />
-        </label>
-        <button type="submit" disabled={!available.length || create.isPending}>
-          {ui.create}
+        <button
+          type="submit"
+          disabled={
+            !agentId || create.isPending || agents.isPending || agents.isError
+          }
+        >
+          {create.isPending ? ui.creating : ui.create}
         </button>
       </form>
     </Page>

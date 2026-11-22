@@ -41,11 +41,15 @@ export function Sessions({
   selected,
   onSelect,
   onUnauthorized,
+  agentsAvailable = true,
+  closeNavigation = () => {},
 }: {
   connection: ConnectionInfo;
   selected: string;
   onSelect: (id: string) => void;
   onUnauthorized: () => void;
+  agentsAvailable?: boolean;
+  closeNavigation?: () => void;
 }) {
   const api = createApi(connection.baseUrl, connection.token, onUnauthorized);
   const client = useQueryClient();
@@ -116,9 +120,24 @@ export function Sessions({
   return (
     <div className="session-nav">
       <h2>{ui.sessions}</h2>
-      <a className="new-chat-link" href={routeHref({ name: "new" })}>
-        {ui.newChat}
-      </a>
+      {agentsAvailable && (
+        <a
+          className="new-chat-link"
+          href={routeHref({ name: "new" })}
+          onClick={closeNavigation}
+        >
+          {ui.newChat}
+        </a>
+      )}
+      {agentsAvailable && (
+        <a
+          className="new-chat-link"
+          href={routeHref({ name: "agents" })}
+          onClick={closeNavigation}
+        >
+          {ui.agents}
+        </a>
+      )}
       <label className="filter">
         {ui.filterSessions}
         <input

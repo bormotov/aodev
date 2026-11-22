@@ -10,7 +10,10 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Root } from "./App";
 
-const mocks = vi.hoisted(() => ({ get: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  get: vi.fn(),
+  capabilities: [] as string[],
+}));
 vi.mock("./api/client", async (original) => ({
   ...(await original()),
   createApi: (
@@ -39,7 +42,7 @@ vi.mock("./features/connection/Connection", () => ({
           token: "",
           implementation: "test",
           version: "1",
-          capabilities: [],
+          capabilities: mocks.capabilities,
         })
       }
     >
@@ -69,6 +72,9 @@ vi.mock("./features/sessions/NewChat", () => ({
     </main>
   ),
 }));
+vi.mock("./features/agents/Agents", () => ({
+  Agents: () => <h1>Agents page</h1>,
+}));
 vi.mock("./features/chat/Chat", () => ({
   Chat: ({
     onMissing,
@@ -85,6 +91,7 @@ vi.mock("./features/chat/Chat", () => ({
 beforeEach(() => {
   window.history.replaceState(null, "", "/");
   mocks.get.mockReset();
+  mocks.capabilities = [];
   mocks.get.mockResolvedValue({
     data: { items: [] },
     response: { status: 200 },
@@ -161,6 +168,33 @@ it("opens new chat when the server has no sessions", async () => {
   expect(mocks.get).toHaveBeenCalledWith("/sessions", {
     params: { query: { limit: 1 } },
   });
+});
+
+it("keeps the Agents route unavailable without issuing agent requests", async () => {
+  window.history.replaceState(null, "", "/#/agents");
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(
+    await screen.findByText(
+      "Agent management and new chat are unavailable on this server.",
+    ),
+  ).toBeTruthy();
+  expect(mocks.get).not.toHaveBeenCalledWith("/agents", expect.anything());
+});
+
+it("opens a direct Agents route inside the shell when the capability is present", async () => {
+  window.history.replaceState(null, "", "/#/agents");
+  mocks.capabilities = ["agents"];
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(
+    await screen.findByRole("heading", { name: "Agents page" }),
+  ).toBeTruthy();
+  expect(
+    screen
+      .getByRole("main")
+      .contains(screen.getByRole("heading", { name: "Agents page" })),
+  ).toBe(true);
 });
 
 it("keeps new chat usable with a retry banner when the lookup fails", async () => {

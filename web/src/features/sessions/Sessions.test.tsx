@@ -85,6 +85,43 @@ it("loads subsequent pages and links to new chat", async () => {
   ).toBe("#/new");
 });
 
+it("gates new chat and Agents links on capability and closes the drawer on navigation", async () => {
+  const closeNavigation = vi.fn();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  const { rerender } = render(
+    <QueryClientProvider client={client}>
+      <Sessions
+        connection={connection}
+        selected=""
+        onSelect={() => {}}
+        onUnauthorized={() => {}}
+        agentsAvailable={false}
+      />
+    </QueryClientProvider>,
+  );
+  expect(screen.queryByRole("link", { name: "New chat" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Agents" })).toBeNull();
+  rerender(
+    <QueryClientProvider client={client}>
+      <Sessions
+        connection={connection}
+        selected=""
+        onSelect={() => {}}
+        onUnauthorized={() => {}}
+        agentsAvailable
+        closeNavigation={closeNavigation}
+      />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("link", { name: "Agents" }));
+  expect(
+    screen.getByRole("link", { name: "Agents" }).getAttribute("href"),
+  ).toBe("#/agents");
+  expect(closeNavigation).toHaveBeenCalledOnce();
+});
+
 it("renames via the row overflow menu and explains busy deletion", async () => {
   const user = userEvent.setup();
   renderSessions();

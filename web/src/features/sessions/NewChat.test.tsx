@@ -11,10 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import session from "../../../../api/examples/session.example.json";
 import { NewChat } from "./NewChat";
 
-const mocks = vi.hoisted(() => ({
-  get: vi.fn(),
-  post: vi.fn(),
-}));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../../api/client", async (original) => ({
   ...(await original()),
   createApi: () => ({ GET: mocks.get, POST: mocks.post }),
@@ -24,9 +21,9 @@ const connection = {
   token: "",
   implementation: "test",
   version: "1.0.0",
-  capabilities: ["sessions"],
+  capabilities: ["agents"],
 };
-function renderNewChat(onCreated = vi.fn(), props: object = {}) {
+function renderNewChat(onCreated = vi.fn()) {
   render(
     <QueryClientProvider
       client={
@@ -39,7 +36,6 @@ function renderNewChat(onCreated = vi.fn(), props: object = {}) {
         connection={connection}
         onCreated={onCreated}
         onUnauthorized={() => {}}
-        {...props}
       />
     </QueryClientProvider>,
   );
@@ -47,103 +43,116 @@ function renderNewChat(onCreated = vi.fn(), props: object = {}) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
-  for (const key of ["localStorage", "sessionStorage"]) {
-    const data = new Map<string, string>();
-    Object.defineProperty(window, key, {
-      configurable: true,
-      value: {
-        getItem: (name: string) => data.get(name) ?? null,
-        setItem: (name: string, value: string) => data.set(name, value),
-        removeItem: (name: string) => data.delete(name),
-        clear: () => data.clear(),
-      },
-    });
-  }
+  const data = new Map<string, string>();
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => data.set(key, value),
+      removeItem: (key: string) => data.delete(key),
+      clear: () => data.clear(),
+    },
+  });
 });
 afterEach(cleanup);
 
-it("falls back to the first available backend when the stored one disappeared", async () => {
-  window.localStorage.setItem("aodev.backend", "gone");
+it("submits only the selected agent reference and remembers after success", async () => {
   mocks.get.mockResolvedValue({
     data: {
-      backends: [
-        { id: "stub", kind: "stub" },
-        { id: "other", kind: "stub" },
-      ],
+      items: [{ id: "a1", name: "Helper", archived: false }],
+      next_cursor: null,
     },
   });
   mocks.post.mockResolvedValue({ data: session, response: { ok: true } });
   const onCreated = renderNewChat();
-  const select = (await screen.findByLabelText("Backend")) as HTMLSelectElement;
-  await waitFor(() => expect(select.value).toBe("stub"));
-  fireEvent.click(screen.getByRole("button", { name: "Create" }));
-  await waitFor(() => expect(onCreated).toHaveBeenCalledWith(session.id));
-  expect(mocks.post).toHaveBeenCalledWith("/sessions", {
-    body: { backend_id: "stub", system_prompt: "", max_steps: 8 },
-  });
-  expect(window.localStorage.getItem("aodev.backend")).toBe("stub");
-});
-
-it("preselects the last used backend and keeps the existing options", async () => {
-  window.localStorage.setItem("aodev.backend", "other");
-  mocks.get.mockResolvedValue({
-    data: {
-      backends: [
-        { id: "stub", kind: "stub" },
-        { id: "other", kind: "stub" },
-      ],
-    },
-  });
-  mocks.post.mockResolvedValue({ data: session, response: { ok: true } });
-  const onCreated = renderNewChat();
-  const select = (await screen.findByLabelText("Backend")) as HTMLSelectElement;
-  await waitFor(() => expect(select.value).toBe("other"));
-  fireEvent.change(screen.getByLabelText("System prompt"), {
-    target: { value: "be concise" },
-  });
-  fireEvent.change(screen.getByLabelText("Maximum steps"), {
-    target: { value: "3" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Create" }));
-  await waitFor(() => expect(onCreated).toHaveBeenCalledWith(session.id));
-  expect(mocks.post).toHaveBeenCalledWith("/sessions", {
-    body: { backend_id: "other", system_prompt: "be concise", max_steps: 3 },
-  });
-  expect(window.localStorage.getItem("aodev.backend")).toBe("other");
-});
-
-it("disables creation when no backend is available", async () => {
-  mocks.get.mockResolvedValue({ data: { backends: [] } });
-  renderNewChat();
+  await screen.findByRole("option", { name: "Helper" });
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
   await waitFor(() =>
     expect(
       (screen.getByRole("button", { name: "Create" }) as HTMLButtonElement)
         .disabled,
-    ).toBe(true),
+    ).toBe(false),
   );
-});
-
-it("renders as a page without a footer", async () => {
-  mocks.get.mockResolvedValue({ data: { backends: [] } });
-  renderNewChat();
   expect(
-    screen.getByRole("heading", { level: 1, name: "New chat" }),
-  ).toBeTruthy();
-  await waitFor(() =>
-    expect(document.querySelector(".page-footer")).toBeNull(),
+    window.localStorage.getItem("aodev.agent:http://localhost/v1"),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith(session.id));
+  expect(mocks.post).toHaveBeenCalledWith("/sessions", {
+    body: { agent_id: "a1" },
+  });
+  expect(window.localStorage.getItem("aodev.agent:http://localhost/v1")).toBe(
+    "a1",
   );
 });
 
-it("shows a retry banner for a failed landing lookup", async () => {
-  mocks.get.mockResolvedValue({ data: { backends: [] } });
-  const onRetry = vi.fn();
-  renderNewChat(vi.fn(), {
-    notice: "Could not open your latest session.",
-    onRetry,
-  });
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    "Could not open your latest session.",
+it("finds active agents on later pages and excludes archived records", async () => {
+  mocks.get.mockImplementation(
+    (_path: string, options: { params?: { query?: { cursor?: string } } }) =>
+      Promise.resolve(
+        options.params?.query?.cursor
+          ? {
+              data: {
+                items: [{ id: "a2", name: "Later", archived: false }],
+                next_cursor: null,
+              },
+            }
+          : {
+              data: {
+                items: [{ id: "old", name: "Archived", archived: true }],
+                next_cursor: "next",
+              },
+            },
+      ),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(onRetry).toHaveBeenCalledOnce();
+  renderNewChat();
+  await screen.findByRole("option", { name: "Later" });
+  expect(screen.queryByRole("option", { name: "Archived" })).toBeNull();
+});
+
+it("requires an explicit choice when the saved selection is absent", async () => {
+  mocks.get.mockResolvedValue({
+    data: {
+      items: [{ id: "a1", name: "Helper", archived: false }],
+      next_cursor: null,
+    },
+  });
+  window.localStorage.setItem("aodev.agent:http://localhost/v1", "missing");
+  renderNewChat();
+  await screen.findByRole("option", { name: "Helper" });
+  expect(
+    (screen.getByRole("button", { name: "Create" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+});
+
+it("distinguishes a completed empty list from a retryable load failure", async () => {
+  mocks.get.mockResolvedValueOnce({ data: { items: [], next_cursor: null } });
+  renderNewChat();
+  expect(await screen.findByText(/No active agents/)).toBeTruthy();
+  cleanup();
+  mocks.get.mockRejectedValueOnce(new Error("offline"));
+  renderNewChat();
+  expect(await screen.findByText(/Could not load agents/)).toBeTruthy();
+});
+
+it("clears a stale agent selection after the server rejects creation", async () => {
+  mocks.get.mockResolvedValue({
+    data: {
+      items: [{ id: "a1", name: "Helper", archived: false }],
+      next_cursor: null,
+    },
+  });
+  mocks.post.mockResolvedValue({
+    data: undefined,
+    response: { status: 409 },
+    error: { code: "agent_archived", title: "Archived" },
+  });
+  window.localStorage.setItem("aodev.agent:http://localhost/v1", "a1");
+  renderNewChat();
+  const select = await screen.findByLabelText("Agent");
+  await waitFor(() => expect((select as HTMLSelectElement).value).toBe("a1"));
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect((select as HTMLSelectElement).value).toBe(""));
+  expect(mocks.get).toHaveBeenCalledTimes(2);
 });
