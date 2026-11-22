@@ -95,7 +95,7 @@ export interface paths {
         head?: never;
         /**
          * Stage managed configuration edits for restart
-         * @description Requires system-configuration-write and a specific strong ETag issued by GET or PATCH. Updates the managed file atomically. Running values remain in effect until restart.
+         * @description Requires system-configuration-write and a specific strong ETag issued by GET or PATCH. Updates the managed file atomically. Running values remain in effect until restart. Backend enablement is staged by backend ID and defaults to true when omitted.
          */
         patch: operations["patchSystemConfig"];
         trace?: never;
@@ -719,7 +719,9 @@ export interface components {
         };
         /**
          * @description A single startup configuration option projected under its
-         *     configuration-file key path, with the winning source layer.
+         *     configuration-file key path, with the winning source layer. Backend
+         *     options include common per-ID metadata such as `enabled`; runtime
+         *     disablement diagnostics are reported separately from configured values.
          */
         SystemConfigOption: {
             /** @description Configuration-file key path as an array of segments. */
@@ -779,6 +781,8 @@ export interface components {
                 id: string;
                 /** @enum {string|null} */
                 kind?: "stub" | "ollama" | "llamacpp" | "apple-fm" | null;
+                /** @description Per-backend startup enablement. Defaults to true; changes take effect after restart. */
+                enabled?: boolean | null;
                 name?: string | null;
                 base_url?: string | null;
                 model?: string | null;

@@ -74,6 +74,12 @@ class Backend(BaseModel):
     )
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     kind: Kind | None = None
+    enabled: bool | None = Field(
+        None,
+        description=(
+            "Per-backend startup enablement. Defaults to true; changes take effect after restart."
+        ),
+    )
     name: str | None = None
     base_url: str | None = None
     model: str | None = None

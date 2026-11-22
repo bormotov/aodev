@@ -1,0 +1,155 @@
+"""Process-level acceptance for managed backend enablement across restarts."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import httpx
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def _free_port() -> int:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return int(listener.getsockname()[1])
+
+
+def _start_server(data_dir: Path, port: int) -> subprocess.Popen:
+    executable = Path(sys.executable).with_name("aodev")
+    log_file = data_dir / "server.log"
+    return subprocess.Popen(
+        [
+            str(executable),
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--no-auth",
+            "--data-dir",
+            str(data_dir),
+            "--db",
+            str(data_dir / "aodev.db"),
+            "--log-file",
+            str(log_file),
+            "--log-level",
+            "ERROR",
+        ],
+        cwd=REPO_ROOT,
+        env={key: value for key, value in os.environ.items() if not key.startswith("AODEV_")},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def _wait_for_server(client: httpx.Client, process: subprocess.Popen) -> None:
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise AssertionError(f"aodev serve exited early with status {process.returncode}")
+        try:
+            response = client.get("/info")
+            if response.status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.1)
+    raise AssertionError("aodev serve did not become ready")
+
+
+def _stop_server(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    process.send_signal(signal.SIGTERM)
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
+def _enabled_option(client: httpx.Client) -> dict:
+    response = client.get("/system/config")
+    assert response.status_code == 200, response.text
+    return next(
+        option
+        for option in response.json()["options"]
+        if option.get("backend_id") == "stub" and option["key"] == ["enabled"]
+    )
+
+
+def _turn_events(client: httpx.Client, session_id: str, text: str) -> list[dict]:
+    turn = client.post(f"/sessions/{session_id}/turns", json={"text": text})
+    assert turn.status_code == 202, turn.text
+    response = client.get(f"/sessions/{session_id}/turns/{turn.json()['id']}/events")
+    assert response.status_code == 200, response.text
+    return [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+
+
+def test_backend_enabled_takes_effect_on_restart(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    port = _free_port()
+    base_url = f"http://127.0.0.1:{port}/v1"
+    process = _start_server(data_dir, port)
+
+    with httpx.Client(base_url=base_url, timeout=30) as client:
+        try:
+            _wait_for_server(client, process)
+            original = _enabled_option(client)
+            assert original["value"] is True
+            session = client.post("/sessions", json={"backend_id": "stub"})
+            assert session.status_code == 201, session.text
+            session_id = session.json()["id"]
+
+            disabled = client.patch(
+                "/system/config",
+                headers={"If-Match": client.get("/system/config").headers["ETag"]},
+                json={"backends": [{"id": "stub", "enabled": False}]},
+            )
+            assert disabled.status_code == 200, disabled.text
+            pending = _enabled_option(client)
+            assert pending["value"] is True
+            assert pending["pending_value"] is False
+            assert client.post("/backends/stub/check").json()["ok"] is True
+
+            _stop_server(process)
+            process = _start_server(data_dir, port)
+            _wait_for_server(client, process)
+            assert _enabled_option(client)["value"] is False
+            readiness = client.post("/backends/stub/check").json()
+            assert readiness == {
+                "ok": False,
+                "detail": "backend disabled by configuration",
+            }
+            failed = _turn_events(client, session_id, "disabled after restart")[-1]
+            assert failed["type"] == "turn.failed"
+            assert failed["turn"]["error_kind"] == "unavailable"
+
+            enabled = client.patch(
+                "/system/config",
+                headers={"If-Match": client.get("/system/config").headers["ETag"]},
+                json={"backends": [{"id": "stub", "enabled": True}]},
+            )
+            assert enabled.status_code == 200, enabled.text
+            assert _enabled_option(client)["value"] is False
+            assert _enabled_option(client)["pending_value"] is True
+            assert client.post("/backends/stub/check").json()["ok"] is False
+
+            _stop_server(process)
+            process = _start_server(data_dir, port)
+            _wait_for_server(client, process)
+            assert _enabled_option(client)["value"] is True
+            assert client.post("/backends/stub/check").json()["ok"] is True
+            finished = _turn_events(client, session_id, "enabled after restart")[-1]
+            assert finished["type"] == "turn.finished"
+        finally:
+            _stop_server(process)

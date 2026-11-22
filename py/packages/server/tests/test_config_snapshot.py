@@ -123,6 +123,7 @@ def test_sanitize_config_keeps_allowlisted_backend_fields() -> None:
             {
                 "id": "stub",
                 "kind": "stub",
+                "enabled": False,
                 "api_key_env": "MY_KEY",
                 "base_url": "http://x:y@host",
                 "forbidden": "nope",
@@ -134,6 +135,7 @@ def test_sanitize_config_keeps_allowlisted_backend_fields() -> None:
     backend = result["backends"][0]
     assert backend["id"] == "stub"
     assert backend["kind"] == "stub"
+    assert backend["enabled"] is False
     assert backend["api_key_env"] == "MY_KEY"
     assert "y" not in backend["base_url"]
     assert backend["forbidden"] == "[redacted]"

@@ -38,7 +38,7 @@ _BACKEND_FIELDS = {
     "llamacpp": _LLAMACPP_KEYS,
     "apple-fm": apple_fm_allowed_keys(),
 }
-_BACKEND_OPTIONS = frozenset().union(*_BACKEND_FIELDS.values(), {"kind"})
+_BACKEND_OPTIONS = frozenset().union(*_BACKEND_FIELDS.values(), {"kind", "enabled"})
 
 
 class ConfigOptionError(ConfigError):
@@ -68,6 +68,7 @@ def supported_option_paths(data: Mapping[str, Any]) -> Iterator[tuple[str, ...]]
         for field in fields:
             yield section, field
     for entry in data.get("backends", ()):
+        yield "backends", entry["id"], "enabled"
         for field in sorted(_BACKEND_FIELDS.get(entry["kind"], ())):
             yield "backends", entry["id"], field
 
@@ -179,7 +180,7 @@ def validate_backend_options(entry: dict[str, Any], environ: Set[str]) -> None:
     kind = entry.get("kind")
     if kind not in _BACKEND_FIELDS:
         raise ConfigOptionError((*prefix, "kind"), "unknown kind or missing kind")
-    params = {key: value for key, value in entry.items() if key not in {"id", "kind"}}
+    params = {key: value for key, value in entry.items() if key not in {"id", "kind", "enabled"}}
     unknown = sorted(params.keys() - _BACKEND_FIELDS[kind])
     if unknown:
         raise ConfigOptionError((*prefix, unknown[0]), "option is invalid for backend kind")

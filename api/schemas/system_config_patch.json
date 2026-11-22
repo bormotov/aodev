@@ -186,6 +186,13 @@
               null
             ]
           },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Per-backend startup enablement. Defaults to true; changes take effect after restart."
+          },
           "name": {
             "type": [
               "string",

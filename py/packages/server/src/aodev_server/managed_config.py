@@ -172,7 +172,12 @@ def _defaults(data_dir: Path) -> dict[str, Any]:
                 "supports_tools": False,
                 "verbose": False,
             },
-            {"id": "apple-fm", "kind": "apple-fm", "model": None, "max_sessions": 16},
+            {
+                "id": "apple-fm",
+                "kind": "apple-fm",
+                "model": None,
+                "max_sessions": 16,
+            },
         ],
     }
 
@@ -248,8 +253,10 @@ def _merge_backends(
             current = copy.deepcopy(kind_defaults.get(kind, {"kind": kind}))
             current["id"] = backend_id
             if previous is not None:
+                if "enabled" in previous:
+                    current["enabled"] = previous["enabled"]
                 for option in previous:
-                    if option not in {"id", "kind"}:
+                    if option not in {"id", "kind", "enabled"}:
                         sources.pop(("backends", backend_id, option), None)
                 sources.pop(("backends", backend_id, "kind"), None)
                 sources.pop(("backends", backend_id, "id"), None)
@@ -847,9 +854,10 @@ def apply_managed_patch(
 
     entries = {entry["id"]: entry for entry in candidate.get("backends", [])}
     defaults = {entry["id"]: entry["kind"] for entry in _defaults(startup.data_dir)["backends"]}
+    startup_kinds = {entry["id"]: entry["kind"] for entry in startup.values["backends"]}
     for edits in patch.get("backends", ()):
         backend_id = edits["id"]
-        fallback = defaults.get(backend_id)
+        fallback = defaults.get(backend_id, startup_kinds.get(backend_id))
         table = entries.get(backend_id, {"id": backend_id})
         if len(table) == 1 and all(value is None for key, value in edits.items() if key != "id"):
             continue
@@ -861,6 +869,8 @@ def apply_managed_patch(
         if len(table) > 1:
             if kind is None:
                 raise ConfigOptionError(("backends", backend_id, "kind"), "required option")
+            if backend_id not in defaults and "kind" not in table:
+                table["kind"] = kind
             entries[backend_id] = table
         else:
             entries.pop(backend_id, None)

@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import os
 import tomllib
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from aodev_core.domain import BackendConfig
+from aodev_core.domain import (
+    BackendConfig,
+    BackendStatus,
+    Capabilities,
+    CompletionChunk,
+    CompletionRequest,
+    TextDelta,
+    ToolMode,
+)
+from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.protocols import InferenceBackend
 from loguru import logger
 
@@ -20,6 +29,7 @@ from aodev_server.local_token import ensure_token, token_path
 DEFAULT_CONFIG_PATH = Path("aodev.toml")
 DEFAULT_BACKEND_ID = "stub"
 DEFAULT_DB_PATH = Path("data/aodev.db")
+_CONFIG_DISABLED_REASON = "backend disabled by configuration"
 
 # Default bind is loopback only; a non-loopback bind requires a token.
 DEFAULT_SERVER_HOST = "127.0.0.1"
@@ -386,7 +396,7 @@ def load_backends(
 
 def _builtin_configs() -> tuple[BackendConfig, ...]:
     return (
-        BackendConfig(id=DEFAULT_BACKEND_ID, kind="stub"),
+        BackendConfig(id=DEFAULT_BACKEND_ID, kind="stub", enabled=True),
         BackendConfig(
             id="ollama-local",
             kind="ollama",
@@ -396,6 +406,7 @@ def _builtin_configs() -> tuple[BackendConfig, ...]:
                 "connect_timeout": 5.0,
                 "read_timeout": 300.0,
             },
+            enabled=True,
         ),
         BackendConfig(
             id="llamacpp-local",
@@ -411,6 +422,7 @@ def _builtin_configs() -> tuple[BackendConfig, ...]:
                 "supports_tools": False,
                 "verbose": False,
             },
+            enabled=True,
         ),
         BackendConfig(id="apple-fm", kind="apple-fm", params={"model": None, "max_sessions": 16}),
     )
@@ -439,8 +451,13 @@ def _parse_configs(data: Mapping[str, Any], path: Path) -> tuple[BackendConfig, 
         if backend_id in seen:
             raise ConfigError(f"{path}: duplicate backend id {backend_id!r}")
         seen.add(backend_id)
-        params = {key: value for key, value in entry.items() if key not in {"id", "kind"}}
-        configs.append(BackendConfig(id=backend_id, kind=kind, params=params))
+        enabled = entry.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ConfigError(f"backends.{backend_id}.enabled must be a boolean")
+        params = {
+            key: value for key, value in entry.items() if key not in {"id", "kind", "enabled"}
+        }
+        configs.append(BackendConfig(id=backend_id, kind=kind, params=params, enabled=enabled))
     return tuple(configs)
 
 
@@ -451,8 +468,33 @@ def _build(
     backends: dict[str, InferenceBackend] = {}
     for config in configs:
         logger.info("backend configured id={} kind={}", config.id, config.kind)
-        backends[config.id] = registry.build(config)
+        if config.enabled:
+            backends[config.id] = registry.build(config)
+        else:
+            backends[config.id] = _ConfigurationDisabledBackend(config.id, config.kind)
     return LoadedBackends(configs=configs, backends=backends)
+
+
+class _ConfigurationDisabledBackend:
+    """Keep a disabled backend addressable without initializing its provider."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+    _disabled_reason = _CONFIG_DISABLED_REASON
+
+    def __init__(self, backend_id: str, kind: str) -> None:
+        self.id = backend_id
+        self.kind = kind
+
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        if False:  # make this an async generator with the protocol's return type
+            yield TextDelta("")
+        raise BackendError(BackendErrorKind.UNAVAILABLE, self._disabled_reason)
+
+    async def check(self, load: bool = False) -> BackendStatus:
+        return BackendStatus(ok=False, detail=self._disabled_reason)
+
+    async def aclose(self) -> None:
+        return None
 
 
 @dataclass(frozen=True, slots=True)

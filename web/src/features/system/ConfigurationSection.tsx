@@ -49,6 +49,7 @@ const EDITORS: Record<string, EditorSpec> = {
   "workspace.edit_enabled": { kind: "boolean" },
   "workspace.write_enabled": { kind: "boolean" },
   "backends.name": { kind: "text" },
+  "backends.enabled": { kind: "boolean" },
   "backends.base_url": { kind: "text" },
   "backends.model": { kind: "text" },
   "backends.model_path": { kind: "text" },
@@ -90,14 +91,15 @@ function display(value: unknown): string {
 
 function editorFor(option: Option): ResolvedEditorSpec | null {
   const path = optionPath(option);
-  const spec =
-    EDITORS[path] ??
-    (option.key[0] === "backends"
-      ? EDITORS[`backends.${option.key.at(-1)}`]
-      : undefined);
+  const isBackend = !!option.backend_id;
+  const spec = isBackend
+    ? EDITORS[`backends.${option.key.at(-1)}`]
+    : EDITORS[path];
   if (
     !spec ||
-    option.key.length !== (option.key[0] === "backends" ? 2 : option.key.length)
+    (isBackend &&
+      option.key.length !== 1 &&
+      !(option.key.length === 2 && option.key[0] === "backends"))
   )
     return null;
   const inferred =

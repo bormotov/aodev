@@ -127,6 +127,43 @@ def test_backend_kind_change_discards_old_kind_options(tmp_path: Path) -> None:
     assert backends["local"] == {"id": "local", "kind": "stub"}
 
 
+def test_backend_enabled_defaults_and_tracks_id_across_kind_changes(tmp_path: Path) -> None:
+    first = tmp_path / "first.toml"
+    second = tmp_path / "second.toml"
+    first.write_text('[[backends]]\nid="local"\nkind="ollama"\nenabled=false\n', encoding="utf-8")
+    second.write_text('[[backends]]\nid="local"\nkind="stub"\n', encoding="utf-8")
+
+    resolved = resolve_configuration(config_paths=[first, second], cwd=tmp_path)
+    local = next(item for item in resolved.get("backends") if item["id"] == "local")
+    assert local["enabled"] is False
+    assert resolved.source("backends", "local", "enabled") == str(first)
+
+    second.write_text('[[backends]]\nid="local"\nkind="stub"\nenabled=true\n', encoding="utf-8")
+    resolved = resolve_configuration(config_paths=[first, second], cwd=tmp_path)
+    local = next(item for item in resolved.get("backends") if item["id"] == "local")
+    assert local["enabled"] is True
+    assert resolved.source("backends", "local", "enabled") == str(second)
+
+
+def test_backend_enabled_defaults_to_true_for_legacy_entries(tmp_path: Path) -> None:
+    source = tmp_path / "legacy.toml"
+    source.write_text('[[backends]]\nid="custom"\nkind="stub"\n', encoding="utf-8")
+    resolved = resolve_configuration(config_paths=[source], cwd=tmp_path)
+    custom = next(item for item in resolved.get("backends") if item["id"] == "custom")
+    assert custom.get("enabled", True) is True
+    assert resolved.source("backends", "custom", "enabled") == "built-in default"
+
+
+@pytest.mark.parametrize("value", ['"false"', "0", "1"])
+def test_backend_enabled_requires_a_toml_boolean(tmp_path: Path, value: str) -> None:
+    source = tmp_path / "invalid-enabled.toml"
+    source.write_text(
+        f'[[backends]]\nid="custom"\nkind="stub"\nenabled={value}\n', encoding="utf-8"
+    )
+    with pytest.raises(ConfigError, match=r"backends\.0\.enabled"):
+        resolve_configuration(config_paths=[source], cwd=tmp_path)
+
+
 def test_duplicate_backend_ids_in_one_source_are_rejected(tmp_path: Path) -> None:
     source = tmp_path / "dupes.toml"
     source.write_text(

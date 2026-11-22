@@ -68,6 +68,7 @@ def _effective_options(
     options.setdefault(("storage", "path"), str(default_db_path))
     options.setdefault(("server", "allowed_hosts"), list(DEFAULT_SERVER_ALLOWED_HOSTS))
     for entry in values.get("backends", ()):
+        options.setdefault(("backends", entry["id"], "enabled"), entry.get("enabled", True))
         if entry["kind"] == "stub":
             options.setdefault(("backends", entry["id"], "name"), entry["id"])
         elif entry["kind"] == "ollama":

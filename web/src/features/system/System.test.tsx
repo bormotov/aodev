@@ -409,7 +409,7 @@ it("shows ordered startup source locations and statuses on System", async () => 
   renderSystem();
   await screen.findByText("/etc/runtime.toml");
   expect(screen.getByText("/etc/team.toml")).toBeTruthy();
-  expect(screen.getByText("/data/aodev.toml")).toBeTruthy();
+  expect(screen.getAllByText("/data/aodev.toml").length).toBeGreaterThan(0);
   const lines =
     screen.getByRole("heading", { name: "Startup sources" }).parentElement
       ?.textContent ?? "";
@@ -490,6 +490,166 @@ it("groups equal backend option names by ID and shows startup disablement reason
   expect(screen.getAllByText("Backend: beta").length).toBeGreaterThan(0);
   expect(screen.getByText("a")).toBeTruthy();
   expect(screen.getByText("b")).toBeTruthy();
+});
+
+it.each([
+  "default",
+  "managed",
+  "config:runtime.toml",
+] as const)("offers the backend enabled editor for a %s source", async (source) => {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "aodev",
+          version: "1.0",
+          capabilities: ["system-configuration", "system-configuration-write"],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/system/config")
+      return configResponse({
+        managed_path: "aodev.toml",
+        options: [
+          { key: ["enabled"], backend_id: "local", value: true, source },
+        ],
+      });
+    return { data: undefined };
+  });
+  renderSystem("backends");
+  expect(await screen.findByText("enabled")).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit enabled" }));
+  expect(await screen.findByRole("checkbox", { name: "enabled" })).toBeTruthy();
+});
+
+it("stages backend enablement by ID with the current revision and keeps runtime diagnostics", async () => {
+  let revision = 1;
+  let pending: boolean | null | undefined;
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "aodev",
+          version: "1.0",
+          capabilities: ["system-configuration", "system-configuration-write"],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/system/config")
+      return configResponse(
+        {
+          managed_path: "aodev.toml",
+          options: [
+            {
+              key: ["enabled"],
+              backend_id: "local",
+              value: true,
+              source: "default",
+              ...(pending === undefined ? {} : { pending_value: pending }),
+            },
+          ],
+          components: [
+            {
+              backend_id: "local",
+              state: "disabled",
+              reason: "backend disabled by configuration",
+            },
+          ],
+        },
+        `"rev-${revision}"`,
+      );
+    return { data: undefined };
+  });
+  mocks.patch.mockImplementation(
+    async (
+      _path: string,
+      request: { body: { backends: [{ enabled: boolean | null }] } },
+    ) => {
+      pending = request.body.backends[0].enabled ?? undefined;
+      revision += 1;
+      return {
+        data: { changes: [] },
+        response: new Response(null, {
+          headers: { ETag: `"rev-${revision}"` },
+        }),
+      };
+    },
+  );
+
+  renderSystem("backends");
+  expect(
+    await screen.findByText("backend disabled by configuration"),
+  ).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit enabled" }));
+  const toggle = await screen.findByRole("checkbox", { name: "enabled" });
+  expect((toggle as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(mocks.patch.mock.calls[0][1]).toEqual({
+    params: { header: { "If-Match": '"rev-1"' } },
+    body: { backends: [{ id: "local", enabled: false }] },
+  });
+  expect(await screen.findByText("false")).toBeTruthy();
+  expect(screen.getByText("backend disabled by configuration")).toBeTruthy();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Edit enabled" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "enabled" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(2));
+  expect(mocks.patch.mock.calls[1][1]).toEqual({
+    params: { header: { "If-Match": '"rev-2"' } },
+    body: { backends: [{ id: "local", enabled: true }] },
+  });
+
+  fireEvent.click(await screen.findByRole("button", { name: "Edit enabled" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Reset to default" }),
+  );
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(3));
+  expect(mocks.patch.mock.calls[2][1]).toEqual({
+    params: { header: { "If-Match": '"rev-3"' } },
+    body: { backends: [{ id: "local", enabled: null }] },
+  });
+  expect(screen.getByText("backend disabled by configuration")).toBeTruthy();
+});
+
+it("shows backend enablement without an editor when managed writes are unavailable", async () => {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "aodev",
+          version: "1.0",
+          capabilities: ["system-configuration"],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/system/config")
+      return configResponse({
+        managed_path: null,
+        options: [
+          {
+            key: ["enabled"],
+            backend_id: "local",
+            value: false,
+            source: "managed",
+          },
+        ],
+        components: [
+          {
+            backend_id: "local",
+            state: "disabled",
+            reason: "backend disabled by configuration",
+          },
+        ],
+      });
+    return { data: undefined };
+  });
+  renderSystem("backends");
+  expect(await screen.findByText("false")).toBeTruthy();
+  expect(screen.getByText("backend disabled by configuration")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Edit enabled" })).toBeNull();
 });
 
 it("keeps runtime details visible when startup source history fails", async () => {

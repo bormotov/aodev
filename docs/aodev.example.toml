@@ -11,6 +11,7 @@
 [[backends]]
 id = "stub"
 kind = "stub"
+# enabled = true # Optional; defaults to true and takes effect after restart.
 name = "stub"
 
 [[backends]]

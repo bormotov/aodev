@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 from aodev_core.domain import BackendConfig
+from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_inference import StubInferenceBackend
 from aodev_inference.apple_fm import AppleFmBackend
 from aodev_inference.llamacpp import LlamaCppBackend
@@ -18,6 +19,7 @@ from aodev_server.config import (
     DEFAULT_SERVER_PORT,
     ConfigError,
     load_backends,
+    load_backends_from_data,
     load_server_settings,
     load_workspace_edit_enabled,
     load_workspace_exec_enabled,
@@ -95,6 +97,92 @@ def test_missing_default_path_returns_none(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
 
     assert resolve_config_path(None) is None
+
+
+def test_explicit_backend_enabled_defaults_and_is_not_a_provider_parameter(tmp_path) -> None:
+    path = write_config(
+        tmp_path,
+        '[[backends]]\nid="custom"\nkind="stub"\nenabled=false\n',
+    )
+    backend = load_backends(path).list()[0]
+    assert backend.enabled is False
+    assert backend.params == {}
+
+
+def test_explicit_backend_enabled_defaults_true(tmp_path) -> None:
+    path = write_config(tmp_path, '[[backends]]\nid="custom"\nkind="stub"\n')
+    assert load_backends(path).list()[0].enabled is True
+
+
+def test_explicit_backend_enabled_rejects_non_boolean(tmp_path) -> None:
+    path = write_config(
+        tmp_path,
+        '[[backends]]\nid="custom"\nkind="stub"\nenabled="false"\n',
+    )
+    with pytest.raises(ConfigError, match=r"backends\.custom\.enabled"):
+        load_backends(path)
+
+
+@pytest.mark.asyncio
+async def test_disabled_backend_skips_factory_and_stays_addressable() -> None:
+    calls = []
+    registry = BackendRegistry()
+
+    def factory(config):
+        calls.append(config.id)
+        return StubInferenceBackend(config.id)
+
+    registry.register("stub", factory)
+    loaded = load_backends_from_data(
+        {
+            "backends": [
+                {"id": "disabled", "kind": "stub", "enabled": False},
+                {"id": "active", "kind": "stub", "enabled": True},
+            ]
+        },
+        registry=registry,
+    )
+
+    assert calls == ["active"]
+    assert [config.id for config in loaded.list()] == ["disabled", "active"]
+    disabled = loaded.select("disabled")
+    status = await disabled.check(load=True)
+    assert status.ok is False
+    assert status.detail == "backend disabled by configuration"
+    with pytest.raises(BackendError) as excinfo:
+        async for _chunk in disabled.stream(None):  # type: ignore[arg-type]
+            pass
+    assert excinfo.value.kind is BackendErrorKind.UNAVAILABLE
+
+
+def test_enabled_apple_backend_keeps_prerequisite_reason_separate(monkeypatch) -> None:
+    from aodev_server import backends as backend_module
+    from aodev_server.system_config import collect_component_runtime
+
+    calls = []
+
+    def unavailable_apple(config):
+        calls.append(config.id)
+        backend = StubInferenceBackend(config.id)
+        backend._disabled_reason = "Apple Foundation Models requires macOS on Apple Silicon"
+        return backend
+
+    monkeypatch.setattr(backend_module, "apple_fm_factory", unavailable_apple)
+    loaded = load_backends_from_data(
+        {"backends": [{"id": "apple-fm", "kind": "apple-fm", "enabled": True}]}
+    )
+    assert loaded.configs[0].enabled is True
+    component = collect_component_runtime(loaded.backends)[0]
+    assert component.backend_id == "apple-fm"
+    assert component.state.value == "disabled"
+    assert component.reason.startswith("Apple Foundation Models requires")
+    assert calls == ["apple-fm"]
+
+    disabled = load_backends_from_data(
+        {"backends": [{"id": "apple-off", "kind": "apple-fm", "enabled": False}]}
+    )
+    assert disabled.configs[0].enabled is False
+    assert calls == ["apple-fm"]
 
 
 def test_missing_default_file_lists_all_builtin_backends(tmp_path, monkeypatch) -> None:

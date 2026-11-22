@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,7 @@ from aodev_core.domain import (
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.tools import ToolRegistry
 from aodev_server.api.app import create_app
-from aodev_server.config import ServerSettings
+from aodev_server.config import ServerSettings, load_backends_from_data
 from aodev_server.config_snapshot import capture_config_snapshot
 from aodev_server.managed_config import resolve_and_save_configuration
 from aodev_server.managed_store import ManagedConfigurationStore
@@ -124,11 +125,12 @@ def _settings(**overrides) -> ServerSettings:
     return ServerSettings(**base)
 
 
-def _build_app(*, backends=None, settings=None, store=None, memory_obj=None):
+def _build_app(*, backends=None, settings=None, store=None, memory_obj=None, backend_configs=None):
     store = store or InMemorySessionStore()
     return create_app(
         settings=settings or _settings(),
         backends=backends or {},
+        backend_configs=backend_configs,
         store=store,
         turn_store=store,
         tools=FakeTools(),
@@ -748,6 +750,52 @@ def test_failed_turn_source_on_wire(max_events, reason):
             )
 
 
+def test_config_disabled_default_stays_visible_and_existing_session_fails_unavailable():
+    loaded = load_backends_from_data(
+        {
+            "backends": [
+                {"id": "stub", "kind": "stub", "enabled": False},
+                {"id": "other", "kind": "stub", "enabled": True},
+            ]
+        }
+    )
+    app = _build_app(
+        backends=loaded.backends,
+        backend_configs={config.id: config for config in loaded.configs},
+    )
+    with TestClient(app) as client:
+        backends = client.get("/v1/backends").json()["backends"]
+        assert {item["id"] for item in backends} == {"stub", "other"}
+        detail = client.get("/v1/backends/stub")
+        assert detail.status_code == 200
+        assert detail.json()["id"] == "stub"
+        assert detail.json()["kind"] == "stub"
+        readiness = client.post("/v1/backends/stub/check")
+        assert readiness.status_code == 200
+        assert readiness.json() == {
+            "ok": False,
+            "detail": "backend disabled by configuration",
+        }
+
+        session_id = _create_session(client, backend_id="stub")
+        turn_response = client.post(
+            f"/v1/sessions/{session_id}/turns", json={"text": "must not reroute"}
+        )
+        assert turn_response.status_code == 202
+        turn_id = turn_response.json()["id"]
+        events_response = client.get(f"/v1/sessions/{session_id}/turns/{turn_id}/events")
+        events = [
+            json.loads(line[5:])
+            for line in events_response.text.splitlines()
+            if line.startswith("data:")
+        ]
+        failed = events[-1]
+        assert failed["type"] == "turn.failed"
+        assert failed["turn"]["reason"] == "backend_error"
+        assert failed["turn"]["error_kind"] == "unavailable"
+        assert "backend disabled by configuration" in failed["turn"]["detail"]
+
+
 def test_memory_recall_failure_source_is_persisted():
     class FailingMemory:
         author = Author(kind="memory", id="test-memory")
@@ -1144,6 +1192,108 @@ def config_client(tmp_path: Path):
     )
     with TestClient(app) as client:
         yield client, managed, explicit
+
+
+@pytest.fixture
+def explicit_backend_config_client(tmp_path: Path):
+    data = tmp_path / "data"
+    data.mkdir()
+    managed = data / "aodev.toml"
+    managed.write_text("[server]\nmax_retained_turns = 25\n", encoding="utf-8")
+    explicit = tmp_path / "explicit.toml"
+    explicit.write_text('[[backends]]\nid="custom"\nkind="stub"\nenabled=false\n', encoding="utf-8")
+    startup = resolve_and_save_configuration(data_dir=data, config_paths=[explicit], environ={})
+    store = InMemorySessionStore()
+    app = create_app(
+        settings=_settings(),
+        backends={},
+        store=store,
+        turn_store=store,
+        system_config=build_system_config(startup),
+        system_config_sources=build_system_config_sources(startup),
+        managed_config_store=ManagedConfigurationStore(
+            startup, read_only=False, auth_enabled=False
+        ),
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+    with TestClient(app) as client:
+        yield client, managed, explicit
+
+
+def test_system_config_projects_backend_enabled_and_stages_by_explicit_id(
+    explicit_backend_config_client,
+):
+    client, managed, explicit = explicit_backend_config_client
+    url = "/v1/system/config"
+    running = client.get(url)
+    managed_before = tomllib.loads(managed.read_text(encoding="utf-8"))
+    unrelated_before = {
+        entry["id"]: entry
+        for entry in managed_before.get("backends", [])
+        if entry["id"] not in {"stub", "custom"}
+    }
+    options = {(row.get("backend_id"), *row["key"]): row for row in running.json()["options"]}
+    row = options["custom", "enabled"]
+    assert row["value"] is False
+    assert row["source"] == f"config:{explicit}"
+    assert options["stub", "enabled"]["value"] is True
+    assert options["stub", "enabled"]["source"] == "default"
+
+    disabled = client.patch(
+        url,
+        headers={"If-Match": running.headers["etag"]},
+        json={"backends": [{"id": "stub", "enabled": False}]},
+    )
+    assert disabled.status_code == 200, disabled.text
+    disabled_change = disabled.json()["changes"][0]
+    assert disabled_change["key"] == ["enabled"]
+    assert disabled_change["backend_id"] == "stub"
+    assert disabled_change["stored_value"] is False
+    assert disabled_change["effective_value"] is True
+    after_disable = client.get(url)
+    pending = next(
+        row
+        for row in after_disable.json()["options"]
+        if row.get("backend_id") == "stub" and row["key"] == ["enabled"]
+    )
+    assert pending["value"] is True
+    assert pending["pending_value"] is False
+
+    enabled = client.patch(
+        url,
+        headers={"If-Match": after_disable.headers["etag"]},
+        json={"backends": [{"id": "custom", "enabled": True}]},
+    )
+    assert enabled.status_code == 200, enabled.text
+    assert enabled.json()["changes"][0]["overridden_by"] == f"config:{explicit}"
+    after_enable = client.get(url)
+    pending = next(
+        row
+        for row in after_enable.json()["options"]
+        if row.get("backend_id") == "custom" and row["key"] == ["enabled"]
+    )
+    assert pending["value"] is False
+    assert pending["pending_value"] is True
+
+    reset = client.patch(
+        url,
+        headers={"If-Match": after_enable.headers["etag"]},
+        json={"backends": [{"id": "custom", "enabled": None}]},
+    )
+    assert reset.status_code == 200, reset.text
+    assert reset.json()["changes"][0]["stored_value"] is None
+    assert reset.json()["changes"][0]["effective_value"] is False
+    saved = tomllib.loads(managed.read_text(encoding="utf-8"))
+    assert saved["server"]["max_retained_turns"] == 25
+    saved_backends = {entry["id"]: entry for entry in saved["backends"]}
+    assert saved_backends["custom"] == {"id": "custom", "kind": "stub"}
+    assert saved_backends["stub"]["enabled"] is False
+    assert {
+        backend_id: entry
+        for backend_id, entry in saved_backends.items()
+        if backend_id not in {"stub", "custom"}
+    } == unrelated_before
 
 
 def test_system_config_patch_stages_and_projects_running_configuration(config_client):

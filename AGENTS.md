@@ -169,7 +169,9 @@ Rules for changing the API contract:
   never saves. Current-directory aodev.toml discovery and AODEV_CONFIG are retired.
 - Backend configuration: backends are named resources defined in layered TOML files. Each
   [[backends]] entry carries an opaque `id`,
-  a `kind` (`stub`, `ollama` or `llamacpp`), and kind-specific parameters. Secrets are referenced by
+  a `kind` (`stub`, `ollama` or `llamacpp`), an optional per-ID boolean `enabled` (defaults to true;
+  managed changes apply after restart), and kind-specific parameters. A disabled backend remains
+  discoverable but skips provider initialization and reports unavailable. Secrets are referenced by
   environment variable name (`api_key_env`) and never stored in the config or logs. With no config
   file, a built-in `stub` backend is used. Example: `docs/aodev.example.toml`.
 - Workspace tools: an optional `[workspace] root = "/absolute/path"` in the config file enables the

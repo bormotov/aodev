@@ -42,6 +42,7 @@ KNOWN_WORKSPACE_FIELDS = {"root"}
 KNOWN_BACKEND_FIELDS = {
     "id",
     "kind",
+    "enabled",
     "model",
     "base_url",
     "connect_timeout",

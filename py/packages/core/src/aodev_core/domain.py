@@ -332,6 +332,7 @@ class BackendConfig:
     id: str
     kind: str
     params: Mapping[str, Any] = field(default_factory=dict)
+    enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)

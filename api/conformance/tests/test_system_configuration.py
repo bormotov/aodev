@@ -385,3 +385,84 @@ def test_patch_system_config_stages_disposable_changes(writable_config) -> None:
     assert noop.status_code == 200, noop.text
     assert noop.headers["ETag"] == new_tag
     assert noop.json() == {"changes": []}
+
+
+def test_patch_system_config_backend_enabled_is_revision_checked(writable_config) -> None:
+    """Backend enablement is a strict boolean option staged by ID."""
+    if os.environ.get("CONFORMANCE_CONFIG_WRITE") != "1":
+        pytest.skip("set CONFORMANCE_CONFIG_WRITE=1 for a disposable regular server")
+
+    current = writable_config.get("system/config")
+    assert current.status_code == 200, current.text
+    options = current.json()["options"]
+    enabled_rows = [row for row in options if row["key"] == ["enabled"] and row.get("backend_id")]
+    assert enabled_rows, "regular server must expose enabled for configured backends"
+    row = enabled_rows[0]
+    backend_id = row["backend_id"]
+    assert isinstance(row["value"], bool), row
+
+    for invalid in ("false", 0):
+        before = writable_config.get("system/config")
+        response = writable_config.patch(
+            "system/config",
+            json={"backends": [{"id": backend_id, "enabled": invalid}]},
+            headers={"If-Match": before.headers["ETag"]},
+        )
+        assert response.status_code == 400, response.text
+        assert response.json()["code"] == "validation_error"
+        assert "enabled" in " ".join(response.json()["errors"])
+        after = writable_config.get("system/config")
+        assert after.headers["ETag"] == before.headers["ETag"]
+        assert after.json() == before.json()
+
+    for value in (False, True):
+        before = writable_config.get("system/config")
+        response = writable_config.patch(
+            "system/config",
+            json={"backends": [{"id": backend_id, "enabled": value}]},
+            headers={"If-Match": before.headers["ETag"]},
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers["ETag"] != before.headers["ETag"]
+        changes = response.json()["changes"]
+        assert len(changes) == 1, changes
+        assert changes[0]["key"] == ["enabled"]
+        assert changes[0]["backend_id"] == backend_id
+        assert changes[0]["stored_value"] is value
+        assert changes[0]["restart_required"] is True
+
+        staged = writable_config.get("system/config")
+        enabled = next(
+            item
+            for item in staged.json()["options"]
+            if item["key"] == ["enabled"] and item.get("backend_id") == backend_id
+        )
+        assert enabled["value"] is row["value"]
+        if value is row["value"]:
+            assert "pending_value" not in enabled
+        else:
+            assert enabled["pending_value"] is value
+
+    before_reset = writable_config.get("system/config")
+    reset = writable_config.patch(
+        "system/config",
+        json={"backends": [{"id": backend_id, "enabled": None}]},
+        headers={"If-Match": before_reset.headers["ETag"]},
+    )
+    assert reset.status_code == 200, reset.text
+    assert reset.json()["changes"] == [
+        {
+            "key": ["enabled"],
+            "backend_id": backend_id,
+            "stored_value": None,
+            "effective_value": row["value"],
+            "restart_required": True,
+        }
+    ]
+    after_reset = writable_config.get("system/config")
+    reset_row = next(
+        item
+        for item in after_reset.json()["options"]
+        if item["key"] == ["enabled"] and item.get("backend_id") == backend_id
+    )
+    assert "pending_value" not in reset_row
