@@ -8,7 +8,13 @@ from pathlib import Path
 from aodev_core.domain import AgentConfig
 from aodev_core.loop import AgentLoop
 
-from aodev_server.composition import build_loop, build_services, build_tools
+from aodev_server.composition import (
+    backend_model_bindings,
+    build_loop,
+    build_services,
+    build_tools,
+    inline_agent_config,
+)
 
 DEFAULT_AGENT_ID = "agent-1"
 DEFAULT_AGENT_NAME = "aodev"
@@ -59,25 +65,26 @@ async def build_graph(
         system_prompt=system_prompt,
         max_steps=max_steps,
     )
+    backend_models = backend_model_bindings({config.id: config for config in backends.configs})
     if session_id is not None:
         session = await store.get(session_id)
         stored_agent = session.agent
-        agent = AgentConfig(
-            id=stored_agent.id if stored_agent is not None else DEFAULT_AGENT_ID,
-            name=stored_agent.name if stored_agent is not None else DEFAULT_AGENT_NAME,
-            system_prompt=(
-                stored_agent.system_prompt if stored_agent is not None else system_prompt
-            ),
-            max_steps=max_steps,
-            backend_id=backend_id,
-        )
+        if stored_agent is None:
+            agent = AgentConfig(
+                id=DEFAULT_AGENT_ID,
+                name=DEFAULT_AGENT_NAME,
+                system_prompt=system_prompt,
+                max_steps=max_steps,
+                backend_id=backend_id,
+            )
+        else:
+            agent = stored_agent.for_turn(backend_id=backend_id, max_steps=max_steps)
     else:
-        agent = AgentConfig(
-            id=DEFAULT_AGENT_ID,
-            name=DEFAULT_AGENT_NAME,
+        agent = inline_agent_config(
+            backend_id,
             system_prompt=system_prompt,
             max_steps=max_steps,
-            backend_id=backend_id,
+            backend_models=backend_models,
         )
         session = await store.create(agent, title=title)
     return Graph(loop=loop, agent=agent, session_id=session.id)

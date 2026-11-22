@@ -96,7 +96,7 @@ async def test_migration_preserves_wal_data_and_restorable_backup(tmp_path):
     path = tmp_path / "old.db"
     original = old_database(path)
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 5
+    assert await store.schema_version() == 6
     with sqlite3.connect(path) as db:
         rows = db.execute("SELECT id, role, content_json FROM messages ORDER BY seq").fetchall()
         assert [row[1] for row in rows] == ["user", "user", "user", "user"]
@@ -152,7 +152,7 @@ async def test_concurrent_open_creates_one_backup(tmp_path):
     path = tmp_path / "old.db"
     old_database(path).close()
     versions = await asyncio.gather(*(SqliteSessionStore(path).schema_version() for _ in range(2)))
-    assert versions == [5, 5]
+    assert versions == [6, 6]
     assert (tmp_path / "old.db.bak-2").exists()
 
 
@@ -195,7 +195,7 @@ async def test_typed_schema_upgrade_backfills_authors(tmp_path):
     typed_database(path).close()
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 5
+    assert await store.schema_version() == 6
 
     session = await store.get("s")
     assert [message.author for message in session.messages] == [
@@ -336,6 +336,9 @@ async def test_backfill_without_agent_identity_marks_assistant_as_unknown(tmp_pa
     store = SqliteSessionStore(path)
     session = await store.get("s")
 
+    assert session.agent is None
+    assert session.agent_id is not None
+    assert (await store.get_agent(session.agent_id)).id == session.agent_id
     assert session.messages[1].author == unknown_author("assistant")
     assert session.messages[2].author == builtin_tool_author("echo")
     assert session.messages[0].author == local_human_author()
@@ -346,9 +349,12 @@ async def test_older_schema_upgrade_backfills_authors(tmp_path):
     old_database(path).close()
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 5
+    assert await store.schema_version() == 6
 
     session = await store.get("s")
+    assert session.agent_id == "a"
+    assert session.agent is not None and session.agent.model is None
+    assert (await store.get_agent("a")).snapshot() == session.agent
     # The legacy roles were converted to user messages by the typed migration.
     assert [message.author for message in session.messages] == [local_human_author()] * 4
     assert (tmp_path / "old.db.bak-2").exists()

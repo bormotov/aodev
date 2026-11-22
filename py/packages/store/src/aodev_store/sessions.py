@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 
 from aodev_core.domain import (
+    Agent,
     AgentConfig,
     Author,
     Message,
@@ -16,6 +17,9 @@ from aodev_core.domain import (
     Turn,
 )
 from aodev_core.errors import (
+    AgentArchived,
+    AgentConflict,
+    AgentNotFound,
     AmbiguousSessionId,
     SessionConflict,
     SessionNotFound,
@@ -32,7 +36,7 @@ class _Record:
     """Internal representation of a stored session."""
 
     id: str
-    agent: AgentConfig | None
+    agent: AgentConfig
     title: str
     messages: tuple[Message, ...]
     created_at: datetime
@@ -49,13 +53,92 @@ class InMemorySessionStore:
     ) -> None:
         self._clock = clock or SystemClock()
         self._ids = ids or Uuid4IdGenerator()
+        self._agents: dict[str, Agent] = {}
+        self._inline_successors: dict[str, str] = {}
         self._sessions: dict[str, _Record] = {}
         self._turns: dict[str, Turn] = {}
         self._closed = False
 
-    async def create(self, agent: AgentConfig, title: str | None = None) -> Session:
+    def _ensure_open(self) -> None:
         if self._closed:
             raise StorageError("store is closed")
+
+    def _require_agent(self, agent_id: str) -> Agent:
+        try:
+            return self._agents[agent_id]
+        except KeyError:
+            raise AgentNotFound(agent_id) from None
+
+    async def create_agent(self, agent: Agent) -> Agent:
+        self._ensure_open()
+        if agent.id in self._agents:
+            raise AgentConflict(agent.id, "identity already exists")
+        self._agents[agent.id] = agent
+        return agent
+
+    async def get_agent(self, agent_id: str) -> Agent:
+        return self._require_agent(agent_id)
+
+    async def update_agent(self, agent: Agent) -> Agent:
+        self._ensure_open()
+        updated = replace(agent, archived=self._require_agent(agent.id).archived)
+        self._agents[updated.id] = updated
+        return updated
+
+    async def archive_agent(self, agent_id: str) -> Agent:
+        self._ensure_open()
+        archived = replace(self._require_agent(agent_id), archived=True)
+        self._agents[agent_id] = archived
+        return archived
+
+    async def delete_agent(self, agent_id: str) -> None:
+        self._ensure_open()
+        self._require_agent(agent_id)
+        if any(record.agent.id == agent_id for record in self._sessions.values()):
+            raise AgentConflict(agent_id, "still has sessions")
+        del self._agents[agent_id]
+        self._inline_successors = {
+            predecessor: successor
+            for predecessor, successor in self._inline_successors.items()
+            if successor != agent_id
+        }
+
+    async def create(self, agent: AgentConfig, title: str | None = None) -> Session:
+        self._ensure_open()
+        successor_id = self._inline_successors.get(agent.id)
+        successor = self._agents.get(successor_id) if successor_id is not None else None
+        if successor is not None and not successor.archived:
+            return self._insert_session(replace(agent, id=successor.id), title)
+
+        current = self._agents.get(agent.id)
+        if current is not None and not current.archived:
+            return self._insert_session(agent, title)
+
+        snapshot = agent if current is None else replace(agent, id=self._ids.new_id())
+        if snapshot.id in self._agents:
+            raise AgentConflict(snapshot.id, "identity already exists")
+        record = Agent.from_snapshot(snapshot)
+        session = self._insert_session(snapshot, title)
+        self._agents[snapshot.id] = record
+        if current is not None:
+            self._inline_successors[agent.id] = snapshot.id
+        return session
+
+    async def create_for_agent(
+        self,
+        agent_id: str,
+        title: str | None = None,
+        *,
+        backend_models: Mapping[str, str] | None = None,
+    ) -> Session:
+        self._ensure_open()
+        agent = self._require_agent(agent_id)
+        if agent.archived:
+            raise AgentArchived(agent_id)
+        default_model = backend_models.get(agent.backend_id) if backend_models is not None else None
+        return self._insert_session(agent.snapshot(default_model=default_model), title)
+
+    def _insert_session(self, agent: AgentConfig, title: str | None) -> Session:
         session_id = self._ids.new_id()
         now = self._clock.now()
         record = _Record(
@@ -70,6 +153,7 @@ class InMemorySessionStore:
         return Session(
             id=session_id,
             agent=agent,
+            agent_id=agent.id,
             title=title or "",
             messages=(),
             created_at=now.isoformat(),
@@ -83,6 +167,7 @@ class InMemorySessionStore:
         return Session(
             id=record.id,
             agent=record.agent,
+            agent_id=record.agent.id,
             title=record.title,
             messages=record.messages,
             created_at=record.created_at.isoformat(),
@@ -222,7 +307,7 @@ class InMemorySessionStore:
         records = [
             record
             for record in self._sessions.values()
-            if agent_id is None or (record.agent is not None and record.agent.id == agent_id)
+            if agent_id is None or record.agent.id == agent_id
         ]
         records.sort(key=lambda record: (record.updated_at, record.id), reverse=True)
 
@@ -256,7 +341,7 @@ class InMemorySessionStore:
             items=tuple(
                 SessionSummary(
                     id=record.id,
-                    agent_id=record.agent.id if record.agent is not None else "",
+                    agent_id=record.agent.id,
                     title=record.title,
                     created_at=record.created_at.isoformat(),
                     updated_at=record.updated_at.isoformat(),

@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from aodev_core.authors import agent_author, local_human_author, runtime_author
 from aodev_core.domain import (
+    Agent,
     AgentConfig,
     Author,
     Capabilities,
@@ -595,3 +596,95 @@ async def test_cancellation_retains_the_authors_of_committed_messages():
     assert (await runner.get_turn(turn.id)).status == "cancelled"
     stored = await store.get(session.id)
     assert [m.author for m in stored.messages] == [local_human_author()]
+
+
+# -- captured backend/model binding -----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_turn_uses_captured_backend_and_model_binding():
+    store = InMemorySessionStore()
+    session = await store.create(
+        AgentConfig(
+            id="agent-1",
+            name="aodev",
+            backend_id="stub",
+            model="captured-model",
+            system_prompt="captured prompt",
+        )
+    )
+    stub = ScriptedBackend(Completion(content="reply"))
+    runner = _build_runner(store=store, backends={"stub": stub})
+    turn = await runner.start_turn(session.id, _user_message())
+    await _wait_for_terminal(runner, turn.id)
+    assert turn.backend_id == "stub"
+    assert stub.calls == 1
+    stored = await store.get(session.id)
+    assert stored.agent.backend_id == "stub"
+    assert stored.agent.model == "captured-model"
+    assert stored.agent.system_prompt == "captured prompt"
+
+
+@pytest.mark.asyncio
+async def test_backend_override_is_temporary_and_snapshot_resumes():
+    store = InMemorySessionStore()
+    session = await store.create(
+        AgentConfig(id="agent-1", name="aodev", backend_id="stub", model="captured-model")
+    )
+    stub = ScriptedBackend(Completion(content="stub-reply"))
+    other = ScriptedBackend(Completion(content="other-reply"))
+    runner = _build_runner(
+        store=store,
+        backends={"stub": stub, "other": other},
+    )
+    turn = await runner.start_turn(session.id, _user_message(), backend_id="other")
+    await _wait_for_terminal(runner, turn.id)
+    assert turn.backend_id == "other"
+    assert other.calls == 1
+    assert stub.calls == 0
+    stored = await store.get(session.id)
+    assert stored.agent.backend_id == "stub"
+    assert stored.agent.model == "captured-model"
+    # A later turn without overrides resumes the original snapshot.
+    turn2 = await runner.start_turn(session.id, _user_message(message_id="msg-2"))
+    await _wait_for_terminal(runner, turn2.id)
+    assert stub.calls == 1
+    assert other.calls == 1
+    stored = await store.get(session.id)
+    assert stored.agent.backend_id == "stub"
+    assert stored.agent.model == "captured-model"
+
+
+@pytest.mark.asyncio
+async def test_edited_agent_does_not_change_session_snapshot():
+    store = InMemorySessionStore()
+    session = await store.create(
+        AgentConfig(
+            id="agent-1",
+            name="aodev",
+            backend_id="stub",
+            model="original-model",
+            system_prompt="original prompt",
+        )
+    )
+    await store.update_agent(
+        Agent(
+            id="agent-1",
+            name="aodev",
+            system_prompt="edited prompt",
+            backend_id="stub",
+            model="edited-model",
+        )
+    )
+    runner = _build_runner(
+        store=store, backends={"stub": ScriptedBackend(Completion(content="reply"))}
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    await _wait_for_terminal(runner, turn.id)
+    stored = await store.get(session.id)
+    assert stored.agent.system_prompt == "original prompt"
+    assert stored.agent.model == "original-model"
+    # The durable agent record keeps its edited values.
+    edited = await store.get_agent("agent-1")
+    assert edited.system_prompt == "edited prompt"
+    assert edited.model == "edited-model"

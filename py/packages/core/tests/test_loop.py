@@ -1,6 +1,7 @@
 import asyncio
 import threading
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import replace
 
 import pytest
 from aodev_core.authors import (
@@ -1411,23 +1412,32 @@ async def test_failure_retains_the_authors_of_committed_messages() -> None:
     ]
 
 
-async def test_prompt_construction_drops_authors() -> None:
-    agent = AgentConfig(id="agent-1", name="aodev")
+@pytest.mark.parametrize("backend_type", [ChunkBackend, NativeChunkBackend])
+@pytest.mark.parametrize("system_prompt", ["Original instructions", ""])
+async def test_prompt_uses_the_snapshot_and_omits_transcript_authors(
+    backend_type: type[ChunkBackend] | type[NativeChunkBackend], system_prompt: str
+) -> None:
+    agent = AgentConfig(id="agent-1", name="aodev", system_prompt=system_prompt)
     store = FakeStore()
     session_id = (await store.create(agent)).id
     await store.append(
         session_id,
         [UserMessage(id="u1", content=(TextPart("hi"),), author=local_human_author())],
     )
-    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
-    loop = build_loop(backend, store=store)
+    backend = backend_type(TextDelta("reply"), Done())
+    memory = FakeMemory(records=(MemoryRecord(id="m1", text="recalled"),))
+    loop = build_loop(backend, store=store, memory=memory)
 
-    events = [event async for event in loop.run(agent, session_id, user_input="again")]
+    updated = replace(agent, system_prompt="Changed instructions").for_turn(max_steps=2)
+    events = [event async for event in loop.run(updated, session_id, user_input="again")]
 
     assert isinstance(events[-1], TurnFinished)
     prompt = backend.requests[0].messages
-    assert len(prompt) >= 2
-    assert all(message.author is None for message in prompt)
+    expected = [("system", "recalled"), ("user", "hi"), ("user", "again")]
+    if system_prompt:
+        expected.insert(0, ("system", system_prompt))
+    assert [(message.role, message.text) for message in prompt] == expected
+    assert all(message.author is None for message in prompt if isinstance(message, UserMessage))
 
     # The stored history keeps its authors even though the prompt drops them.
     session = await store.get(session_id)

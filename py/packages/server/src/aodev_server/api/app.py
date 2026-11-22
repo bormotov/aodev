@@ -20,7 +20,6 @@ from typing import Any
 
 from aodev_core.authors import local_human_author
 from aodev_core.domain import (
-    AgentConfig,
     Author,
     BackendConfig,
     SessionSummary,
@@ -57,6 +56,7 @@ from aodev_server.api.models import inventory as inventory_models
 from aodev_server.api.models import session as session_models
 from aodev_server.api.models.system_config import SystemConfig
 from aodev_server.api.models.system_config_sources import SystemConfigSources
+from aodev_server.composition import backend_model_bindings, inline_agent_config
 from aodev_server.config import ServerSettings, _is_loopback
 from aodev_server.config_snapshot import ConfigSnapshot
 from aodev_server.config_validation import ConfigOptionError
@@ -807,12 +807,11 @@ def create_app(
                 detail="backend_id is required",
                 errors=["backend_id"],
             )
-        agent = AgentConfig(
-            id="agent-1",
-            name="aodev",
+        agent = inline_agent_config(
+            backend_id,
             system_prompt=system_prompt,
-            backend_id=backend_id,
             max_steps=int(max_steps),
+            backend_models=backend_model_bindings(backend_configs or {}),
         )
         session = await store.create(agent, title=body.get("title"))
         now = clock.now().isoformat()

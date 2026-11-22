@@ -9,7 +9,7 @@ does not deep-freeze their contents.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import InitVar, dataclass, field
+from dataclasses import InitVar, dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -337,22 +337,78 @@ class BackendConfig:
 
 @dataclass(frozen=True, slots=True)
 class AgentConfig:
-    """The configuration that shapes how an agent drives a session."""
+    """Captured agent settings, with optional turn-local overrides."""
 
     id: str
     name: str
     system_prompt: str = ""
     max_steps: int = 8
     backend_id: str = "stub"
+    model: str | None = None
+
+    def for_turn(
+        self,
+        *,
+        backend_id: str | None = None,
+        max_steps: int | None = None,
+        backend_model: str | None = None,
+    ) -> AgentConfig:
+        selected_backend = self.backend_id if backend_id is None else backend_id
+        return replace(
+            self,
+            backend_id=selected_backend,
+            model=self.model if selected_backend == self.backend_id else backend_model,
+            max_steps=self.max_steps if max_steps is None else max_steps,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Agent:
+    """A durable agent identity and its current configuration."""
+
+    id: str
+    name: str
+    system_prompt: str = ""
+    max_steps: int = 8
+    backend_id: str = "stub"
+    model: str | None = None
+    project_label: str | None = None
+    archived: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.id:
+            raise ValueError("agent ID cannot be empty")
+
+    @classmethod
+    def from_snapshot(cls, snapshot: AgentConfig) -> Agent:
+        """Seed a durable record from an inline or historical configuration."""
+        return cls(
+            id=snapshot.id,
+            name=snapshot.name,
+            system_prompt=snapshot.system_prompt,
+            max_steps=snapshot.max_steps,
+            backend_id=snapshot.backend_id,
+            model=snapshot.model,
+        )
+
+    def snapshot(self, *, default_model: str | None = None) -> AgentConfig:
+        """Capture this record with its backend's configured model, if needed."""
+        return AgentConfig(
+            id=self.id,
+            name=self.name,
+            system_prompt=self.system_prompt,
+            max_steps=self.max_steps,
+            backend_id=self.backend_id,
+            model=self.model if self.model is not None else default_model,
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class Session:
     """A conversation context and its ordered history.
 
-    ``agent`` is the immutable snapshot of the ``AgentConfig`` used to create the
-    session, so a session can be continued later without the original command-line
-    flags. ``title`` is a user-facing label for the session.
+    ``agent_id`` is the durable reference and ``agent`` is the captured configuration.
+    Legacy sessions can have a reference without a usable snapshot.
     """
 
     id: str
@@ -361,6 +417,7 @@ class Session:
     title: str = ""
     created_at: str | None = None
     updated_at: str | None = None
+    agent_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

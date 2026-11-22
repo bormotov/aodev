@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from aodev_core.authors import (
     unknown_author,
 )
 from aodev_core.domain import (
+    Agent,
     AgentConfig,
     AssistantMessage,
     Author,
@@ -29,6 +31,9 @@ from aodev_core.domain import (
     Turn,
 )
 from aodev_core.errors import (
+    AgentArchived,
+    AgentConflict,
+    AgentNotFound,
     AmbiguousSessionId,
     SessionConflict,
     SessionNotFound,
@@ -46,7 +51,8 @@ from aodev_store.message_codec import (
     stored_message,
 )
 
-SCHEMA_VERSION = 5
+AGENT_SCHEMA_VERSION = 6
+SCHEMA_VERSION = AGENT_SCHEMA_VERSION
 
 # The schema version that added message authors. Databases below it are
 # backfilled with an author identity when they are upgraded.
@@ -147,12 +153,26 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         ALTER TABLE turns ADD COLUMN source_id TEXT;
         """,
     ),
+    (
+        AGENT_SCHEMA_VERSION,
+        """
+        CREATE TABLE agents (
+            id TEXT PRIMARY KEY NOT NULL,
+            config TEXT NOT NULL,
+            project_label TEXT,
+            archived INTEGER NOT NULL CHECK (archived IN (0, 1)),
+            inline_predecessor TEXT
+        );
+        CREATE UNIQUE INDEX agents_active_inline_successor
+            ON agents(inline_predecessor) WHERE archived = 0;
+        ALTER TABLE sessions ADD COLUMN agent_ref TEXT REFERENCES agents(id) ON DELETE RESTRICT;
+        CREATE INDEX sessions_agent_ref ON sessions(agent_ref);
+        """,
+    ),
 )
 
 
-def _agent_to_json(agent: AgentConfig | None) -> str:
-    if agent is None:
-        return "{}"
+def _agent_to_json(agent: AgentConfig) -> str:
     return json.dumps(
         {
             "id": agent.id,
@@ -160,6 +180,7 @@ def _agent_to_json(agent: AgentConfig | None) -> str:
             "system_prompt": agent.system_prompt,
             "max_steps": agent.max_steps,
             "backend_id": agent.backend_id,
+            "model": agent.model,
         },
         ensure_ascii=False,
     )
@@ -184,6 +205,7 @@ def _agent_from_json(text: str | None) -> AgentConfig | None:
         system_prompt=data.get("system_prompt", ""),
         max_steps=max_steps,
         backend_id=data.get("backend_id", "stub"),
+        model=data.get("model"),
     )
 
 
@@ -258,6 +280,17 @@ class SqliteSessionStore:
         finally:
             await conn.close()
 
+    @asynccontextmanager
+    async def _agent_transaction(self) -> AsyncIterator[aiosqlite.Connection]:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+
     def _ensure_permissions(self) -> None:
         parent = self._path.parent
         parent.mkdir(parents=True, exist_ok=True)
@@ -314,10 +347,80 @@ class SqliteSessionStore:
                 # migration that added the column, after the typed content
                 # conversion, so a failure leaves the original schema intact.
                 await self._backfill_authors(conn)
+            if starting_version < AGENT_SCHEMA_VERSION <= user_version:
+                await self._backfill_agents(conn)
             await conn.commit()
         except BaseException:
             await conn.rollback()
             raise
+
+    async def _backfill_agents(self, conn: aiosqlite.Connection) -> None:
+        # Preserve the original agent_id column for existing list filters, including
+        # rows whose serialized snapshot did not identify a transcript author.
+        cursor = await conn.execute(
+            "SELECT id, agent_id, agent FROM sessions ORDER BY created_at, id"
+        )
+        seeded: set[str] = set()
+        without_snapshot: list[tuple[str, str]] = []
+        for row in await cursor.fetchall():
+            snapshot = _agent_from_json(row["agent"])
+            if snapshot is None:
+                without_snapshot.append((row["id"], row["agent_id"]))
+                continue
+            if snapshot.id not in seeded:
+                await self._insert_agent(conn, Agent.from_snapshot(snapshot))
+                seeded.add(snapshot.id)
+            await conn.execute(
+                "UPDATE sessions SET agent_ref = ? WHERE id = ?", (snapshot.id, row["id"])
+            )
+
+        recovery_id = "legacy-recovery"
+        # Avoid colliding with an opaque ID already issued before the migration.
+        occupied_ids = seeded | {agent_id for _, agent_id in without_snapshot}
+        suffix = 0
+        while recovery_id in occupied_ids:
+            suffix += 1
+            recovery_id = f"legacy-recovery-{suffix}"
+        for session_id, legacy_id in without_snapshot:
+            agent_id = legacy_id or recovery_id
+            if agent_id not in seeded:
+                await self._insert_agent(
+                    conn,
+                    Agent(
+                        id=agent_id,
+                        name="Legacy agent",
+                        archived=not legacy_id,
+                    ),
+                )
+                seeded.add(agent_id)
+            await conn.execute(
+                "UPDATE sessions SET agent_ref = ? WHERE id = ?", (agent_id, session_id)
+            )
+
+        missing = await conn.execute("SELECT 1 FROM sessions WHERE agent_ref IS NULL LIMIT 1")
+        violations = await conn.execute("PRAGMA foreign_key_check(sessions)")
+        if await missing.fetchone() is not None or await violations.fetchone() is not None:
+            raise StorageError("agent migration left invalid session references")
+        # Adding a foreign key column to a populated table requires a NULL
+        # default. Once backfilled, enforce presence without rebuilding sessions.
+        await conn.execute(
+            """
+            CREATE TRIGGER sessions_require_agent_ref
+            BEFORE INSERT ON sessions WHEN NEW.agent_ref IS NULL
+            BEGIN
+                SELECT RAISE(ABORT, 'session requires an agent reference');
+            END
+            """
+        )
+        await conn.execute(
+            """
+            CREATE TRIGGER sessions_keep_agent_ref
+            BEFORE UPDATE OF agent_ref ON sessions WHEN NEW.agent_ref IS NOT OLD.agent_ref
+            BEGIN
+                SELECT RAISE(ABORT, 'session agent reference is immutable');
+            END
+            """
+        )
 
     async def _backfill_authors(self, conn: aiosqlite.Connection) -> None:
         """Assign an author to every message stored before the author schema.
@@ -405,34 +508,145 @@ class SqliteSessionStore:
                 backup.unlink(missing_ok=True)
             raise StorageError(f"cannot create pre-migration backup: {exc}") from exc
 
-    async def create(self, agent: AgentConfig, title: str | None = None) -> Session:
+    @staticmethod
+    async def _insert_agent(
+        conn: aiosqlite.Connection, agent: Agent, inline_predecessor: str | None = None
+    ) -> None:
+        cursor = await conn.execute(
+            """
+            INSERT INTO agents (id, config, project_label, archived, inline_predecessor)
+            VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+            """,
+            (
+                agent.id,
+                _agent_to_json(agent.snapshot()),
+                agent.project_label,
+                agent.archived,
+                inline_predecessor,
+            ),
+        )
+        if cursor.rowcount == 0:
+            raise AgentConflict(agent.id, "identity already exists")
+
+    @staticmethod
+    async def _require_agent(conn: aiosqlite.Connection, agent_id: str) -> Agent:
+        cursor = await conn.execute(
+            "SELECT config, project_label, archived FROM agents WHERE id = ?", (agent_id,)
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            raise AgentNotFound(agent_id)
+        snapshot = _agent_from_json(row["config"])
+        if snapshot is None or snapshot.id != agent_id:
+            raise StorageError(f"invalid configuration for agent {agent_id!r}")
+        return replace(
+            Agent.from_snapshot(snapshot),
+            project_label=row["project_label"],
+            archived=bool(row["archived"]),
+        )
+
+    async def create_agent(self, agent: Agent) -> Agent:
+        async with self._agent_transaction() as conn:
+            await self._insert_agent(conn, agent)
+            return agent
+
+    async def get_agent(self, agent_id: str) -> Agent:
         async with self._connect() as conn:
-            session_id = self._ids.new_id()
-            now = self._clock.now().isoformat()
-            agent_json = _agent_to_json(agent)
-            agent_id = agent.id if agent is not None else ""
-            title_value = title or ""
+            return await self._require_agent(conn, agent_id)
+
+    async def update_agent(self, agent: Agent) -> Agent:
+        async with self._agent_transaction() as conn:
+            current = await self._require_agent(conn, agent.id)
             await conn.execute(
-                """
-                INSERT INTO sessions (id, agent_id, agent, title, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (session_id, agent_id, agent_json, title_value, now, now),
+                "UPDATE agents SET config = ?, project_label = ? WHERE id = ?",
+                (_agent_to_json(agent.snapshot()), agent.project_label, agent.id),
             )
-            await conn.commit()
-            return Session(
-                id=session_id,
-                agent=agent,
-                title=title_value,
-                messages=(),
-                created_at=now,
-                updated_at=now,
+            return replace(agent, archived=current.archived)
+
+    async def archive_agent(self, agent_id: str) -> Agent:
+        async with self._agent_transaction() as conn:
+            current = await self._require_agent(conn, agent_id)
+            await conn.execute("UPDATE agents SET archived = 1 WHERE id = ?", (agent_id,))
+            return replace(current, archived=True)
+
+    async def delete_agent(self, agent_id: str) -> None:
+        async with self._agent_transaction() as conn:
+            references = await conn.execute(
+                "SELECT 1 FROM sessions WHERE agent_ref = ? LIMIT 1", (agent_id,)
             )
+            if await references.fetchone() is not None:
+                raise AgentConflict(agent_id, "still has sessions")
+            cursor = await conn.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
+            if cursor.rowcount == 0:
+                raise AgentNotFound(agent_id)
+
+    async def create(self, agent: AgentConfig, title: str | None = None) -> Session:
+        async with self._agent_transaction() as conn:
+            cursor = await conn.execute(
+                "SELECT id FROM agents WHERE inline_predecessor = ? AND archived = 0",
+                (agent.id,),
+            )
+            successor = await cursor.fetchone()
+            if successor is not None:
+                return await self._insert_session(conn, replace(agent, id=successor["id"]), title)
+
+            cursor = await conn.execute("SELECT archived FROM agents WHERE id = ?", (agent.id,))
+            current = await cursor.fetchone()
+            if current is None:
+                await self._insert_agent(conn, Agent.from_snapshot(agent))
+            elif current["archived"]:
+                successor_snapshot = replace(agent, id=self._ids.new_id())
+                await self._insert_agent(
+                    conn, Agent.from_snapshot(successor_snapshot), inline_predecessor=agent.id
+                )
+                agent = successor_snapshot
+            return await self._insert_session(conn, agent, title)
+
+    async def create_for_agent(
+        self,
+        agent_id: str,
+        title: str | None = None,
+        *,
+        backend_models: Mapping[str, str] | None = None,
+    ) -> Session:
+        async with self._agent_transaction() as conn:
+            agent = await self._require_agent(conn, agent_id)
+            if agent.archived:
+                raise AgentArchived(agent_id)
+            default_model = (
+                backend_models.get(agent.backend_id) if backend_models is not None else None
+            )
+            return await self._insert_session(
+                conn, agent.snapshot(default_model=default_model), title
+            )
+
+    async def _insert_session(
+        self, conn: aiosqlite.Connection, agent: AgentConfig, title: str | None
+    ) -> Session:
+        session_id = self._ids.new_id()
+        now = self._clock.now().isoformat()
+        title_value = title or ""
+        await conn.execute(
+            """
+            INSERT INTO sessions (id, agent_id, agent, title, created_at, updated_at, agent_ref)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (session_id, agent.id, _agent_to_json(agent), title_value, now, now, agent.id),
+        )
+        return Session(
+            id=session_id,
+            agent=agent,
+            agent_id=agent.id,
+            title=title_value,
+            created_at=now,
+            updated_at=now,
+        )
 
     async def get(self, session_id: str) -> Session:
         async with self._connect() as conn:
             cursor = await conn.execute(
-                "SELECT id, agent, title, created_at, updated_at FROM sessions WHERE id = ?",
+                "SELECT id, agent, title, created_at, updated_at, agent_ref "
+                "FROM sessions WHERE id = ?",
                 (session_id,),
             )
             row = await cursor.fetchone()
@@ -454,6 +668,7 @@ class SqliteSessionStore:
             return Session(
                 id=row["id"],
                 agent=agent,
+                agent_id=row["agent_ref"],
                 title=row["title"],
                 messages=messages,
                 created_at=row["created_at"],

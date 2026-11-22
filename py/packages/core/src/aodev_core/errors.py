@@ -48,6 +48,30 @@ class SessionNotFound(LookupError):
         super().__init__(f"session not found: {session_id}")
 
 
+class AgentNotFound(LookupError):
+    """Raised when the requested agent does not exist."""
+
+    def __init__(self, agent_id: str) -> None:
+        self.agent_id = agent_id
+        super().__init__(f"agent not found: {agent_id}")
+
+
+class AgentConflict(RuntimeError):
+    """Raised when an agent identity already exists or still has sessions."""
+
+    def __init__(self, agent_id: str, detail: str) -> None:
+        self.agent_id = agent_id
+        super().__init__(f"agent conflict for {agent_id!r}: {detail}")
+
+
+class AgentArchived(RuntimeError):
+    """Raised when a new session tries to select an archived agent."""
+
+    def __init__(self, agent_id: str) -> None:
+        self.agent_id = agent_id
+        super().__init__(f"agent is archived: {agent_id}")
+
+
 class ToolNotFound(LookupError):
     """Raised when a tool registry does not know the requested tool."""
 

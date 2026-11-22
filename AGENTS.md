@@ -298,6 +298,14 @@ Rules for changing the API contract:
   `<database>.bak-4` backup with matching version 4 code. Restoring the backup discards writes
   made after the upgrade.
 
+- Agent records: SQLite schema version 6 adds persistent agents and immutable session references.
+  The migration seeds each recoverable agent from its earliest usable snapshot and preserves every
+  session's own configuration, messages and turns. History with no recoverable agent uses an
+  internal recovery reference. A legacy snapshot without a model keeps using the backend default.
+  To roll back, stop the server and restore the verified `<database>.bak-5` backup with matching
+  version 5 code, or use the backup and code for the original version when upgrading from an
+  older schema. Restoring the backup discards writes made after the upgrade.
+
 - Viewer identity: `GET /v1/me` (operation id `getMe`) returns the current viewer as a participant.
   It rides the existing bearer flow rather than the public path list, so it answers `401` with a
   bearer challenge when authentication is enabled and returns the viewer when it is disabled. The

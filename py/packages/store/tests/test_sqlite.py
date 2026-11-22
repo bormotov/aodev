@@ -5,10 +5,18 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
+from dataclasses import replace
 
 import pytest
-from aodev_core.domain import AgentConfig, Author, TextPart, UserMessage
-from aodev_core.errors import SessionConflict, SessionNotFound, StorageError
+from aodev_core.domain import Agent, AgentConfig, Author, Session, TextPart, UserMessage
+from aodev_core.errors import (
+    AgentArchived,
+    AgentConflict,
+    AgentNotFound,
+    SessionConflict,
+    SessionNotFound,
+    StorageError,
+)
 from aodev_store import SqliteSessionStore
 
 AGENT = AgentConfig(id="agent-1", name="aodev")
@@ -44,7 +52,7 @@ async def test_fresh_database_gets_current_version(db_path: str) -> None:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert version == 5
+    assert version == 6
 
 
 async def test_newer_schema_is_refused(db_path: str) -> None:
@@ -98,6 +106,98 @@ async def test_concurrent_appends_conflict_instead_of_interleaving(db_path: str)
     stored = await store.get(session.id)
     # Exactly one of the two concurrent appends succeeded; messages are not interleaved.
     assert len(stored.messages) == 1
+
+
+@pytest.mark.parametrize("mutation", ["delete", "archive"])
+async def test_session_creation_is_atomic_with_agent_lifecycle(db_path: str, mutation: str) -> None:
+    creator = SqliteSessionStore(db_path)
+    editor = SqliteSessionStore(db_path)
+    agent = await creator.create_agent(Agent(id="agent", name="Original", model="model"))
+
+    change = (
+        editor.delete_agent(agent.id) if mutation == "delete" else editor.archive_agent(agent.id)
+    )
+    session, outcome = await asyncio.gather(
+        creator.create_for_agent(agent.id), change, return_exceptions=True
+    )
+    sessions = (await creator.list(limit=10)).items
+
+    if isinstance(session, Session):
+        assert len(sessions) == 1 and sessions[0].id == session.id
+        assert (await editor.get(session.id)).agent == agent.snapshot()
+        assert session.agent_id == agent.id
+        persisted = await editor.get_agent(agent.id)
+        if mutation == "delete":
+            assert isinstance(outcome, AgentConflict)
+            assert persisted == agent
+        else:
+            assert outcome == persisted == replace(agent, archived=True)
+    else:
+        assert sessions == ()
+        if mutation == "delete":
+            assert isinstance(session, AgentNotFound)
+            assert outcome is None
+            with pytest.raises(AgentNotFound):
+                await editor.get_agent(agent.id)
+        else:
+            assert isinstance(session, AgentArchived)
+            assert outcome == await editor.get_agent(agent.id) == replace(agent, archived=True)
+
+
+async def test_session_creation_captures_a_complete_agent_during_an_edit(db_path: str) -> None:
+    creator = SqliteSessionStore(db_path)
+    editor = SqliteSessionStore(db_path)
+    original = await creator.create_agent(
+        Agent(
+            id="agent",
+            name="First",
+            backend_id="first",
+            system_prompt="Original instructions",
+            max_steps=3,
+        )
+    )
+    updated = replace(
+        original,
+        name="Second",
+        backend_id="second",
+        system_prompt="New instructions",
+        max_steps=8,
+    )
+    bindings = {"first": "model-one", "second": "model-two"}
+    session, saved = await asyncio.gather(
+        creator.create_for_agent(original.id, backend_models=bindings),
+        editor.update_agent(updated),
+    )
+
+    assert session.agent_id == original.id
+    assert session.agent in (
+        original.snapshot(default_model="model-one"),
+        updated.snapshot(default_model="model-two"),
+    )
+    assert (await editor.get(session.id)).agent == session.agent
+    assert await creator.get_agent(original.id) == saved == updated
+
+
+async def test_concurrent_inline_creates_share_one_successor(db_path: str) -> None:
+    first = SqliteSessionStore(db_path)
+    second = SqliteSessionStore(db_path)
+    original = await first.create(AGENT)
+    await first.archive_agent(AGENT.id)
+    other_config = replace(AGENT, system_prompt="Different", backend_id="other")
+    one, two = await asyncio.gather(first.create(AGENT), second.create(other_config))
+
+    successor_id = one.agent_id
+    assert successor_id not in (None, AGENT.id)
+    assert two.agent_id == successor_id
+    assert one.agent == replace(AGENT, id=successor_id)
+    assert two.agent == replace(other_config, id=successor_id)
+    reopened = SqliteSessionStore(db_path)
+    assert not (await reopened.get_agent(successor_id)).archived
+    assert (await reopened.get_agent(AGENT.id)).archived
+    assert (await reopened.get(original.id)).agent_id == AGENT.id
+    assert (await reopened.get(one.id)).agent == one.agent
+    assert (await reopened.get(two.id)).agent == two.agent
+    assert (await reopened.create(AGENT)).agent_id == successor_id
 
 
 async def test_file_mode_is_0600(db_path: str) -> None:

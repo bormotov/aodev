@@ -8,10 +8,11 @@ readable by the server and vice versa, and both resolve the same backends.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from aodev_core.domain import ToolMode
+from aodev_core.domain import AgentConfig, BackendConfig, ToolMode
 from aodev_core.loop import AgentLoop
 from aodev_core.protocols import (
     Clock,
@@ -44,6 +45,42 @@ DEFAULT_AGENT_ID = "agent-1"
 DEFAULT_AGENT_NAME = "aodev"
 DEFAULT_BACKEND_ID = "stub"
 DEFAULT_TOOL_NAME = "echo"
+
+
+def backend_model_bindings(configs: Mapping[str, BackendConfig]) -> dict[str, str | None]:
+    """Resolve each configured backend's model binding from its startup params.
+
+    A backend that exposes no concrete model (the stub, or a provider that only
+    reports a default) binds to ``None``, which means the backend's own default
+    at generation time.
+    """
+
+    return {config_id: config.params.get("model") for config_id, config in configs.items()}
+
+
+def inline_agent_config(
+    backend_id: str,
+    *,
+    system_prompt: str = "",
+    max_steps: int = 8,
+    backend_models: Mapping[str, str | None] | None = None,
+) -> AgentConfig:
+    """Build the inline agent config for a new session, capturing the backend's
+    configured model as the binding when one exists.
+
+    CLI and HTTP composition share these defaults and the model-resolution rule
+    while preserving their own input validation and output mapping.
+    """
+
+    model = backend_models.get(backend_id) if backend_models is not None else None
+    return AgentConfig(
+        id=DEFAULT_AGENT_ID,
+        name=DEFAULT_AGENT_NAME,
+        system_prompt=system_prompt,
+        max_steps=max_steps,
+        backend_id=backend_id,
+        model=model,
+    )
 
 
 @dataclass(frozen=True, slots=True)

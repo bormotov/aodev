@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+from dataclasses import replace
 
 import pytest
 from aodev_core.domain import (
+    Agent,
     AgentConfig,
     AssistantMessage,
     Author,
@@ -24,8 +26,15 @@ from aodev_core.domain import (
     Turn,
     UserMessage,
 )
-from aodev_core.errors import AmbiguousSessionId, SessionConflict, SessionNotFound
-from aodev_core.protocols import SessionStore, TurnStore
+from aodev_core.errors import (
+    AgentArchived,
+    AgentConflict,
+    AgentNotFound,
+    AmbiguousSessionId,
+    SessionConflict,
+    SessionNotFound,
+)
+from aodev_core.protocols import AgentStore, SessionStore, TurnStore
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 
 AGENT = AgentConfig(id="agent-1", name="aodev", system_prompt="Be nice.")
@@ -33,12 +42,14 @@ OTHER_AGENT = AgentConfig(id="agent-2", name="other")
 
 
 @pytest.fixture(params=[InMemorySessionStore, SqliteSessionStore], ids=["in-memory", "sqlite"])
-async def session_store(request: pytest.FixtureRequest, tmp_path) -> SessionStore:
+async def session_store(
+    request: pytest.FixtureRequest, tmp_path
+) -> InMemorySessionStore | SqliteSessionStore:
     if request.param is SqliteSessionStore:
         db_path = os.path.join(str(tmp_path), "sessions.db")
-        store: SessionStore = request.param(db_path)  # type: ignore[arg-type]
+        store = request.param(db_path)
     else:
-        store = request.param()  # type: ignore[call-arg]
+        store = request.param()
     yield store
     await store.aclose()
 
@@ -60,6 +71,114 @@ async def _create(store: SessionStore, agent: AgentConfig = AGENT, title: str = 
 
 async def test_session_store_satisfies_the_protocol(session_store: SessionStore) -> None:
     assert isinstance(session_store, SessionStore)
+
+
+async def test_agent_edits_apply_to_later_sessions(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    assert isinstance(session_store, AgentStore)
+    original = Agent(id="research", name="Research", backend_id="original", system_prompt="First")
+    assert await session_store.create_agent(original) == original
+    with pytest.raises(AgentConflict):
+        await session_store.create_agent(original)
+    initial = await session_store.create_for_agent(
+        original.id, "Initial", backend_models={"original": "default-model"}
+    )
+    edited = replace(
+        original,
+        name="Edited",
+        backend_id="new",
+        model="explicit-model",
+        system_prompt="Second",
+        max_steps=3,
+        project_label="reserved",
+    )
+    assert await session_store.update_agent(edited) == edited
+    assert await session_store.get_agent(edited.id) == edited
+    later = await session_store.create_for_agent(
+        edited.id, backend_models={"new": "another-default"}
+    )
+
+    assert initial.title == "Initial"
+    assert initial.agent_id == later.agent_id == original.id
+    assert initial.agent == original.snapshot(default_model="default-model")
+    assert (await session_store.get(initial.id)).agent == initial.agent
+    assert later.agent == edited.snapshot()
+    assert (await session_store.get(later.id)).agent == later.agent
+
+
+async def test_agent_archive_and_guarded_delete(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    agent = await session_store.create_agent(Agent(id="agent", name="Example"))
+    session = await session_store.create_for_agent(agent.id)
+    assert session.agent == agent.snapshot()
+    with pytest.raises(AgentConflict):
+        await session_store.delete_agent(agent.id)
+
+    archived = await session_store.archive_agent(agent.id)
+    assert archived == replace(agent, archived=True)
+    assert await session_store.archive_agent(agent.id) == archived
+    assert (await session_store.update_agent(replace(agent, name="New name"))).archived
+    assert (await session_store.get_agent(agent.id)).archived
+    with pytest.raises(AgentArchived):
+        await session_store.create_for_agent(agent.id)
+    with pytest.raises(AgentConflict):
+        await session_store.delete_agent(agent.id)
+    assert (await session_store.get(session.id)).agent == agent.snapshot()
+    assert len((await session_store.list(limit=10)).items) == 1
+
+    await session_store.delete(session.id)
+    await session_store.delete_agent(agent.id)
+    with pytest.raises(AgentNotFound):
+        await session_store.get_agent(agent.id)
+    with pytest.raises(AgentNotFound):
+        await session_store.create_for_agent(agent.id)
+
+
+async def test_inline_snapshots_reuse_the_active_agent_and_keep_their_settings(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    other = replace(AGENT, backend_id="other", system_prompt="Different", max_steps=2)
+    first = await session_store.create(AGENT)
+    second = await session_store.create(other)
+    assert first.agent_id == second.agent_id == AGENT.id
+    assert first.agent == AGENT
+    assert second.agent == other
+    assert (await session_store.get_agent(AGENT.id)).snapshot() == AGENT
+
+    await session_store.archive_agent(AGENT.id)
+    successor = await session_store.create(other)
+    followup = await session_store.create(AGENT)
+    assert successor.agent_id is not None and successor.agent_id != AGENT.id
+    assert followup.agent_id == successor.agent_id
+    assert successor.agent == replace(other, id=successor.agent_id)
+    assert followup.agent == replace(AGENT, id=successor.agent_id)
+    assert (await session_store.get_agent(successor.agent_id)).snapshot() == successor.agent
+    assert (await session_store.get(second.id)).agent == other
+    assert {s.id for s in (await session_store.list(limit=10, agent_id=AGENT.id)).items} == {
+        first.id,
+        second.id,
+    }
+
+    await session_store.archive_agent(successor.agent_id)
+    replacement = await session_store.create(AGENT)
+    assert replacement.agent_id not in (None, AGENT.id, successor.agent_id)
+
+
+async def test_reusing_a_deleted_agent_id_does_not_restore_its_successor_role(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    await session_store.create(AGENT)
+    await session_store.archive_agent(AGENT.id)
+    successor = await session_store.create(AGENT)
+    assert successor.agent_id is not None and successor.agent_id != AGENT.id
+    await session_store.delete(successor.id)
+    await session_store.delete_agent(successor.agent_id)
+    await session_store.create_agent(Agent(id=successor.agent_id, name="An independent agent"))
+
+    next_session = await session_store.create(AGENT)
+    assert next_session.agent_id not in (None, AGENT.id, successor.agent_id)
 
 
 async def test_create_then_get_returns_the_same_session(session_store: SessionStore) -> None:

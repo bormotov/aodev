@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from aodev_core.domain import (
     Author,
+    BackendConfig,
     BackendStatus,
     Capabilities,
     Completion,
@@ -205,6 +206,25 @@ def test_session_list_cursor_advances_to_distinct_page():
         {item["id"] for item in second["items"]}
     )
     assert len(second["items"]) == 1
+
+
+def test_create_session_captures_backend_model_binding():
+    store = InMemorySessionStore()
+    backend_configs = {
+        "stub": BackendConfig(id="stub", kind="stub"),
+        "ollama": BackendConfig(id="ollama", kind="ollama", params={"model": "gemma4:12b"}),
+    }
+    backends = {"stub": FakeBackend(), "ollama": FakeBackend(backend_id="ollama")}
+    client = TestClient(_build_app(backends=backends, backend_configs=backend_configs, store=store))
+    response = client.post(
+        "/v1/sessions", json={"system_prompt": "You are helpful.", "backend_id": "ollama"}
+    )
+    assert response.status_code == 201, response.text
+    session_id = response.json()["id"]
+    stored = asyncio.run(store.get(session_id))
+    assert stored.agent.backend_id == "ollama"
+    assert stored.agent.model == "gemma4:12b"
+    assert stored.agent.system_prompt == "You are helpful."
 
 
 @pytest.fixture

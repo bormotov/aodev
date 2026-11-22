@@ -572,10 +572,7 @@ def _agent_for(session: Session, backend_id: str | None, max_steps: int | None) 
     stored = session.agent
     if stored is None:
         stored = AgentConfig(id=AGENT_ID, name=AGENT_NAME)
-    return AgentConfig(
-        id=stored.id,
-        name=stored.name,
-        system_prompt=stored.system_prompt,
-        max_steps=max_steps if max_steps is not None else stored.max_steps,
-        backend_id=backend_id if backend_id is not None else stored.backend_id,
-    )
+    # Apply per-turn overrides on top of the captured snapshot without mutating
+    # it: the backend/model binding and system prompt captured at session
+    # creation are retained unless an override selects a different backend.
+    return stored.for_turn(backend_id=backend_id, max_steps=max_steps)

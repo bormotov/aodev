@@ -203,6 +203,7 @@ class AgentLoop:
         yield MemoryRecalled(records=records, author=recall_author)
         log.info("memory recalled records={}", len(records))
 
+        system_prompt = (session.agent or agent).system_prompt
         author = agent_author(agent.id)
         native = self._backend.capabilities.tool_mode is ToolMode.native
         steps = 0
@@ -217,7 +218,7 @@ class AgentLoop:
                 return
 
             steps += 1
-            prompt = self._build_prompt(agent, records, tuple(messages))
+            prompt = self._build_prompt(system_prompt, records, messages)
             yield ModelRequested(step=steps, message_count=len(prompt), author=author)
             log.info("model requested step={} message_count={}", steps, len(prompt))
 
@@ -633,16 +634,16 @@ class AgentLoop:
 
     def _build_prompt(
         self,
-        agent: AgentConfig,
+        system_prompt: str,
         records: Sequence[MemoryRecord],
         history: Sequence[Message],
     ) -> tuple[Message, ...]:
         messages: list[Message] = []
-        if agent.system_prompt:
+        if system_prompt:
             messages.append(
                 SystemMessage(
                     id=self._ids.new_id(),
-                    content=(TextPart(agent.system_prompt),),
+                    content=(TextPart(system_prompt),),
                 )
             )
         if records:

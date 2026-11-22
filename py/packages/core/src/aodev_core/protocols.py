@@ -6,11 +6,12 @@ inheriting from anything in this package.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
 from aodev_core.domain import (
+    Agent,
     AgentConfig,
     Author,
     BackendStatus,
@@ -68,6 +69,33 @@ class ToolExecutor(Protocol):
 
     def abort(self, detail: str) -> None:
         """Release every blocked submitter (turn failed or stream closed)."""
+        ...
+
+
+@runtime_checkable
+class AgentStore(Protocol):
+    """Manages agents and atomically captures a selected agent for a session."""
+
+    async def create_agent(self, agent: Agent) -> Agent: ...
+
+    async def get_agent(self, agent_id: str) -> Agent: ...
+
+    async def update_agent(self, agent: Agent) -> Agent:
+        """Replace settings for the same ID while preserving archival state."""
+        ...
+
+    async def archive_agent(self, agent_id: str) -> Agent: ...
+
+    async def delete_agent(self, agent_id: str) -> None: ...
+
+    async def create_for_agent(
+        self,
+        agent_id: str,
+        title: str | None = None,
+        *,
+        backend_models: Mapping[str, str] | None = None,
+    ) -> Session:
+        """Capture an active agent using optional startup model bindings by backend ID."""
         ...
 
 

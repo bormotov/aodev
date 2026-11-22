@@ -52,6 +52,18 @@ def make_loaded_backends():
     )
 
 
+def make_loaded_backends_with_models():
+    stub = StubInferenceBackend("stub")
+    ollama = StubInferenceBackend("ollama")
+    return LoadedBackends(
+        configs=(
+            BackendConfig(id="stub", kind="stub"),
+            BackendConfig(id="ollama", kind="ollama", params={"model": "gemma4:12b"}),
+        ),
+        backends={"stub": stub, "ollama": ollama},
+    )
+
+
 @pytest.mark.asyncio
 async def test_build_graph_runs_stub_turn():
     loaded = make_loaded_backends()
@@ -98,3 +110,54 @@ async def test_build_graph_does_not_advertise_tools_to_unsupported_backend():
     events = [event async for event in graph.loop.run(graph.agent, session.id, user_input="hello")]
     assert isinstance(events[-1], TurnFinished)
     assert events[-1].message.text == "ok"
+
+
+@pytest.mark.asyncio
+async def test_build_graph_new_session_captures_model_binding():
+    loaded = make_loaded_backends_with_models()
+    store = InMemorySessionStore()
+    graph = await build_graph(loaded, store, "ollama", system_prompt="Be nice.")
+    assert graph.session_id is not None
+    assert graph.agent.id == "agent-1"
+    assert graph.agent.name == "aodev"
+    assert graph.agent.backend_id == "ollama"
+    assert graph.agent.model == "gemma4:12b"
+    assert graph.agent.system_prompt == "Be nice."
+
+
+@pytest.mark.asyncio
+async def test_build_graph_continuation_preserves_captured_model():
+    loaded = make_loaded_backends_with_models()
+    store = InMemorySessionStore()
+    agent = AgentConfig(
+        id="agent-1",
+        name="aodev",
+        backend_id="ollama",
+        model="gemma4:12b",
+        system_prompt="Be nice.",
+    )
+    session = await store.create(agent)
+    graph = await build_graph(loaded, store, "ollama", session_id=session.id)
+    assert graph.session_id == session.id
+    assert graph.agent.backend_id == "ollama"
+    assert graph.agent.model == "gemma4:12b"
+    assert graph.agent.system_prompt == "Be nice."
+
+
+@pytest.mark.asyncio
+async def test_build_graph_continuation_override_to_different_backend_uses_that_backend():
+    loaded = make_loaded_backends_with_models()
+    store = InMemorySessionStore()
+    agent = AgentConfig(
+        id="agent-1",
+        name="aodev",
+        backend_id="ollama",
+        model="gemma4:12b",
+        system_prompt="Be nice.",
+    )
+    session = await store.create(agent)
+    graph = await build_graph(loaded, store, "stub", session_id=session.id)
+    assert graph.agent.backend_id == "stub"
+    assert graph.agent.model is None
+    assert isinstance(graph.loop._backend, StubInferenceBackend)
+    assert graph.loop._backend.name == "stub"
