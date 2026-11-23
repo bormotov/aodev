@@ -19,6 +19,7 @@ class Capability(Enum):
     agents = "agents"
     backend_model_catalog = "backend-model-catalog"
     skills = "skills"
+    disk_skills = "disk-skills"
 
 
 class Info(BaseModel):

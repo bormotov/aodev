@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/disk-skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List discovered disk Skills
+         * @description Available when disk-skills is advertised. Returns metadata from the startup snapshot.
+         */
+        get: operations["listDiskSkills"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/skills": {
         parameters: {
             query?: never;
@@ -515,6 +535,23 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        DiskSkill: {
+            id: string;
+            name: string;
+            description: string;
+            /** @enum {string} */
+            origin: "workspace" | "project";
+            scope_id: string;
+            scope_label: string;
+            /** @enum {string} */
+            source_layout: "flat" | "package";
+            /** @description Source-relative path; never an absolute server path. */
+            file_path: string;
+        };
+        DiskSkillPage: {
+            items: components["schemas"]["DiskSkill"][];
+            next_cursor: string | null;
+        };
         Skill: {
             id: string;
             /** @description Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes. */
@@ -941,7 +978,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Includes backend-model-catalog when model discovery is supported. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "backend-model-catalog" | "skills")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "backend-model-catalog" | "skills" | "disk-skills")[];
         };
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {
@@ -1075,6 +1112,10 @@ export interface components {
                 exec_enabled?: boolean | null;
                 edit_enabled?: boolean | null;
                 write_enabled?: boolean | null;
+            };
+            disk_skills?: {
+                workspace_roots?: string[] | null;
+                project_roots?: string[] | null;
             };
             backends?: {
                 id: string;
@@ -1214,6 +1255,47 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listDiskSkills: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiskSkillPage"];
+                };
+            };
+            /** @description validation_error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listSkills: {
         parameters: {
             query?: {

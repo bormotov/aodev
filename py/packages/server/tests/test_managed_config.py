@@ -6,6 +6,7 @@ from threading import Barrier
 import pytest
 from aodev_server.config import ConfigError
 from aodev_server.config_snapshot import capture_config_snapshot_from_text
+from aodev_server.config_validation import ConfigOptionError
 from aodev_server.managed_config import (
     ManagedRevisionConflict,
     apply_managed_patch,
@@ -52,6 +53,30 @@ def test_explicit_layers_environment_cli_and_provenance(tmp_path: Path) -> None:
     assert resolved.source("server", "port") == "--port"
     assert resolved.read_sources == (("explicit", str(first)), ("explicit", str(second)))
     assert resolved.file_values["server"]["host"] == "second"
+
+
+def test_disk_skill_roots_layer_as_whole_absolute_path_arrays(tmp_path: Path) -> None:
+    first = tmp_path / "first.toml"
+    second = tmp_path / "second.toml"
+    first.write_text(
+        f'[disk_skills]\nworkspace_roots = ["{tmp_path / "workspace-a"}"]\n',
+        encoding="utf-8",
+    )
+    second.write_text(
+        f'[disk_skills]\nworkspace_roots = ["{tmp_path / "workspace-b"}"]\nproject_roots = []\n',
+        encoding="utf-8",
+    )
+    resolved = resolve_configuration(config_paths=[first, second], cwd=tmp_path)
+    assert resolved.get("disk_skills", "workspace_roots") == [str(tmp_path / "workspace-b")]
+    assert resolved.get("disk_skills", "project_roots") == []
+    assert resolved.source("disk_skills", "workspace_roots") == str(second)
+
+
+def test_disk_skill_roots_require_absolute_paths(tmp_path: Path) -> None:
+    source = tmp_path / "relative.toml"
+    source.write_text('[disk_skills]\nproject_roots = ["relative/project"]\n', encoding="utf-8")
+    with pytest.raises(ConfigOptionError, match="disk_skills.project_roots.0.*absolute"):
+        resolve_configuration(config_paths=[source], cwd=tmp_path)
 
 
 def test_false_and_empty_values_override(tmp_path: Path) -> None:

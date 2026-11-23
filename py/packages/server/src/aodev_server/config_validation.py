@@ -31,6 +31,7 @@ _FILE_FIELDS = {
     "logging": Logging.model_fields,
     "server": Server.model_fields,
     "workspace": Workspace.model_fields,
+    "disk_skills": {"workspace_roots": None, "project_roots": None},
 }
 _BACKEND_FIELDS = {
     "stub": _STUB_KEYS,
@@ -120,6 +121,15 @@ def validate_file_options(data: Any, *, patch: bool = False, verify_paths: bool 
     except (ValueError, TypeError, RecursionError):
         raise ConfigOptionError((), "unsupported file value") from None
 
+    disk_skills = known.get("disk_skills", {})
+    for field in ("workspace_roots", "project_roots"):
+        roots = disk_skills.get(field) if isinstance(disk_skills, dict) else None
+        if roots is None:
+            continue
+        for index, root in enumerate(roots):
+            if not Path(root).is_absolute():
+                raise ConfigOptionError(("disk_skills", field, index), "must be an absolute path")
+
     seen: set[str] = set()
     for entry in known.get("backends", ()):
         backend_id = entry["id"]
@@ -134,7 +144,7 @@ def validate_file_options(data: Any, *, patch: bool = False, verify_paths: bool 
             logger.level(level)
         except ValueError:
             raise ConfigOptionError(("logging", "level"), "unknown log level") from None
-    for section in ("storage", "logging", "server", "workspace"):
+    for section in ("storage", "logging", "server", "workspace", "disk_skills"):
         for key, value in known.get(section, {}).items():
             if value is None:
                 continue

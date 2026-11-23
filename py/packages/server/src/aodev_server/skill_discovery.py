@@ -1,10 +1,10 @@
-"""Read live, read-only OpenCode Skills from explicit workspace/project roots."""
+"""Read live Skills from explicit scopes and build startup catalog metadata."""
 
 from __future__ import annotations
 
 import hashlib
 import os
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -17,6 +17,34 @@ MAX_SKILL_DEPTH = 6
 _SOURCES = (".claude/skills", ".agents/skills", ".opencode/skills")
 
 
+@dataclass(frozen=True, slots=True)
+class DiskSkillMetadata:
+    id: str
+    name: str
+    description: str
+    origin: str
+    scope_id: str
+    scope_label: str
+    source_layout: str
+    file_path: str
+
+
+@dataclass(frozen=True, slots=True)
+class SkillSourceSummary:
+    origin: str
+    root: str
+    location: str
+    outcome: str
+    candidates: int
+
+
+@dataclass(frozen=True, slots=True)
+class SkillDiscovery:
+    candidates: tuple[SkillCandidate, ...]
+    catalog: tuple[DiskSkillMetadata, ...]
+    summaries: tuple[SkillSourceSummary, ...]
+
+
 def _inside(path: Path, root: Path) -> bool:
     try:
         path.relative_to(root)
@@ -25,53 +53,138 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
-def _parse(path: Path, fallback: str, skill_id: str) -> Skill | None:
+def _parse(path: Path, fallback: str, skill_id: str) -> tuple[Skill | None, bool]:
     try:
         text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None, True
+    except UnicodeError:
+        return None, False
+    try:
         if text.startswith("---\n"):
             _, frontmatter, body = text.split("---\n", 2)
             metadata = yaml.safe_load(frontmatter)
             if not isinstance(metadata, dict):
-                return None
+                return None, False
             body = body.lstrip("\r\n")
         else:
             metadata, body = {}, text
         name = metadata.get("name", fallback)
         description = metadata.get("description", "")
         if not isinstance(name, str) or not name.strip() or not isinstance(description, str):
-            return None
-        return Skill(skill_id, name.strip(), description, body)
+            return None, False
+        return Skill(skill_id, name.strip(), description, body), False
     except (OSError, UnicodeError, ValueError, yaml.YAMLError):
-        return None
+        return None, False
 
 
-def discover_skills(
+def discover_skill_sources(
     root: Path | None,
     *,
     origin: str,
     workspace_id: str | None = None,
     project_id: str | None = None,
-) -> tuple[SkillCandidate, ...]:
-    """Discover Skills under one already-selected scope, skipping unsafe files."""
+    summarize: bool = False,
+) -> SkillDiscovery:
+    """Walk one configured root once and retain all valid candidates and outcomes."""
     if root is None or not SKILL_DIRECTORIES_TRUSTED:
-        return ()
+        return SkillDiscovery((), (), ())
+    summaries: list[SkillSourceSummary] = []
+    candidates: list[SkillCandidate] = []
+    catalog: list[DiskSkillMetadata] = []
     try:
         canonical = root.resolve(strict=True)
         if not canonical.is_dir():
-            return ()
-    except OSError:
-        return ()
-    winners: dict[str, SkillCandidate] = {}
+            raise NotADirectoryError
+    except FileNotFoundError:
+        canonical = root.absolute()
+        for source in _SOURCES:
+            location = canonical / source
+            summaries.append(
+                SkillSourceSummary(origin, str(canonical), str(location), "missing", 0)
+            )
+            if summarize:
+                logger.info(
+                    "Disk Skill source origin={} root={!r} location={!r} "
+                    "outcome=missing candidates=0",
+                    origin,
+                    str(canonical),
+                    str(location),
+                )
+        return SkillDiscovery((), (), tuple(summaries))
+    except (OSError, RuntimeError):
+        canonical = root.absolute()
+        for source in _SOURCES:
+            location = canonical / source
+            summaries.append(
+                SkillSourceSummary(origin, str(canonical), str(location), "unavailable", 0)
+            )
+            if summarize:
+                logger.info(
+                    "Disk Skill source origin={} root={!r} location={!r} "
+                    "outcome=unavailable candidates=0",
+                    origin,
+                    str(canonical),
+                    str(location),
+                )
+        return SkillDiscovery((), (), tuple(summaries))
+
+    scope_identity = f"{origin}\0{canonical}"
+    scope_id = "scope-" + hashlib.sha256(scope_identity.encode()).hexdigest()[:24]
+    scope_label = canonical.name or "root"
     for source in _SOURCES:
-        source_root = canonical / source
+        source_path = canonical / source
+        count = 0
+        outcome = "empty"
         try:
-            source_canonical = source_root.resolve(strict=True)
-            if not _inside(source_canonical, canonical) or not source_canonical.is_dir():
-                continue
+            source_root = source_path.resolve(strict=True)
+        except FileNotFoundError:
+            outcome = "missing"
+            summaries.append(
+                SkillSourceSummary(origin, str(canonical), str(source_path), outcome, 0)
+            )
+            if summarize:
+                logger.info(
+                    "Disk Skill source origin={} root={!r} location={!r} outcome={} candidates=0",
+                    origin,
+                    str(canonical),
+                    str(source_path),
+                    outcome,
+                )
+            continue
+        except (OSError, RuntimeError):
+            outcome = "unavailable"
+            summaries.append(
+                SkillSourceSummary(origin, str(canonical), str(source_path), outcome, 0)
+            )
+            if summarize:
+                logger.info(
+                    "Disk Skill source origin={} root={!r} location={!r} outcome={} candidates=0",
+                    origin,
+                    str(canonical),
+                    str(source_path),
+                    outcome,
+                )
+            continue
+        if not _inside(source_root, canonical):
+            outcome = "rejected"
+        elif not source_root.is_dir():
+            outcome = "rejected"
+        else:
             paths: list[Path] = []
-            for current, dirs, files in os.walk(source_canonical, followlinks=False):
+            traversal_errors: list[OSError] = []
+
+            def onerror(error: OSError, errors: list[OSError] = traversal_errors) -> None:
+                errors.append(error)
+
+            for current, dirs, files in os.walk(source_root, followlinks=False, onerror=onerror):
                 directory = Path(current)
-                depth = len(directory.relative_to(source_canonical).parts)
+                try:
+                    depth = len(directory.relative_to(source_root).parts)
+                except ValueError:
+                    traversal_errors.append(OSError("directory escaped source root"))
+                    dirs.clear()
+                    continue
                 dirs[:] = sorted(
                     name
                     for name in dirs
@@ -89,40 +202,127 @@ def discover_skills(
                 if depth > 0 and "SKILL.md" in files:
                     paths.append(directory / "SKILL.md")
                     dirs.clear()
-            for path in sorted(
-                paths, key=lambda item: item.relative_to(source_canonical).as_posix()
-            ):
-                resolved = path.resolve(strict=True)
-                if not _inside(resolved, source_canonical) or not resolved.is_file():
+
+            rejected_paths = False
+            read_errors = False
+            for path in sorted(paths, key=lambda item: item.relative_to(source_root).as_posix()):
+                try:
+                    resolved = path.resolve(strict=True)
+                except (OSError, RuntimeError):
+                    rejected_paths = True
                     continue
-                relative = path.relative_to(source_canonical)
+                if not _inside(resolved, source_root) or not resolved.is_file():
+                    rejected_paths = True
+                    continue
+                relative = path.relative_to(source_root)
                 fallback = relative.stem if relative.name != "SKILL.md" else relative.parent.name
-                identity = ":".join(
-                    (
-                        origin,
-                        workspace_id or "",
-                        project_id or "",
-                        source,
-                        relative.as_posix(),
+                if workspace_id is not None or project_id is not None:
+                    identity = ":".join(
+                        (origin, workspace_id or "", project_id or "", source, relative.as_posix())
+                    )
+                else:
+                    identity = f"{origin}\0{canonical}\0{source}\0{relative.as_posix()}"
+                skill_id = "disk-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+                skill, read_error = _parse(resolved, fallback, skill_id)
+                read_errors = read_errors or read_error
+                if skill is None:
+                    continue
+                candidate = SkillCandidate(
+                    skill,
+                    origin,
+                    workspace_id or scope_id,
+                    project_id or (scope_id if origin == "project" else None),
+                )
+                candidates.append(candidate)
+                count += 1
+                layout = "package" if relative.name == "SKILL.md" else "flat"
+                catalog.append(
+                    DiskSkillMetadata(
+                        id=skill_id,
+                        name=skill.name,
+                        description=skill.description,
+                        origin=origin,
+                        scope_id=scope_id,
+                        scope_label=scope_label,
+                        source_layout=layout,
+                        file_path=relative.as_posix(),
                     )
                 )
-                skill_id = "disk-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
-                skill = _parse(resolved, fallback, skill_id)
-                if skill is not None:
-                    logger.info(
-                        "Disk Skill discovered path={!r} id={!r} name={!r} origin={!r} source={!r}",
-                        str(resolved),
-                        skill.id,
-                        skill.name,
-                        origin,
-                        source,
-                    )
-                    winners[skill.name.strip()] = SkillCandidate(
-                        skill, origin, workspace_id, project_id
-                    )
-        except OSError:
-            continue
+                logger.info(
+                    "Disk Skill discovered path={!r} id={!r} name={!r} origin={!r} source={!r}",
+                    str(resolved),
+                    skill.id,
+                    skill.name,
+                    origin,
+                    source,
+                )
+            outcome = (
+                "partial"
+                if traversal_errors or rejected_paths or read_errors
+                else "populated"
+                if count
+                else "empty"
+            )
+        summaries.append(
+            SkillSourceSummary(origin, str(canonical), str(source_path), outcome, count)
+        )
+        if summarize:
+            logger.info(
+                "Disk Skill source origin={} root={!r} location={!r} outcome={} candidates={}",
+                origin,
+                str(canonical),
+                str(source_path),
+                outcome,
+                count,
+            )
+    return SkillDiscovery(tuple(candidates), tuple(catalog), tuple(summaries))
+
+
+def discover_skills(
+    root: Path | None,
+    *,
+    origin: str,
+    workspace_id: str | None = None,
+    project_id: str | None = None,
+) -> tuple[SkillCandidate, ...]:
+    """Discover and project the per-name winners for live turn resolution."""
+    if root is None or not SKILL_DIRECTORIES_TRUSTED:
+        return ()
+    discovered = discover_skill_sources(
+        root, origin=origin, workspace_id=workspace_id, project_id=project_id
+    )
+    winners: dict[str, SkillCandidate] = {}
+    for candidate in discovered.candidates:
+        winners[candidate.skill.name.strip()] = candidate
     return tuple(winners[name] for name in sorted(winners))
+
+
+def build_disk_skill_catalog(
+    workspace_root: Path | None,
+    *,
+    workspace_roots: tuple[Path, ...] = (),
+    project_roots: tuple[Path, ...] = (),
+) -> tuple[DiskSkillMetadata, ...]:
+    """Build a stable metadata-only snapshot, deduplicated per role and root."""
+    configured: list[tuple[str, Path]] = []
+    if workspace_root is not None:
+        configured.append(("workspace", workspace_root))
+    configured.extend(("workspace", root) for root in workspace_roots)
+    configured.extend(("project", root) for root in project_roots)
+    seen: set[tuple[str, str]] = set()
+    entries: list[DiskSkillMetadata] = []
+    for origin, root in configured:
+        try:
+            canonical = root.resolve()
+        except (OSError, RuntimeError):
+            canonical = root.absolute()
+        key = (origin, str(canonical))
+        if key in seen:
+            continue
+        seen.add(key)
+        result = discover_skill_sources(canonical, origin=origin, summarize=True)
+        entries.extend(result.catalog)
+    return tuple(sorted(entries, key=lambda item: item.id))
 
 
 def resolve_effective_agent(agent: AgentConfig, context: SkillContext) -> AgentConfig:

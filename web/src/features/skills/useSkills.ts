@@ -3,6 +3,7 @@ import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 
 export type Skill = components["schemas"]["Skill"];
+export type DiskSkill = components["schemas"]["DiskSkill"];
 type Api = ReturnType<typeof createApi>;
 
 /** Shared cursor catalogue and metadata lookup for IDs outside loaded pages. */
@@ -62,4 +63,36 @@ export function useSkills(
       unresolved.filter((_, index) => selected[index]?.isError),
     ),
   };
+}
+
+/** Independent startup snapshot query for read-only disk Skill metadata. */
+export function useDiskSkills(api: Api, baseUrl: string, enabled = true) {
+  const query = useInfiniteQuery({
+    queryKey: ["disk-skills", baseUrl],
+    enabled,
+    initialPageParam: "",
+    queryFn: async ({ pageParam }) => {
+      const result = await api.GET("/disk-skills", {
+        params: {
+          query: {
+            limit: 50,
+            ...(pageParam ? { cursor: pageParam } : {}),
+          },
+        },
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+    getNextPageParam: (page) => page.next_cursor || undefined,
+  });
+  const skills = Array.from(
+    new Map(
+      (query.data?.pages.flatMap((page) => page.items) ?? []).map((item) => [
+        item.id,
+        item,
+      ]),
+    ).values(),
+  );
+  return { query, skills };
 }

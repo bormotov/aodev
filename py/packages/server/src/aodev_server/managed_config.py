@@ -149,6 +149,7 @@ def _defaults(data_dir: Path) -> dict[str, Any]:
             "web_palette": DEFAULT_SERVER_WEB_PALETTE,
         },
         "workspace": {"exec_enabled": False, "edit_enabled": False, "write_enabled": False},
+        "disk_skills": {"workspace_roots": [], "project_roots": []},
         "backends": [
             {"id": "stub", "kind": "stub"},
             {

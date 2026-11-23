@@ -33,7 +33,8 @@
           "system-configuration-write",
           "agents",
           "backend-model-catalog",
-          "skills"
+          "skills",
+          "disk-skills"
         ]
       },
       "uniqueItems": true

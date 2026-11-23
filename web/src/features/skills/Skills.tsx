@@ -9,7 +9,7 @@ import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import type { Skill } from "./useSkills";
-import { useSkills } from "./useSkills";
+import { useDiskSkills, useSkills } from "./useSkills";
 
 export function Skills({
   connection,
@@ -24,6 +24,8 @@ export function Skills({
   );
   const cache = useQueryClient();
   const catalogue = useSkills(api, connection.baseUrl);
+  const diskSupported = connection.capabilities.includes("disk-skills");
+  const diskCatalogue = useDiskSkills(api, connection.baseUrl, diskSupported);
   const [editing, setEditing] = useState<Skill | null>(null);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<Skill | null>(null);
@@ -51,60 +53,125 @@ export function Skills({
     >
       {error && <p role="alert">{error}</p>}
       {problem && <ProblemNotice problem={problem} />}
-      {catalogue.query.isPending && <p>{ui.loadingSkills}</p>}
-      {catalogue.query.isError && (
-        <p role="alert">
-          {ui.skillsLoadError}{" "}
-          <Button size="sm" onClick={() => void catalogue.query.refetch()}>
-            {ui.retry}
-          </Button>
-        </p>
-      )}
-      {!catalogue.query.isPending &&
-        !catalogue.query.isError &&
-        catalogue.skills.length === 0 && (
-          <EmptyState title={ui.noSkills} headingLevel={2} />
+      <section aria-labelledby="managed-skills-heading">
+        <h2 id="managed-skills-heading">{ui.managedSkills}</h2>
+        {catalogue.query.isPending && <p>{ui.loadingSkills}</p>}
+        {catalogue.query.isError && (
+          <p role="alert">
+            {ui.skillsLoadError}{" "}
+            <Button size="sm" onClick={() => void catalogue.query.refetch()}>
+              {ui.retry}
+            </Button>
+          </p>
         )}
-      <ul className="skill-list">
-        {catalogue.skills.map((skill) => (
-          <li className="skill-row" key={skill.id}>
-            <div>
-              <strong>{skill.name}</strong>
-              <p>{skill.description}</p>
-            </div>
-            <div className="skill-actions">
+        {!catalogue.query.isPending &&
+          !catalogue.query.isError &&
+          catalogue.skills.length === 0 && (
+            <EmptyState title={ui.noSkills} headingLevel={3} />
+          )}
+        <ul className="skill-list">
+          {catalogue.skills.map((skill) => (
+            <li className="skill-row" key={skill.id}>
+              <div>
+                <strong>{skill.name}</strong>
+                <p>{skill.description}</p>
+              </div>
+              <div className="skill-actions">
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setEditing(skill);
+                    setCreating(false);
+                  }}
+                >
+                  {ui.edit}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={deletePending}
+                  onClick={(event) => {
+                    deleteTrigger.current = event.currentTarget;
+                    setDeleteSucceeded(false);
+                    setDeleting(skill);
+                  }}
+                >
+                  {ui.delete}
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+        {catalogue.query.hasNextPage && (
+          <Button
+            onClick={() => void catalogue.query.fetchNextPage()}
+            disabled={catalogue.query.isFetchingNextPage}
+          >
+            {catalogue.query.isFetchingNextPage
+              ? ui.loadingSkills
+              : ui.loadMore}
+          </Button>
+        )}
+      </section>
+      {diskSupported && (
+        <section className="disk-skills" aria-labelledby="disk-skills-heading">
+          <h2 id="disk-skills-heading">{ui.diskSkills}</h2>
+          <p className="muted">{ui.diskSkillsSnapshot}</p>
+          {diskCatalogue.query.isPending && <p>{ui.loadingSkills}</p>}
+          {diskCatalogue.query.isError && (
+            <p role="alert">
+              {ui.diskSkillsLoadError}{" "}
               <Button
                 size="sm"
-                onClick={() => {
-                  setEditing(skill);
-                  setCreating(false);
-                }}
+                onClick={() => void diskCatalogue.query.refetch()}
               >
-                {ui.edit}
+                {ui.retry}
               </Button>
-              <Button
-                size="sm"
-                variant="danger"
-                disabled={deletePending}
-                onClick={(event) => {
-                  deleteTrigger.current = event.currentTarget;
-                  setDeleteSucceeded(false);
-                  setDeleting(skill);
-                }}
-              >
-                {ui.delete}
-              </Button>
-            </div>
-          </li>
-        ))}
-      </ul>
-      {catalogue.query.hasNextPage && (
-        <Button
-          onClick={() => void catalogue.query.fetchNextPage()}
-          disabled={catalogue.query.isFetchingNextPage}
-        >
-          {catalogue.query.isFetchingNextPage ? ui.loadingSkills : ui.loadMore}
-        </Button>
+            </p>
+          )}
+          {!diskCatalogue.query.isPending &&
+            !diskCatalogue.query.isError &&
+            diskCatalogue.skills.length === 0 && (
+              <EmptyState title={ui.noDiskSkills} headingLevel={3} />
+            )}
+          <ul className="skill-list">
+            {diskCatalogue.skills.map((skill) => (
+              <li className="skill-row" key={skill.id}>
+                <div className="disk-skill-details">
+                  <strong>{skill.name}</strong>
+                  {skill.description && <p>{skill.description}</p>}
+                  <p className="muted">
+                    {ui.diskSkillScope(
+                      skill.origin === "workspace"
+                        ? ui.workspaceScope
+                        : ui.projectScope,
+                      skill.scope_label,
+                    )}
+                  </p>
+                  <p className="muted">
+                    {ui.diskSkillSource(
+                      skill.source_layout === "flat"
+                        ? ui.flatSkillSource
+                        : ui.packageSkillSource,
+                      skill.file_path,
+                    )}
+                  </p>
+                </div>
+                <span className="skill-readonly-tag">{ui.readOnly}</span>
+              </li>
+            ))}
+          </ul>
+          {diskCatalogue.query.hasNextPage && (
+            <Button
+              onClick={() => void diskCatalogue.query.fetchNextPage()}
+              disabled={diskCatalogue.query.isFetchingNextPage}
+            >
+              {diskCatalogue.query.isFetchingNextPage
+                ? ui.loadingSkills
+                : ui.loadMore}
+            </Button>
+          )}
+        </section>
       )}
       {(creating || editing) && (
         <SkillForm

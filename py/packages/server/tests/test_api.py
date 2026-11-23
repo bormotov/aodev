@@ -142,7 +142,15 @@ def _settings(**overrides) -> ServerSettings:
     return ServerSettings(**base)
 
 
-def _build_app(*, backends=None, settings=None, store=None, memory_obj=None, backend_configs=None):
+def _build_app(
+    *,
+    backends=None,
+    settings=None,
+    store=None,
+    memory_obj=None,
+    backend_configs=None,
+    disk_skills_snapshot=None,
+):
     store = store or InMemorySessionStore()
     return create_app(
         settings=settings or _settings(),
@@ -151,6 +159,7 @@ def _build_app(*, backends=None, settings=None, store=None, memory_obj=None, bac
         store=store,
         turn_store=store,
         tools=FakeTools(),
+        disk_skills_snapshot=disk_skills_snapshot,
         memory_obj=memory_obj,
         clock=SystemClock(),
         ids=Uuid4IdGenerator(),

@@ -84,6 +84,7 @@ from aodev_server.api.models.agent_patch import AgentPatch
 from aodev_server.api.models.backend_model_catalog import (
     BackendModelCatalog as BackendModelCatalogDto,
 )
+from aodev_server.api.models.disk_skill import DiskSkill as DiskSkillDto
 from aodev_server.api.models.skill_create import SkillCreate
 from aodev_server.api.models.skill_patch import SkillPatch
 from aodev_server.api.models.system_config import SystemConfig
@@ -97,6 +98,7 @@ from aodev_server.local_token import TokenError, read_token
 from aodev_server.managed_config import ManagedRevisionConflict
 from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.runtime.turn_runner import TurnRunner
+from aodev_server.skill_discovery import DiskSkillMetadata
 from aodev_server.system_config import project_config_changes, project_pending_config
 
 
@@ -559,6 +561,7 @@ def create_app(
     tools: ToolRegistry | None = None,
     inventory_tools: ToolRegistry | None = None,
     workspace_root: Path | None = None,
+    disk_skills_snapshot: tuple[DiskSkillMetadata, ...] | None = None,
     skill_context: SkillContext | None = None,
     exec_enabled: bool = False,
     edit_enabled: bool = False,
@@ -615,6 +618,7 @@ def create_app(
     # ``agents`` capability are only wired when the feature is present.
     agents_supported = isinstance(store, AgentStore)
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
+    disk_skills_supported = skills_supported and disk_skills_snapshot is not None
     effective_backend_configs: Mapping[str, BackendConfig] = (
         backend_configs
         if backend_configs is not None
@@ -644,6 +648,8 @@ def create_app(
             capabilities.append("agents")
         if skills_supported:
             capabilities.append("skills")
+        if disk_skills_supported:
+            capabilities.append("disk-skills")
         if catalog_backend_ids:
             capabilities.append("backend-model-catalog")
         if system_config is not None:
@@ -1022,6 +1028,22 @@ def create_app(
         return _json_response(
             request, {"items": [asdict(skill) for skill in page.items], "next_cursor": page.cursor}
         )
+
+    async def list_disk_skills(request: Request) -> Response:
+        try:
+            limit = int(request.query_params.get("limit", "50"))
+        except ValueError:
+            return _agent_validation_problem(request, "limit must be an integer", ["limit"])
+        if not 1 <= limit <= 200:
+            return _agent_validation_problem(request, "limit must be between 1 and 200", ["limit"])
+        assert disk_skills_snapshot is not None
+        cursor = request.query_params.get("cursor")
+        ordered = sorted(disk_skills_snapshot, key=lambda item: item.id)
+        remaining = [item for item in ordered if cursor is None or item.id > cursor]
+        page = remaining[: limit + 1]
+        items = [DiskSkillDto(**asdict(item)).model_dump(mode="json") for item in page[:limit]]
+        next_cursor = page[limit - 1].id if len(page) > limit else None
+        return _json_response(request, {"items": items, "next_cursor": next_cursor})
 
     async def get_skill(request: Request) -> Response:
         try:
@@ -1804,6 +1826,9 @@ def create_app(
                 Route("/v1/skills/{skill_id}", delete_skill, methods=["DELETE"]),
             ]
         )
+
+    if disk_skills_supported:
+        routes.append(Route("/v1/disk-skills", list_disk_skills, methods=["GET"]))
 
     if settings.web_dir:
         routes.append(Route("/web-config.js", web_config, methods=["GET", "HEAD"]))

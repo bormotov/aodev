@@ -192,6 +192,9 @@ Rules for changing the API contract:
   selected workspace and project roots. Disk Skills are read live, read-only, and apply only when
   their names are explicitly attached to the agent. A project definition overrides a workspace
   definition, which overrides a managed global Skill; only the active project is considered.
+  The regular server's optional `[disk_skills] workspace_roots` and `project_roots` arrays add
+  absolute roots to the startup read-only catalog. They do not change live turn scope; missing or
+  inaccessible catalog locations are logged and skipped.
 - Workspace execution: an optional `[workspace] exec_enabled = true` in the config file additionally
   enables the `exec` agent tool for `run`, `chat` and the regular server. The root must be an absolute
   path to an existing directory and is resolved at startup; a relative, missing or non-directory

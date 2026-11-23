@@ -1,5 +1,12 @@
+from pathlib import Path
+
 from aodev_core.domain import AgentConfig, SkillContext
-from aodev_server.skill_discovery import discover_skills, resolve_effective_agent
+from aodev_server.skill_discovery import (
+    build_disk_skill_catalog,
+    discover_skill_sources,
+    discover_skills,
+    resolve_effective_agent,
+)
 from loguru import logger
 
 
@@ -76,6 +83,79 @@ def test_logs_each_valid_candidate_once_without_skill_content(tmp_path):
     assert any(str((tmp_path / ".claude/skills/guide.md").resolve()) in line for line in lines)
     assert any(str((tmp_path / ".agents/skills/guide.md").resolve()) in line for line in lines)
     assert all("id='disk-" in line for line in lines)
+
+
+def test_catalog_keeps_shadowed_candidates_and_reports_each_source(tmp_path):
+    _write(tmp_path / ".claude/skills/guide.md", "---\nname: guide\ndescription: first\n---\none")
+    _write(
+        tmp_path / ".agents/skills/group/SKILL.md",
+        "---\nname: guide\ndescription: second\n---\ntwo",
+    )
+    (tmp_path / ".opencode/skills").mkdir(parents=True)
+    result = discover_skill_sources(tmp_path, origin="workspace", summarize=True)
+    assert [item.name for item in result.catalog] == ["guide", "guide"]
+    assert result.catalog[0].source_layout == "flat"
+    assert result.catalog[1].source_layout == "package"
+    assert all(item.file_path and not Path(item.file_path).is_absolute() for item in result.catalog)
+    assert [item.outcome for item in result.summaries] == ["populated", "populated", "empty"]
+    assert [item.candidates for item in result.summaries] == [1, 1, 0]
+    assert all(str(tmp_path.resolve()) == item.root for item in result.summaries)
+
+
+def test_catalog_reports_missing_configured_root(tmp_path):
+    result = discover_skill_sources(tmp_path / "missing", origin="project", summarize=True)
+    assert result.catalog == ()
+    assert [item.outcome for item in result.summaries] == ["missing"] * 3
+
+
+def test_catalog_reports_rejected_source_that_escapes_root(tmp_path):
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    (outside / ".agents/skills").mkdir(parents=True)
+    (tmp_path / ".agents").symlink_to(outside / ".agents")
+    result = discover_skill_sources(tmp_path, origin="project", summarize=True)
+    assert result.catalog == ()
+    assert result.summaries[1].outcome == "rejected"
+
+
+def test_catalog_reports_partial_traversal_and_counts_valid_candidates(tmp_path, monkeypatch):
+    import os
+
+    import aodev_server.skill_discovery as discovery
+
+    _write(tmp_path / ".claude/skills/guide.md", "guide body")
+    walk = os.walk
+
+    def partial_walk(top, *, followlinks, onerror):
+        def iterator():
+            yield from walk(top, followlinks=followlinks, onerror=onerror)
+            if str(top).endswith(".claude/skills"):
+                onerror(PermissionError("private filesystem detail"))
+
+        return iterator()
+
+    monkeypatch.setattr(discovery.os, "walk", partial_walk)
+    result = discover_skill_sources(tmp_path, origin="workspace", summarize=True)
+    assert result.summaries[0].outcome == "partial"
+    assert result.summaries[0].candidates == 1
+    assert "private filesystem detail" not in result.summaries[0].location
+
+
+def test_startup_catalog_deduplicates_roots_and_is_a_snapshot(tmp_path):
+    root = tmp_path / "workspace"
+    skill = root / ".agents/skills/guide.md"
+    _write(skill, "---\nname: guide\ndescription: before\n---\nprivate body")
+    first = build_disk_skill_catalog(root, workspace_roots=(root / ".",))
+    assert len(first) == 1
+    assert first[0].description == "before"
+    assert not hasattr(first[0], "body")
+    agent = AgentConfig(id="agent", name="Agent", skill_names=("guide",))
+    context = SkillContext("workspace-1", str(root))
+    assert resolve_effective_agent(agent, context).skills[0].body == "private body"
+    skill.write_text("---\nname: guide\ndescription: after\n---\nchanged", encoding="utf-8")
+    assert first[0].description == "before"
+    assert resolve_effective_agent(agent, context).skills[0].body == "changed"
+    second = build_disk_skill_catalog(root)
+    assert second[0].description == "after"
 
 
 def test_explicit_project_context_overrides_workspace_skill(tmp_path):

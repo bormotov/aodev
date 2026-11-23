@@ -31,6 +31,8 @@ tags:
     description: Inference backend readiness and listing
   - name: skills
     description: Reusable instruction resources and agent attachments
+  - name: disk-skills
+    description: Read-only startup snapshot of disk Skill definitions
   - name: agents
     description: Persistent agent lifecycle
   - name: sessions
@@ -39,6 +41,45 @@ tags:
     description: Turn lifecycle and event stream
 
 paths:
+  /disk-skills:
+    get:
+      tags: [disk-skills]
+      operationId: listDiskSkills
+      summary: List discovered disk Skills
+      description: Available when disk-skills is advertised. Returns metadata from the startup snapshot.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: cursor
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiskSkillPage'
+        '400':
+          description: validation_error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: unauthorized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /skills:
     post:
       tags:
@@ -1228,6 +1269,48 @@ paths:
 
 components:
   schemas:
+    DiskSkill:
+      type: object
+      required: [id, name, description, origin, scope_id, scope_label, source_layout, file_path]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+        origin:
+          type: string
+          enum: [workspace, project]
+        scope_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        scope_label:
+          type: string
+          minLength: 1
+        source_layout:
+          type: string
+          enum: [flat, package]
+        file_path:
+          type: string
+          minLength: 1
+          description: Source-relative path; never an absolute server path.
+      additionalProperties: false
+
+    DiskSkillPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiskSkill'
+        next_cursor:
+          type: [string, 'null']
+      additionalProperties: false
+
     Skill:
       type: object
       required:
@@ -2126,7 +2209,7 @@ components:
           description: Includes backend-model-catalog when model discovery is supported.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, backend-model-catalog, skills]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, backend-model-catalog, skills, disk-skills]
           uniqueItems: true
       additionalProperties: false
 
@@ -2346,6 +2429,18 @@ components:
               type: [boolean, 'null']
             write_enabled:
               type: [boolean, 'null']
+          additionalProperties: false
+        disk_skills:
+          type: object
+          properties:
+            workspace_roots:
+              type: [array, 'null']
+              items:
+                type: string
+            project_roots:
+              type: [array, 'null']
+              items:
+                type: string
           additionalProperties: false
         backends:
           type: array

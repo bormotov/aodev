@@ -38,6 +38,7 @@ KNOWN_SERVER_FIELDS = {
 KNOWN_STORAGE_FIELDS = {"path"}
 
 KNOWN_WORKSPACE_FIELDS = {"root"}
+KNOWN_DISK_SKILLS_FIELDS = {"workspace_roots", "project_roots"}
 
 KNOWN_BACKEND_FIELDS = {
     "id",
@@ -59,6 +60,7 @@ _TABLE_ALLOWLISTS = {
     "server": KNOWN_SERVER_FIELDS,
     "storage": KNOWN_STORAGE_FIELDS,
     "workspace": KNOWN_WORKSPACE_FIELDS,
+    "disk_skills": KNOWN_DISK_SKILLS_FIELDS,
 }
 
 
@@ -79,6 +81,9 @@ class ConfigSnapshot:
 
 def _dump_value(value: Any) -> str:
     """Serialize a single TOML value."""
+
+    if isinstance(value, list):
+        return "[" + ", ".join(_dump_value(item) for item in value) + "]"
 
     if isinstance(value, bool):
         return "true" if value else "false"

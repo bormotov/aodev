@@ -7,6 +7,7 @@ from pathlib import Path
 from aodev_server.config_snapshot import (
     ConfigSnapshot,
     capture_config_snapshot,
+    capture_config_snapshot_from_text,
     sanitize_config,
 )
 
@@ -64,6 +65,16 @@ def test_valid_config_is_sanitized(tmp_path) -> None:
     assert "secret" not in snapshot.contents  # URL password redacted
     assert "should be redacted" not in snapshot.contents  # unknown field redacted
     assert "[redacted]" in snapshot.contents
+
+
+def test_disk_skill_roots_are_preserved_in_sanitized_config(tmp_path) -> None:
+    root = tmp_path / "skills"
+    snapshot = capture_config_snapshot_from_text(
+        "settings.toml", f'[disk_skills]\nworkspace_roots = ["{root}"]\nproject_roots = []\n'
+    )
+    assert snapshot.contents is not None
+    assert f'workspace_roots = ["{root}"]' in snapshot.contents
+    assert "project_roots = []" in snapshot.contents
 
 
 def test_nested_unknown_fields_are_redacted(tmp_path) -> None:

@@ -1211,6 +1211,30 @@ a {
   display: flex;
   gap: 0.5rem;
 }
+.disk-skills {
+  margin-top: 2rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+.disk-skill-details {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.disk-skill-details p {
+  margin: 0.3rem 0 0;
+}
+.disk-skill-details .muted,
+.disk-skills > .muted {
+  color: var(--muted);
+}
+.skill-readonly-tag {
+  flex: 0 0 auto;
+  padding: 0.2rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
 .skill-form {
   max-width: 38rem;
   margin-top: 1.5rem;

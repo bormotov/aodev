@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import jsonschema
 import pytest
+from aodev_server.skill_discovery import DiskSkillMetadata
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from referencing import Registry, Resource
 from starlette.testclient import TestClient
@@ -135,6 +136,88 @@ def test_skill_http_authentication(monkeypatch: pytest.MonkeyPatch) -> None:
             response = client.request(method, path)
             assert checked(response, 401, "problem")["code"] == "unauthorized"
             assert response.headers["www-authenticate"].lower().startswith("bearer")
+
+
+def test_disk_skill_catalog_is_read_only_stable_and_paginated() -> None:
+    snapshot = tuple(
+        DiskSkillMetadata(
+            id=f"disk-{index:024d}",
+            name="Same name",
+            description="metadata only",
+            origin="project" if index else "workspace",
+            scope_id=f"scope-{index:024d}",
+            scope_label=f"scope {index}",
+            source_layout="flat" if index else "package",
+            file_path=f"nested/{index}.md",
+        )
+        for index in range(3)
+    )
+    with TestClient(
+        _build_app(backends={"stub": FakeBackend()}, disk_skills_snapshot=snapshot)
+    ) as client:
+        assert "disk-skills" in client.get("/v1/info").json()["capabilities"]
+        page = checked(client.get("/v1/disk-skills", params={"limit": 2}), 200, "disk_skill_page")
+        assert [item["id"] for item in page["items"]] == sorted(item.id for item in snapshot[:2])
+        assert all(item["name"] == "Same name" for item in page["items"])
+        assert all("body" not in item for item in page["items"])
+        final = checked(
+            client.get("/v1/disk-skills", params={"limit": 2, "cursor": page["next_cursor"]}),
+            200,
+            "disk_skill_page",
+        )
+        assert len(final["items"]) == 1
+        assert final["next_cursor"] is None
+        assert checked(
+            client.get("/v1/disk-skills", params={"limit": 1, "cursor": "zzz"}),
+            200,
+            "disk_skill_page",
+        ) == {"items": [], "next_cursor": None}
+        disk_id = snapshot[0].id
+        for response in (
+            client.get(f"/v1/skills/{disk_id}"),
+            client.patch(f"/v1/skills/{disk_id}", json={"name": "changed"}, headers=MERGE),
+            client.delete(f"/v1/skills/{disk_id}"),
+        ):
+            assert checked(response, 404, "problem")["code"] == "skill_not_found"
+        assert (
+            checked(
+                client.post(
+                    "/v1/agents",
+                    json={"name": "Catalog ID", "backend_id": "stub", "skill_ids": [disk_id]},
+                ),
+                404,
+                "problem",
+            )["code"]
+            == "skill_not_found"
+        )
+        for limit in (0, 201, "bad"):
+            assert (
+                checked(client.get("/v1/disk-skills", params={"limit": limit}), 400, "problem")[
+                    "code"
+                ]
+                == "validation_error"
+            )
+
+
+def test_empty_disk_skill_snapshot_advertises_and_returns_empty_page() -> None:
+    with TestClient(_build_app(disk_skills_snapshot=())) as client:
+        assert "disk-skills" in client.get("/v1/info").json()["capabilities"]
+        assert checked(client.get("/v1/disk-skills"), 200, "disk_skill_page") == {
+            "items": [],
+            "next_cursor": None,
+        }
+
+
+def test_disk_skill_catalog_authentication(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DISK_SKILLS_TEST_TOKEN", "secret")
+    app = _build_app(
+        settings=_settings(auth_enabled=True, token_env="DISK_SKILLS_TEST_TOKEN", token="secret"),
+        disk_skills_snapshot=(),
+    )
+    with TestClient(app) as client:
+        response = client.get("/v1/disk-skills")
+        assert checked(response, 401, "problem")["code"] == "unauthorized"
+        assert response.headers["www-authenticate"].lower().startswith("bearer")
 
 
 def test_agent_skill_validation_and_live_session_values(skill_client: TestClient) -> None:

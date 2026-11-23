@@ -1421,3 +1421,64 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
         else:
             assert response.status_code == 200, response.text
             assert response.headers["ETag"] != tag
+
+
+@pytest.mark.parametrize("profile", ["regular", "conformance"])
+def test_serve_disk_skill_catalog_startup_snapshot_and_conformance_skip(
+    tmp_path, monkeypatch, profile
+):
+    applications = []
+
+    class Server:
+        started = False
+
+        def __init__(self, config):
+            applications.append(config.app)
+
+        async def serve(self):
+            self.started = True
+
+    monkeypatch.setattr(cli.uvicorn, "Server", Server)
+    workspace = tmp_path / "workspace"
+    project = tmp_path / "project"
+    workspace_skill = workspace / ".claude/skills/shared.md"
+    project_skill = project / ".agents/skills/shared.md"
+    workspace_skill.parent.mkdir(parents=True)
+    project_skill.parent.mkdir(parents=True)
+    workspace_skill.write_text(
+        "---\nname: shared\ndescription: workspace\n---\nbody", encoding="utf-8"
+    )
+    project_skill.write_text("---\nname: shared\ndescription: project\n---\nbody", encoding="utf-8")
+    config = tmp_path / "catalog.toml"
+    config.write_text(
+        f'[workspace]\nroot = "{workspace}"\n'
+        f'[disk_skills]\nworkspace_roots = ["{workspace}", "{workspace}/."]\n'
+        f'project_roots = ["{project}", "{project}/."]\n',
+        encoding="utf-8",
+    )
+    log_file = tmp_path / "server.log"
+    args = ["serve", "--config", str(config), "--log-file", str(log_file)]
+    args.append("--no-auth" if profile == "regular" else "--conformance")
+    result = runner.invoke(cli.app, args)
+    assert result.exit_code == 0, result.output
+    log = log_file.read_text(encoding="utf-8")
+    if profile == "conformance":
+        assert "Disk Skill source" not in log
+        with TestClient(applications[0], base_url="http://127.0.0.1") as client:
+            assert "disk-skills" not in client.get("/v1/info").json()["capabilities"]
+            assert client.get("/v1/disk-skills").status_code == 404
+        return
+
+    assert log.count("Disk Skill source") == 6
+    assert log.count("Disk Skill discovered") == 2
+    with TestClient(applications[0], base_url="http://127.0.0.1") as client:
+        assert "disk-skills" in client.get("/v1/info").json()["capabilities"]
+        page = client.get("/v1/disk-skills").json()
+        assert [item["id"] for item in page["items"]] == sorted(
+            item["id"] for item in page["items"]
+        )
+        assert {item["description"] for item in page["items"]} == {"project", "workspace"}
+        project_skill.write_text(
+            "---\nname: shared\ndescription: edited\n---\nchanged", encoding="utf-8"
+        )
+        assert client.get("/v1/disk-skills").json() == page

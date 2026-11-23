@@ -9,6 +9,8 @@ from aodev_server.api.models.agent_create import AgentCreate
 from aodev_server.api.models.agent_page import AgentPage
 from aodev_server.api.models.agent_patch import AgentPatch
 from aodev_server.api.models.backend import Backend
+from aodev_server.api.models.disk_skill import DiskSkill
+from aodev_server.api.models.disk_skill_page import DiskSkillPage
 from aodev_server.api.models.event import TurnEvent
 from aodev_server.api.models.info import Info
 from aodev_server.api.models.inventory import Inventory
@@ -24,6 +26,8 @@ __all__ = [
     "AgentPage",
     "AgentPatch",
     "Backend",
+    "DiskSkill",
+    "DiskSkillPage",
     "TurnEvent",
     "Info",
     "Inventory",

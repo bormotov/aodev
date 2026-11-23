@@ -164,6 +164,14 @@
       },
       "additionalProperties": false
     },
+    "disk_skills": {
+      "type": "object",
+      "properties": {
+        "workspace_roots": {"type": ["array", "null"], "items": {"type": "string"}},
+        "project_roots": {"type": ["array", "null"], "items": {"type": "string"}}
+      },
+      "additionalProperties": false
+    },
     "backends": {
       "type": "array",
       "items": {

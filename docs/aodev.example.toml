@@ -106,6 +106,15 @@ shutdown_grace_seconds = 10
 # directory. Writes preserve ordinary permission bits.
 # write_enabled = true
 
+# Optional additional read-only Disk Skill catalog roots. These roots are
+# scanned at regular server startup for the browse-only catalog; they do not
+# change which project is active for a turn. Paths must be absolute. Missing
+# or unreadable locations are reported in startup logs and do not block other
+# roots. Each list replaces the value from lower-priority configuration.
+# [disk_skills]
+# workspace_roots = ["/absolute/path/to/shared-workspace"]
+# project_roots = ["/absolute/path/to/project"]
+
 # Ollama reasoning can be requested per backend: think = true (or a model-supported level such as "high").
 
 # The apple-fm backend needs the optional SDK extra:

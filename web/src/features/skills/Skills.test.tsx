@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Skills } from "./Skills";
@@ -174,4 +175,151 @@ it("deletes a detached Skill and moves focus to Create Skill", async () => {
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "Create Skill" }),
   );
+});
+
+it("does not request the optional catalog from older servers", async () => {
+  renderSkills();
+  await screen.findByText("Writer");
+  expect(mocks.get).toHaveBeenCalledTimes(1);
+  expect(mocks.get).toHaveBeenCalledWith("/skills", expect.anything());
+});
+
+it("shows duplicate names in separate managed and read-only sections", async () => {
+  const diskSkill = {
+    id: "disk-1",
+    name: row.name,
+    description: "Disk description",
+    origin: "project",
+    scope_id: "scope-1",
+    scope_label: "Project A",
+    source_layout: "package",
+    file_path: "nested/SKILL.md",
+  };
+  mocks.get.mockImplementation(async (path: string) =>
+    path === "/disk-skills"
+      ? { data: { items: [diskSkill], next_cursor: null } }
+      : { data: { items: [row], next_cursor: null } },
+  );
+  connection.capabilities.push("disk-skills");
+  try {
+    renderSkills();
+    const diskSection = await screen.findByRole("region", {
+      name: "Disk Skills",
+    });
+    expect(await screen.findAllByText("Writer")).toHaveLength(2);
+    expect(within(diskSection).getByText("Read-only")).toBeTruthy();
+    expect(within(diskSection).getByText("Project · Project A")).toBeTruthy();
+    expect(
+      within(diskSection).getByText("Package · nested/SKILL.md"),
+    ).toBeTruthy();
+    expect(
+      within(diskSection).queryByRole("button", { name: "Edit" }),
+    ).toBeNull();
+    expect(
+      within(diskSection).queryByRole("button", { name: "Delete" }),
+    ).toBeNull();
+    expect(screen.getByRole("region", { name: "Managed Skills" })).toBeTruthy();
+  } finally {
+    connection.capabilities.splice(
+      connection.capabilities.indexOf("disk-skills"),
+      1,
+    );
+  }
+});
+
+it("loads disk pages independently and retries catalog failures", async () => {
+  const diskSkill = {
+    id: "disk-1",
+    name: "Disk guide",
+    description: "From disk",
+    origin: "workspace",
+    scope_id: "scope-1",
+    scope_label: "Workspace A",
+    source_layout: "flat",
+    file_path: "guide.md",
+  };
+  let failed = true;
+  mocks.get.mockImplementation(
+    async (
+      path: string,
+      options?: { params?: { query?: { cursor?: string } } },
+    ) => {
+      if (path === "/disk-skills") {
+        if (failed) throw new Error("offline");
+        return options?.params?.query?.cursor
+          ? { data: { items: [], next_cursor: null } }
+          : { data: { items: [diskSkill], next_cursor: "next" } };
+      }
+      return { data: { items: [row], next_cursor: null } };
+    },
+  );
+  connection.capabilities.push("disk-skills");
+  try {
+    renderSkills();
+    const diskSection = await screen.findByRole("region", {
+      name: "Disk Skills",
+    });
+    failed = false;
+    fireEvent.click(
+      await within(diskSection).findByRole("button", { name: "Retry" }),
+    );
+    await within(diskSection).findByText("Disk guide");
+    fireEvent.click(
+      within(diskSection).getByRole("button", { name: "Load more" }),
+    );
+    await waitFor(() =>
+      expect(
+        within(diskSection).queryByRole("button", { name: "Load more" }),
+      ).toBeNull(),
+    );
+    expect(mocks.get).toHaveBeenCalledWith("/disk-skills", {
+      params: { query: { limit: 50 } },
+    });
+  } finally {
+    connection.capabilities.splice(
+      connection.capabilities.indexOf("disk-skills"),
+      1,
+    );
+  }
+});
+
+it("shows an independent empty state for disk Skills", async () => {
+  mocks.get.mockImplementation(async (path: string) =>
+    path === "/disk-skills"
+      ? { data: { items: [], next_cursor: null } }
+      : { data: { items: [row], next_cursor: null } },
+  );
+  connection.capabilities.push("disk-skills");
+  try {
+    renderSkills();
+    await screen.findByText("No disk Skills were found at server startup.");
+    expect(screen.getByText("Writer")).toBeTruthy();
+  } finally {
+    connection.capabilities.splice(
+      connection.capabilities.indexOf("disk-skills"),
+      1,
+    );
+  }
+});
+
+it("shows a loading state for the disk catalog independently", async () => {
+  mocks.get.mockImplementation((path: string) =>
+    path === "/disk-skills"
+      ? new Promise(() => {})
+      : Promise.resolve({ data: { items: [row], next_cursor: null } }),
+  );
+  connection.capabilities.push("disk-skills");
+  try {
+    renderSkills();
+    const diskSection = await screen.findByRole("region", {
+      name: "Disk Skills",
+    });
+    expect(within(diskSection).getByText("Loading Skills…")).toBeTruthy();
+    await screen.findByText("Writer");
+  } finally {
+    connection.capabilities.splice(
+      connection.capabilities.indexOf("disk-skills"),
+      1,
+    );
+  }
 });

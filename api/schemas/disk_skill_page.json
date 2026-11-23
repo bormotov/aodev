@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/disk_skill_page.json",
+  "title": "DiskSkillPage",
+  "type": "object",
+  "required": ["items", "next_cursor"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {"$ref": "https://aodev.dev/schemas/disk_skill.json"}
+    },
+    "next_cursor": {"type": ["string", "null"]}
+  },
+  "additionalProperties": false
+}

@@ -37,6 +37,7 @@ const info = {
     "backends",
     "agents",
     "skills",
+    "disk-skills",
   ],
 };
 const skill = {
@@ -45,6 +46,16 @@ const skill = {
   description: "Keep changes clear, concrete, and easy to review.",
   body: "# Writing guide\n\nUse short paragraphs and name the action directly.\n\n- Keep instructions specific.\n- Update existing sessions when the attached Skill changes.\n\n## Review notes\n\nThis longer example checks wrapping, bounded disclosure, and readable spacing on narrow screens. Repeat the concrete outcome in the first sentence, then explain how the current shared Skill applies to existing sessions.",
   project_label: null,
+};
+const diskSkill = {
+  id: "disk-guide",
+  name: "Workspace reference",
+  description: "Extra project context loaded from the workspace.",
+  origin: "workspace",
+  scope_id: "scope-workspace",
+  scope_label: "aodev",
+  source_layout: "package",
+  file_path: "research/SKILL.md",
 };
 const agent = {
   id: "agent-writer",
@@ -185,6 +196,8 @@ function fixtures(url) {
   if (path === "/v1/info") return info;
   if (path === "/v1/backends") return backends;
   if (path === "/v1/skills") return { items: [skill], next_cursor: null };
+  if (path === "/v1/disk-skills")
+    return { items: [diskSkill], next_cursor: null };
   if (path === "/v1/agents") return { items: [agent], next_cursor: null };
   if (path === "/v1/sessions")
     return url.searchParams.has("agent_id") ? affectedSessions : sessions;
@@ -251,6 +264,12 @@ const SUBJECTS = [
     hash: "#/skills",
     action: "create-skill",
     viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "skills-narrow",
+    hash: "#/skills",
+    viewport: { width: 600, height: 800 },
+    fullPage: true,
   },
   {
     name: "agent-selection",
@@ -354,7 +373,8 @@ async function main() {
           const name = `${subject.name}-${palette}-${theme}.png`;
           await page.screenshot({
             path: join(OUT, name),
-            fullPage: subject.action === "edit-agent",
+            fullPage:
+              subject.action === "edit-agent" || subject.fullPage === true,
           });
           console.log(`web-shots: wrote ${name}`);
           await context.close();

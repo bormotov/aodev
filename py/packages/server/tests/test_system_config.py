@@ -69,6 +69,22 @@ def test_disabled_component_options_and_sources_survive(tmp_path: Path) -> None:
     assert model_opt.source.startswith("config:")
 
 
+def test_disk_skill_catalog_roots_appear_in_effective_configuration(tmp_path: Path) -> None:
+    first = tmp_path / "disk-roots.toml"
+    workspace_root = tmp_path / "workspace"
+    project_root = tmp_path / "project"
+    first.write_text(
+        f'[disk_skills]\nworkspace_roots = ["{workspace_root}"]\n'
+        f'project_roots = ["{project_root}"]\n',
+        encoding="utf-8",
+    )
+    config = build_system_config(resolve_configuration(config_paths=[first], cwd=tmp_path))
+    options = {tuple(option.key): option for option in config.options}
+    assert options[("disk_skills", "workspace_roots")].value == [str(workspace_root)]
+    assert options[("disk_skills", "workspace_roots")].source.startswith("config:")
+    assert options[("disk_skills", "project_roots")].value == [str(project_root)]
+
+
 def test_sources_snapshot_is_ordered_and_complete(tmp_path: Path) -> None:
     """The sources snapshot lists defaults, managed, config, env and CLI in order."""
     first = tmp_path / "first.toml"

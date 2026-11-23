@@ -60,6 +60,14 @@ class Workspace(BaseModel):
     write_enabled: bool | None = None
 
 
+class DiskSkills(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    workspace_roots: list[str] | None = None
+    project_roots: list[str] | None = None
+
+
 class Kind(Enum):
     stub = "stub"
     ollama = "ollama"
@@ -109,4 +117,5 @@ class SystemConfigPatch(BaseModel):
     logging: Logging | None = None
     server: Server | None = None
     workspace: Workspace | None = None
+    disk_skills: DiskSkills | None = None
     backends: list[Backend] | None = None
