@@ -40,3 +40,8 @@ export function formatLastActivity(
 export function formatMessageCount(count: number): string {
   return count === 1 ? "1 message" : `${count} messages`;
 }
+
+/** Format a message count for the compact session list. */
+export function formatCompactMessageCount(count: number): string {
+  return `[${count}]`;
+}

@@ -12,7 +12,11 @@ import {
   groupSessions,
   type SessionGroupKey,
 } from "./groupSessions";
-import { formatLastActivity, formatMessageCount } from "./sessionFormat";
+import {
+  formatCompactMessageCount,
+  formatLastActivity,
+  formatMessageCount,
+} from "./sessionFormat";
 
 const groupLabel: Record<SessionGroupKey, string> = {
   today: ui.groupToday,
@@ -34,6 +38,17 @@ function sessionAccessibleName(item: {
   const activity = formatLastActivity(item.updated_at);
   if (activity) parts.push(activity);
   return parts.join(", ");
+}
+
+function sessionAgentLabel(item: {
+  agent_id?: string;
+  participants: { kind: string; id: string; label?: string }[];
+}): string | undefined {
+  if (!item.agent_id) return undefined;
+  return item.participants.find(
+    (participant) =>
+      participant.kind === "agent" && participant.id === item.agent_id,
+  )?.label;
 }
 
 export function Sessions({
@@ -200,10 +215,16 @@ export function Sessions({
                     </span>
                     <span className="session-meta">
                       {formatLastActivity(item.updated_at)}
+                      {sessionAgentLabel(item) && (
+                        <>
+                          {" · "}
+                          {sessionAgentLabel(item)}
+                        </>
+                      )}
                       {item.message_count > 0 && (
                         <>
                           {" · "}
-                          {formatMessageCount(item.message_count)}
+                          {formatCompactMessageCount(item.message_count)}
                         </>
                       )}
                       {item.active_turn_id && (

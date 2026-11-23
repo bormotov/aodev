@@ -223,8 +223,64 @@ it("shows singular and plural message counts", async () => {
     },
   }));
   renderSessions();
-  expect(await screen.findByText(/1 message/)).toBeTruthy();
-  expect(await screen.findByText(/4 messages/)).toBeTruthy();
+  const one = await screen.findByRole("link", { name: /One, 1 message/ });
+  const many = screen.getByRole("link", { name: /Many, 4 messages/ });
+  expect(one.querySelector(".session-meta")).toHaveTextContent("[1]");
+  expect(many.querySelector(".session-meta")).toHaveTextContent("[4]");
+  expect(one.querySelector(".session-meta")).not.toHaveTextContent(/messages?/);
+  expect(many.querySelector(".session-meta")).not.toHaveTextContent(/messages?/);
+});
+
+it("shows the label for the participant matching the configured agent", async () => {
+  mocks.get.mockImplementation(async () => ({
+    data: {
+      items: [
+        {
+          ...session,
+          id: "agent-label",
+          title: "Agent label",
+          message_count: 4,
+          participants: [
+            { kind: "agent", id: "another-agent", label: "Wrong agent" },
+            { kind: "human", id: "local-human", label: "Human label" },
+            { kind: "agent", id: session.agent_id, label: "Chosen agent" },
+          ],
+        },
+      ],
+      next_cursor: null,
+    },
+  }));
+  renderSessions();
+  const link = await screen.findByRole("link", { name: /Agent label/ });
+  const metadata = link.querySelector(".session-meta")?.textContent ?? "";
+  expect(metadata).toContain("Chosen agent");
+  expect(metadata).not.toContain("Wrong agent");
+  expect(metadata).not.toContain("Human label");
+  expect(metadata.indexOf("Chosen agent")).toBeGreaterThan(0);
+});
+
+it("omits the agent name when no participant matches the session agent", async () => {
+  mocks.get.mockImplementation(async () => ({
+    data: {
+      items: [
+        {
+          ...session,
+          id: "missing-agent-label",
+          title: "No matching agent",
+          participants: [
+            { kind: "agent", id: "another-agent", label: "Other agent" },
+            { kind: "human", id: "local-human", label: "Human label" },
+          ],
+        },
+      ],
+      next_cursor: null,
+    },
+  }));
+  renderSessions();
+  const link = await screen.findByRole("link", { name: /No matching agent/ });
+  const metadata = link.querySelector(".session-meta")?.textContent ?? "";
+  expect(metadata).not.toContain("Other agent");
+  expect(metadata).not.toContain("Human label");
 });
 
 it("shows a running indicator for a session with an active turn", async () => {

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { formatLastActivity, formatMessageCount } from "./sessionFormat";
+import {
+  formatCompactMessageCount,
+  formatLastActivity,
+  formatMessageCount,
+} from "./sessionFormat";
 
 const fixedNow = new Date("2026-11-17T12:00:00Z");
 
@@ -51,5 +55,12 @@ describe("formatMessageCount", () => {
   it("uses the plural form otherwise", () => {
     expect(formatMessageCount(0)).toBe("0 messages");
     expect(formatMessageCount(4)).toBe("4 messages");
+  });
+});
+
+describe("formatCompactMessageCount", () => {
+  it("wraps the count in square brackets", () => {
+    expect(formatCompactMessageCount(1)).toBe("[1]");
+    expect(formatCompactMessageCount(4)).toBe("[4]");
   });
 });
