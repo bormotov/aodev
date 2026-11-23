@@ -29,6 +29,8 @@ tags:
     description: Effective startup configuration, provenance, runtime disablement and managed edits
   - name: backends
     description: Inference backend readiness and listing
+  - name: skills
+    description: Reusable instruction resources and agent attachments
   - name: agents
     description: Persistent agent lifecycle
   - name: sessions
@@ -37,6 +39,240 @@ tags:
     description: Turn lifecycle and event stream
 
 paths:
+  /skills:
+    post:
+      tags:
+      - skills
+      operationId: createSkill
+      summary: Create a Skill
+      description: Available when skills is advertised. Uses shared Skill naming and
+        conflict rules.
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Skill'
+          headers:
+            Location:
+              schema:
+                type: string
+              description: Created Skill resource URL.
+        '400':
+          description: validation_error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: unauthorized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: skill_not_found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: skill_name_conflict or skill_in_use
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillCreate'
+    get:
+      tags:
+      - skills
+      operationId: listSkills
+      summary: List Skills with cursor pagination
+      description: Available when skills is advertised. Uses shared Skill naming and
+        conflict rules.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillPage'
+        '400':
+          description: validation_error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: unauthorized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: skill_not_found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: skill_name_conflict or skill_in_use
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: cursor
+        in: query
+        schema:
+          type: string
+  /skills/{skill_id}:
+    parameters:
+    - name: skill_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    get:
+      tags:
+      - skills
+      operationId: getSkill
+      summary: Get a Skill
+      description: Available when skills is advertised. Uses shared Skill naming and
+        conflict rules.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Skill'
+        '400':
+          description: validation_error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: unauthorized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: skill_not_found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: skill_name_conflict or skill_in_use
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - skills
+      operationId: updateSkill
+      summary: Update Skill instructions and metadata
+      description: Available when skills is advertised. Uses shared Skill naming and
+        conflict rules.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Skill'
+        '400':
+          description: validation_error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: unauthorized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: skill_not_found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: skill_name_conflict or skill_in_use
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/SkillPatch'
+    delete:
+      tags:
+      - skills
+      operationId: deleteSkill
+      summary: Delete an unattached Skill
+      description: Available when skills is advertised. Uses shared Skill naming and
+        conflict rules.
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Success
+        '400':
+          description: validation_error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: unauthorized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: skill_not_found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: skill_name_conflict or skill_in_use
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /info:
     get:
       tags: [info]
@@ -990,6 +1226,98 @@ paths:
 
 components:
   schemas:
+    Skill:
+      type: object
+      required:
+      - id
+      - name
+      - description
+      - body
+      - project_label
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        name:
+          type: string
+          minLength: 1
+          pattern: \S
+          description: Name trimmed with Python str.strip whitespace semantics. Globally
+            case-sensitive on managed writes.
+        description:
+          type: string
+          minLength: 1
+          pattern: \S
+        body:
+          type: string
+        project_label:
+          type:
+          - string
+          - 'null'
+          description: Reserved metadata.
+      additionalProperties: false
+    SkillCreate:
+      type: object
+      required:
+      - name
+      - description
+      - body
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: \S
+          description: Name trimmed with Python str.strip whitespace semantics. Globally
+            case-sensitive on managed writes.
+        description:
+          type: string
+          minLength: 1
+          pattern: \S
+        body:
+          type: string
+        project_label:
+          type:
+          - string
+          - 'null'
+          description: Reserved metadata.
+          default: null
+      additionalProperties: false
+    SkillPatch:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: \S
+          description: Name trimmed with Python str.strip whitespace semantics. Globally
+            case-sensitive on managed writes.
+        description:
+          type: string
+          minLength: 1
+          pattern: \S
+        body:
+          type: string
+        project_label:
+          type:
+          - string
+          - 'null'
+          description: Reserved metadata.
+      additionalProperties: false
+    SkillPage:
+      type: object
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Skill'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
     Agent:
       type: object
       required:
@@ -1026,6 +1354,13 @@ components:
           description: Maximum number of backend calls per turn.
         archived:
           type: boolean
+        skill_ids:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Ordered attached Skill IDs. Present when skills is advertised.
       additionalProperties: false
     AgentCreate:
       type: object
@@ -1058,6 +1393,13 @@ components:
           minimum: 1
           description: Maximum number of backend calls per turn.
           default: 8
+        skill_ids:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Ordered attached Skill IDs. Present when skills is advertised. Omission defaults to an empty array.
       additionalProperties: false
     AgentPatch:
       type: object
@@ -1084,6 +1426,13 @@ components:
           type: integer
           minimum: 1
           description: Maximum number of backend calls per turn.
+        skill_ids:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Ordered attached Skill IDs. Present when skills is advertised.
       additionalProperties: false
     AgentPage:
       type: object
@@ -1127,6 +1476,9 @@ components:
           type: string
           description: A machine-readable error code.
           enum:
+            - skill_not_found
+            - skill_name_conflict
+            - skill_in_use
             - validation_error
             - unauthorized
             - session_not_found
@@ -1339,6 +1691,12 @@ components:
             model:
               type: ["string", "null"]
               description: Captured model reference. Null uses the backend default.
+            skills:
+              type: array
+              description: Full immutable Skill values captured at session creation. Present when
+                skills is advertised.
+              items:
+                $ref: '#/components/schemas/Skill'
           additionalProperties: false
         title:
           type: string
@@ -1766,7 +2124,7 @@ components:
           description: Includes backend-model-catalog when model discovery is supported.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, backend-model-catalog]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, backend-model-catalog, skills]
           uniqueItems: true
       additionalProperties: false
 

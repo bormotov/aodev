@@ -4,6 +4,60 @@
  */
 
 export interface paths {
+    "/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Skills with cursor pagination
+         * @description Available when skills is advertised. Uses shared Skill naming and conflict rules.
+         */
+        get: operations["listSkills"];
+        put?: never;
+        /**
+         * Create a Skill
+         * @description Available when skills is advertised. Uses shared Skill naming and conflict rules.
+         */
+        post: operations["createSkill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/skills/{skill_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skill_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a Skill
+         * @description Available when skills is advertised. Uses shared Skill naming and conflict rules.
+         */
+        get: operations["getSkill"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete an unattached Skill
+         * @description Available when skills is advertised. Uses shared Skill naming and conflict rules.
+         */
+        delete: operations["deleteSkill"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Skill instructions and metadata
+         * @description Available when skills is advertised. Uses shared Skill naming and conflict rules.
+         */
+        patch: operations["updateSkill"];
+        trace?: never;
+    };
     "/info": {
         parameters: {
             query?: never;
@@ -459,6 +513,38 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Skill: {
+            id: string;
+            /** @description Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes. */
+            name: string;
+            description: string;
+            body: string;
+            /** @description Reserved metadata. */
+            project_label: string | null;
+        };
+        SkillCreate: {
+            /** @description Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes. */
+            name: string;
+            description: string;
+            body: string;
+            /**
+             * @description Reserved metadata.
+             * @default null
+             */
+            project_label: string | null;
+        };
+        SkillPatch: {
+            /** @description Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes. */
+            name?: string;
+            description?: string;
+            body?: string;
+            /** @description Reserved metadata. */
+            project_label?: string | null;
+        };
+        SkillPage: {
+            items: components["schemas"]["Skill"][];
+            next_cursor: string | null;
+        };
         Agent: {
             id: string;
             /** @description Display name. */
@@ -472,6 +558,8 @@ export interface components {
             /** @description Maximum number of backend calls per turn. */
             max_steps: number;
             archived: boolean;
+            /** @description Ordered attached Skill IDs. Present when skills is advertised. */
+            skill_ids?: string[];
         };
         AgentCreate: {
             /** @description Display name. Surrounding whitespace is trimmed on writes. */
@@ -493,6 +581,8 @@ export interface components {
              * @default 8
              */
             max_steps: number;
+            /** @description Ordered attached Skill IDs. Present when skills is advertised. Omission defaults to an empty array. */
+            skill_ids?: string[];
         };
         AgentPatch: {
             /** @description Display name. Surrounding whitespace is trimmed on writes. */
@@ -505,6 +595,8 @@ export interface components {
             system_prompt?: string;
             /** @description Maximum number of backend calls per turn. */
             max_steps?: number;
+            /** @description Ordered attached Skill IDs. Present when skills is advertised. */
+            skill_ids?: string[];
         };
         AgentPage: {
             items: components["schemas"]["Agent"][];
@@ -532,7 +624,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict";
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
         };
@@ -639,6 +731,8 @@ export interface components {
                 max_steps: number;
                 /** @description Captured model reference. Null uses the backend default. */
                 model?: string | null;
+                /** @description Full immutable Skill values captured at session creation. Present when skills is advertised. */
+                skills?: components["schemas"]["Skill"][];
             } | null;
             /** @description User-facing session title. */
             title: string;
@@ -845,7 +939,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Includes backend-model-catalog when model discovery is supported. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "backend-model-catalog")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "backend-model-catalog" | "skills")[];
         };
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {
@@ -1118,6 +1212,303 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listSkills: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillPage"];
+                };
+            };
+            /** @description validation_error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_name_conflict or skill_in_use */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createSkill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillCreate"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            201: {
+                headers: {
+                    /** @description Created Skill resource URL. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Skill"];
+                };
+            };
+            /** @description validation_error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_name_conflict or skill_in_use */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getSkill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skill_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Skill"];
+                };
+            };
+            /** @description validation_error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_name_conflict or skill_in_use */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteSkill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skill_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description validation_error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_name_conflict or skill_in_use */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateSkill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skill_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/merge-patch+json": components["schemas"]["SkillPatch"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Skill"];
+                };
+            };
+            /** @description validation_error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_name_conflict or skill_in_use */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getInfo: {
         parameters: {
             query?: never;

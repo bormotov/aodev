@@ -318,6 +318,15 @@ Rules for changing the API contract:
   the verified `<database>.bak-6` with matching version 6 code, or use the backup and code for
   the original version when upgrading from an older schema. Restoring discards later writes.
 
+- Skill HTTP API: servers advertising `skills` expose authenticated create, read, paginated list,
+  merge patch and delete operations under `/v1/skills`. Agents accept and return ordered unique
+  `skill_ids`; sessions expose full immutable captured values under `agent.skills`. Managed Skill
+  names are globally unique and case-sensitive after `str.strip()` of leading and trailing
+  whitespace. Existing duplicate records remain editable when their comparison name is retained.
+  Unknown Skills use `skill_not_found` (404), name conflicts use `skill_name_conflict` (409), and
+  deletion while attached to any agent, including archived agents, uses `skill_in_use` (409).
+  Schema version remains 7.
+
 - Viewer identity: `GET /v1/me` (operation id `getMe`) returns the current viewer as a participant.
   It rides the existing bearer flow rather than the public path list, so it answers `401` with a
   bearer challenge when authentication is enabled and returns the viewer when it is disabled. The

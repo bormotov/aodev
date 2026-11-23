@@ -55,6 +55,13 @@
             "null"
           ],
           "description": "Captured model reference. Null uses the backend default."
+        },
+        "skills": {
+          "type": "array",
+          "description": "Full immutable Skill values captured at session creation. Present when skills is advertised.",
+          "items": {
+            "$ref": "#/$defs/Skill"
+          }
         }
       },
       "additionalProperties": false
@@ -115,6 +122,109 @@
         }
       },
       "additionalProperties": false
+    },
+    "Skill": {
+      "title": "Skill",
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "description",
+        "body",
+        "project_label"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "body": {
+          "type": "string"
+        },
+        "project_label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Reserved metadata."
+        }
+      },
+      "additionalProperties": false
     }
-  }
+  },
+  "examples": [
+    {
+      "id": "sess-9f2c",
+      "agent_id": "agent-1",
+      "agent": {
+        "system_prompt": "You are a helpful assistant.",
+        "backend_id": "stub",
+        "max_steps": 8,
+        "model": null,
+        "skills": [
+          {
+            "id": "skill-1",
+            "name": "Python",
+            "description": "When editing Python",
+            "body": "# Instructions\n\nUse type hints.",
+            "project_label": null
+          }
+        ]
+      },
+      "title": "My conversation",
+      "active_turn_id": null,
+      "created_at": "2026-11-11T15:30:00Z",
+      "updated_at": "2026-11-11T15:35:00Z",
+      "message_count": 4,
+      "participants": [
+        {
+          "kind": "agent",
+          "id": "agent-1",
+          "label": "aodev"
+        },
+        {
+          "kind": "human",
+          "id": "local-human"
+        }
+      ]
+    },
+    {
+      "id": "sess-9f2c",
+      "agent_id": "agent-1",
+      "agent": {
+        "system_prompt": "You are a helpful assistant.",
+        "backend_id": "stub",
+        "max_steps": 8,
+        "model": null,
+        "skills": []
+      },
+      "title": "My conversation",
+      "active_turn_id": null,
+      "created_at": "2026-11-11T15:30:00Z",
+      "updated_at": "2026-11-11T15:35:00Z",
+      "message_count": 4,
+      "participants": [
+        {
+          "kind": "agent",
+          "id": "agent-1",
+          "label": "aodev"
+        },
+        {
+          "kind": "human",
+          "id": "local-human"
+        }
+      ]
+    }
+  ]
 }

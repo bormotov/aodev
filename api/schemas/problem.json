@@ -4,7 +4,12 @@
   "title": "Problem",
   "description": "RFC 9457 problem+json document with an extra machine-readable code field.",
   "type": "object",
-  "required": ["type", "title", "status", "code"],
+  "required": [
+    "type",
+    "title",
+    "status",
+    "code"
+  ],
   "properties": {
     "type": {
       "type": "string",
@@ -58,7 +63,10 @@
         "backend_model_catalog_unsupported",
         "backend_model_catalog_bad_response",
         "backend_model_catalog_unavailable",
-        "agent_model_binding_conflict"
+        "agent_model_binding_conflict",
+        "skill_not_found",
+        "skill_name_conflict",
+        "skill_in_use"
       ]
     },
     "errors": {

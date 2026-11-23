@@ -5,5 +5,8 @@
   "model": null,
   "system_prompt": "",
   "max_steps": 8,
-  "archived": false
+  "archived": false,
+  "skill_ids": [
+    "skill-1"
+  ]
 }

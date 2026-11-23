@@ -490,6 +490,7 @@ def test_create_session_by_agent_reference():
         "system_prompt": "Be brief.",
         "max_steps": 5,
         "model": "gemma4:12b",
+        "skills": [],
     }
 
 
@@ -605,6 +606,7 @@ def test_get_info(client_and_store):
         "backends",
         "system-inventory",
         "agents",
+        "skills",
     }
 
 

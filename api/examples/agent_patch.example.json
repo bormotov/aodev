@@ -1,4 +1,7 @@
 {
   "model": null,
-  "system_prompt": "Answer concisely."
+  "system_prompt": "Answer concisely.",
+  "skill_ids": [
+    "skill-1"
+  ]
 }

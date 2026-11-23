@@ -44,6 +44,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "system-inventory",
         "system-configuration",
         "agents",
+        "skills",
         "backend-model-catalog",
     }
     for cap in body["capabilities"]:

@@ -36,6 +36,9 @@ class Code(Enum):
     backend_model_catalog_bad_response = "backend_model_catalog_bad_response"
     backend_model_catalog_unavailable = "backend_model_catalog_unavailable"
     agent_model_binding_conflict = "agent_model_binding_conflict"
+    skill_not_found = "skill_not_found"
+    skill_name_conflict = "skill_name_conflict"
+    skill_in_use = "skill_in_use"
 
 
 class Problem(BaseModel):

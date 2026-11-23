@@ -4,7 +4,11 @@
   "title": "Info",
   "description": "API version, implementation and capabilities reported by getInfo.",
   "type": "object",
-  "required": ["version", "implementation", "capabilities"],
+  "required": [
+    "version",
+    "implementation",
+    "capabilities"
+  ],
   "properties": {
     "version": {
       "type": "string",
@@ -28,7 +32,8 @@
           "system-configuration",
           "system-configuration-write",
           "agents",
-          "backend-model-catalog"
+          "backend-model-catalog",
+          "skills"
         ]
       },
       "uniqueItems": true

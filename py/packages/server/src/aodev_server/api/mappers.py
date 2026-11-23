@@ -89,6 +89,7 @@ def agent_config_to_dto(agent: AgentConfig) -> session_models.Agent:
         backend_id=agent.backend_id,
         max_steps=agent.max_steps,
         model=agent.model,
+        skills=[asdict(skill) for skill in agent.skills],
     )
 
 
@@ -101,6 +102,7 @@ def agent_to_dto(agent: Agent) -> agent_models.Agent:
         system_prompt=agent.system_prompt,
         max_steps=agent.max_steps,
         archived=agent.archived,
+        skill_ids=list(agent.skill_ids),
     )
 
 

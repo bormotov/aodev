@@ -1,0 +1,214 @@
+"""Skill HTTP resource behavior using the actual application and store."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+
+import httpx
+import jsonschema
+import pytest
+from aodev_store import InMemorySessionStore, SqliteSessionStore
+from referencing import Registry, Resource
+from starlette.testclient import TestClient
+from test_api import FakeBackend, _build_app, _settings
+
+SCHEMAS = Path(__file__).resolve().parents[4] / "api" / "schemas"
+MERGE = {"content-type": "application/merge-patch+json"}
+
+
+def checked(response: httpx.Response, status: int, schema: str) -> dict:
+    assert response.status_code == status, response.text
+    registry = Registry().with_resources(
+        (data["$id"], Resource.from_contents(data))
+        for data in (json.loads(path.read_text()) for path in SCHEMAS.glob("*.json"))
+    )
+    data = response.json()
+    jsonschema.validate(
+        data, json.loads((SCHEMAS / f"{schema}.json").read_text()), registry=registry
+    )
+    return data
+
+
+@pytest.fixture(params=["memory", "sqlite"])
+def skill_client(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[TestClient]:
+    store = (
+        InMemorySessionStore() if request.param == "memory" else SqliteSessionStore(tmp_path / "db")
+    )
+    with TestClient(_build_app(store=store, backends={"stub": FakeBackend()})) as client:
+        yield client
+
+
+def create(client: TestClient, name: str = "Python") -> dict:
+    return checked(
+        client.post(
+            "/v1/skills", json={"name": name, "description": "When editing", "body": "body"}
+        ),
+        201,
+        "skill",
+    )
+
+
+def test_skill_http_lifecycle_and_errors(skill_client: TestClient) -> None:
+    client = skill_client
+    assert "skills" in client.get("/v1/info").json()["capabilities"]
+    first = create(client, "\t\n\xa0Python\x1c")
+    assert first["name"] == "Python"
+    path = f"/v1/skills/{first['id']}"
+    assert checked(client.get(path), 200, "skill") == first
+    other = create(client, "python")
+    conflict = checked(
+        client.patch(
+            f"/v1/skills/{other['id']}", json={"name": "Python", "body": "changed"}, headers=MERGE
+        ),
+        409,
+        "problem",
+    )
+    assert conflict["code"] == "skill_name_conflict"
+    assert client.get(f"/v1/skills/{other['id']}").json() == other
+    assert (
+        checked(
+            client.post("/v1/skills", json={"name": "Python", "description": "Use", "body": ""}),
+            409,
+            "problem",
+        )["code"]
+        == "skill_name_conflict"
+    )
+    for payload in (
+        {"body": None},
+        {"name": " \x1c\t"},
+        {"description": "\x1c"},
+        {"id": "chosen"},
+        {"unknown": "x"},
+    ):
+        assert (
+            checked(client.patch(path, json=payload, headers=MERGE), 400, "problem")["code"]
+            == "validation_error"
+        )
+    for content in ("{", "[]", "null", '"text"'):
+        assert (
+            checked(
+                client.post(
+                    "/v1/skills", content=content, headers={"content-type": "application/json"}
+                ),
+                400,
+                "problem",
+            )["code"]
+            == "validation_error"
+        )
+    for limit in (0, 201, "bad"):
+        assert (
+            checked(client.get("/v1/skills", params={"limit": limit}), 400, "problem")["code"]
+            == "validation_error"
+        )
+    page = checked(client.get("/v1/skills", params={"limit": 1}), 200, "skill_page")
+    assert len(page["items"]) == 1 and page["next_cursor"]
+    final = checked(
+        client.get("/v1/skills", params={"cursor": page["next_cursor"]}), 200, "skill_page"
+    )
+    assert len(final["items"]) == 1 and final["next_cursor"] is None
+    updated = checked(
+        client.patch(path, json={"body": "", "project_label": None}, headers=MERGE), 200, "skill"
+    )
+    assert updated == {**first, "body": ""}
+    assert client.delete(path).status_code == 204
+    for response in (
+        client.get(path),
+        client.patch(path, json={}, headers=MERGE),
+        client.delete(path),
+    ):
+        assert checked(response, 404, "problem")["code"] == "skill_not_found"
+
+
+def test_skill_http_authentication(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SKILLS_TEST_TOKEN", "secret")
+    app = _build_app(settings=_settings(auth_enabled=True, token_env="SKILLS_TEST_TOKEN"))
+    with TestClient(app) as client:
+        for method, path in (
+            ("GET", "/v1/skills"),
+            ("POST", "/v1/skills"),
+            ("GET", "/v1/skills/unknown"),
+            ("PATCH", "/v1/skills/unknown"),
+            ("DELETE", "/v1/skills/unknown"),
+        ):
+            response = client.request(method, path)
+            assert checked(response, 401, "problem")["code"] == "unauthorized"
+            assert response.headers["www-authenticate"].lower().startswith("bearer")
+
+
+def test_agent_skill_validation_and_snapshots(skill_client: TestClient) -> None:
+    client = skill_client
+    first, second = create(client), create(client, "Other")
+    agent = checked(
+        client.post(
+            "/v1/agents",
+            json={"name": "Agent", "backend_id": "stub", "skill_ids": [first["id"], second["id"]]},
+        ),
+        201,
+        "agent",
+    )
+    path = f"/v1/agents/{agent['id']}"
+    session = checked(client.post("/v1/sessions", json={"agent_id": agent["id"]}), 201, "session")
+    assert session["agent"]["skills"] == [first, second]
+    assert (
+        checked(client.delete(f"/v1/skills/{first['id']}"), 409, "problem")["code"]
+        == "skill_in_use"
+    )
+    for ids, status, code in (
+        (None, 400, "validation_error"),
+        ([first["id"]] * 2, 400, "validation_error"),
+        (["unknown"], 404, "skill_not_found"),
+    ):
+        assert (
+            checked(
+                client.patch(path, json={"name": "Changed", "skill_ids": ids}, headers=MERGE),
+                status,
+                "problem",
+            )["code"]
+            == code
+        )
+        assert client.get(path).json() == agent
+        assert (
+            checked(
+                client.post(
+                    "/v1/agents", json={"name": "New", "backend_id": "stub", "skill_ids": ids}
+                ),
+                status,
+                "problem",
+            )["code"]
+            == code
+        )
+    changed = checked(
+        client.patch(f"/v1/skills/{first['id']}", json={"body": "new"}, headers=MERGE), 200, "skill"
+    )
+    newer = checked(client.post("/v1/sessions", json={"agent_id": agent["id"]}), 201, "session")
+    assert newer["agent"]["skills"] == [changed, second]
+    assert checked(client.patch(path, json={}, headers=MERGE), 200, "agent") == agent
+    detached = checked(client.patch(path, json={"skill_ids": []}, headers=MERGE), 200, "agent")
+    assert detached["skill_ids"] == []
+    assert client.delete(f"/v1/skills/{first['id']}").status_code == 204
+    fetched = checked(client.get(f"/v1/sessions/{session['id']}"), 200, "session")
+    assert fetched["agent"]["skills"] == [first, second]
+    patched_session = checked(
+        client.patch(f"/v1/sessions/{session['id']}", json={"title": "Named"}, headers=MERGE),
+        200,
+        "session",
+    )
+    assert patched_session["agent"]["skills"] == [first, second]
+    assert (
+        checked(client.post("/v1/sessions", json={"agent_id": agent["id"]}), 201, "session")[
+            "agent"
+        ]["skills"]
+        == []
+    )
+    client.patch(path, json={"skill_ids": [second["id"]]}, headers=MERGE)
+    client.post(path + "/archive")
+    assert (
+        checked(client.delete(f"/v1/skills/{second['id']}"), 409, "problem")["code"]
+        == "skill_in_use"
+    )
+    assert (
+        checked(client.patch(path, json={"skill_ids": []}, headers=MERGE), 409, "problem")["code"]
+        == "agent_archived"
+    )

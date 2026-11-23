@@ -6,6 +6,36 @@ from __future__ import annotations
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
+class Participant(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: str = Field(..., min_length=1)
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    label: str | None = None
+
+
+class Skill(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str = Field(
+        ...,
+        description=(
+            "Name trimmed with Python str.str"
+            "ip whitespace semantics. Globall"
+            "y case-sensitive on managed writ"
+            "es."
+        ),
+        min_length=1,
+        pattern="\\S",
+    )
+    description: str = Field(..., min_length=1, pattern="\\S")
+    body: str
+    project_label: str | None = Field(..., description="Reserved metadata.")
+
+
 class Agent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -20,15 +50,14 @@ class Agent(BaseModel):
     model: str | None = Field(
         None, description=("Captured model reference. Null uses the backend default.")
     )
-
-
-class Participant(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
+    skills: list[Skill] | None = Field(
+        None,
+        description=(
+            "Full immutable Skill values capt"
+            "ured at session creation. Presen"
+            "t when skills is advertised."
+        ),
     )
-    kind: str = Field(..., min_length=1)
-    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    label: str | None = None
 
 
 class Session(BaseModel):

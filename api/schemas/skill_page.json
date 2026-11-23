@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/skill_page.json",
+  "title": "SkillPage",
+  "type": "object",
+  "required": [
+    "items",
+    "next_cursor"
+  ],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Skill"
+      }
+    },
+    "next_cursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Skill": {
+      "title": "Skill",
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "description",
+        "body",
+        "project_label"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "body": {
+          "type": "string"
+        },
+        "project_label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Reserved metadata."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

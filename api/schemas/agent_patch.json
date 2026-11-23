@@ -31,6 +31,15 @@
       "type": "integer",
       "minimum": 1,
       "description": "Maximum number of backend calls per turn."
+    },
+    "skill_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "description": "Ordered attached Skill IDs. Present when skills is advertised."
     }
   },
   "additionalProperties": false

@@ -102,6 +102,19 @@ class SkillStore(Protocol):
 
 
 @runtime_checkable
+class ManagedSkillStore(SkillStore, Protocol):
+    """Atomic managed writes and bounded listing for Skill resources."""
+
+    async def create_managed_skill(self, skill: Skill) -> Skill: ...
+
+    async def patch_skill(self, skill_id: str, update: Callable[[Skill], Skill]) -> Skill:
+        """Apply a merge patch to current values while enforcing managed name rules."""
+        ...
+
+    async def list_skills_page(self, limit: int = 50, cursor: str | None = None) -> Page[Skill]: ...
+
+
+@runtime_checkable
 class AgentStore(Protocol):
     """Manages agents and atomically captures a selected agent for a session.
 

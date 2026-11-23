@@ -1,0 +1,12 @@
+{
+  "items": [
+    {
+      "id": "skill-1",
+      "name": "Python",
+      "description": "When editing Python",
+      "body": "# Instructions\n\nUse type hints.",
+      "project_label": null
+    }
+  ],
+  "next_cursor": null
+}

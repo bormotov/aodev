@@ -187,7 +187,9 @@ def test_sessions_keep_agent_snapshots(agents_client: httpx.Client, backend: dic
     first = create_session(client, agent_id=agent_id, title="First session")
     assert first["title"] == "First session"
     assert first["agent_id"] == agent_id
-    assert first["agent"] == {
+    assert {
+        key: first["agent"][key] for key in ("backend_id", "system_prompt", "max_steps", "model")
+    } == {
         "backend_id": backend["id"],
         "system_prompt": "First prompt",
         "max_steps": 5,

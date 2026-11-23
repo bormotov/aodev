@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/skill_create.json",
+  "title": "SkillCreate",
+  "type": "object",
+  "required": [
+    "name",
+    "description",
+    "body"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "body": {
+      "type": "string"
+    },
+    "project_label": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Reserved metadata.",
+      "default": null
+    }
+  },
+  "additionalProperties": false
+}

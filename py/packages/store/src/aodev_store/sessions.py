@@ -26,6 +26,7 @@ from aodev_core.errors import (
     SessionConflict,
     SessionNotFound,
     SkillConflict,
+    SkillNameConflict,
     SkillNotFound,
     StorageError,
 )
@@ -80,6 +81,42 @@ class InMemorySessionStore:
             raise SkillConflict(skill.id, "identity already exists")
         self._skills[skill.id] = skill
         return skill
+
+    def _require_available_skill_name(self, skill: Skill) -> None:
+        if any(
+            other.id != skill.id and other.name.strip() == skill.name
+            for other in self._skills.values()
+        ):
+            raise SkillNameConflict(skill.id)
+
+    async def create_managed_skill(self, skill: Skill) -> Skill:
+        self._ensure_open()
+        skill = replace(skill, name=skill.name.strip())
+        self._require_available_skill_name(skill)
+        return await self.create_skill(skill)
+
+    async def patch_skill(self, skill_id: str, update: Callable[[Skill], Skill]) -> Skill:
+        self._ensure_open()
+        current = self._require_skill(skill_id)
+        updated = update(current)
+        if updated.id != current.id:
+            raise ValueError("a skill edit cannot change its ID")
+        updated = replace(updated, name=updated.name.strip())
+        if current.name.strip() != updated.name:
+            self._require_available_skill_name(updated)
+        self._skills[skill_id] = updated
+        return updated
+
+    async def list_skills_page(self, limit: int = 50, cursor: str | None = None) -> Page[Skill]:
+        self._ensure_open()
+        if not 1 <= limit <= 200:
+            raise ValueError("skill page limit must be between 1 and 200")
+        after = cursor if cursor is not None else ""
+        ids = sorted(skill_id for skill_id in self._skills if skill_id > after)
+        return Page(
+            items=tuple(self._skills[skill_id] for skill_id in ids[:limit]),
+            cursor=ids[limit - 1] if len(ids) > limit else None,
+        )
 
     async def get_skill(self, skill_id: str) -> Skill:
         self._ensure_open()

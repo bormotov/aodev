@@ -109,3 +109,143 @@ async def test_skill_edits_and_detachment_leave_existing_snapshots(
     await skill_store.delete_skill(skill.id)
     assert (await skill_store.create_for_agent(agent.id)).agent.skills == ()
     assert (await skill_store.get(original.id)).agent.skills == (skill,)
+
+
+async def test_managed_names_patch_and_pagination(
+    skill_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    import asyncio
+
+    from aodev_core.errors import SkillNameConflict
+    from aodev_core.protocols import ManagedSkillStore
+
+    assert isinstance(skill_store, ManagedSkillStore)
+    whitespace = (
+        "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680"
+        + "".join(chr(code) for code in range(0x2000, 0x200B))
+        + "\u2028\u2029\u202f\u205f\u3000"
+    )
+    first = Skill("a", whitespace + "Name" + whitespace, "Use", "body")
+    results = await asyncio.gather(
+        skill_store.create_managed_skill(first),
+        skill_store.create_managed_skill(replace(first, id="b")),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(result, Skill) for result in results) == 1
+    assert sum(isinstance(result, SkillNameConflict) for result in results) == 1
+    saved = next(result for result in results if isinstance(result, Skill))
+    assert saved.name == "Name"
+    await asyncio.gather(
+        skill_store.patch_skill(saved.id, lambda skill: replace(skill, body="new")),
+        skill_store.patch_skill(
+            saved.id, lambda skill: replace(skill, description="new description")
+        ),
+    )
+    updated = await skill_store.get_skill(saved.id)
+    assert (updated.body, updated.description) == ("new", "new description")
+    await skill_store.create_managed_skill(Skill("c", "name", "Use", ""))
+    await skill_store.create_managed_skill(Skill("d", "Na  me", "Use", ""))
+    for identity in ("c", "d"):
+        with pytest.raises(SkillNameConflict):
+            await skill_store.patch_skill(identity, lambda skill: replace(skill, name="\tName\n"))
+    page = await skill_store.list_skills_page(limit=1)
+    assert page.items == (updated,) and page.cursor == saved.id
+    await skill_store.patch_skill(saved.id, lambda skill: replace(skill, name="Renamed"))
+    tail = await skill_store.list_skills_page(limit=2, cursor=page.cursor)
+    assert [skill.id for skill in tail.items] == ["c", "d"]
+    assert tail.cursor is None
+    for limit in (0, 201):
+        with pytest.raises(ValueError):
+            await skill_store.list_skills_page(limit=limit)
+    with pytest.raises(ValueError):
+        await skill_store.patch_skill(saved.id, lambda skill: replace(skill, id="different"))
+    assert (await skill_store.get_skill(saved.id)).id == saved.id
+
+
+async def test_legacy_duplicate_names_remain_editable(
+    skill_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    first = await skill_store.create_skill(Skill("a", "\tName\n", "Use", "old"))
+    await skill_store.create_skill(replace(first, id="b", name="Name"))
+    updated = await skill_store.patch_skill(first.id, lambda skill: replace(skill, body="new"))
+    assert updated.name == "Name"
+    assert updated.body == "new"
+    assert len(await skill_store.list_skills()) == 2
+
+
+async def test_managed_concurrent_renames_are_atomic(
+    skill_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    import asyncio
+
+    from aodev_core.errors import SkillNameConflict
+
+    for identity in ("a", "b"):
+        await skill_store.create_managed_skill(Skill(identity, identity, "Use", "original"))
+    results = await asyncio.gather(
+        *(
+            skill_store.patch_skill(
+                identity, lambda skill: replace(skill, name="Shared", body="new")
+            )
+            for identity in ("a", "b")
+        ),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(result, SkillNameConflict) for result in results) == 1
+    skills = await skill_store.list_skills()
+    loser = next(skill for skill in skills if skill.name != "Shared")
+    assert loser.body == "original"
+
+
+async def test_attachment_delete_and_capture_races(
+    skill_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    import asyncio
+
+    skill = await skill_store.create_skill(Skill("skill", "Name", "Use", "captured"))
+    agent = await skill_store.create_agent(Agent("agent", "Agent"))
+    results = await asyncio.gather(
+        skill_store.patch_agent(
+            agent.id, lambda current: replace(current, name="New", skill_ids=(skill.id,))
+        ),
+        skill_store.delete_skill(skill.id),
+        return_exceptions=True,
+    )
+    current = await skill_store.get_agent(agent.id)
+    if current.skill_ids:
+        assert isinstance(results[1], SkillConflict)
+        assert await skill_store.get_skill(skill.id) == skill
+        session, _ = await asyncio.gather(
+            skill_store.create_for_agent(agent.id),
+            skill_store.patch_agent(agent.id, lambda current: replace(current, skill_ids=())),
+        )
+        assert session.agent.skills in ((), (skill,))
+        await skill_store.delete_skill(skill.id)
+        assert (await skill_store.get(session.id)).agent == session.agent
+    else:
+        assert isinstance(results[0], SkillNotFound)
+        assert current == agent
+        with pytest.raises(SkillNotFound):
+            await skill_store.get_skill(skill.id)
+
+
+async def test_archived_reference_and_schema_seven_reopen(
+    skill_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    skill = await skill_store.create_skill(Skill("skill", "Name", "Use", "body"))
+    agent = await skill_store.create_agent(Agent("agent", "Agent", skill_ids=(skill.id,)))
+    session = await skill_store.create_for_agent(agent.id)
+    await skill_store.archive_agent(agent.id)
+    with pytest.raises(SkillConflict):
+        await skill_store.delete_skill(skill.id)
+    with pytest.raises(SkillNotFound):
+        await skill_store.update_agent(replace(agent, name="Changed", skill_ids=("missing",)))
+    assert (await skill_store.get_agent(agent.id)).name == agent.name
+    if isinstance(skill_store, SqliteSessionStore):
+        path = skill_store.db_path
+        await skill_store.aclose()
+        reopened = SqliteSessionStore(path)
+        assert await reopened.schema_version() == 7
+        assert await reopened.get(session.id) == session
+        assert await reopened.get_skill(skill.id) == skill
+        assert not path.with_suffix(".db.bak-7").exists()

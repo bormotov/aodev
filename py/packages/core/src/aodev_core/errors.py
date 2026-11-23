@@ -95,6 +95,13 @@ class SkillConflict(RuntimeError):
         super().__init__(f"skill conflict for {skill_id!r}: {detail}")
 
 
+class SkillNameConflict(SkillConflict):
+    """Raised when a managed write would reuse another Skill's name."""
+
+    def __init__(self, skill_id: str) -> None:
+        super().__init__(skill_id, "name is already used by another skill")
+
+
 class ToolNotFound(LookupError):
     """Raised when a tool registry does not know the requested tool."""
 

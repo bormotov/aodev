@@ -3,7 +3,11 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, RootModel
+
+
+class SkillId(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
 class AgentPatch(BaseModel):
@@ -32,4 +36,7 @@ class AgentPatch(BaseModel):
     system_prompt: str | None = Field(None, description="System prompt prepended to every turn.")
     max_steps: int | None = Field(
         None, description=("Maximum number of backend calls per turn."), ge=1
+    )
+    skill_ids: list[SkillId] | None = Field(
+        None, description=("Ordered attached Skill IDs. Present when skills is advertised.")
     )

@@ -1,4 +1,7 @@
 {
   "name": "Assistant",
-  "backend_id": "stub"
+  "backend_id": "stub",
+  "skill_ids": [
+    "skill-1"
+  ]
 }

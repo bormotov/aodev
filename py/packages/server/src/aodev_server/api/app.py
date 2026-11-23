@@ -15,7 +15,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,7 @@ from aodev_core.domain import (
     Author,
     BackendConfig,
     SessionSummary,
+    Skill,
     TextPart,
     Turn,
     UserMessage,
@@ -37,10 +38,14 @@ from aodev_core.errors import (
     BackendErrorKind,
     SessionConflict,
     SessionNotFound,
+    SkillConflict,
+    SkillNameConflict,
+    SkillNotFound,
 )
 from aodev_core.protocols import (
     AgentStore,
     BackendModelCatalog,
+    ManagedSkillStore,
     SessionStore,
     ToolRegistry,
     TurnStore,
@@ -78,6 +83,8 @@ from aodev_server.api.models.agent_patch import AgentPatch
 from aodev_server.api.models.backend_model_catalog import (
     BackendModelCatalog as BackendModelCatalogDto,
 )
+from aodev_server.api.models.skill_create import SkillCreate
+from aodev_server.api.models.skill_patch import SkillPatch
 from aodev_server.api.models.system_config import SystemConfig
 from aodev_server.api.models.system_config_sources import SystemConfigSources
 from aodev_server.composition import backend_model_bindings, inline_agent_config
@@ -604,6 +611,7 @@ def create_app(
     # operations; both the in-memory and SQLite stores do. Agent routes and the
     # ``agents`` capability are only wired when the feature is present.
     agents_supported = isinstance(store, AgentStore)
+    skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
     effective_backend_configs: Mapping[str, BackendConfig] = (
         backend_configs
         if backend_configs is not None
@@ -631,6 +639,8 @@ def create_app(
         ]
         if agents_supported:
             capabilities.append("agents")
+        if skills_supported:
+            capabilities.append("skills")
         if catalog_backend_ids:
             capabilities.append("backend-model-catalog")
         if system_config is not None:
@@ -938,6 +948,105 @@ def create_app(
             detail=f"No agent exists with id {agent_id!r}.",
         )
 
+    def _skill_problem(request: Request, error: Exception) -> JSONResponse:
+        if isinstance(error, SkillNotFound):
+            status, code, title = 404, "skill_not_found", "Skill not found"
+        elif isinstance(error, SkillNameConflict):
+            status, code, title = 409, "skill_name_conflict", "Skill name conflict"
+        else:
+            status, code, title = 409, "skill_in_use", "Skill is attached to an agent"
+        return _problem_response(
+            request,
+            status=status,
+            code=code,
+            title=title,
+            typ="https://aodev.dev/problems/" + code.replace("_", "-"),
+            detail=title,
+        )
+
+    async def _skill_payload(
+        request: Request, *, patch: bool = False
+    ) -> SkillCreate | SkillPatch | JSONResponse:
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            return _agent_validation_problem(request, "invalid JSON body", ["body"])
+        model = SkillPatch if patch else SkillCreate
+        try:
+            payload = model.model_validate(body, strict=True)
+        except ValidationError as exc:
+            errors = sorted(
+                {".".join(str(part) for part in error["loc"]) or "body" for error in exc.errors()}
+            )
+            return _agent_validation_problem(request, "invalid skill request", errors)
+        errors = [
+            field
+            for field in ("name", "description", "body")
+            if field in payload.model_fields_set and getattr(payload, field) is None
+        ]
+        for field in ("name", "description"):
+            value = getattr(payload, field)
+            if value is not None and not value.strip():
+                errors.append(field)
+        if errors:
+            return _agent_validation_problem(request, "invalid skill fields", sorted(set(errors)))
+        return payload
+
+    async def create_skill(request: Request) -> Response:
+        payload = await _skill_payload(request)
+        if isinstance(payload, JSONResponse):
+            return payload
+        skill = Skill(id=ids.new_id(), **payload.model_dump())
+        try:
+            created = await store.create_managed_skill(skill)
+        except (SkillNotFound, SkillConflict) as exc:
+            return _skill_problem(request, exc)
+        return _json_response(
+            request,
+            asdict(created),
+            status=201,
+            headers={"location": f"/v1/skills/{created.id}"},
+        )
+
+    async def list_skills(request: Request) -> Response:
+        try:
+            limit = int(request.query_params.get("limit", "50"))
+        except ValueError:
+            return _agent_validation_problem(request, "limit must be an integer", ["limit"])
+        if not 1 <= limit <= 200:
+            return _agent_validation_problem(request, "limit must be between 1 and 200", ["limit"])
+        page = await store.list_skills_page(limit=limit, cursor=request.query_params.get("cursor"))
+        return _json_response(
+            request, {"items": [asdict(skill) for skill in page.items], "next_cursor": page.cursor}
+        )
+
+    async def get_skill(request: Request) -> Response:
+        try:
+            skill = await store.get_skill(request.path_params["skill_id"])
+        except SkillNotFound as exc:
+            return _skill_problem(request, exc)
+        return _json_response(request, asdict(skill))
+
+    async def update_skill(request: Request) -> Response:
+        payload = await _skill_payload(request, patch=True)
+        if isinstance(payload, JSONResponse):
+            return payload
+        updates = payload.model_dump(exclude_unset=True)
+        try:
+            skill = await store.patch_skill(
+                request.path_params["skill_id"], lambda current: replace(current, **updates)
+            )
+        except (SkillNotFound, SkillConflict) as exc:
+            return _skill_problem(request, exc)
+        return _json_response(request, asdict(skill))
+
+    async def delete_skill(request: Request) -> Response:
+        try:
+            await store.delete_skill(request.path_params["skill_id"])
+        except (SkillNotFound, SkillConflict) as exc:
+            return _skill_problem(request, exc)
+        return Response(status_code=204)
+
     async def create_agent(request: Request) -> Response:
         try:
             body = await request.json()
@@ -954,9 +1063,13 @@ def create_app(
                 }
             )
             return _agent_validation_problem(request, "invalid agent request", errors)
-        for field in ("system_prompt", "max_steps"):
+        for field in ("system_prompt", "max_steps", "skill_ids"):
             if field in payload.model_fields_set and getattr(payload, field) is None:
                 return _agent_validation_problem(request, f"{field} must not be null", [field])
+        if payload.skill_ids is not None and len({item.root for item in payload.skill_ids}) != len(
+            payload.skill_ids
+        ):
+            return _agent_validation_problem(request, "skill_ids must be unique", ["skill_ids"])
         if payload.backend_id not in effective_backend_configs:
             return _agent_validation_problem(
                 request, "backend_id is not a configured backend", ["backend_id"]
@@ -984,9 +1097,12 @@ def create_app(
             model=payload.model,
             system_prompt=payload.system_prompt if payload.system_prompt is not None else "",
             max_steps=payload.max_steps if payload.max_steps is not None else 8,
+            skill_ids=tuple(item.root for item in (payload.skill_ids or ())),
         )
         try:
             created = await store.create_agent(agent)
+        except SkillNotFound as exc:
+            return _skill_problem(request, exc)
         except AgentNameConflict:
             return _problem_response(
                 request,
@@ -1041,9 +1157,14 @@ def create_app(
                 }
             )
             return _agent_validation_problem(request, "invalid agent patch", errors)
-        for field in ("name", "backend_id", "system_prompt", "max_steps"):
+        for field in ("name", "backend_id", "system_prompt", "max_steps", "skill_ids"):
             if field in patch.model_fields_set and getattr(patch, field) is None:
                 return _agent_validation_problem(request, f"{field} must not be null", [field])
+
+        if patch.skill_ids is not None and len({item.root for item in patch.skill_ids}) != len(
+            patch.skill_ids
+        ):
+            return _agent_validation_problem(request, "skill_ids must be unique", ["skill_ids"])
 
         try:
             before = await store.get_agent(agent_id)
@@ -1124,10 +1245,14 @@ def create_app(
                 updates["system_prompt"] = patch.system_prompt
             if "max_steps" in patch.model_fields_set:
                 updates["max_steps"] = patch.max_steps
+            if "skill_ids" in patch.model_fields_set:
+                updates["skill_ids"] = tuple(item.root for item in patch.skill_ids)
             return replace(current, **updates)
 
         try:
             updated = await store.patch_agent(agent_id, apply_patch)
+        except SkillNotFound as exc:
+            return _skill_problem(request, exc)
         except _AgentPatchValidationError as error:
             if error.field == "agent_model_binding_conflict":
                 return _problem_response(
@@ -1663,6 +1788,17 @@ def create_app(
                 Route("/v1/agents/{agent_id}", get_agent, methods=["GET"]),
                 Route("/v1/agents/{agent_id}", update_agent, methods=["PATCH"]),
                 Route("/v1/agents/{agent_id}/archive", archive_agent, methods=["POST"]),
+            ]
+        )
+
+    if skills_supported:
+        routes.extend(
+            [
+                Route("/v1/skills", create_skill, methods=["POST"]),
+                Route("/v1/skills", list_skills, methods=["GET"]),
+                Route("/v1/skills/{skill_id}", get_skill, methods=["GET"]),
+                Route("/v1/skills/{skill_id}", update_skill, methods=["PATCH"]),
+                Route("/v1/skills/{skill_id}", delete_skill, methods=["DELETE"]),
             ]
         )
 

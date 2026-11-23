@@ -40,6 +40,7 @@ from aodev_core.errors import (
     SessionConflict,
     SessionNotFound,
     SkillConflict,
+    SkillNameConflict,
     SkillNotFound,
     StorageError,
 )
@@ -553,18 +554,67 @@ class SqliteSessionStore:
             raise SkillNotFound(skill_id)
         return Skill(*row)
 
+    @staticmethod
+    async def _insert_skill(conn: aiosqlite.Connection, skill: Skill) -> None:
+        cursor = await conn.execute(
+            """
+            INSERT INTO skills (id, name, description, body, project_label)
+            VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+            """,
+            (skill.id, skill.name, skill.description, skill.body, skill.project_label),
+        )
+        if cursor.rowcount == 0:
+            raise SkillConflict(skill.id, "identity already exists")
+
     async def create_skill(self, skill: Skill) -> Skill:
         async with self._agent_transaction() as conn:
-            cursor = await conn.execute(
-                """
-                INSERT INTO skills (id, name, description, body, project_label)
-                VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
-                """,
-                (skill.id, skill.name, skill.description, skill.body, skill.project_label),
-            )
-            if cursor.rowcount == 0:
-                raise SkillConflict(skill.id, "identity already exists")
+            await self._insert_skill(conn, skill)
         return skill
+
+    @staticmethod
+    async def _require_available_skill_name(conn: aiosqlite.Connection, skill: Skill) -> None:
+        cursor = await conn.execute("SELECT name FROM skills WHERE id <> ?", (skill.id,))
+        if any(row[0].strip() == skill.name for row in await cursor.fetchall()):
+            raise SkillNameConflict(skill.id)
+
+    async def create_managed_skill(self, skill: Skill) -> Skill:
+        skill = replace(skill, name=skill.name.strip())
+        async with self._agent_transaction() as conn:
+            await self._require_available_skill_name(conn, skill)
+            await self._insert_skill(conn, skill)
+        return skill
+
+    async def patch_skill(self, skill_id: str, update: Callable[[Skill], Skill]) -> Skill:
+        async with self._agent_transaction() as conn:
+            current = await self._require_skill(conn, skill_id)
+            updated = update(current)
+            if updated.id != current.id:
+                raise ValueError("a skill edit cannot change its ID")
+            updated = replace(updated, name=updated.name.strip())
+            if current.name.strip() != updated.name:
+                await self._require_available_skill_name(conn, updated)
+            await conn.execute(
+                "UPDATE skills SET name = ?, description = ?, body = ?, project_label = ? "
+                "WHERE id = ?",
+                (updated.name, updated.description, updated.body, updated.project_label, skill_id),
+            )
+        return updated
+
+    async def list_skills_page(self, limit: int = 50, cursor: str | None = None) -> Page[Skill]:
+        if not 1 <= limit <= 200:
+            raise ValueError("skill page limit must be between 1 and 200")
+        after = cursor if cursor is not None else ""
+        async with self._connect() as conn:
+            cursor_result = await conn.execute(
+                "SELECT id, name, description, body, project_label FROM skills "
+                "WHERE id > ? ORDER BY id LIMIT ?",
+                (after, limit + 1),
+            )
+            skills = tuple(Skill(*row) for row in await cursor_result.fetchall())
+        return Page(
+            items=skills[:limit],
+            cursor=skills[limit - 1].id if len(skills) > limit else None,
+        )
 
     async def get_skill(self, skill_id: str) -> Skill:
         async with self._connect() as conn:

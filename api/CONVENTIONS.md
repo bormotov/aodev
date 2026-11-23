@@ -184,3 +184,30 @@ requests. The author identifies the producer of the message content, while
 `tool_call_id` connects a tool result to its call. Session participants are
 derived from the configured agent and all persisted message authors.
 `GET /v1/me` returns the authenticated viewer as a participant.
+
+## Skills
+
+Implementations advertising `skills` expose protected createSkill, listSkills,
+getSkill, updateSkill, and deleteSkill operations under /v1/skills. Create
+returns 201 with Location, read and merge patch return 200, and delete returns
+204. Listing uses ascending opaque IDs and the shared limit/cursor shape.
+Requests require name, description, and body on creation. Project labels are
+reserved nullable metadata. Only project_label accepts null in a patch.
+
+Managed names are globally unique, case-sensitive, and trimmed at both ends
+using Python str.strip() whitespace semantics. This includes tabs, line breaks,
+nonbreaking spaces, and U+001C–U+001F. Internal whitespace remains significant.
+Existing duplicate records remain editable when their comparison name is kept.
+The portable trim set is U+0009–U+000D, U+001C–U+0020, U+0085, U+00A0,
+U+1680, U+2000–U+200A, U+2028–U+2029, U+202F, U+205F, and U+3000.
+
+Skill problems use skill_not_found (404), skill_name_conflict (409), and
+skill_in_use (409). Attachments from archived agents still block deletion.
+Validation uses validation_error (400) with offending field locations.
+
+Agent responses include ordered unique skill_ids when skills is advertised.
+Create defaults them to an empty array. Agent PATCH replaces supplied arrays,
+preserves omission, and rejects null or duplicate IDs. Unknown references return
+404 skill_not_found atomically with no other agent changes. Sessions expose
+full captured Skill values under agent.skills, including an empty array for
+legacy snapshots. Edits and deletion of live Skills preserve captured values.
