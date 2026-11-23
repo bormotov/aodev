@@ -395,8 +395,9 @@ Product code never imports `devtools` or `xtask`.
   `api/openapi.yaml`; never edit them by hand. Fix contract gaps in `api/` first.
 - `just web-install`, `web-gen`, `web-gen-check`, `web-dev`, `web-build`, `web-test`,
   `web-lint`, `web-e2e` and `web-shots` are the web workflow entry points.
-- `just web-shots` writes 24 deterministic review screenshots (conversation, empty chat,
-  System and a narrow viewport, across blue, brown and sand palettes in both themes) to the
+- `just web-shots` writes deterministic review screenshots (conversation, empty chat, System,
+  narrow viewport, Skills management, Agent selection and captured Skill bodies across blue,
+  brown and sand palettes in both themes) to the
   git-ignored `web/screenshots/`. It serves
   the built UI over fixed API fixtures with a fixed browser clock, locale and time zone so the
   images are reproducible. Use it for visual review; see [the WebUI guidelines](docs/ui-guidelines.md).
@@ -429,6 +430,9 @@ Product code never imports `devtools` or `xtask`.
 - When the server advertises `agents`, the sidebar exposes Agents and New chat. New chat selects an
   active agent by ID and remembers the last successful choice per API base URL. Conversation identity
   and captured settings come from the session response, not a fresh agent lookup.
+- When the server advertises `skills`, the sidebar exposes Skills at `#/skills`. Direct navigation
+  without that capability shows an unavailable state inside the authenticated shell and makes no
+  Skill requests; session-captured Skills remain viewable independently of this capability.
 
 ## 9. Commands
 

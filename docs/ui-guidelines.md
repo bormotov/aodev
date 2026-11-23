@@ -13,6 +13,7 @@ Give each datum a home. Show primary information where users act on it. Use quie
 | Message count and last activity | Secondary text in the sidebar and conversation header |
 | Backend | Configured backend in the header, backend for the next message on the composer chip, and configuration in Details |
 | Session ID | Conversation Details with a copy action, plus Copy session ID in the header menu |
+| Reusable Skill names, descriptions and Markdown instructions | Skills management page; Agent attachment selector; captured session values in conversation Details |
 | Creation time, full activity time, system prompt and maximum steps | Conversation Details, with full activity time also available from the short timestamp |
 | Server implementation, version and capabilities | System |
 | Runtime inventory (storage, memory, tools and sanitized startup configuration) | System, shown as compact rows and escaped text when the server advertises `system-inventory` |

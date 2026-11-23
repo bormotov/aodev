@@ -295,6 +295,20 @@ a {
   overflow-wrap: anywhere;
   padding: var(--space-3);
 }
+.conversation-details-panel {
+  position: fixed;
+  top: 4rem;
+  right: 1rem;
+  z-index: 40;
+  width: min(24rem, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100vh - 5rem);
+  box-sizing: border-box;
+}
+.conversation-details-close {
+  display: block;
+  margin-left: auto;
+}
 .ui-tooltip {
   max-width: min(18rem, var(--radix-tooltip-content-available-width));
   padding: var(--space-1) var(--space-2);
@@ -1159,8 +1173,81 @@ a {
   display: grid;
   gap: 0.25rem;
 }
+.skill-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-width: 64rem;
+}
+.skill-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.85rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.skill-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+.skill-form {
+  max-width: 38rem;
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+.skill-form form {
+  display: grid;
+  gap: 0.75rem;
+}
+.skill-form label {
+  display: grid;
+  gap: 0.25rem;
+}
+.skill-selector {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+}
+.agent-form .skill-selector .skill-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+.skill-option > span {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.captured-skills {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.captured-skill summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.captured-skill p {
+  margin: 0.35rem 0;
+}
+.captured-skill-body {
+  max-height: 18rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+}
 @media (max-width: 40rem) {
-  .agent-row {
+  .agent-row,
+  .skill-row {
     align-items: flex-start;
     flex-direction: column;
   }

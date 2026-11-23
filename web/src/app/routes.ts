@@ -13,6 +13,7 @@ export type Route =
   | { name: "new" }
   | { name: "session"; sessionId: string }
   | { name: "agents" }
+  | { name: "skills" }
   | { name: "system"; section?: string }
   | { name: "backend"; backendId: string }
   | { name: "not-found"; path: string };
@@ -67,6 +68,10 @@ export const ROUTE_TABLE: readonly RouteDefinition[] = [
     match: (path) => (path === "/agents" ? { name: "agents" } : null),
   },
   {
+    name: "skills",
+    match: (path) => (path === "/skills" ? { name: "skills" } : null),
+  },
+  {
     name: "system",
     match: (path) => (path === "/system" ? { name: "system" } : null),
   },
@@ -112,6 +117,8 @@ export function routeHref(route: Route): string {
       return `#/sessions/${encodeURIComponent(route.sessionId)}`;
     case "agents":
       return "#/agents";
+    case "skills":
+      return "#/skills";
     case "system":
       return route.section
         ? `#/system#${encodeURIComponent(route.section)}`

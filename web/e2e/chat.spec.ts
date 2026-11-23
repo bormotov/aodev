@@ -137,6 +137,108 @@ test("manages an agent and keeps captured settings on existing sessions", async 
   await expect(page.getByText("original snapshot")).toBeVisible();
 });
 
+test("manages Skills, attaches them to Agents, and preserves session captures", async ({
+  page,
+}) => {
+  const name = `Skill ${Date.now()}`;
+  await page.goto("/#token=e2e-secret");
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await page.getByRole("link", { name: "Skills" }).click();
+  await page.getByRole("button", { name: "Create Skill" }).click();
+  await page.getByLabel("Name").fill(name);
+  await page
+    .getByLabel("Description")
+    .fill("Instructions captured by sessions");
+  await page
+    .getByLabel("Markdown instructions")
+    .fill("# Original instructions\n\nKeep the source snapshot.");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText(name, { exact: true })).toBeVisible();
+
+  await page.getByRole("link", { name: "Agents" }).click();
+  await page.getByRole("button", { name: "Create agent" }).click();
+  await page.getByLabel("Name").fill(`Attached ${name}`);
+  await page.getByLabel(new RegExp(name)).check();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(
+    page.getByText(`Attached ${name}`, { exact: true }),
+  ).toBeVisible();
+
+  await page.getByRole("link", { name: "New chat" }).click();
+  await page.getByLabel("Agent").selectOption({ label: `Attached ${name}` });
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
+  const originalUrl = page.url();
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Details" }).click();
+  const captureSummary = page.locator(".captured-skill summary");
+  await expect(captureSummary).toBeVisible();
+  await captureSummary.focus();
+  await page.keyboard.press("Space");
+  await expect(page.locator(".captured-skill")).toHaveAttribute("open", "");
+  await expect(page.getByText("Original instructions")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("link", { name: "Skills" }).click();
+  const skillRow = page.locator(".skill-row").filter({ hasText: name });
+  await skillRow.getByRole("button", { name: "Edit" }).click();
+  await page.getByLabel("Markdown instructions").fill("# Updated instructions");
+  await page.getByRole("button", { name: "Save" }).click();
+  await skillRow.getByRole("button", { name: "Delete" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Delete" })
+    .click();
+  await expect(page.getByText(/including archived agents/)).toBeVisible();
+
+  await page.getByRole("link", { name: "Agents" }).click();
+  const agentRow = page
+    .locator(".agent-row")
+    .filter({ hasText: `Attached ${name}` });
+  await agentRow.getByRole("button", { name: "Edit" }).click();
+  await page.getByLabel(new RegExp(name)).uncheck();
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("link", { name: "Skills" }).click();
+  await page
+    .locator(".skill-row")
+    .filter({ hasText: name })
+    .getByRole("button", { name: "Delete" })
+    .click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Delete" })
+    .click();
+  await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+
+  await page.goto(originalUrl);
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Details" }).click();
+  const savedSummary = page.locator(".captured-skill summary");
+  await expect(savedSummary).toBeVisible();
+  await savedSummary.focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByText("Original instructions")).toBeVisible();
+  await expect(page.getByText("Updated instructions")).toHaveCount(0);
+
+  await page.setViewportSize({ width: 600, height: 800 });
+  await page.goto("/#/agents");
+  const menu = page.getByRole("button", { name: "Sessions" });
+  await menu.click();
+  await page
+    .getByRole("navigation")
+    .getByRole("link", { name: "Skills" })
+    .click();
+  await expect(page.locator(".sidebar")).not.toHaveClass(/\bopen\b/);
+  await expect(
+    page.getByRole("heading", { name: "Skills", exact: true }),
+  ).toBeFocused();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+});
+
 test("composer is focused by default", async ({ page, request }) => {
   await seedSession(request);
   await page.goto("/#token=e2e-secret");

@@ -8,12 +8,12 @@ import {
   useRef,
   useState,
 } from "react";
-import ReactMarkdown from "react-markdown";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { streamTurn } from "../../api/stream";
 import { Page } from "../../app/Page";
-import { ConfirmDialog, Menu, Popover } from "../../components/overlays";
+import { MarkdownText } from "../../components/MarkdownText";
+import { ConfirmDialog, Menu } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
@@ -44,39 +44,6 @@ function formatToolResult(text: string): string {
   } catch {
     return text;
   }
-}
-
-function MarkdownText({ value }: { value: string }) {
-  return (
-    <ReactMarkdown
-      skipHtml
-      components={{
-        img: () => null,
-        a: ({ href, children }) => (
-          <a href={href} target="_blank" rel="noopener noreferrer">
-            {children}
-          </a>
-        ),
-        pre: ({ children }) => (
-          <div className="code-block">
-            <button
-              type="button"
-              onClick={(event) => {
-                void navigator.clipboard.writeText(
-                  event.currentTarget.nextElementSibling?.textContent || "",
-                );
-              }}
-            >
-              {ui.copyCode}
-            </button>
-            <pre>{children}</pre>
-          </div>
-        ),
-      }}
-    >
-      {value}
-    </ReactMarkdown>
-  );
 }
 
 type ContentBlock =
@@ -387,13 +354,43 @@ export function ConversationDetails({
                 <dd>{session.agent.model ?? ui.backendDefaultModel}</dd>
               </div>
             )}
+            <div className="kv-row">
+              <dt>{ui.skills}</dt>
+              <dd>
+                {session.agent.skills === undefined ? (
+                  ui.notAvailable
+                ) : session.agent.skills.length === 0 ? (
+                  ui.noCapturedSkills
+                ) : (
+                  <ul className="captured-skills">
+                    {session.agent.skills.map((skill) => (
+                      <li key={skill.id}>
+                        <details className="captured-skill">
+                          <summary>{skill.name}</summary>
+                          <p>{skill.description}</p>
+                          <div className="captured-skill-body">
+                            <MarkdownText value={skill.body} />
+                          </div>
+                        </details>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </dd>
+            </div>
           </>
         )}
         {session.agent_id && !session.agent && (
-          <div className="kv-row">
-            <dt>{ui.agent}</dt>
-            <dd>{session.agent_id}</dd>
-          </div>
+          <>
+            <div className="kv-row">
+              <dt>{ui.agent}</dt>
+              <dd>{session.agent_id}</dd>
+            </div>
+            <div className="kv-row">
+              <dt>{ui.skills}</dt>
+              <dd>{ui.notAvailable}</dd>
+            </div>
+          </>
         )}
         <div className="kv-row">
           <dt>{ui.participants}</dt>
@@ -439,6 +436,8 @@ export function Chat({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const [announcement, setAnnouncement] = useState("");
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsCloseRef = useRef<HTMLButtonElement>(null);
+  const moreActionsRef = useRef<HTMLButtonElement>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const titleEditor = useRef<{ startEditing: () => void } | null>(null);
   const session = useQuery({
@@ -477,6 +476,13 @@ export function Chat({
       return r.data?.backends || [];
     },
   });
+  useEffect(() => {
+    if (detailsOpen) detailsCloseRef.current?.focus();
+  }, [detailsOpen]);
+  const closeDetails = () => {
+    setDetailsOpen(false);
+    moreActionsRef.current?.focus();
+  };
   useEffect(() => {
     if (
       session.error instanceof ApiError &&
@@ -711,6 +717,7 @@ export function Chat({
       <Menu.Root>
         <Menu.Trigger asChild>
           <button
+            ref={moreActionsRef}
             type="button"
             className="icon-btn"
             aria-label={ui.moreActions}
@@ -718,7 +725,14 @@ export function Chat({
             <span aria-hidden="true">···</span>
           </button>
         </Menu.Trigger>
-        <Menu.Content>
+        <Menu.Content
+          onCloseAutoFocus={(event) => {
+            if (detailsOpen) {
+              event.preventDefault();
+              detailsCloseRef.current?.focus();
+            }
+          }}
+        >
           <Menu.Item onSelect={() => titleEditor.current?.startEditing()}>
             {ui.rename}
           </Menu.Item>
@@ -735,14 +749,29 @@ export function Chat({
           )}
         </Menu.Content>
       </Menu.Root>
-      <Popover.Root open={detailsOpen} onOpenChange={setDetailsOpen}>
-        <Popover.Content label={ui.details} className="ui-popover">
+      {detailsOpen && (
+        <div
+          className="ui-popover conversation-details-panel"
+          role="dialog"
+          aria-label={ui.details}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") closeDetails();
+          }}
+        >
+          <button
+            ref={detailsCloseRef}
+            type="button"
+            className="conversation-details-close"
+            onClick={closeDetails}
+          >
+            {ui.closeDetails}
+          </button>
           <ConversationDetails
             session={sessionData}
             onCopySessionId={copySessionId}
           />
-        </Popover.Content>
-      </Popover.Root>
+        </div>
+      )}
       <ConfirmDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}

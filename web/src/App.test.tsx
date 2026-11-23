@@ -75,6 +75,9 @@ vi.mock("./features/sessions/NewChat", () => ({
 vi.mock("./features/agents/Agents", () => ({
   Agents: () => <h1>Agents page</h1>,
 }));
+vi.mock("./features/skills/Skills", () => ({
+  Skills: () => <h1>Skills page</h1>,
+}));
 vi.mock("./features/chat/Chat", () => ({
   Chat: ({
     onMissing,
@@ -194,6 +197,31 @@ it("opens a direct Agents route inside the shell when the capability is present"
     screen
       .getByRole("main")
       .contains(screen.getByRole("heading", { name: "Agents page" })),
+  ).toBe(true);
+});
+
+it("keeps the Skills route unavailable without issuing Skill requests", async () => {
+  window.history.replaceState(null, "", "/#/skills");
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(
+    await screen.findByText("Skill management is unavailable on this server."),
+  ).toBeTruthy();
+  expect(mocks.get).not.toHaveBeenCalledWith("/skills", expect.anything());
+});
+
+it("opens a direct Skills route inside the shell when the capability is present", async () => {
+  window.history.replaceState(null, "", "/#/skills");
+  mocks.capabilities = ["skills"];
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(
+    await screen.findByRole("heading", { name: "Skills page" }),
+  ).toBeTruthy();
+  expect(
+    screen
+      .getByRole("main")
+      .contains(screen.getByRole("heading", { name: "Skills page" })),
   ).toBe(true);
 });
 

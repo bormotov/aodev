@@ -42,6 +42,7 @@ function renderAgents() {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  connection.capabilities = ["agents"];
   mocks.get.mockImplementation(
     (path: string, options?: { params?: { query?: { cursor?: string } } }) =>
       Promise.resolve(
@@ -142,6 +143,213 @@ it("creates with the backend default, empty prompt, and eight steps", async () =
       max_steps: 8,
     },
   });
+});
+
+it("creates an Agent with Skill selections kept in selection order across pages", async () => {
+  connection.capabilities = ["agents", "skills"];
+  mocks.post.mockResolvedValue({
+    data: { id: "new" },
+    response: { status: 201 },
+  });
+  mocks.get.mockImplementation(
+    (path: string, options?: { params?: { query?: { cursor?: string } } }) => {
+      if (path === "/backends")
+        return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+      if (path === "/skills")
+        return Promise.resolve(
+          options?.params?.query?.cursor
+            ? {
+                data: {
+                  items: [
+                    {
+                      id: "s2",
+                      name: "Second skill",
+                      description: "Two",
+                      body: "",
+                      project_label: null,
+                    },
+                  ],
+                  next_cursor: null,
+                },
+              }
+            : {
+                data: {
+                  items: [
+                    {
+                      id: "s1",
+                      name: "First skill",
+                      description: "One",
+                      body: "",
+                      project_label: null,
+                    },
+                  ],
+                  next_cursor: "next",
+                },
+              },
+        );
+      return Promise.resolve({ data: { items: [], next_cursor: null } });
+    },
+  );
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Skilled" },
+  });
+  fireEvent.click(await screen.findByLabelText(/First skill/));
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  fireEvent.click(await screen.findByLabelText(/Second skill/));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: expect.objectContaining({ skill_ids: ["s1", "s2"] }),
+    }),
+  );
+});
+
+it("resolves a saved Skill outside loaded pages and sends an explicit empty array when detached", async () => {
+  connection.capabilities = ["agents", "skills"];
+  mocks.patch.mockResolvedValue({
+    data: { id: "a" },
+    response: { status: 200 },
+  });
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === "/backends"
+        ? { data: { backends: [{ id: "stub" }] } }
+        : path === "/skills/{skill_id}"
+          ? {
+              data: {
+                id: "saved",
+                name: "Saved skill",
+                description: "Outside page",
+                body: "",
+                project_label: null,
+              },
+            }
+          : path === "/skills"
+            ? { data: { items: [], next_cursor: null } }
+            : {
+                data: {
+                  items: [
+                    {
+                      id: "a",
+                      name: "First",
+                      backend_id: "stub",
+                      model: null,
+                      system_prompt: "",
+                      max_steps: 8,
+                      archived: false,
+                      skill_ids: ["saved"],
+                    },
+                  ],
+                  next_cursor: null,
+                },
+              },
+    ),
+  );
+  renderAgents();
+  await screen.findByText("First");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  const saved = await screen.findByLabelText(/Saved skill/);
+  expect((saved as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(saved);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/agents/{agent_id}",
+      expect.objectContaining({ body: { skill_ids: [] } }),
+    ),
+  );
+});
+
+it("keeps unrelated edits saveable when the Skill catalogue fails", async () => {
+  connection.capabilities = ["agents", "skills"];
+  mocks.patch.mockResolvedValue({
+    data: { id: "a" },
+    response: { status: 200 },
+  });
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/skills") return Promise.reject(new Error("offline"));
+    return Promise.resolve({
+      data: {
+        items: [
+          {
+            id: "a",
+            name: "First",
+            backend_id: "stub",
+            model: null,
+            system_prompt: "",
+            max_steps: 8,
+            archived: false,
+            skill_ids: ["saved"],
+          },
+        ],
+        next_cursor: null,
+      },
+    });
+  });
+  renderAgents();
+  await screen.findByText("First");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(await screen.findByText(/Could not load Skills/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Still editable" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/agents/{agent_id}",
+      expect.objectContaining({ body: { name: "Still editable" } }),
+    ),
+  );
+});
+
+it("retains a missing attachment until the user explicitly removes it", async () => {
+  connection.capabilities = ["agents", "skills"];
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === "/backends"
+        ? { data: { backends: [{ id: "stub" }] } }
+        : path === "/skills/{skill_id}"
+          ? {
+              data: undefined,
+              error: { title: "Not found", code: "skill_not_found" },
+              response: { status: 404 },
+            }
+          : path === "/skills"
+            ? { data: { items: [], next_cursor: null } }
+            : {
+                data: {
+                  items: [
+                    {
+                      id: "a",
+                      name: "First",
+                      backend_id: "stub",
+                      model: null,
+                      system_prompt: "",
+                      max_steps: 8,
+                      archived: false,
+                      skill_ids: ["missing"],
+                    },
+                  ],
+                  next_cursor: null,
+                },
+              },
+    ),
+  );
+  renderAgents();
+  await screen.findByText("First");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(
+    await screen.findByText(/Selected Skill “missing” could not be loaded/),
+  ).toBeTruthy();
+  expect(
+    (await screen.findByLabelText(/missing/)) as HTMLInputElement,
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Remove selection" }));
+  await waitFor(() => expect(screen.queryByLabelText("missing")).toBeNull());
 });
 
 it("creates an Agent with the exact selected catalog identifier", async () => {

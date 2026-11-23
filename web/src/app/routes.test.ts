@@ -9,6 +9,7 @@ it.each([
   ["#/sessions/", { name: "landing" }],
   ["#/new", { name: "new" }],
   ["#/agents", { name: "agents" }],
+  ["#/skills", { name: "skills" }],
   ["#/system", { name: "system" }],
   ["#/system#backends", { name: "system", section: "backends" }],
   ["#/system#logging%20extra", { name: "system", section: "logging extra" }],
@@ -33,7 +34,15 @@ it.each([
 it("keeps the route table and href builder in sync", () => {
   const names = new Set(ROUTE_TABLE.map((definition) => definition.name));
   expect(names).toEqual(
-    new Set(["landing", "new", "session", "agents", "system", "backend"]),
+    new Set([
+      "landing",
+      "new",
+      "session",
+      "agents",
+      "skills",
+      "system",
+      "backend",
+    ]),
   );
 });
 
@@ -41,6 +50,7 @@ it.each([
   [{ name: "landing" } as const, "#/"],
   [{ name: "new" } as const, "#/new"],
   [{ name: "agents" } as const, "#/agents"],
+  [{ name: "skills" } as const, "#/skills"],
   [{ name: "session", sessionId: "a b" } as const, "#/sessions/a%20b"],
   [{ name: "system" } as const, "#/system"],
   [{ name: "system", section: "backends" } as const, "#/system#backends"],

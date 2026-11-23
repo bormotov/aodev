@@ -13,6 +13,7 @@ import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
 import { useBackendModelCatalog } from "../backends/useBackendModelCatalog";
 import type { ConnectionInfo } from "../connection/Connection";
+import { useSkills } from "../skills/useSkills";
 
 type Agent = components["schemas"]["Agent"];
 
@@ -206,6 +207,18 @@ function AgentForm({
   const [model, setModel] = useState(agent?.model ?? "");
   const [prompt, setPrompt] = useState(agent?.system_prompt ?? "");
   const [steps, setSteps] = useState(agent?.max_steps ?? 8);
+  const skillsSupported = connection.capabilities.includes("skills");
+  const originalSkillIds = agent?.skill_ids ?? [];
+  const [skillIds, setSkillIds] = useState<string[]>(originalSkillIds);
+  const skillCatalogue = useSkills(
+    api,
+    connection.baseUrl,
+    skillIds,
+    skillsSupported,
+  );
+  const skillsChanged =
+    skillIds.length !== originalSkillIds.length ||
+    skillIds.some((id, index) => id !== originalSkillIds[index]);
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
   const selectedBackend = backends.find((item) => item.id === backend);
@@ -233,14 +246,16 @@ function AgentForm({
     }
     try {
       if (!agent) {
+        const body: components["schemas"]["AgentCreate"] = {
+          name: name.trim(),
+          backend_id: backend,
+          model: model || null,
+          system_prompt: prompt,
+          max_steps: steps,
+          ...(skillsSupported ? { skill_ids: skillIds } : {}),
+        };
         const result = await api.POST("/agents", {
-          body: {
-            name: name.trim(),
-            backend_id: backend,
-            model: model || null,
-            system_prompt: prompt,
-            max_steps: steps,
-          },
+          body,
         });
         if (!result.data)
           throw new ApiError(result.response.status, result.error);
@@ -252,6 +267,7 @@ function AgentForm({
           body.model = model || null;
         if (prompt !== agent.system_prompt) body.system_prompt = prompt;
         if (steps !== agent.max_steps) body.max_steps = steps;
+        if (skillsSupported && skillsChanged) body.skill_ids = skillIds;
         if (Object.keys(body).length) {
           const result = await api.PATCH("/agents/{agent_id}", {
             params: { path: { agent_id: agent.id } },
@@ -274,7 +290,16 @@ function AgentForm({
     <section className="agent-form">
       <h2>{agent ? ui.editAgent : ui.createAgent}</h2>
       {error && <p role="alert">{error}</p>}
-      {problem && <ProblemNotice problem={problem} />}
+      {problem && (
+        <ProblemNotice
+          problem={problem}
+          onRetry={
+            problem.code === "skill_not_found"
+              ? () => void skillCatalogue.query.refetch()
+              : undefined
+          }
+        />
+      )}
       <form onSubmit={(event) => void submit(event)}>
         <label>
           {ui.agentName}
@@ -340,6 +365,94 @@ function AgentForm({
         </label>
         {selectedCatalogModelUnavailable && (
           <p role="alert">{ui.agentModelUnavailable}</p>
+        )}
+        {skillsSupported && (
+          <fieldset className="skill-selector">
+            <legend>{ui.agentSkills}</legend>
+            {skillCatalogue.query.isPending && <p>{ui.loadingSkills}</p>}
+            {skillCatalogue.query.isError && (
+              <p role="alert">
+                {ui.skillsLoadError}{" "}
+                <Button
+                  size="sm"
+                  onClick={() => void skillCatalogue.query.refetch()}
+                >
+                  {ui.refresh}
+                </Button>
+              </p>
+            )}
+            {[
+              ...skillCatalogue.skills,
+              ...skillIds
+                .filter(
+                  (id) => !skillCatalogue.skills.some((item) => item.id === id),
+                )
+                .map(
+                  (id) =>
+                    skillCatalogue.selectedById.get(id) ??
+                    ({
+                      id,
+                      name: id,
+                      description: ui.skillUnavailable,
+                    } as const),
+                ),
+            ].map((skill) => (
+              <label key={skill.id} className="skill-option">
+                <input
+                  type="checkbox"
+                  checked={skillIds.includes(skill.id)}
+                  onChange={(event) =>
+                    setSkillIds((current) =>
+                      event.target.checked
+                        ? current.includes(skill.id)
+                          ? current
+                          : [...current, skill.id]
+                        : current.filter((id) => id !== skill.id),
+                    )
+                  }
+                />
+                <span>
+                  <strong>{skill.name}</strong>
+                  <span className="session-meta">{skill.description}</span>
+                </span>
+              </label>
+            ))}
+            {skillIds
+              .filter((id) => skillCatalogue.selectedErrors.has(id))
+              .map((id) => (
+                <p key={id} role="alert">
+                  {ui.selectedSkillUnavailable(id)}{" "}
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => void skillCatalogue.refreshSelected(id)}
+                  >
+                    {ui.refresh}
+                  </Button>{" "}
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() =>
+                      setSkillIds((current) =>
+                        current.filter((value) => value !== id),
+                      )
+                    }
+                  >
+                    {ui.removeSkill}
+                  </Button>
+                </p>
+              ))}
+            {skillCatalogue.query.hasNextPage && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void skillCatalogue.query.fetchNextPage()}
+                disabled={skillCatalogue.query.isFetchingNextPage}
+              >
+                {ui.loadMore}
+              </Button>
+            )}
+          </fieldset>
         )}
         {catalogSupported && (
           <div className="agent-model-catalog" aria-live="polite">

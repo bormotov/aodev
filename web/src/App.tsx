@@ -21,6 +21,7 @@ import {
 } from "./features/connection/Connection";
 import { NewChat } from "./features/sessions/NewChat";
 import { Sessions } from "./features/sessions/Sessions";
+import { Skills } from "./features/skills/Skills";
 import { BackendDetail } from "./features/system/BackendDetail";
 import { System } from "./features/system/System";
 import { text as ui } from "./strings";
@@ -185,6 +186,15 @@ export function App() {
         </Page>
       );
       break;
+    case "skills":
+      content = connection.capabilities.includes("skills") ? (
+        <Skills connection={connection} onUnauthorized={unauthorized} />
+      ) : (
+        <Page title={ui.skills}>
+          <p>{ui.skillsUnavailable}</p>
+        </Page>
+      );
+      break;
     case "system":
       content = <System connection={connection} section={route.section} />;
       break;
@@ -224,6 +234,7 @@ export function App() {
           }}
           onUnauthorized={unauthorized}
           agentsAvailable={connection.capabilities.includes("agents")}
+          skillsAvailable={connection.capabilities.includes("skills")}
           closeNavigation={closeNavigation}
         />
       )}

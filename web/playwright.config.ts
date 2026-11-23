@@ -13,7 +13,7 @@ const BASE_URL = `http://127.0.0.1:${PORT}`;
 export default defineConfig({
   testDir: "./e2e",
   timeout: 90_000,
-  // A single real server instance with an in-memory store backs every spec, so
+  // A single real server instance with a disposable SQLite store backs every spec, so
   // tests run serially and reset their own state through the API before each run.
   fullyParallel: false,
   workers: 1,

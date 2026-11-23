@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
  * - Serves the built WebUI from `web/dist`.
  * - Serves fixed API fixtures (fixed timestamps) so the output is reproducible.
  * - Fixes the browser clock, locale and time zone so dates render identically.
- * - Captures 24 images (four subjects across three palettes and both themes) into `web/screenshots/`
+ * - Captures deterministic images across the standard four subjects plus Skill management, Agent selection, and captured Skill disclosure.
  *   with stable names. The output directory is git-ignored.
  */
 import { chromium } from "@playwright/test";
@@ -30,12 +30,32 @@ const T = (iso) => iso;
 const info = {
   version: "1.0.0",
   implementation: "python-mvp",
-  capabilities: ["sessions", "turns", "turn-events-resume", "backends"],
+  capabilities: [
+    "sessions",
+    "turns",
+    "turn-events-resume",
+    "backends",
+    "agents",
+    "skills",
+  ],
+};
+const skill = {
+  id: "skill-writing",
+  name: "Writing guide",
+  description: "Keep changes clear, concrete, and easy to review.",
+  body: "# Writing guide\n\nUse short paragraphs and name the action directly.\n\n- Keep instructions specific.\n- Preserve captured values for existing sessions.\n\n## Review notes\n\nThis longer example checks wrapping, bounded disclosure, and readable spacing on narrow screens. Repeat the concrete outcome in the first sentence, then explain why the captured value remains stable after the shared Skill changes.",
+  project_label: null,
 };
 const agent = {
+  id: "agent-writer",
+  name: "Writer",
   system_prompt: "",
   backend_id: "conformance",
   max_steps: 8,
+  model: null,
+  archived: false,
+  skill_ids: [skill.id],
+  skills: [skill],
 };
 const convSession = {
   id: "sess-conv",
@@ -147,6 +167,8 @@ function fixtures(url) {
   const path = url.pathname;
   if (path === "/v1/info") return info;
   if (path === "/v1/backends") return backends;
+  if (path === "/v1/skills") return { items: [skill], next_cursor: null };
+  if (path === "/v1/agents") return { items: [agent], next_cursor: null };
   if (path === "/v1/sessions") return sessions;
   const msg = path.match(/^\/v1\/sessions\/([^/]+)\/messages$/);
   if (msg) return msg[1] === "sess-conv" ? convMessages : emptyMessages;
@@ -207,6 +229,24 @@ const SUBJECTS = [
   },
   { name: "system", hash: "#/system", viewport: { width: 1280, height: 800 } },
   {
+    name: "skills",
+    hash: "#/skills",
+    action: "create-skill",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "agent-selection",
+    hash: "#/agents",
+    action: "create-agent",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "captured-skills",
+    hash: "#/sessions/sess-conv",
+    action: "open-captured-skills",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
     name: "narrow",
     hash: "#/sessions/sess-conv",
     viewport: { width: 600, height: 800 },
@@ -255,6 +295,25 @@ async function main() {
             }),
           );
           await page.goto(`${BASE}/${subject.hash}`, { waitUntil: "load" });
+          if (subject.action === "create-skill") {
+            await page.getByRole("button", { name: "Create Skill" }).click();
+          } else if (subject.action === "create-agent") {
+            await page.getByRole("button", { name: "Create agent" }).click();
+          } else if (subject.action === "open-captured-skills") {
+            await page
+              .getByRole("heading", { name: convSession.title })
+              .waitFor();
+            await page
+              .getByRole("button", { name: "More actions", exact: true })
+              .click();
+            await page.getByRole("menuitem", { name: "Details" }).click();
+            await page.waitForSelector(".captured-skill summary");
+            await page.evaluate(() => {
+              const disclosure = document.querySelector(".captured-skill");
+              if (disclosure instanceof HTMLDetailsElement)
+                disclosure.open = true;
+            });
+          }
           // Wait for the app shell to render, then let layout settle (fonts).
           await page.waitForSelector("main", { timeout: 10_000 });
           await page.waitForTimeout(250);
@@ -269,7 +328,9 @@ async function main() {
     await browser.close();
     server.close();
   }
-  console.log(`web-shots: 24 images in ${OUT}`);
+  console.log(
+    `web-shots: ${SUBJECTS.length * PALETTES.length * 2} images in ${OUT}`,
+  );
 }
 
 main().catch((err) => {

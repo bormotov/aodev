@@ -17,12 +17,14 @@ Exits with the conformance suite's exit code.
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import secrets
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
@@ -148,13 +150,15 @@ def _serve_authenticated() -> None:
     from aodev_server.api.app import create_app
     from aodev_server.config import load_server_settings
     from aodev_server.conformance_backend import ConformanceBackend, PermissiveToolRegistry
-    from aodev_store import InMemorySessionStore
+    from aodev_store import SqliteSessionStore
 
     port = int(sys.argv[2])
     settings = load_server_settings(
         None, host="127.0.0.1", port=port, token_env="CONFORMANCE_TOKEN"
     )
-    store = InMemorySessionStore()
+    temporary_data = tempfile.TemporaryDirectory(prefix="aodev-conformance-")
+    atexit.register(temporary_data.cleanup)
+    store = SqliteSessionStore(os.path.join(temporary_data.name, "conformance.db"))
     backends: dict[str, InferenceBackend] = {"conformance": ConformanceBackend()}
     backend_configs = {"conformance": BackendConfig(id="conformance", kind="stub")}
     if ollama_url := os.environ.get("CONFORMANCE_OLLAMA_FIXTURE_URL"):
@@ -178,6 +182,7 @@ def _serve_authenticated() -> None:
         ids=Uuid4IdGenerator(),
     )
     uvicorn.run(app, host=settings.host, port=port, log_level="warning")
+    temporary_data.cleanup()
 
 
 def main() -> int:

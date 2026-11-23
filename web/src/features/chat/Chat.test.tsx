@@ -150,6 +150,26 @@ it("shows the configured agent label and captured identity and model in Details"
   expect(screen.getByText("captured")).toBeTruthy();
 });
 
+it("opens Conversation Details from the header menu", async () => {
+  const user = userEvent.setup();
+  renderChat();
+  await screen.findByText("Second page");
+  await user.click(screen.getByRole("button", { name: "More actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Details" }));
+  const details = await screen.findByRole("dialog", { name: "Details" });
+  expect(details).toBeTruthy();
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Close details" }),
+  );
+  await user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Details" })).toBeNull(),
+  );
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "More actions" }),
+  );
+});
+
 it("uses the agent ID as the header fallback and keeps legacy sessions valid", async () => {
   mocks.get.mockImplementation(async (path: string) => {
     if (path === "/sessions/{session_id}")
@@ -167,6 +187,81 @@ it("uses the agent ID as the header fallback and keeps legacy sessions valid", a
   });
   renderChat();
   expect(await screen.findByText("Agent agent-fallback")).toBeTruthy();
+});
+
+it("shows immutable captured Skills with the safe Markdown renderer", () => {
+  render(
+    <ConversationDetails
+      session={
+        {
+          id: "s-captured",
+          title: "",
+          agent_id: "agent-1",
+          agent: {
+            backend_id: "stub",
+            system_prompt: "",
+            max_steps: 8,
+            skills: [
+              {
+                id: "skill-1",
+                name: "Captured name",
+                description: "Captured description",
+                body: "# Captured body\n\n<script>unsafe()</script>\n\n![remote](https://example.invalid/x.png)\n\n[safe](https://example.com)",
+              },
+            ],
+          },
+        } as never
+      }
+      onCopySessionId={() => {}}
+    />,
+  );
+  expect(screen.getByText("Captured name")).toBeTruthy();
+  expect(screen.getByText("Captured description")).toBeTruthy();
+  fireEvent.click(screen.getByText("Captured name"));
+  expect(screen.getByRole("heading", { name: "Captured body" })).toBeTruthy();
+  expect(document.querySelector("script")).toBeNull();
+  expect(document.querySelector("img")).toBeNull();
+  expect(
+    document.querySelector(".captured-skill-body a")?.getAttribute("rel"),
+  ).toBe("noopener noreferrer");
+  expect(mocks.get).not.toHaveBeenCalledWith("/skills", expect.anything());
+});
+
+it("distinguishes an empty Skill capture from unavailable legacy data", () => {
+  const empty = render(
+    <ConversationDetails
+      session={
+        {
+          id: "s-empty",
+          title: "",
+          agent: {
+            backend_id: "stub",
+            system_prompt: "",
+            max_steps: 8,
+            skills: [],
+          },
+        } as never
+      }
+      onCopySessionId={() => {}}
+    />,
+  );
+  expect(
+    screen.getByText("No Skills were attached when this session was created."),
+  ).toBeTruthy();
+  empty.unmount();
+  render(
+    <ConversationDetails
+      session={
+        {
+          id: "s-legacy",
+          title: "",
+          agent: { backend_id: "stub", system_prompt: "", max_steps: 8 },
+        } as never
+      }
+      onCopySessionId={() => {}}
+    />,
+  );
+  expect(screen.getAllByText("not available").length).toBeGreaterThan(0);
 });
 
 it("renders the composer in the page footer and keeps its draft", async () => {

@@ -42,6 +42,7 @@ export function Sessions({
   onSelect,
   onUnauthorized,
   agentsAvailable = true,
+  skillsAvailable = false,
   closeNavigation = () => {},
 }: {
   connection: ConnectionInfo;
@@ -49,6 +50,7 @@ export function Sessions({
   onSelect: (id: string) => void;
   onUnauthorized: () => void;
   agentsAvailable?: boolean;
+  skillsAvailable?: boolean;
   closeNavigation?: () => void;
 }) {
   const api = createApi(connection.baseUrl, connection.token, onUnauthorized);
@@ -127,6 +129,15 @@ export function Sessions({
           onClick={closeNavigation}
         >
           {ui.newChat}
+        </a>
+      )}
+      {skillsAvailable && (
+        <a
+          className="new-chat-link"
+          href={routeHref({ name: "skills" })}
+          onClick={closeNavigation}
+        >
+          {ui.skills}
         </a>
       )}
       {agentsAvailable && (
