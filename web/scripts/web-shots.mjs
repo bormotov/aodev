@@ -76,6 +76,23 @@ const emptySession = {
   message_count: 0,
 };
 const sessions = { items: [convSession, emptySession], next_cursor: null };
+const affectedSessions = {
+  items: [
+    ...Array.from({ length: 7 }, (_, index) => ({
+      id: `affected-${index}`,
+      agent_id: agent.id,
+      title: `Recent chat ${index + 1}`,
+      updated_at: T(`2026-01-15T11:${String(55 - index).padStart(2, "0")}:00Z`),
+    })),
+    ...Array.from({ length: 3 }, (_, index) => ({
+      id: `earlier-${index}`,
+      agent_id: agent.id,
+      title: `Earlier chat ${index + 1}`,
+      updated_at: T(`2026-01-${String(14 - index).padStart(2, "0")}T10:00:00Z`),
+    })),
+  ],
+  next_cursor: null,
+};
 const generation = {
   backend_id: "conformance",
   model: "stub-1",
@@ -169,7 +186,8 @@ function fixtures(url) {
   if (path === "/v1/backends") return backends;
   if (path === "/v1/skills") return { items: [skill], next_cursor: null };
   if (path === "/v1/agents") return { items: [agent], next_cursor: null };
-  if (path === "/v1/sessions") return sessions;
+  if (path === "/v1/sessions")
+    return url.searchParams.has("agent_id") ? affectedSessions : sessions;
   const msg = path.match(/^\/v1\/sessions\/([^/]+)\/messages$/);
   if (msg) return msg[1] === "sess-conv" ? convMessages : emptyMessages;
   const one = path.match(/^\/v1\/sessions\/([^/]+)$/);
@@ -241,6 +259,18 @@ const SUBJECTS = [
     viewport: { width: 1280, height: 800 },
   },
   {
+    name: "agent-edit-affected-chats",
+    hash: "#/agents",
+    action: "edit-agent",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "agent-edit-affected-chats-narrow",
+    hash: "#/agents",
+    action: "edit-agent",
+    viewport: { width: 600, height: 800 },
+  },
+  {
     name: "session-skills",
     hash: "#/sessions/sess-conv",
     action: "open-session-skills",
@@ -299,6 +329,10 @@ async function main() {
             await page.getByRole("button", { name: "Create Skill" }).click();
           } else if (subject.action === "create-agent") {
             await page.getByRole("button", { name: "Create agent" }).click();
+          } else if (subject.action === "edit-agent") {
+            await page.getByRole("button", { name: "Edit" }).click();
+            await page.getByText("Earlier: 3 chats").waitFor();
+            await page.locator(".affected-chats").scrollIntoViewIfNeeded();
           } else if (subject.action === "open-session-skills") {
             await page
               .getByRole("heading", { name: convSession.title })
@@ -318,7 +352,10 @@ async function main() {
           await page.waitForSelector("main", { timeout: 10_000 });
           await page.waitForTimeout(250);
           const name = `${subject.name}-${palette}-${theme}.png`;
-          await page.screenshot({ path: join(OUT, name) });
+          await page.screenshot({
+            path: join(OUT, name),
+            fullPage: subject.action === "edit-agent",
+          });
           console.log(`web-shots: wrote ${name}`);
           await context.close();
         }

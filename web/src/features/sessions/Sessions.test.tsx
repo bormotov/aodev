@@ -228,7 +228,9 @@ it("shows singular and plural message counts", async () => {
   expect(one.querySelector(".session-meta")).toHaveTextContent("[1]");
   expect(many.querySelector(".session-meta")).toHaveTextContent("[4]");
   expect(one.querySelector(".session-meta")).not.toHaveTextContent(/messages?/);
-  expect(many.querySelector(".session-meta")).not.toHaveTextContent(/messages?/);
+  expect(many.querySelector(".session-meta")).not.toHaveTextContent(
+    /messages?/,
+  );
 });
 
 it("shows the label for the participant matching the configured agent", async () => {

@@ -54,6 +54,14 @@ export const text = {
   skillDeleteError: "Could not delete the Skill.",
   createAgent: "Create agent",
   editAgent: "Edit agent",
+  affectedChats: "Chats affected by these settings",
+  affectedChatsNextTurn: "Changes apply from each chat’s next turn.",
+  loadingAffectedChats: "Loading affected chats…",
+  affectedChatsUnavailable: "Affected chats are unavailable.",
+  affectedChatsMore: (count: number) =>
+    `and ${count} more ${count === 1 ? "chat" : "chats"}`,
+  affectedChatsEarlier: (count: number) =>
+    `Earlier: ${count} ${count === 1 ? "chat" : "chats"}`,
   archiveAgent: "Archive agent",
   archiveAgentDescription: (name: string) =>
     `“${name}” will no longer be available for new conversations. Existing conversations use its current settings on their next turn.`,

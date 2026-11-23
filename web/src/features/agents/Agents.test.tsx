@@ -104,6 +104,297 @@ it("loads multiple pages and shows active and archived records", async () => {
   expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(1);
 });
 
+it("shows a complete affected-chat summary only on the edit form", async () => {
+  mocks.get.mockImplementation(
+    (
+      path: string,
+      options?: { params?: { query?: { cursor?: string; agent_id?: string } } },
+    ) => {
+      if (path === "/backends")
+        return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+      if (path === "/sessions") {
+        expect(options?.params?.query?.agent_id).toBe("a");
+        return Promise.resolve({
+          data: {
+            items: [
+              {
+                id: "recent",
+                agent_id: "a",
+                title: "Recent chat",
+                updated_at: new Date().toISOString(),
+              },
+              {
+                id: "untitled",
+                agent_id: "a",
+                title: "",
+                updated_at: new Date().toISOString(),
+              },
+              {
+                id: "older",
+                agent_id: "a",
+                title: "Hidden older title",
+                updated_at: "2000-01-01T00:00:00Z",
+              },
+            ],
+            next_cursor: null,
+          },
+        });
+      }
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              id: "a",
+              name: "First",
+              backend_id: "stub",
+              model: null,
+              system_prompt: "",
+              max_steps: 8,
+              archived: false,
+            },
+          ],
+          next_cursor: null,
+        },
+      });
+    },
+  );
+  renderAgents();
+  await screen.findByText("First");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  const summary = await screen.findByRole("heading", {
+    name: "Chats affected by these settings",
+  });
+  expect(
+    summary.compareDocumentPosition(
+      screen.getByRole("button", { name: "Save" }),
+    ) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(await screen.findByText("Recent chat")).toBeTruthy();
+  expect(await screen.findByText("Untitled")).toBeTruthy();
+  expect(await screen.findByText("Earlier: 1 chat")).toBeTruthy();
+  expect(screen.queryByText("Hidden older title")).toBeNull();
+  expect(
+    screen.getByText("Changes apply from each chat’s next turn."),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
+  expect(
+    screen.queryByRole("heading", { name: "Chats affected by these settings" }),
+  ).toBeNull();
+});
+
+it("shows zero earlier chats when an agent has no sessions", async () => {
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [] } });
+    if (path === "/sessions")
+      return Promise.resolve({ data: { items: [], next_cursor: null } });
+    return Promise.resolve({
+      data: {
+        items: [
+          {
+            id: "a",
+            name: "First",
+            backend_id: "stub",
+            model: null,
+            system_prompt: "",
+            max_steps: 8,
+            archived: false,
+          },
+        ],
+        next_cursor: null,
+      },
+    });
+  });
+  renderAgents();
+  await screen.findByText("First");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(await screen.findByText("Earlier: 0 chats")).toBeTruthy();
+  expect(document.querySelector(".affected-chats ul")).toBeNull();
+});
+
+it("hides partial results on failure and retries the complete summary", async () => {
+  let failed = false;
+  mocks.patch.mockResolvedValue({
+    data: { id: "a" },
+    response: { status: 200 },
+  });
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/sessions") {
+      if (!failed) {
+        failed = true;
+        return Promise.reject(new Error("offline"));
+      }
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              id: "recent",
+              agent_id: "a",
+              title: "Recent",
+              updated_at: new Date().toISOString(),
+            },
+          ],
+          next_cursor: null,
+        },
+      });
+    }
+    return Promise.resolve({
+      data: {
+        items: [
+          {
+            id: "a",
+            name: "First",
+            backend_id: "stub",
+            model: null,
+            system_prompt: "",
+            max_steps: 8,
+            archived: false,
+          },
+        ],
+        next_cursor: null,
+      },
+    });
+  });
+  renderAgents();
+  await screen.findByText("First");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(
+    await screen.findByText(/Affected chats are unavailable/),
+  ).toBeTruthy();
+  expect(screen.queryByText(/Earlier:/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("Recent")).toBeTruthy();
+  expect(await screen.findByText("Earlier: 0 chats")).toBeTruthy();
+});
+
+it("keeps valid settings saveable when the affected-chat request fails", async () => {
+  mocks.patch.mockResolvedValue({
+    data: { id: "a" },
+    response: { status: 200 },
+  });
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/sessions") return Promise.reject(new Error("offline"));
+    return Promise.resolve({
+      data: {
+        items: [
+          {
+            id: "a",
+            name: "First",
+            backend_id: "stub",
+            model: null,
+            system_prompt: "",
+            max_steps: 8,
+            archived: false,
+          },
+        ],
+        next_cursor: null,
+      },
+    });
+  });
+  renderAgents();
+  await screen.findByText("First");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(
+    await screen.findByText(/Affected chats are unavailable/),
+  ).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Still editable" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/agents/{agent_id}",
+      expect.objectContaining({ body: { name: "Still editable" } }),
+    ),
+  );
+});
+
+it("does not show a late summary from the previously edited agent", async () => {
+  let resolveFirst: ((value: unknown) => void) | undefined;
+  mocks.get.mockImplementation(
+    (
+      path: string,
+      options?: { params?: { query?: { agent_id?: string } } },
+    ) => {
+      if (path === "/backends")
+        return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+      if (path === "/sessions" && options?.params?.query?.agent_id === "a")
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      if (path === "/sessions")
+        return Promise.resolve({
+          data: {
+            items: [
+              {
+                id: "b-chat",
+                agent_id: "b",
+                title: "Second agent chat",
+                updated_at: new Date().toISOString(),
+              },
+            ],
+            next_cursor: null,
+          },
+        });
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              id: "a",
+              name: "First",
+              backend_id: "stub",
+              model: null,
+              system_prompt: "",
+              max_steps: 8,
+              archived: false,
+            },
+            {
+              id: "b",
+              name: "Second",
+              backend_id: "stub",
+              model: null,
+              system_prompt: "",
+              max_steps: 8,
+              archived: false,
+            },
+          ],
+          next_cursor: null,
+        },
+      });
+    },
+  );
+  renderAgents();
+  await screen.findByText("First");
+  const editButtons = screen.getAllByRole("button", { name: "Edit" });
+  fireEvent.click(editButtons[0]);
+  expect(await screen.findByText("Loading affected chats…")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[1]);
+  expect(await screen.findByText("Second agent chat")).toBeTruthy();
+  resolveFirst?.({
+    data: {
+      items: [
+        {
+          id: "a-chat",
+          agent_id: "a",
+          title: "First agent chat",
+          updated_at: new Date().toISOString(),
+        },
+      ],
+      next_cursor: null,
+    },
+  });
+  await waitFor(() =>
+    expect(screen.queryByText("First agent chat")).toBeNull(),
+  );
+  expect(screen.getByText("Second agent chat")).toBeTruthy();
+});
+
 it("offers a retry after the agent list fails", async () => {
   let failed = false;
   mocks.get.mockImplementation((path: string) => {

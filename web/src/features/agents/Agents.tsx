@@ -14,6 +14,7 @@ import { text as ui } from "../../strings";
 import { useBackendModelCatalog } from "../backends/useBackendModelCatalog";
 import type { ConnectionInfo } from "../connection/Connection";
 import { useSkills } from "../skills/useSkills";
+import { fetchAffectedChats } from "./affectedChats";
 
 type Agent = components["schemas"]["Agent"];
 
@@ -216,6 +217,11 @@ function AgentForm({
     skillIds,
     skillsSupported,
   );
+  const affectedChats = useQuery({
+    queryKey: ["affected-chats", connection.baseUrl, agent?.id],
+    enabled: !!agent,
+    queryFn: ({ signal }) => fetchAffectedChats(api, agent?.id ?? "", signal),
+  });
   const skillsChanged =
     skillIds.length !== originalSkillIds.length ||
     skillIds.some((id, index) => id !== originalSkillIds[index]);
@@ -511,6 +517,45 @@ function AgentForm({
             onChange={(e) => setSteps(Number(e.target.value))}
           />
         </label>
+        {agent && (
+          <section className="affected-chats" aria-live="polite">
+            <h3>{ui.affectedChats}</h3>
+            <p>{ui.affectedChatsNextTurn}</p>
+            {affectedChats.isPending && <p>{ui.loadingAffectedChats}</p>}
+            {affectedChats.isError && (
+              <p role="alert">
+                {ui.affectedChatsUnavailable}{" "}
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void affectedChats.refetch()}
+                  disabled={affectedChats.isFetching}
+                >
+                  {affectedChats.isFetching ? ui.refreshing : ui.retry}
+                </Button>
+              </p>
+            )}
+            {affectedChats.isSuccess && (
+              <>
+                {affectedChats.data.recentTitles.length > 0 && (
+                  <ul>
+                    {affectedChats.data.recentTitles.map(({ id, title }) => (
+                      <li key={id}>{title || ui.untitled}</li>
+                    ))}
+                  </ul>
+                )}
+                {affectedChats.data.recentCount > 5 && (
+                  <p>
+                    {ui.affectedChatsMore(affectedChats.data.recentCount - 5)}
+                  </p>
+                )}
+                <p>
+                  {ui.affectedChatsEarlier(affectedChats.data.earlierCount)}
+                </p>
+              </>
+            )}
+          </section>
+        )}
         <Button type="submit" disabled={selectedCatalogModelUnavailable}>
           {ui.save}
         </Button>{" "}
