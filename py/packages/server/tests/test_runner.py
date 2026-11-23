@@ -29,6 +29,7 @@ from aodev_core.domain import (
     TextPart,
     ToolCall,
     ToolCallChunk,
+    ToolMessage,
     ToolMode,
     Turn,
     UserMessage,
@@ -46,6 +47,7 @@ from aodev_core.tools import StubTool, ToolRegistry
 from aodev_inference.ollama.backend import OllamaBackend
 from aodev_server.config import ServerSettings
 from aodev_server.runtime.turn_runner import TurnRunner
+from aodev_server.skill_discovery import discover_skills
 from aodev_store import InMemorySessionStore
 
 
@@ -197,12 +199,15 @@ def _settings(**overrides) -> ServerSettings:
     return ServerSettings(**base)
 
 
-def _build_runner(*, store, backends=None, clock=None, settings=None, tools=None) -> TurnRunner:
+def _build_runner(
+    *, store, backends=None, clock=None, settings=None, tools=None, workspace_root=None
+) -> TurnRunner:
     return TurnRunner(
         store=store,
         turn_store=store,
         backends=backends or {},
         tools=tools if tools is not None else FakeTools(),
+        workspace_root=workspace_root,
         clock=clock or _utc_clock(),
         ids=Uuid4IdGenerator(),
         settings=settings or _settings(),
@@ -872,3 +877,40 @@ async def test_running_turn_keeps_resolved_agent_and_skill_until_next_turn():
     assert "Edited prompt" in backend.requests[2].messages[0].text
     assert "Edited description" in backend.requests[2].messages[0].text
     assert backend.requests[3].messages[-1].text == "Edited body"
+
+
+@pytest.mark.asyncio
+async def test_disk_skill_is_turn_scoped_and_reloaded_on_next_turn(tmp_path):
+    skill_file = tmp_path / ".agents/skills/guide/SKILL.md"
+    skill_file.parent.mkdir(parents=True)
+    skill_file.write_text("---\nname: guide\ndescription: First description\n---\nFirst body")
+    store = InMemorySessionStore()
+    agent = await store.create_agent(Agent("disk-agent", "Disk agent", skill_names=("guide",)))
+    session = await store.create_for_agent(agent.id)
+    skill_id = discover_skills(tmp_path, origin="workspace", workspace_id="configured-workspace")[
+        0
+    ].skill.id
+    backend = GatedSkillBackend(skill_id)
+    runner = _build_runner(store=store, backends={"stub": backend}, workspace_root=tmp_path)
+
+    first = await runner.start_turn(session.id, _user_message("first", "disk-user-1"))
+    await asyncio.wait_for(backend.started.wait(), timeout=1)
+    backend.released.set()
+    assert (await _wait_for_terminal(runner, first.id)).status == "finished"
+    assert "First description" in backend.requests[0].messages[0].text
+    assert '"origin": "workspace"' in backend.requests[0].messages[0].text
+    first_history = (await store.get(session.id)).messages
+    assert any(
+        isinstance(message, ToolMessage) and message.content[0].text == "First body"
+        for message in first_history
+    )
+
+    skill_file.write_text("---\nname: guide\ndescription: Second description\n---\nSecond body")
+    second = await runner.start_turn(session.id, _user_message("second", "disk-user-2"))
+    assert (await _wait_for_terminal(runner, second.id)).status == "finished"
+    assert "Second description" in backend.requests[2].messages[0].text
+    second_history = (await store.get(session.id)).messages
+    assert any(
+        isinstance(message, ToolMessage) and message.content[0].text == "Second body"
+        for message in second_history
+    )

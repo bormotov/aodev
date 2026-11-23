@@ -348,14 +348,46 @@ class Skill:
     project_label: str | None = None
 
     def __post_init__(self) -> None:
-        for field_name in ("id", "name", "description"):
+        for field_name in ("id", "name"):
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"skill {field_name} is required")
+        if not isinstance(self.description, str):
+            raise ValueError("skill description must be text")
         if not isinstance(self.body, str):
             raise ValueError("skill body must be text")
         if self.project_label is not None and not isinstance(self.project_label, str):
             raise ValueError("skill project label must be text")
+
+
+@dataclass(frozen=True, slots=True)
+class SkillContext:
+    """Explicit session context used when resolving workspace and project Skills."""
+
+    workspace_id: str | None = None
+    workspace_root: str | None = None
+    project_id: str | None = None
+    project_root: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.workspace_id is None) != (self.workspace_root is None):
+            raise ValueError("workspace identity and root must be supplied together")
+        if (self.project_id is None) != (self.project_root is None):
+            raise ValueError("project identity and root must be supplied together")
+        if self.project_id is not None and self.workspace_id is None:
+            raise ValueError("a project context requires a workspace identity")
+
+
+@dataclass(frozen=True, slots=True)
+class EffectiveSkill:
+    """A captured Skill definition and the layer that supplied it."""
+
+    skill: Skill
+    origin: str
+
+    def __post_init__(self) -> None:
+        if self.origin not in {"global", "workspace", "project"}:
+            raise ValueError("invalid Skill origin")
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,6 +401,9 @@ class AgentConfig:
     backend_id: str = "stub"
     model: str | None = None
     skills: tuple[Skill, ...] = ()
+    workspace_id: str | None = None
+    skill_names: tuple[str, ...] = ()
+    skill_origins: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.skills, tuple) or not all(
@@ -377,6 +412,8 @@ class AgentConfig:
             raise ValueError("captured skills must be a tuple of Skill records")
         if len({skill.id for skill in self.skills}) != len(self.skills):
             raise ValueError("captured skill IDs must be unique")
+        if self.skill_origins and len(self.skill_origins) != len(self.skills):
+            raise ValueError("Skill origins must align with captured Skills")
 
     def for_turn(
         self,
@@ -407,6 +444,8 @@ class Agent:
     project_label: str | None = None
     archived: bool = False
     skill_ids: tuple[str, ...] = ()
+    workspace_id: str | None = None
+    skill_names: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.id:
@@ -417,6 +456,12 @@ class Agent:
             raise ValueError("attached skill IDs must be a tuple of nonempty strings")
         if len(set(self.skill_ids)) != len(self.skill_ids):
             raise ValueError("attached skill IDs must be unique")
+        if not isinstance(self.skill_names, tuple) or not all(
+            isinstance(name, str) and name.strip() for name in self.skill_names
+        ):
+            raise ValueError("attached skill names must be a tuple of nonempty strings")
+        if len({name.strip() for name in self.skill_names}) != len(self.skill_names):
+            raise ValueError("attached skill names must be unique after trimming")
 
     @classmethod
     def from_snapshot(cls, snapshot: AgentConfig) -> Agent:
@@ -431,6 +476,8 @@ class Agent:
             max_steps=snapshot.max_steps,
             backend_id=snapshot.backend_id,
             model=snapshot.model,
+            workspace_id=snapshot.workspace_id,
+            skill_names=snapshot.skill_names,
         )
 
     def snapshot(
@@ -447,6 +494,8 @@ class Agent:
             backend_id=self.backend_id,
             model=self.model if self.model is not None else default_model,
             skills=skills,
+            workspace_id=self.workspace_id,
+            skill_names=self.skill_names,
         )
 
 

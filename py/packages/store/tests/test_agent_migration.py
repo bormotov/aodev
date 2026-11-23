@@ -9,7 +9,7 @@ from pathlib import Path
 import aiosqlite
 import pytest
 from aodev_core.authors import agent_author
-from aodev_core.domain import AgentConfig, Turn
+from aodev_core.domain import Agent, AgentConfig, Turn
 from aodev_core.errors import AgentConflict, StorageError
 from aodev_store import SqliteSessionStore
 from aodev_store.sqlite import MIGRATIONS
@@ -68,7 +68,7 @@ async def test_v5_agent_migration_preserves_snapshots_authors_and_turns(tmp_path
     path = tmp_path / "sessions.db"
     _create_v5(path)
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 8
+    assert await store.schema_version() == 9
     await store.aclose()
 
     reopened = SqliteSessionStore(path)
@@ -85,6 +85,7 @@ async def test_v5_agent_migration_preserves_snapshots_authors_and_turns(tmp_path
     assert {s.id for s in (await reopened.list(10, agent_id=EARLY.id)).items} == {"a", "z"}
 
     seeded = await reopened.get_agent(EARLY.id)
+    assert seeded.workspace_id is None and seeded.skill_names == ()
     assert seeded.snapshot() == EARLY
     edited = replace(seeded, project_label="reserved", model="concrete-model")
     await reopened.update_agent(edited)
@@ -185,3 +186,16 @@ async def test_agent_migration_failure_preserves_v5(
     else:
         with closing(sqlite3.connect(backup)) as db:
             assert db.execute("PRAGMA user_version").fetchone() == (5,)
+
+
+@pytest.mark.asyncio
+async def test_workspace_binding_and_named_attachments_survive_reopen(tmp_path: Path) -> None:
+    path = tmp_path / "scoped.db"
+    store = SqliteSessionStore(path)
+    agent = Agent("scoped", "Scoped", workspace_id="workspace-1", skill_names=("review", "release"))
+    await store.create_agent(agent)
+    await store.aclose()
+
+    reopened = SqliteSessionStore(path)
+    assert await reopened.get_agent("scoped") == agent
+    await reopened.aclose()

@@ -60,12 +60,12 @@ async def test_v6_skill_migration_and_session_config_migration(
     all_migrations = sqlite_store.MIGRATIONS
     with monkeypatch.context() as legacy:
         legacy.setattr(sqlite_store, "SCHEMA_VERSION", 6)
-        legacy.setattr(sqlite_store, "MIGRATIONS", all_migrations[:-2])
+        legacy.setattr(sqlite_store, "MIGRATIONS", all_migrations[:-3])
         agent = await store.create_agent(Agent("legacy", "Legacy"))
 
     with monkeypatch.context() as skill_migration:
         skill_migration.setattr(sqlite_store, "SCHEMA_VERSION", 7)
-        skill_migration.setattr(sqlite_store, "MIGRATIONS", all_migrations[:-1])
+        skill_migration.setattr(sqlite_store, "MIGRATIONS", all_migrations[:-2])
         assert await store.schema_version() == 7
         session_id = "legacy-session"
         async with store._connect() as conn:
@@ -100,17 +100,21 @@ async def test_v6_skill_migration_and_session_config_migration(
         monkeypatch.setattr(
             sqlite_store,
             "MIGRATIONS",
-            (*all_migrations[:-1], (8, all_migrations[-1][1] + " INVALID SQL;")),
+            (
+                *all_migrations[:-2],
+                (8, all_migrations[-2][1] + " INVALID SQL;"),
+                all_migrations[-1],
+            ),
         )
         with pytest.raises(sqlite3.OperationalError):
             await store.schema_version()
     else:
-        assert await store.schema_version() == 8
+        assert await store.schema_version() == 9
         assert await store.get_agent(agent.id) == agent
         assert (await store.get(session_id)).agent == agent.snapshot()
 
     with closing(sqlite3.connect(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (7 if fail else 8,)
+        assert db.execute("PRAGMA user_version").fetchone() == (7 if fail else 9,)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         tables = db.execute("SELECT name FROM sqlite_master WHERE name = 'skills'").fetchall()
         assert tables
@@ -167,6 +171,10 @@ async def test_managed_names_patch_and_pagination(
         skill_store.create_managed_skill(replace(first, id="b")),
         return_exceptions=True,
     )
+    assert all(
+        not isinstance(result, BaseException) or isinstance(result, SkillNameConflict)
+        for result in results
+    ), [repr(result) for result in results]
     assert sum(isinstance(result, Skill) for result in results) == 1
     assert sum(isinstance(result, SkillNameConflict) for result in results) == 1
     saved = next(result for result in results if isinstance(result, Skill))
@@ -265,7 +273,7 @@ async def test_attachment_delete_and_capture_races(
             await skill_store.get_skill(skill.id)
 
 
-async def test_archived_reference_and_schema_eight_reopen(
+async def test_archived_reference_and_schema_nine_reopen(
     skill_store: InMemorySessionStore | SqliteSessionStore,
 ) -> None:
     skill = await skill_store.create_skill(Skill("skill", "Name", "Use", "body"))
@@ -281,7 +289,76 @@ async def test_archived_reference_and_schema_eight_reopen(
         path = skill_store.db_path
         await skill_store.aclose()
         reopened = SqliteSessionStore(path)
-        assert await reopened.schema_version() == 8
+        assert await reopened.schema_version() == 9
         assert await reopened.get(session.id) == session
         assert await reopened.get_skill(skill.id) == skill
         assert not path.with_suffix(".db.bak-7").exists()
+
+
+@pytest.mark.asyncio
+async def test_managed_link_replacement_preserves_named_attachments(
+    skill_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    first = await skill_store.create_skill(Skill("first", "Before", "Use", "body"))
+    second = await skill_store.create_skill(Skill("second", "Second", "Use", "body"))
+    agent = await skill_store.create_agent(
+        Agent("agent-names", "Agent", skill_ids=(first.id,), skill_names=("local-guide",))
+    )
+    updated = await skill_store.patch_agent(
+        agent.id, lambda current: replace(current, skill_ids=(second.id,))
+    )
+    assert updated.skill_ids == (second.id,)
+    assert updated.skill_names == ("local-guide",)
+    await skill_store.patch_skill(first.id, lambda current: replace(current, name="Renamed"))
+    assert (await skill_store.get_agent(agent.id)).skill_names == ("local-guide",)
+
+
+@pytest.mark.asyncio
+async def test_v8_to_v9_migration_preserves_managed_links_sessions_and_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "skills-v8.db"
+    all_migrations = sqlite_store.MIGRATIONS
+    with monkeypatch.context() as legacy:
+        legacy.setattr(sqlite_store, "SCHEMA_VERSION", 8)
+        legacy.setattr(sqlite_store, "MIGRATIONS", all_migrations[:-1])
+        old = SqliteSessionStore(path)
+        skill = await old.create_skill(Skill("managed", "Managed", "Use", "body"))
+        agent = await old.create_agent(Agent("agent", "Agent", skill_ids=(skill.id,)))
+        session_id = "legacy-session"
+        async with old._connect() as conn:
+            await conn.execute(
+                "INSERT INTO sessions (id, agent_id, title, created_at, updated_at, agent_ref) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    session_id,
+                    agent.id,
+                    "Legacy",
+                    "2026-01-01T00:00:00Z",
+                    "2026-01-01T00:00:00Z",
+                    agent.id,
+                ),
+            )
+            await conn.execute(
+                "INSERT INTO messages (session_id, seq, role, content_json, tool_calls, "
+                "created_at, id, author_json) "
+                "VALUES (?, 1, 'user', ?, '[]', ?, ?, ?)",
+                (
+                    session_id,
+                    '[{"type":"text","text":"kept"}]',
+                    "2026-01-01T00:00:00Z",
+                    "history",
+                    '{"kind":"human","id":"local-human"}',
+                ),
+            )
+            await conn.commit()
+        await old.aclose()
+
+    upgraded = SqliteSessionStore(path)
+    assert await upgraded.schema_version() == 9
+    assert (await upgraded.get_agent(agent.id)).skill_ids == (skill.id,)
+    assert (await upgraded.get(session_id)).messages[0].id == "history"
+    with closing(sqlite3.connect(f"{path}.bak-8")) as backup:
+        assert backup.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert backup.execute("PRAGMA user_version").fetchone() == (8,)
+    await upgraded.aclose()

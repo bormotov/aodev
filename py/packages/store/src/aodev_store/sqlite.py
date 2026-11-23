@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -57,7 +58,7 @@ from aodev_store.message_codec import (
 )
 
 AGENT_SCHEMA_VERSION = 6
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # The schema version that added message authors. Databases below it are
 # backfilled with an author identity when they are upgraded.
@@ -200,11 +201,18 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         ALTER TABLE sessions DROP COLUMN agent;
         """,
     ),
+    (
+        9,
+        """
+        ALTER TABLE agents ADD COLUMN workspace_id TEXT;
+        ALTER TABLE agents ADD COLUMN skill_names_json TEXT NOT NULL DEFAULT '[]';
+        """,
+    ),
 )
 
 
 _AGENT_SELECT = """
-    SELECT id, config, project_label, archived,
+    SELECT id, config, project_label, archived, workspace_id, skill_names_json,
         (SELECT json_group_array(skill_id) FROM (
             SELECT skill_id FROM agent_skills WHERE agent_id = agents.id ORDER BY position
         )) AS skill_ids
@@ -220,6 +228,8 @@ def _agent_to_json(agent: Agent | AgentConfig) -> str:
         "max_steps": agent.max_steps,
         "backend_id": agent.backend_id,
         "model": agent.model,
+        "workspace_id": getattr(agent, "workspace_id", None),
+        "skill_names": list(getattr(agent, "skill_names", ())),
     }
     if isinstance(agent, AgentConfig) and agent.skills:
         data["skills"] = [asdict(skill) for skill in agent.skills]
@@ -247,6 +257,8 @@ def _agent_from_json(text: str | None) -> AgentConfig | None:
         backend_id=data.get("backend_id", "stub"),
         model=data.get("model"),
         skills=tuple(Skill(**skill) for skill in data.get("skills", ())),
+        workspace_id=data.get("workspace_id"),
+        skill_names=tuple(data.get("skill_names", ())),
     )
 
 
@@ -303,6 +315,7 @@ class SqliteSessionStore:
         self._path = Path(path)
         self._clock = clock or SystemClock()
         self._ids = ids or Uuid4IdGenerator()
+        self._setup_lock = asyncio.Lock()
 
     @property
     def db_path(self) -> Path:
@@ -312,11 +325,12 @@ class SqliteSessionStore:
     @asynccontextmanager
     async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
         self._ensure_permissions()
-        conn = await aiosqlite.connect(str(self._path))
+        conn = await aiosqlite.connect(str(self._path), timeout=5.0)
         conn.row_factory = aiosqlite.Row
         try:
-            await self._apply_settings(conn)
-            await self._apply_migrations(conn)
+            async with self._setup_lock:
+                await self._apply_settings(conn)
+                await self._apply_migrations(conn)
             yield conn
         finally:
             await conn.close()
@@ -344,7 +358,9 @@ class SqliteSessionStore:
         os.chmod(self._path, 0o600)
 
     async def _apply_settings(self, conn: aiosqlite.Connection) -> None:
-        await conn.execute("PRAGMA journal_mode=WAL")
+        mode = await (await conn.execute("PRAGMA journal_mode")).fetchone()
+        if mode is None or str(mode[0]).lower() != "wal":
+            await conn.execute("PRAGMA journal_mode=WAL")
         await conn.execute("PRAGMA foreign_keys=ON")
         await conn.execute("PRAGMA busy_timeout=5000")
         await conn.commit()
@@ -408,8 +424,10 @@ class SqliteSessionStore:
             if _agent_from_json(row["agent"]) is None and row["agent_ref"] not in recoverable
         }
         for agent_id in unresolved:
-            agent = await self._require_agent(conn, agent_id)
-            if agent.name == "Legacy agent":
+            cursor = await conn.execute("SELECT config FROM agents WHERE id = ?", (agent_id,))
+            row = await cursor.fetchone()
+            agent = _agent_from_json(row["config"]) if row is not None else None
+            if agent is None or agent.name == "Legacy agent":
                 await conn.execute(
                     "UPDATE agents SET inline_predecessor = ? "
                     "WHERE id = ? AND inline_predecessor IS NULL",
@@ -691,19 +709,35 @@ class SqliteSessionStore:
     async def _insert_agent(
         self, conn: aiosqlite.Connection, agent: Agent, inline_predecessor: str | None = None
     ) -> None:
-        cursor = await conn.execute(
-            """
-            INSERT INTO agents (id, config, project_label, archived, inline_predecessor)
-            VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
-            """,
-            (
-                agent.id,
-                _agent_to_json(agent),
-                agent.project_label,
-                agent.archived,
-                inline_predecessor,
-            ),
-        )
+        columns = await (await conn.execute("PRAGMA table_info(agents)")).fetchall()
+        has_context = any(row["name"] == "workspace_id" for row in columns)
+        if has_context:
+            cursor = await conn.execute(
+                "INSERT INTO agents (id, config, project_label, archived, inline_predecessor, "
+                "workspace_id, skill_names_json) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO NOTHING",
+                (
+                    agent.id,
+                    _agent_to_json(agent),
+                    agent.project_label,
+                    agent.archived,
+                    inline_predecessor,
+                    agent.workspace_id,
+                    json.dumps(agent.skill_names, ensure_ascii=False),
+                ),
+            )
+        else:
+            cursor = await conn.execute(
+                "INSERT INTO agents (id, config, project_label, archived, inline_predecessor) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+                (
+                    agent.id,
+                    _agent_to_json(agent),
+                    agent.project_label,
+                    agent.archived,
+                    inline_predecessor,
+                ),
+            )
         if cursor.rowcount == 0:
             raise AgentConflict(agent.id, "identity already exists")
         if agent.skill_ids:
@@ -720,6 +754,8 @@ class SqliteSessionStore:
             project_label=row["project_label"],
             archived=bool(row["archived"]),
             skill_ids=tuple(json.loads(row["skill_ids"])),
+            workspace_id=row["workspace_id"],
+            skill_names=tuple(json.loads(row["skill_names_json"])),
         )
 
     async def _require_agent(self, conn: aiosqlite.Connection, agent_id: str) -> Agent:
@@ -793,8 +829,16 @@ class SqliteSessionStore:
         if updated.skill_ids != current.skill_ids:
             await self._replace_skill_links(conn, updated)
         await conn.execute(
-            "UPDATE agents SET config = ?, project_label = ? WHERE id = ?",
-            (_agent_to_json(updated), updated.project_label, updated.id),
+            "UPDATE agents SET config = ?, project_label = ?, workspace_id = ?, "
+            "skill_names_json = ? "
+            "WHERE id = ?",
+            (
+                _agent_to_json(updated),
+                updated.project_label,
+                updated.workspace_id,
+                json.dumps(updated.skill_names, ensure_ascii=False),
+                updated.id,
+            ),
         )
         return updated
 

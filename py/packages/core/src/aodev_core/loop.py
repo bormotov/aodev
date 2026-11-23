@@ -227,8 +227,13 @@ class AgentLoop:
             tool_specs += (skill_loader.spec,)
             summaries = json.dumps(
                 [
-                    {"skill_id": skill.id, "name": skill.name, "description": skill.description}
-                    for skill in skills
+                    {
+                        "skill_id": skill.id,
+                        "name": skill.name,
+                        "description": skill.description,
+                        "origin": agent.skill_origins[index] if agent.skill_origins else "global",
+                    }
+                    for index, skill in enumerate(skills)
                 ],
                 ensure_ascii=False,
             )

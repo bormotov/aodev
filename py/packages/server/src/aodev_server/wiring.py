@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from aodev_core.domain import AgentConfig
+from aodev_core.domain import AgentConfig, SkillContext
 from aodev_core.loop import AgentLoop
 
 from aodev_server.composition import (
@@ -29,6 +29,7 @@ class Graph:
     loop: AgentLoop
     agent: AgentConfig
     session_id: str
+    skill_context: SkillContext = SkillContext()
 
 
 async def build_graph(
@@ -44,6 +45,7 @@ async def build_graph(
     exec_enabled: bool = False,
     edit_enabled: bool = False,
     write_enabled: bool = False,
+    skill_context: SkillContext | None = None,
 ) -> Graph:
     """Build the agent graph from a resolved backend configuration.
 
@@ -87,4 +89,9 @@ async def build_graph(
             backend_models=backend_models,
         )
         session = await store.create(agent, title=title)
-    return Graph(loop=loop, agent=agent, session_id=session.id)
+    context = skill_context or (
+        SkillContext("configured-workspace", str(workspace_root))
+        if workspace_root is not None
+        else SkillContext()
+    )
+    return Graph(loop=loop, agent=agent, session_id=session.id, skill_context=context)

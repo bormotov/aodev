@@ -146,8 +146,10 @@ Rules for changing the API contract:
   exists only when verbose output is requested. The console sink colors `DEBUG`/`INFO` cyan, `WARNING`
   yellow and `ERROR`/`CRITICAL` red when stderr is a terminal; `NO_COLOR` disables that, and the file
   sink is always plain with no ANSI escapes. `INFO` and above carry ids, counts, steps, durations and
-  outcomes only, with sanitized values allowed in configuration audit records. Message, prompt and
-  tool-argument text is `DEBUG`-only.
+  outcomes only, with sanitized values allowed in configuration audit records. Disk Skill discovery
+  additionally emits one `INFO` record per valid candidate with its full canonical absolute path,
+  ID, normalized name, scope origin and source layout; it excludes descriptions, bodies and raw
+  frontmatter. Message, prompt and tool-argument text is `DEBUG`-only.
 - Linting and formatting: `ruff`, configured in the root `pyproject.toml`. A static type checker has
   not been selected yet; choose one via an ADR before adding it to the dev group.
 - CLI: Python entry points use **Typer**. `aodev-server` exposes the `aodev` console script
@@ -179,6 +181,17 @@ Rules for changing the API contract:
   root must be an absolute path to an existing directory and is resolved at startup; a relative,
   missing or non-directory root is a configuration error before any turn runs, and omitting the key
   keeps the file tools disabled. Only point it at material the model may read.
+- Disk Skills: regular CLI and server turns use the configured workspace root as their default Skill
+  context. Internal callers may supply an active project directory belonging to that workspace;
+  project context is never inferred from the process working directory. Discovery reads root-level
+  `*.md` files and nested `SKILL.md` packages from `.claude/skills`, `.agents/skills` and
+  `.opencode/skills`. Hidden entries, `node_modules`, paths escaping the selected root, and content
+  inside a discovered Skill package are skipped. Valid UTF-8 Markdown may start with YAML
+  frontmatter containing `name` and `description`; missing metadata falls back to the file or
+  package name and an empty description. The current directory trust policy allows explicitly
+  selected workspace and project roots. Disk Skills are read live, read-only, and apply only when
+  their names are explicitly attached to the agent. A project definition overrides a workspace
+  definition, which overrides a managed global Skill; only the active project is considered.
 - Workspace execution: an optional `[workspace] exec_enabled = true` in the config file additionally
   enables the `exec` agent tool for `run`, `chat` and the regular server. The root must be an absolute
   path to an existing directory and is resolved at startup; a relative, missing or non-directory
@@ -334,6 +347,12 @@ Rules for changing the API contract:
   Unknown Skills use `skill_not_found` (404), name conflicts use `skill_name_conflict` (409), and
   deletion while attached to any agent, including archived agents, uses `skill_in_use` (409).
   Schema version remains 7.
+
+- Disk Skill attachments: SQLite schema version 9 adds an optional agent workspace binding and
+  ordered named Skill attachments. Existing agents migrate with no workspace binding and no named
+  attachments; managed Skill links, sessions and history are preserved. To roll back, stop the server
+  and restore the verified `<database>.bak-8` with matching version 8 code. Restoring discards
+  writes made after the upgrade.
 
 - Viewer identity: `GET /v1/me` (operation id `getMe`) returns the current viewer as a participant.
   It rides the existing bearer flow rather than the public path list, so it answers `401` with a

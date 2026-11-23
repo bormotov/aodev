@@ -11,6 +11,7 @@ from aodev_core.domain import (
     CompletionChunk,
     CompletionRequest,
     Done,
+    SkillContext,
     TextDelta,
     ToolMode,
 )
@@ -95,6 +96,21 @@ async def test_build_graph_selects_non_default_backend():
     assert graph.agent.backend_id == "other"
     assert isinstance(graph.loop._backend, StubInferenceBackend)
     assert graph.loop._backend.name == "other"
+
+
+@pytest.mark.asyncio
+async def test_build_graph_uses_workspace_default_and_accepts_explicit_project(tmp_path):
+    workspace = tmp_path / "workspace"
+    project = tmp_path / "external-project"
+    graph = await build_graph(
+        make_loaded_backends(),
+        InMemorySessionStore(),
+        workspace_root=workspace,
+        skill_context=SkillContext("workspace-id", str(workspace), "project-id", str(project)),
+    )
+    assert graph.skill_context == SkillContext(
+        "workspace-id", str(workspace), "project-id", str(project)
+    )
 
 
 @pytest.mark.asyncio

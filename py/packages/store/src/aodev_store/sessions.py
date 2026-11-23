@@ -253,6 +253,8 @@ class InMemorySessionStore:
                 project_label=current.project_label,
                 archived=current.archived,
                 skill_ids=current.skill_ids,
+                workspace_id=current.workspace_id,
+                skill_names=current.skill_names,
             )
         return record
 

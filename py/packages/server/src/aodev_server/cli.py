@@ -18,7 +18,7 @@ from urllib.parse import urlencode
 import typer
 import uvicorn
 from aodev_core.authors import AGENT_KIND
-from aodev_core.domain import BackendConfig, ReasoningPart, TextPart
+from aodev_core.domain import BackendConfig, ReasoningPart, SkillContext, TextPart
 from aodev_core.errors import AmbiguousSessionId, SessionNotFound
 from aodev_core.events import (
     AgentEvent,
@@ -71,6 +71,7 @@ from aodev_server.managed_config import (
     setup_resolved_logging,
 )
 from aodev_server.managed_store import ManagedConfigurationStore
+from aodev_server.skill_discovery import resolve_effective_agent
 from aodev_server.system_config import (
     build_system_config,
     build_system_config_sources,
@@ -466,7 +467,8 @@ async def _run_turn(
     """Consume one turn, stream the reply to stdout, and return it (or None on failure)."""
 
     reply_written = False
-    async for event in graph.loop.run(graph.agent, graph.session_id, user_input=user_input):
+    agent = resolve_effective_agent(graph.agent, getattr(graph, "skill_context", SkillContext()))
+    async for event in graph.loop.run(agent, graph.session_id, user_input=user_input):
         if show_events:
             _echo_service(_format_event(event))
         if isinstance(event, ModelDelta) and event.part == "text":

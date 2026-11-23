@@ -1,0 +1,67 @@
+import pytest
+from aodev_core.domain import Agent, Skill, SkillContext
+from aodev_core.skill_context import (
+    SkillCandidate,
+    agent_can_attach_candidate,
+    agent_can_use_context,
+    resolve_attached_skills,
+)
+
+
+def test_context_supports_global_only_and_project_without_directory():
+    assert SkillContext() == SkillContext(None, None, None, None)
+    # Project directory selection is optional: callers use a workspace-only context.
+    assert SkillContext("w", "/workspace")
+    with pytest.raises(ValueError):
+        SkillContext(project_id="p", project_root="/project")
+
+
+def test_workspace_identity_limits_bound_agent():
+    agent = Agent("a", "Agent", workspace_id="w1")
+    assert agent_can_use_context(agent, SkillContext("w1", "/one"))
+    assert not agent_can_use_context(agent, SkillContext("w2", "/two"))
+    assert agent_can_use_context(Agent("global", "Global"), SkillContext("w2", "/two"))
+
+
+def test_attachment_visibility_allows_global_agent_any_workspace():
+    local = SkillCandidate(Skill("local", "local", "", ""), "project", "w1", "p")
+    other = SkillCandidate(Skill("other", "other", "", ""), "project", "w2", "p")
+    global_skill = SkillCandidate(Skill("global", "global", "", ""), "global")
+    assert agent_can_attach_candidate(Agent("a", "A", workspace_id="w1"), local)
+    assert not agent_can_attach_candidate(Agent("a", "A", workspace_id="w1"), other)
+    assert agent_can_attach_candidate(Agent("global", "G"), other)
+    assert agent_can_attach_candidate(Agent("a", "A", workspace_id="w1"), global_skill)
+
+
+def test_resolves_attached_names_by_locality_and_skips_unattached_and_invisible():
+    ctx = SkillContext("w", "/workspace", "p", "/project")
+    candidates = (
+        SkillCandidate(Skill("global", " guide ", "global", "g"), "global"),
+        SkillCandidate(Skill("workspace", "guide", "workspace", "w"), "workspace", "w"),
+        SkillCandidate(Skill("project", "guide", "project", "p"), "project", "w", "p"),
+        SkillCandidate(Skill("sibling", "other", "sibling", "s"), "project", "w", "sibling"),
+        SkillCandidate(Skill("foreign", "foreign", "foreign", "f"), "workspace", "elsewhere"),
+    )
+    result = resolve_attached_skills(
+        Agent("a", "A", skill_names=(" guide ", "missing")), ctx, candidates
+    )
+    assert [(item.skill.id, item.skill.description, item.origin) for item in result] == [
+        ("project", "project", "project")
+    ]
+
+
+def test_workspace_fallback_and_deterministic_duplicate_choice():
+    ctx = SkillContext("w", "/workspace")
+    candidates = (
+        SkillCandidate(Skill("z", "guide", "z", "z"), "global"),
+        SkillCandidate(Skill("a", "guide", "a", "a"), "global"),
+        SkillCandidate(Skill("workspace", "guide", "workspace", "w"), "workspace", "w"),
+    )
+    result = resolve_attached_skills(Agent("a", "A", skill_names=("guide",)), ctx, candidates)
+    assert [(item.skill.id, item.origin) for item in result] == [("workspace", "workspace")]
+    global_only = resolve_attached_skills(
+        Agent("a", "A", workspace_id="other", skill_names=("guide",)),
+        ctx,
+        candidates[:2],
+    )
+    assert global_only[0].skill.id == "a"
