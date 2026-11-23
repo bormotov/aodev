@@ -52,7 +52,7 @@ async def test_fresh_database_gets_current_version(db_path: str) -> None:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert version == 7
+    assert version == 8
 
 
 async def test_newer_schema_is_refused(db_path: str) -> None:
@@ -144,7 +144,7 @@ async def test_session_creation_is_atomic_with_agent_lifecycle(db_path: str, mut
             assert outcome == await editor.get_agent(agent.id) == replace(agent, archived=True)
 
 
-async def test_session_creation_captures_a_complete_agent_during_an_edit(db_path: str) -> None:
+async def test_session_creation_resolves_a_complete_agent_during_an_edit(db_path: str) -> None:
     creator = SqliteSessionStore(db_path)
     editor = SqliteSessionStore(db_path)
     original = await creator.create_agent(
@@ -171,10 +171,10 @@ async def test_session_creation_captures_a_complete_agent_during_an_edit(db_path
 
     assert session.agent_id == original.id
     assert session.agent in (
-        original.snapshot(default_model="model-one"),
-        updated.snapshot(default_model="model-two"),
+        original.snapshot(),
+        updated.snapshot(),
     )
-    assert (await editor.get(session.id)).agent == session.agent
+    assert (await editor.get(session.id)).agent == updated.snapshot()
     assert await creator.get_agent(original.id) == saved == updated
 
 
@@ -195,9 +195,12 @@ async def test_concurrent_inline_creates_share_one_successor(db_path: str) -> No
     assert not (await reopened.get_agent(successor_id)).archived
     assert (await reopened.get_agent(AGENT.id)).archived
     assert (await reopened.get(original.id)).agent_id == AGENT.id
-    assert (await reopened.get(one.id)).agent == one.agent
-    assert (await reopened.get(two.id)).agent == two.agent
+    current = (await reopened.get(two.id)).agent
+    assert (await reopened.get(one.id)).agent == current
+    assert (await reopened.get(two.id)).agent == current
     assert (await reopened.create(AGENT)).agent_id == successor_id
+    assert (await reopened.get(one.id)).agent == replace(AGENT, id=successor_id)
+    assert (await reopened.get(two.id)).agent == replace(AGENT, id=successor_id)
 
 
 async def test_file_mode_is_0600(db_path: str) -> None:

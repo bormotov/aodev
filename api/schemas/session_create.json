@@ -54,7 +54,7 @@
         "max_steps": {
           "type": "integer",
           "minimum": 1,
-          "default": 8,
+          "default": 100,
           "description": "Maximum number of backend calls per turn. In client mode this is\nthe per-turn call limit. In native mode the initial call consumes\none step and each attempted native tool call reserves one further\nstep before execution. The first over-budget call aborts generation\nwith `max_steps_exceeded`.\n",
           "deprecated": true
         },

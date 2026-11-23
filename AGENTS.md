@@ -248,8 +248,11 @@ Rules for changing the API contract:
 - Agent HTTP API: the authenticated `POST /v1/agents`, `GET /v1/agents`, `GET /v1/agents/{agent_id}`,
   `PATCH /v1/agents/{agent_id}` and `POST /v1/agents/{agent_id}/archive` operations manage durable agent
   records with a paginated list, merge patch and idempotent archive; archived records remain readable.
-  `createSession` accepts `agent_id` for creation by reference alongside the deprecated inline form, and
-  both capture an immutable configuration snapshot. These are advertised as the `agents` capability in
+  `createSession` accepts `agent_id` for creation by reference alongside the deprecated inline form;
+  sessions retain the agent reference and reads resolve its current configuration. Turns resolve settings
+  once at start, so agent and Skill edits apply to existing sessions on the next turn. Inline settings
+  persist to a durable agent for compatibility. The default maximum is 100 backend calls per turn.
+  These are advertised as the `agents` capability in
   `GET /v1/info` when the store supports them, and require a bearer token when authentication is enabled.
 - `llama-cpp-python` is a required dependency of `aodev-inference`, installed by default with
   `uv sync`. It is imported lazily, only when a `llamacpp` backend is created.
@@ -313,14 +316,19 @@ Rules for changing the API contract:
   older schema. Restoring the backup discards writes made after the upgrade.
 
 - Skills: SQLite schema version 7 adds reusable Markdown instruction records and agent attachments.
-  Sessions capture the full skill values at creation. Later edits and detachment affect new
-  sessions, and older snapshots decode with no skills. To roll back, stop the server and restore
+  Sessions resolve current Skill values from the referenced agent. Skill edits and detachment apply to
+  existing sessions on their next turn. To roll back the Skill migration, stop the server and restore
   the verified `<database>.bak-6` with matching version 6 code, or use the backup and code for
   the original version when upgrading from an older schema. Restoring discards later writes.
 
+- Session configuration: SQLite schema version 8 removes the copied agent configuration from
+  sessions; the durable agent record is the source of truth. The migration preserves session history,
+  message authors and legacy list-filter IDs. To roll back, stop the server and restore the verified
+  `<database>.bak-7` with matching version 7 code. Restoring discards later writes.
+
 - Skill HTTP API: servers advertising `skills` expose authenticated create, read, paginated list,
   merge patch and delete operations under `/v1/skills`. Agents accept and return ordered unique
-  `skill_ids`; sessions expose full immutable captured values under `agent.skills`. Managed Skill
+  `skill_ids`; full session responses expose current resolved values under `agent.skills`. Managed Skill
   names are globally unique and case-sensitive after `str.strip()` of leading and trailing
   whitespace. Existing duplicate records remain editable when their comparison name is retained.
   Unknown Skills use `skill_not_found` (404), name conflicts use `skill_name_conflict` (409), and
@@ -337,7 +345,8 @@ Rules for changing the API contract:
 
 - Session commands: `aodev run`/`aodev chat` continue a session with `--session ID` (unique prefix
   allowed) or `--last`, and `--title` names a new session; `--system-prompt` is rejected when
-  continuing. `aodev sessions {list,show,rename,delete,export}` manage sessions; `show --reasoning` reveals
+  continuing. The default maximum is 100 backend calls per turn; when continuing, the current agent
+  settings are used unless `--max-steps` is supplied for a turn. `aodev sessions {list,show,rename,delete,export}` manage sessions; `show --reasoning` reveals
   reasoning and `show --full` includes generation details. Text and Markdown views label every
   message with its author: a known participant label (currently the agent's name) or `kind:id` as
   the fallback, and a tool result keeps its `(reply to <call id>)` reference alongside its label.
@@ -396,7 +405,7 @@ Product code never imports `devtools` or `xtask`.
 - `just web-install`, `web-gen`, `web-gen-check`, `web-dev`, `web-build`, `web-test`,
   `web-lint`, `web-e2e` and `web-shots` are the web workflow entry points.
 - `just web-shots` writes deterministic review screenshots (conversation, empty chat, System,
-  narrow viewport, Skills management, Agent selection and captured Skill bodies across blue,
+  narrow viewport, Skills management, Agent selection and current attached Skill bodies across blue,
   brown and sand palettes in both themes) to the
   git-ignored `web/screenshots/`. It serves
   the built UI over fixed API fixtures with a fixed browser clock, locale and time zone so the
@@ -429,10 +438,10 @@ Product code never imports `devtools` or `xtask`.
   says so; it is not server-side search. Keep paging, rename and delete working alongside them.
 - When the server advertises `agents`, the sidebar exposes Agents and New chat. New chat selects an
   active agent by ID and remembers the last successful choice per API base URL. Conversation identity
-  and captured settings come from the session response, not a fresh agent lookup.
+  and current settings come from the session response, not a fresh client-side agent lookup.
 - When the server advertises `skills`, the sidebar exposes Skills at `#/skills`. Direct navigation
   without that capability shows an unavailable state inside the authenticated shell and makes no
-  Skill requests; session-captured Skills remain viewable independently of this capability.
+  Skill requests; session-resolved Skills already supplied by the server remain viewable independently of this capability.
 
 ## 9. Commands
 

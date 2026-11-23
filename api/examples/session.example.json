@@ -4,7 +4,7 @@
   "agent": {
     "system_prompt": "You are a helpful assistant.",
     "backend_id": "stub",
-    "max_steps": 8,
+    "max_steps": 100,
     "model": null,
     "skills": [
       {

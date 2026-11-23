@@ -360,15 +360,15 @@ export function ConversationDetails({
                 {session.agent.skills === undefined ? (
                   ui.notAvailable
                 ) : session.agent.skills.length === 0 ? (
-                  ui.noCapturedSkills
+                  ui.noAttachedSkills
                 ) : (
-                  <ul className="captured-skills">
+                  <ul className="session-skills">
                     {session.agent.skills.map((skill) => (
                       <li key={skill.id}>
-                        <details className="captured-skill">
+                        <details className="session-skill">
                           <summary>{skill.name}</summary>
                           <p>{skill.description}</p>
-                          <div className="captured-skill-body">
+                          <div className="session-skill-body">
                             <MarkdownText value={skill.body} />
                           </div>
                         </details>
@@ -741,7 +741,12 @@ export function Chat({
               {ui.copySessionId}
             </Menu.Item>
           )}
-          <Menu.Item onSelect={() => setDetailsOpen(true)}>
+          <Menu.Item
+            onSelect={() => {
+              setDetailsOpen(true);
+              void session.refetch();
+            }}
+          >
             {ui.details}
           </Menu.Item>
           {sessionData && (

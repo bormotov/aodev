@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://aodev.dev/schemas/session.json",
   "title": "Session",
-  "description": "A conversation context and its ordered history. The agent configuration is stored with the session as an immutable snapshot.",
+  "description": "A conversation context and its ordered history. The session references an agent and resolves its current configuration when read.",
   "type": "object",
   "required": [
     "id",
@@ -28,7 +28,7 @@
         "object",
         "null"
       ],
-      "description": "Immutable agent configuration snapshot, or null when history has no usable snapshot.",
+      "description": "Current configuration of the referenced agent, or null when no agent can be resolved.",
       "required": [
         "system_prompt",
         "backend_id",
@@ -54,11 +54,11 @@
             "string",
             "null"
           ],
-          "description": "Captured model reference. Null uses the backend default."
+          "description": "Current model reference. Null uses the backend default."
         },
         "skills": {
           "type": "array",
-          "description": "Full immutable Skill values captured at session creation. Present when skills is advertised.",
+          "description": "Current full Skill values attached to the agent. Present when skills is advertised.",
           "items": {
             "$ref": "#/$defs/Skill"
           }
@@ -170,7 +170,7 @@
       "agent": {
         "system_prompt": "You are a helpful assistant.",
         "backend_id": "stub",
-        "max_steps": 8,
+        "max_steps": 100,
         "model": null,
         "skills": [
           {
@@ -205,7 +205,7 @@
       "agent": {
         "system_prompt": "You are a helpful assistant.",
         "backend_id": "stub",
-        "max_steps": 8,
+        "max_steps": 100,
         "model": null,
         "skills": []
       },

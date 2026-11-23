@@ -10,13 +10,7 @@ color convention.
 
 ### Requirement: `aodev run` performs one turn
 
-`aodev run PROMPT` SHALL create one session or continue an existing one, run one turn with the
-prompt, and write only the reply text to stdout. Without `--session` a new session is created and its
-id is printed to stderr. With `--session ID` (or `--last`) the turn continues that session using its
-stored agent snapshot; `ID` may be a unique prefix. On a continued session `--backend` and
-`--max-steps` apply to that run only, and `--system-prompt` is rejected with exit code 2. The reply
-text MUST be written as the backend's text deltas arrive, without waiting for the whole completion.
-When the turn fails it MUST write the reason and detail to stderr and exit with code 1.
+`aodev run PROMPT` SHALL create one session or continue an existing one, run one turn with the prompt, and write only the reply text to stdout. Without `--session` a new session is created and its ID is printed to stderr. With `--session ID` (or `--last`) the turn continues that session using the current configuration of its referenced agent; `ID` may be a unique prefix. On a continued session `--backend` and `--max-steps` apply to that run only, and `--system-prompt` is rejected with exit code 2. The default maximum step count SHALL be 100 unless explicitly configured. The reply text MUST be written as the backend's text deltas arrive, without waiting for the whole completion. When the turn fails it MUST write the reason and detail to stderr and exit with code 1.
 
 #### Scenario: Successful single turn
 
@@ -24,15 +18,15 @@ When the turn fails it MUST write the reason and detail to stderr and exit with 
 - **THEN** stdout contains the reply text
 - **AND** the exit code is 0
 
-#### Scenario: New session id is printed to stderr
+#### Scenario: New session ID is printed to stderr
 
 - **WHEN** `aodev run "hello"` runs without `--session`
-- **THEN** stderr contains the new session id
+- **THEN** stderr contains the new session ID
 
-#### Scenario: Continue by full id
+#### Scenario: Continue by full ID
 
 - **WHEN** `aodev run "hello" --session <id>` continues an existing session
-- **THEN** the turn runs with the session's stored agent snapshot and history
+- **THEN** the turn uses the current agent configuration and the session history
 
 #### Scenario: Continue by unique prefix
 
@@ -61,12 +55,14 @@ When the turn fails it MUST write the reason and detail to stderr and exit with 
 - **THEN** each delta is written to stdout as it arrives
 - **AND** the concatenation of the written text equals the final reply
 
+#### Scenario: Default maximum steps
+
+- **WHEN** `aodev run` starts a turn without an explicit maximum step setting
+- **THEN** the turn allows up to 100 backend calls
+
 ### Requirement: `aodev chat` runs one turn per input line
 
-`aodev chat` SHALL read lines from stdin until end of input or an empty line, run one turn per
-non-empty line in a single session, and share history across those turns. Without `--session` a new
-session is created; with `--session ID` or `--last` it continues an existing session using its stored
-agent snapshot. Replies MUST be written to stdout as their text deltas arrive.
+`aodev chat` SHALL read lines from stdin until end of input or an empty line, run one turn per non-empty line in a single session, and share history across those turns. Without `--session` a new session is created; with `--session ID` or `--last` it continues an existing session using the current configuration of its referenced agent. The default maximum step count SHALL be 100 unless explicitly configured. Replies MUST be written to stdout as their text deltas arrive.
 
 #### Scenario: Shared history
 
@@ -87,7 +83,12 @@ agent snapshot. Replies MUST be written to stdout as their text deltas arrive.
 #### Scenario: Chat continues an existing session
 
 - **WHEN** `aodev chat --session <id>` runs against an existing session
-- **THEN** turns continue that session using its stored agent snapshot
+- **THEN** turns use the current agent configuration and the session's stored history
+
+#### Scenario: Default maximum steps
+
+- **WHEN** `aodev chat` starts a turn without an explicit maximum step setting
+- **THEN** the turn allows up to 100 backend calls
 
 ### Requirement: Commands accept the documented options
 

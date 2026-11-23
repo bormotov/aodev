@@ -66,8 +66,8 @@ def test_messages_support_four_roles() -> None:
     assert all(message.text == "text" for message in messages)
 
 
-def test_agent_config_defaults_to_eight_steps() -> None:
-    assert AgentConfig(id="agent-1", name="default").max_steps == 8
+def test_agent_config_defaults_to_100_steps() -> None:
+    assert AgentConfig(id="agent-1", name="default").max_steps == 100
 
 
 def test_agent_config_defaults_to_the_stub_backend() -> None:

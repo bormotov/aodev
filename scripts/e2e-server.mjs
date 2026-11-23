@@ -377,7 +377,7 @@ async function handleApi(req, res, url) {
       agent: {
         system_prompt: body.system_prompt ?? "",
         backend_id: body.backend_id ?? BACKENDS[0].id,
-        max_steps: body.max_steps ?? 8,
+        max_steps: body.max_steps ?? 100,
       },
       title: "",
       created_at: ts,

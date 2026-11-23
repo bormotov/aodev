@@ -104,7 +104,7 @@ it("shows a missing session view with a link back", async () => {
   expect(screen.queryByLabelText("Message")).toBeNull();
 });
 
-it("shows the configured agent label and captured identity and model in Details", async () => {
+it("shows the current agent identity and model in Details", async () => {
   mocks.get.mockImplementation(async (path: string) => {
     if (path === "/sessions/{session_id}")
       return {
@@ -114,7 +114,7 @@ it("shows the configured agent label and captured identity and model in Details"
           agent_id: "agent-1",
           agent: {
             backend_id: "stub",
-            system_prompt: "captured",
+            system_prompt: "current prompt",
             max_steps: 4,
             model: "model-v1",
           },
@@ -135,7 +135,7 @@ it("shows the configured agent label and captured identity and model in Details"
           agent_id: "agent-1",
           agent: {
             backend_id: "stub",
-            system_prompt: "captured",
+            system_prompt: "current prompt",
             max_steps: 4,
             model: "model-v1",
           },
@@ -147,7 +147,41 @@ it("shows the configured agent label and captured identity and model in Details"
   );
   expect(await screen.findByText("agent-1")).toBeTruthy();
   expect(screen.getByText("model-v1")).toBeTruthy();
-  expect(screen.getByText("captured")).toBeTruthy();
+  expect(screen.getByText("current prompt")).toBeTruthy();
+});
+
+it("refreshes Details from the current agent while a turn is active", async () => {
+  const user = userEvent.setup();
+  let sessionReads = 0;
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}") {
+      sessionReads += 1;
+      return {
+        data: {
+          id: "s1",
+          title: "",
+          agent_id: "agent-1",
+          active_turn_id: "turn-1",
+          agent: {
+            backend_id: "stub",
+            system_prompt: sessionReads === 1 ? "before edit" : "after edit",
+            max_steps: sessionReads === 1 ? 4 : 19,
+            skills: [],
+          },
+          participants: [{ kind: "agent", id: "agent-1", label: "Writer" }],
+        },
+      };
+    }
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    return { data: { items: [], next_cursor: null } };
+  });
+  renderChat();
+  await screen.findByText("Agent Writer");
+  await user.click(screen.getByRole("button", { name: "More actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Details" }));
+  expect(await screen.findByText("after edit")).toBeTruthy();
+  expect(screen.getByText("19")).toBeTruthy();
+  expect(sessionReads).toBe(2);
 });
 
 it("opens Conversation Details from the header menu", async () => {
@@ -189,7 +223,7 @@ it("uses the agent ID as the header fallback and keeps legacy sessions valid", a
   expect(await screen.findByText("Agent agent-fallback")).toBeTruthy();
 });
 
-it("shows immutable captured Skills with the safe Markdown renderer", () => {
+it("shows the current attached Skill values with the safe Markdown renderer", () => {
   render(
     <ConversationDetails
       session={
@@ -222,12 +256,12 @@ it("shows immutable captured Skills with the safe Markdown renderer", () => {
   expect(document.querySelector("script")).toBeNull();
   expect(document.querySelector("img")).toBeNull();
   expect(
-    document.querySelector(".captured-skill-body a")?.getAttribute("rel"),
+    document.querySelector(".session-skill-body a")?.getAttribute("rel"),
   ).toBe("noopener noreferrer");
   expect(mocks.get).not.toHaveBeenCalledWith("/skills", expect.anything());
 });
 
-it("distinguishes an empty Skill capture from unavailable legacy data", () => {
+it("distinguishes no attached Skills from unavailable Skill data", () => {
   const empty = render(
     <ConversationDetails
       session={
@@ -246,7 +280,7 @@ it("distinguishes an empty Skill capture from unavailable legacy data", () => {
     />,
   );
   expect(
-    screen.getByText("No Skills were attached when this session was created."),
+    screen.getByText("No Skills are attached to this agent."),
   ).toBeTruthy();
   empty.unmount();
   render(

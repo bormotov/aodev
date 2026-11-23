@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -23,8 +24,11 @@ from aodev_core.domain import (
     Capabilities,
     Completion,
     Done,
+    Skill,
     TextDelta,
     TextPart,
+    ToolCall,
+    ToolCallChunk,
     ToolMode,
     Turn,
     UserMessage,
@@ -65,6 +69,36 @@ class ScriptedBackend:
         if completion.content is not None:
             yield TextDelta(completion.content)
         yield Done(finish_reason=completion.finish_reason)
+
+
+class GatedSkillBackend:
+    """Pauses the first Skill load so the agent can be edited mid-turn."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
+    def __init__(self, skill_id: str) -> None:
+        self.started = asyncio.Event()
+        self.released = asyncio.Event()
+        self.requests = []
+        self.skill_id = skill_id
+
+    async def stream(self, request):
+        self.requests.append(request)
+        call_index = len(self.requests)
+        if call_index == 1:
+            self.started.set()
+            await self.released.wait()
+        if call_index in (1, 3):
+            yield ToolCallChunk(
+                ToolCall(
+                    id=f"load-{call_index}",
+                    name="load_skill",
+                    arguments={"skill_id": self.skill_id},
+                )
+            )
+        else:
+            yield TextDelta("reply")
+        yield Done()
 
 
 class BlockingBackend:
@@ -658,7 +692,7 @@ async def test_ollama_concurrent_turns_keep_their_models_through_tool_calls() ->
 
 
 @pytest.mark.asyncio
-async def test_ollama_turn_override_uses_target_default_and_snapshot_resumes() -> None:
+async def test_ollama_turn_override_uses_target_default_and_current_agent_resumes() -> None:
     store = InMemorySessionStore()
     requested: list[tuple[str, str]] = []
 
@@ -712,7 +746,7 @@ async def test_ollama_turn_override_uses_target_default_and_snapshot_resumes() -
 
 
 @pytest.mark.asyncio
-async def test_turn_uses_captured_backend_and_model_binding():
+async def test_turn_uses_agent_backend_and_model_binding():
     store = InMemorySessionStore()
     session = await store.create(
         AgentConfig(
@@ -736,7 +770,7 @@ async def test_turn_uses_captured_backend_and_model_binding():
 
 
 @pytest.mark.asyncio
-async def test_backend_override_is_temporary_and_snapshot_resumes():
+async def test_backend_override_is_temporary_and_current_agent_resumes():
     store = InMemorySessionStore()
     session = await store.create(
         AgentConfig(id="agent-1", name="aodev", backend_id="stub", model="captured-model")
@@ -755,7 +789,7 @@ async def test_backend_override_is_temporary_and_snapshot_resumes():
     stored = await store.get(session.id)
     assert stored.agent.backend_id == "stub"
     assert stored.agent.model == "captured-model"
-    # A later turn without overrides resumes the original snapshot.
+    # A later turn without overrides uses the current persisted agent settings.
     turn2 = await runner.start_turn(session.id, _user_message(message_id="msg-2"))
     await _wait_for_terminal(runner, turn2.id)
     assert stub.calls == 1
@@ -766,7 +800,7 @@ async def test_backend_override_is_temporary_and_snapshot_resumes():
 
 
 @pytest.mark.asyncio
-async def test_edited_agent_does_not_change_session_snapshot():
+async def test_agent_edits_apply_to_existing_sessions():
     store = InMemorySessionStore()
     session = await store.create(
         AgentConfig(
@@ -792,9 +826,49 @@ async def test_edited_agent_does_not_change_session_snapshot():
     turn = await runner.start_turn(session.id, _user_message())
     await _wait_for_terminal(runner, turn.id)
     stored = await store.get(session.id)
-    assert stored.agent.system_prompt == "original prompt"
-    assert stored.agent.model == "original-model"
-    # The durable agent record keeps its edited values.
+    assert stored.agent.system_prompt == "edited prompt"
+    assert stored.agent.model == "edited-model"
     edited = await store.get_agent("agent-1")
     assert edited.system_prompt == "edited prompt"
     assert edited.model == "edited-model"
+
+
+@pytest.mark.asyncio
+async def test_running_turn_keeps_resolved_agent_and_skill_until_next_turn():
+    store = InMemorySessionStore()
+    skill = Skill("skill-live", "Instructions", "Initial description", "Initial body")
+    await store.create_skill(skill)
+    agent = await store.create_agent(
+        Agent(
+            id="agent-live",
+            name="Live agent",
+            system_prompt="Initial prompt",
+            skill_ids=(skill.id,),
+        )
+    )
+    session = await store.create_for_agent(agent.id)
+    backend = GatedSkillBackend(skill.id)
+    runner = _build_runner(store=store, backends={"stub": backend})
+
+    first = await runner.start_turn(session.id, _user_message("first", "user-first"))
+    await asyncio.wait_for(backend.started.wait(), timeout=1)
+    await store.patch_agent(
+        agent.id, lambda current: replace(current, system_prompt="Edited prompt")
+    )
+    await store.patch_skill(
+        skill.id,
+        lambda current: replace(current, description="Edited description", body="Edited body"),
+    )
+    backend.released.set()
+    assert (await _wait_for_terminal(runner, first.id)).status == "finished"
+
+    assert "Initial prompt" in backend.requests[0].messages[0].text
+    assert "Initial description" in backend.requests[0].messages[0].text
+    assert "Edited prompt" not in backend.requests[1].messages[0].text
+    assert backend.requests[1].messages[-1].text == "Initial body"
+
+    second = await runner.start_turn(session.id, _user_message("second", "user-second"))
+    assert (await _wait_for_terminal(runner, second.id)).status == "finished"
+    assert "Edited prompt" in backend.requests[2].messages[0].text
+    assert "Edited description" in backend.requests[2].messages[0].text
+    assert backend.requests[3].messages[-1].text == "Edited body"

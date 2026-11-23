@@ -57,7 +57,7 @@ from aodev_store.message_codec import (
 )
 
 AGENT_SCHEMA_VERSION = 6
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # The schema version that added message authors. Databases below it are
 # backfilled with an author identity when they are upgraded.
@@ -194,6 +194,12 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         CREATE INDEX agent_skills_by_skill ON agent_skills(skill_id);
         """,
     ),
+    (
+        8,
+        """
+        ALTER TABLE sessions DROP COLUMN agent;
+        """,
+    ),
 )
 
 
@@ -230,9 +236,9 @@ def _agent_from_json(text: str | None) -> AgentConfig | None:
         # that carries one cannot name an author.
         return None
     try:
-        max_steps = int(data.get("max_steps", 8))
+        max_steps = int(data.get("max_steps", 100))
     except (TypeError, ValueError):
-        max_steps = 8
+        max_steps = 100
     return AgentConfig(
         id=agent_id,
         name=data.get("name", ""),
@@ -354,11 +360,12 @@ class SqliteSessionStore:
                     f"database schema version {user_version} is newer than this code understands "
                     f"(max {SCHEMA_VERSION})"
                 )
-            starting_version = user_version
             if 0 < user_version < SCHEMA_VERSION:
                 await self._backup_before_migration(user_version)
             for version, sql in MIGRATIONS:
                 if version > user_version:
+                    if version == 8:
+                        await self._mark_unresolved_agent_configurations(conn)
                     if version == 3:
                         count_cursor = await conn.execute(
                             "SELECT COUNT(*) FROM messages "
@@ -377,17 +384,37 @@ class SqliteSessionStore:
                             await conn.execute(statement)
                     await conn.execute(f"PRAGMA user_version = {version}")
                     user_version = version
-            if starting_version < AUTHOR_SCHEMA_VERSION <= user_version:
-                # The author backfill runs in the same transaction as the
-                # migration that added the column, after the typed content
-                # conversion, so a failure leaves the original schema intact.
-                await self._backfill_authors(conn)
-            if starting_version < AGENT_SCHEMA_VERSION <= user_version:
-                await self._backfill_agents(conn)
+                    if version == AUTHOR_SCHEMA_VERSION:
+                        # Backfill before later migrations can remove legacy
+                        # inputs such as the serialized session configuration.
+                        await self._backfill_authors(conn)
+                    if version == AGENT_SCHEMA_VERSION:
+                        await self._backfill_agents(conn)
             await conn.commit()
         except BaseException:
             await conn.rollback()
             raise
+
+    async def _mark_unresolved_agent_configurations(self, conn: aiosqlite.Connection) -> None:
+        """Keep legacy recovery records from appearing as usable agent settings."""
+        cursor = await conn.execute("SELECT agent_ref, agent FROM sessions")
+        rows = await cursor.fetchall()
+        recoverable = {
+            snapshot.id for row in rows if (snapshot := _agent_from_json(row["agent"])) is not None
+        }
+        unresolved = {
+            row["agent_ref"]
+            for row in rows
+            if _agent_from_json(row["agent"]) is None and row["agent_ref"] not in recoverable
+        }
+        for agent_id in unresolved:
+            agent = await self._require_agent(conn, agent_id)
+            if agent.name == "Legacy agent":
+                await conn.execute(
+                    "UPDATE agents SET inline_predecessor = ? "
+                    "WHERE id = ? AND inline_predecessor IS NULL",
+                    (f"__legacy_unresolved__:{agent_id}", agent_id),
+                )
 
     async def _backfill_agents(self, conn: aiosqlite.Connection) -> None:
         # Preserve the original agent_id column for existing list filters, including
@@ -796,7 +823,10 @@ class SqliteSessionStore:
             )
             successor = await cursor.fetchone()
             if successor is not None:
-                return await self._insert_session(conn, replace(agent, id=successor["id"]), title)
+                agent = replace(agent, id=successor["id"])
+                current = await self._require_agent(conn, agent.id)
+                await self._replace_agent(conn, current, self._inline_agent(agent, current))
+                return await self._insert_session(conn, agent.id, title)
 
             cursor = await conn.execute("SELECT archived FROM agents WHERE id = ?", (agent.id,))
             current = await cursor.fetchone()
@@ -808,7 +838,24 @@ class SqliteSessionStore:
                     conn, Agent.from_snapshot(successor_snapshot), inline_predecessor=agent.id
                 )
                 agent = successor_snapshot
-            return await self._insert_session(conn, agent, title)
+            else:
+                current_agent = await self._require_agent(conn, agent.id)
+                await self._replace_agent(
+                    conn, current_agent, self._inline_agent(agent, current_agent)
+                )
+            return await self._insert_session(conn, agent.id, title)
+
+    @staticmethod
+    def _inline_agent(config: AgentConfig, current: Agent) -> Agent:
+        """Apply inline settings to the persisted agent, retaining managed metadata."""
+        return replace(
+            current,
+            name=config.name,
+            system_prompt=config.system_prompt,
+            max_steps=config.max_steps,
+            backend_id=config.backend_id,
+            model=config.model,
+        )
 
     async def create_for_agent(
         self,
@@ -821,39 +868,25 @@ class SqliteSessionStore:
             agent = await self._require_agent(conn, agent_id)
             if agent.archived:
                 raise AgentArchived(agent_id)
-            default_model = (
-                backend_models.get(agent.backend_id) if backend_models is not None else None
-            )
-            cursor = await conn.execute(
-                """
-                SELECT s.id, s.name, s.description, s.body, s.project_label
-                FROM agent_skills AS link JOIN skills AS s ON s.id = link.skill_id
-                WHERE link.agent_id = ? ORDER BY link.position
-                """,
-                (agent.id,),
-            )
-            skills = tuple(Skill(*row) for row in await cursor.fetchall())
-            return await self._insert_session(
-                conn, agent.snapshot(default_model=default_model, skills=skills), title
-            )
+            return await self._insert_session(conn, agent.id, title)
 
     async def _insert_session(
-        self, conn: aiosqlite.Connection, agent: AgentConfig, title: str | None
+        self, conn: aiosqlite.Connection, agent_id: str, title: str | None
     ) -> Session:
         session_id = self._ids.new_id()
         now = self._clock.now().isoformat()
         title_value = title or ""
         await conn.execute(
             """
-            INSERT INTO sessions (id, agent_id, agent, title, created_at, updated_at, agent_ref)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO sessions (id, agent_id, title, created_at, updated_at, agent_ref)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (session_id, agent.id, _agent_to_json(agent), title_value, now, now, agent.id),
+            (session_id, agent_id, title_value, now, now, agent_id),
         )
         return Session(
             id=session_id,
-            agent=agent,
-            agent_id=agent.id,
+            agent=await self._resolve_agent(conn, agent_id),
+            agent_id=agent_id,
             title=title_value,
             created_at=now,
             updated_at=now,
@@ -862,14 +895,14 @@ class SqliteSessionStore:
     async def get(self, session_id: str) -> Session:
         async with self._connect() as conn:
             cursor = await conn.execute(
-                "SELECT id, agent, title, created_at, updated_at, agent_ref "
-                "FROM sessions WHERE id = ?",
+                "SELECT id, title, created_at, updated_at, agent_ref FROM sessions WHERE id = ?",
                 (session_id,),
             )
             row = await cursor.fetchone()
             if row is None:
                 raise SessionNotFound(session_id)
-            agent = _agent_from_json(row["agent"])
+            agent_id = row["agent_ref"]
+            agent = await self._resolve_agent(conn, agent_id)
             cursor = await conn.execute(
                 """
                 SELECT id, seq, role, content_json, generation_json, tool_calls,
@@ -885,12 +918,35 @@ class SqliteSessionStore:
             return Session(
                 id=row["id"],
                 agent=agent,
-                agent_id=row["agent_ref"],
+                agent_id=agent_id,
                 title=row["title"],
                 messages=messages,
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
             )
+
+    async def _resolve_agent(self, conn: aiosqlite.Connection, agent_id: str) -> AgentConfig | None:
+        try:
+            agent = await self._require_agent(conn, agent_id)
+        except AgentNotFound:
+            return None
+        marker = await conn.execute(
+            "SELECT inline_predecessor FROM agents WHERE id = ?", (agent_id,)
+        )
+        metadata = await marker.fetchone()
+        unresolved_marker = f"__legacy_unresolved__:{agent_id}"
+        if metadata is not None and metadata["inline_predecessor"] == unresolved_marker:
+            return None
+        cursor = await conn.execute(
+            """
+            SELECT s.id, s.name, s.description, s.body, s.project_label
+            FROM agent_skills AS link JOIN skills AS s ON s.id = link.skill_id
+            WHERE link.agent_id = ? ORDER BY link.position
+            """,
+            (agent.id,),
+        )
+        skills = tuple(Skill(*row) for row in await cursor.fetchall())
+        return agent.snapshot(skills=skills)
 
     async def append(
         self,

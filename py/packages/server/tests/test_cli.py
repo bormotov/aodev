@@ -271,7 +271,7 @@ async def load_graph_stub(
     backend_id,
     config_path=None,
     system_prompt="",
-    max_steps=8,
+    max_steps=100,
     db=None,
     ephemeral=False,
     session=None,
@@ -309,7 +309,13 @@ def make_loaded_backends():
 
 
 def test_run_prints_the_reply_and_exits_zero(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
+    seen = {}
+
+    async def load_graph(*args):
+        seen["max_steps"] = args[3]
+        return await load_graph_stub(*args)
+
+    monkeypatch.setattr(cli, "_load_graph", load_graph)
 
     result = runner.invoke(
         app=cli.app,
@@ -318,6 +324,7 @@ def test_run_prints_the_reply_and_exits_zero(tmp_path, monkeypatch):
 
     assert result.exit_code == 0
     assert "hello back" in result.stdout
+    assert seen["max_steps"] is None
 
 
 def test_run_failure_prints_reason_and_detail_to_stderr(tmp_path, monkeypatch):
@@ -1158,7 +1165,7 @@ def test_db_info(tmp_path):
     result = _run_cli(tmp_path, db, "db", "info")
     assert result.exit_code == 0
     assert str(db) in result.output
-    assert "schema version: 7" in result.output
+    assert "schema version: 8" in result.output
     assert "sessions: 1" in result.output
     assert "messages: 2" in result.output
 

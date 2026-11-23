@@ -62,7 +62,7 @@ def inline_agent_config(
     backend_id: str,
     *,
     system_prompt: str = "",
-    max_steps: int = 8,
+    max_steps: int = 100,
     backend_models: Mapping[str, str | None] | None = None,
 ) -> AgentConfig:
     """Build the inline agent config for a new session, capturing the backend's
@@ -161,7 +161,7 @@ def build_loop(
     backend_id: str = DEFAULT_BACKEND_ID,
     *,
     system_prompt: str = "",
-    max_steps: int = 8,
+    max_steps: int = 100,
     tools: CoreToolRegistry | None = None,
     workspace_root: Path | None = None,
     edit_enabled: bool = False,

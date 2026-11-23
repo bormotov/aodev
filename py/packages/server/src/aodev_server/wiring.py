@@ -37,7 +37,7 @@ async def build_graph(
     backend_id: str = DEFAULT_BACKEND_ID,
     *,
     system_prompt: str = "",
-    max_steps: int = 8,
+    max_steps: int | None = None,
     session_id: str | None = None,
     title: str | None = None,
     workspace_root: Path | None = None,
@@ -48,9 +48,9 @@ async def build_graph(
     """Build the agent graph from a resolved backend configuration.
 
     Wires the loop with the supplied session store. When ``session_id`` is
-    given the stored session is continued (its agent snapshot is reused);
-    otherwise a new session is created, storing the agent configuration as an
-    immutable snapshot. The tool registry is built once for this turn from
+    given the stored session is continued (its current referenced agent is
+    resolved); otherwise a new session is created with a durable agent
+    reference. The tool registry is built once for this turn from
     ``build_tools`` so the backend's declared tool mode and the configured
     workspace root drive which tools are advertised.
     """
@@ -74,7 +74,7 @@ async def build_graph(
                 id=DEFAULT_AGENT_ID,
                 name=DEFAULT_AGENT_NAME,
                 system_prompt=system_prompt,
-                max_steps=max_steps,
+                max_steps=100 if max_steps is None else max_steps,
                 backend_id=backend_id,
             )
         else:
@@ -83,7 +83,7 @@ async def build_graph(
         agent = inline_agent_config(
             backend_id,
             system_prompt=system_prompt,
-            max_steps=max_steps,
+            max_steps=100 if max_steps is None else max_steps,
             backend_models=backend_models,
         )
         session = await store.create(agent, title=title)

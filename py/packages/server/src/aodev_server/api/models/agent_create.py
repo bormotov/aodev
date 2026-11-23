@@ -34,7 +34,9 @@ class AgentCreate(BaseModel):
         min_length=1,
     )
     system_prompt: str | None = Field("", description="System prompt prepended to every turn.")
-    max_steps: int | None = Field(8, description="Maximum number of backend calls per turn.", ge=1)
+    max_steps: int | None = Field(
+        100, description=("Maximum number of backend calls per turn."), ge=1
+    )
     skill_ids: list[SkillId] | None = Field(
         None,
         description=(

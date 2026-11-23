@@ -363,7 +363,7 @@ def test_agent_lifecycle():
         agent["system_prompt"],
         agent["max_steps"],
         agent["archived"],
-    ) == ("Helper", "stub", None, "", 8, False)
+    ) == ("Helper", "stub", None, "", 100, False)
 
     path = f"/v1/agents/{agent['id']}"
     assert client.get(path).json() == agent
@@ -381,7 +381,7 @@ def test_agent_lifecycle():
     assert body["model"] is None
     assert body["id"] == agent["id"]
     assert body["backend_id"] == "stub"
-    assert body["max_steps"] == 8
+    assert body["max_steps"] == 100
 
     archived = {**body, "archived": True}
     assert client.post(f"{path}/archive").json() == archived
@@ -489,9 +489,35 @@ def test_create_session_by_agent_reference():
         "backend_id": "ollama",
         "system_prompt": "Be brief.",
         "max_steps": 5,
-        "model": "gemma4:12b",
+        "model": None,
         "skills": [],
     }
+
+
+def test_existing_session_resolves_live_agent_configuration():
+    store = InMemorySessionStore()
+    client = TestClient(_agent_app(store=store))
+    agent = client.post(
+        "/v1/agents",
+        json={"name": "Live", "backend_id": "stub", "system_prompt": "First", "max_steps": 5},
+    ).json()
+    session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()
+
+    updated = client.patch(
+        f"/v1/agents/{agent['id']}",
+        json={"system_prompt": "Second", "max_steps": 12},
+        headers=MERGE_PATCH,
+    )
+    assert updated.status_code == 200
+    expected = {
+        "backend_id": "stub",
+        "system_prompt": "Second",
+        "max_steps": 12,
+        "model": None,
+        "skills": [],
+    }
+    assert client.get(f"/v1/sessions/{session['id']}").json()["agent"] == expected
+    assert client.get("/v1/sessions").json()["items"][0]["agent"] == expected
 
 
 def test_create_session_rejects_mixed_modes():
@@ -557,7 +583,7 @@ def test_inline_session_explicit_model_binding():
     assert response.json()["code"] == "validation_error"
 
 
-def test_by_reference_session_captures_backend_binding():
+def test_by_reference_session_resolves_current_agent_model():
     backend_configs = {
         "stub": BackendConfig(id="stub", kind="stub"),
         "ollama": BackendConfig(id="ollama", kind="ollama", params={"model": "gemma4:12b"}),
@@ -567,7 +593,7 @@ def test_by_reference_session_captures_backend_binding():
     agent = client.post("/v1/agents", json={"name": "Bind", "backend_id": "ollama"}).json()
     assert agent["model"] is None
     session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()
-    assert session["agent"]["model"] == "gemma4:12b"
+    assert session["agent"]["model"] is None
 
 
 def test_session_turn_works_after_agent_archive():

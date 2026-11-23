@@ -91,7 +91,7 @@ def test_agent_lifecycle(agents_client: httpx.Client, backend: dict) -> None:
     assert (agent["model"], agent["system_prompt"], agent["max_steps"], agent["archived"]) == (
         None,
         "",
-        8,
+        100,
         False,
     )
     assert assert_json(client.get(path), 200, "agent") == agent
@@ -180,7 +180,9 @@ def test_agent_operations_require_configured_bearer_auth(
     assert response.headers["www-authenticate"].lower().startswith("bearer"), operation
 
 
-def test_sessions_keep_agent_snapshots(agents_client: httpx.Client, backend: dict) -> None:
+def test_existing_sessions_resolve_live_agent_configuration(
+    agents_client: httpx.Client, backend: dict
+) -> None:
     client = agents_client
     agent = create_agent(client, backend["id"], system_prompt="First prompt", max_steps=5)
     agent_id = agent["id"]
@@ -199,13 +201,15 @@ def test_sessions_keep_agent_snapshots(agents_client: httpx.Client, backend: dic
     path = f"/agents/{agent_id}"
     patch = {"system_prompt": "Second prompt", "max_steps": 3}
     assert_json(client.patch(path, json=patch, headers=MERGE_PATCH), 200, "agent")
+    fetched = assert_json(client.get(f"/sessions/{first['id']}"), 200, "session")
+    assert fetched["agent"] == {**first["agent"], **patch}
     second = create_session(client, agent_id=agent_id)
     assert second["agent_id"] == agent_id
     assert second["agent"] == {**first["agent"], **patch}
 
     assert_json(client.post(f"{path}/archive"), 200, "agent")
     fetched = assert_json(client.get(f"/sessions/{first['id']}"), 200, "session")
-    assert fetched["agent"] == first["agent"]
+    assert fetched["agent"] == {**first["agent"], **patch}
     assert fetched["agent_id"] == agent_id
     sessions = client.get("/sessions", params={"agent_id": agent_id})
     assert sessions.status_code == 200, sessions.text

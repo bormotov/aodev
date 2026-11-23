@@ -64,7 +64,7 @@
       "backend_id": "stub",
       "model": null,
       "system_prompt": "",
-      "max_steps": 8,
+      "max_steps": 100,
       "archived": false,
       "skill_ids": [
         "skill-1"
@@ -76,7 +76,7 @@
       "backend_id": "stub",
       "model": null,
       "system_prompt": "",
-      "max_steps": 8,
+      "max_steps": 100,
       "archived": false,
       "skill_ids": []
     }

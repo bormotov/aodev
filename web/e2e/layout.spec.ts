@@ -15,6 +15,7 @@ test("layout metrics at 1280x800", async ({ page, request }) => {
   // Open the newest conversation directly: sidebar rows, page header, composer.
   await page.goto(`/#/sessions/${ids[ids.length - 1]}`);
   await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
+  await expect(page.locator("li.session-row")).toHaveCount(16);
 
   const metrics = await page.evaluate(() => {
     const round = (n: number) => Math.round(n * 100) / 100;
@@ -251,7 +252,9 @@ for (const palette of ["blue", "brown", "sand"] as const) {
       ).toBeVisible();
       await composer.fill("/tool echo palette");
       await page.keyboard.press("Enter");
-      await expect(page.locator(".transcript-block-tool")).toBeVisible();
+      await expect(
+        page.locator(".transcript-block-tool").first(),
+      ).toBeVisible();
       // Include compact controls and an open overlay in the scan.
       await page
         .getByRole("button", { name: "More actions", exact: true })

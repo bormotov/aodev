@@ -1,4 +1,4 @@
-"""HTTP contract coverage for Skill resources and immutable session captures."""
+"""HTTP contract coverage for Skill resources and live session resolution."""
 
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ def test_skill_name_and_validation(skills_client: httpx.Client) -> None:
             assert client.delete(f"/skills/{skill['id']}").status_code == 204
 
 
-def test_skill_attachments_and_captures(skills_client: httpx.Client) -> None:
+def test_skill_attachments_resolve_live_values(skills_client: httpx.Client) -> None:
     client = skills_client
     backend_id = client.get("/backends").json()["backends"][0]["id"]
     first, second = create_skill(client), create_skill(client)
@@ -135,6 +135,8 @@ def test_skill_attachments_and_captures(skills_client: httpx.Client) -> None:
         200,
         "skill",
     )
+    refreshed = assert_json(client.get(f"/sessions/{session['id']}"), 200, "session")
+    assert refreshed["agent"]["skills"] == [updated, second]
     newer = create_session(client, agent_id=agent["id"])
     assert newer["agent"]["skills"] == [updated, second]
     preserved = assert_json(
@@ -142,11 +144,11 @@ def test_skill_attachments_and_captures(skills_client: httpx.Client) -> None:
     )
     assert preserved["skill_ids"] == agent["skill_ids"]
     assert_json(client.patch(path, json={"skill_ids": []}, headers=MERGE_PATCH), 200, "agent")
+    detached = assert_json(client.get(f"/sessions/{session['id']}"), 200, "session")
+    assert detached["agent"]["skills"] == []
     assert create_session(client, agent_id=agent["id"])["agent"]["skills"] == []
     for skill in (first, second):
         assert client.delete(f"/skills/{skill['id']}").status_code == 204
-    fetched = assert_json(client.get(f"/sessions/{session['id']}"), 200, "session")
-    assert fetched["agent"]["skills"] == [first, second]
     client.post(path + "/archive")
 
 

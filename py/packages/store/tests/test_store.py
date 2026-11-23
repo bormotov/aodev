@@ -1,5 +1,15 @@
+from dataclasses import replace
+
 import pytest
-from aodev_core.domain import AgentConfig, AssistantMessage, MemoryRecord, TextPart, UserMessage
+from aodev_core.domain import (
+    Agent,
+    AgentConfig,
+    AssistantMessage,
+    MemoryRecord,
+    Skill,
+    TextPart,
+    UserMessage,
+)
 from aodev_core.errors import SessionConflict, SessionNotFound
 from aodev_store import InMemorySessionStore, StubMemory
 
@@ -17,6 +27,37 @@ async def test_create_get_round_trip(agent: AgentConfig) -> None:
     assert created.agent == agent
     assert created.title == "My Session"
     assert (await store.get(created.id)) == created
+
+
+async def test_existing_session_resolves_current_agent_and_skill() -> None:
+    store = InMemorySessionStore()
+    skill = Skill(
+        id="skill-1",
+        name="Instructions",
+        description="Initial instructions",
+        body="Initial body",
+    )
+    await store.create_skill(skill)
+    await store.create_agent(
+        Agent(
+            id="agent-live",
+            name="Live agent",
+            system_prompt="Initial prompt",
+            skill_ids=(skill.id,),
+        )
+    )
+    session = await store.create_for_agent("agent-live")
+
+    await store.patch_agent(
+        "agent-live", lambda current: replace(current, system_prompt="Updated prompt")
+    )
+    await store.patch_skill(skill.id, lambda current: replace(current, body="Updated body"))
+
+    resolved = await store.get(session.id)
+    assert resolved.agent_id == "agent-live"
+    assert resolved.agent is not None
+    assert resolved.agent.system_prompt == "Updated prompt"
+    assert resolved.agent.skills[0].body == "Updated body"
 
 
 async def test_appends_keep_messages_in_order(agent: AgentConfig) -> None:

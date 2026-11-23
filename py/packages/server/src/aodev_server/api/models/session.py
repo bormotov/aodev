@@ -48,14 +48,12 @@ class Agent(BaseModel):
     )
     max_steps: int = Field(..., description="Maximum number of backend calls per turn.", ge=1)
     model: str | None = Field(
-        None, description=("Captured model reference. Null uses the backend default.")
+        None, description=("Current model reference. Null uses the backend default.")
     )
     skills: list[Skill] | None = Field(
         None,
         description=(
-            "Full immutable Skill values capt"
-            "ured at session creation. Presen"
-            "t when skills is advertised."
+            "Current full Skill values attached to the agent. Present when skills is advertised."
         ),
     )
 
@@ -75,7 +73,7 @@ class Session(BaseModel):
     agent: Agent | None = Field(
         None,
         description=(
-            "Immutable agent configuration snapshot, or null when history has no usable snapshot."
+            "Current configuration of the referenced agent, or null when no agent can be resolved."
         ),
     )
     title: str = Field(..., description="User-facing session title.")

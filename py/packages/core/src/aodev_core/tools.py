@@ -36,7 +36,7 @@ class StubTool:
 
 
 class LoadSkillTool:
-    """Read one skill body from the current session's captured configuration."""
+    """Read one skill body from the turn-start agent configuration."""
 
     spec = ToolSpec(
         name="load_skill",

@@ -41,7 +41,7 @@ class _Record:
     """Internal representation of a stored session."""
 
     id: str
-    agent: AgentConfig
+    agent_id: str
     title: str
     messages: tuple[Message, ...]
     created_at: datetime
@@ -212,7 +212,7 @@ class InMemorySessionStore:
     async def delete_agent(self, agent_id: str) -> None:
         self._ensure_open()
         self._require_agent(agent_id)
-        if any(record.agent.id == agent_id for record in self._sessions.values()):
+        if any(record.agent_id == agent_id for record in self._sessions.values()):
             raise AgentConflict(agent_id, "still has sessions")
         del self._agents[agent_id]
         self._inline_successors = {
@@ -226,21 +226,40 @@ class InMemorySessionStore:
         successor_id = self._inline_successors.get(agent.id)
         successor = self._agents.get(successor_id) if successor_id is not None else None
         if successor is not None and not successor.archived:
-            return self._insert_session(replace(agent, id=successor.id), title)
+            agent = replace(agent, id=successor.id)
+            self._agents[successor.id] = self._agent_record(agent, successor)
+            return self._insert_session(successor.id, title)
 
         current = self._agents.get(agent.id)
         if current is not None and not current.archived:
-            return self._insert_session(agent, title)
+            self._agents[agent.id] = self._agent_record(agent, current)
+            return self._insert_session(agent.id, title)
 
         snapshot = agent if current is None else replace(agent, id=self._ids.new_id())
         if snapshot.id in self._agents:
             raise AgentConflict(snapshot.id, "identity already exists")
-        record = Agent.from_snapshot(snapshot)
-        session = self._insert_session(snapshot, title)
+        record = self._agent_record(snapshot)
         self._agents[snapshot.id] = record
         if current is not None:
             self._inline_successors[agent.id] = snapshot.id
-        return session
+        return self._insert_session(snapshot.id, title)
+
+    @staticmethod
+    def _agent_record(config: AgentConfig, current: Agent | None = None) -> Agent:
+        record = Agent.from_snapshot(config)
+        if current is not None:
+            record = replace(
+                record,
+                project_label=current.project_label,
+                archived=current.archived,
+                skill_ids=current.skill_ids,
+            )
+        return record
+
+    def _resolved_agent(self, agent_id: str) -> AgentConfig:
+        agent = self._require_agent(agent_id)
+        skills = tuple(self._require_skill(skill_id) for skill_id in agent.skill_ids)
+        return agent.snapshot(skills=skills)
 
     async def create_for_agent(
         self,
@@ -253,18 +272,14 @@ class InMemorySessionStore:
         agent = self._require_agent(agent_id)
         if agent.archived:
             raise AgentArchived(agent_id)
-        default_model = backend_models.get(agent.backend_id) if backend_models is not None else None
-        skills = tuple(self._require_skill(skill_id) for skill_id in agent.skill_ids)
-        return self._insert_session(
-            agent.snapshot(default_model=default_model, skills=skills), title
-        )
+        return self._insert_session(agent_id, title)
 
-    def _insert_session(self, agent: AgentConfig, title: str | None) -> Session:
+    def _insert_session(self, agent_id: str, title: str | None) -> Session:
         session_id = self._ids.new_id()
         now = self._clock.now()
         record = _Record(
             id=session_id,
-            agent=agent,
+            agent_id=agent_id,
             title=title or "",
             messages=(),
             created_at=now,
@@ -273,8 +288,8 @@ class InMemorySessionStore:
         self._sessions[session_id] = record
         return Session(
             id=session_id,
-            agent=agent,
-            agent_id=agent.id,
+            agent=self._resolved_agent(agent_id),
+            agent_id=agent_id,
             title=title or "",
             messages=(),
             created_at=now.isoformat(),
@@ -287,8 +302,8 @@ class InMemorySessionStore:
             raise SessionNotFound(session_id)
         return Session(
             id=record.id,
-            agent=record.agent,
-            agent_id=record.agent.id,
+            agent=self._resolved_agent(record.agent_id),
+            agent_id=record.agent_id,
             title=record.title,
             messages=record.messages,
             created_at=record.created_at.isoformat(),
@@ -312,7 +327,7 @@ class InMemorySessionStore:
             stored.append(stored_message(message, now.isoformat()))
         updated = _Record(
             id=record.id,
-            agent=record.agent,
+            agent_id=record.agent_id,
             title=record.title,
             messages=record.messages + tuple(stored),
             created_at=record.created_at,
@@ -428,7 +443,7 @@ class InMemorySessionStore:
         records = [
             record
             for record in self._sessions.values()
-            if agent_id is None or record.agent.id == agent_id
+            if agent_id is None or record.agent_id == agent_id
         ]
         records.sort(key=lambda record: (record.updated_at, record.id), reverse=True)
 
@@ -462,7 +477,7 @@ class InMemorySessionStore:
             items=tuple(
                 SessionSummary(
                     id=record.id,
-                    agent_id=record.agent.id,
+                    agent_id=record.agent_id,
                     title=record.title,
                     created_at=record.created_at.isoformat(),
                     updated_at=record.updated_at.isoformat(),
@@ -480,7 +495,7 @@ class InMemorySessionStore:
         now = self._clock.now()
         updated = _Record(
             id=record.id,
-            agent=record.agent,
+            agent_id=record.agent_id,
             title=title,
             messages=record.messages,
             created_at=record.created_at,

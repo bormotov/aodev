@@ -33,7 +33,7 @@ export const text = {
   loadingSkills: "Loading Skills…",
   skillsLoadError: "Could not load Skills.",
   noSkills: "No Skills yet.",
-  noCapturedSkills: "No Skills were attached when this session was created.",
+  noAttachedSkills: "No Skills are attached to this agent.",
   createSkill: "Create Skill",
   editSkill: "Edit Skill",
   deleteSkill: "Delete Skill",
@@ -56,7 +56,7 @@ export const text = {
   editAgent: "Edit agent",
   archiveAgent: "Archive agent",
   archiveAgentDescription: (name: string) =>
-    `“${name}” will no longer be available for new conversations. Existing conversations keep their captured settings.`,
+    `“${name}” will no longer be available for new conversations. Existing conversations use its current settings on their next turn.`,
   agentName: "Name",
   agentModel: "Model",
   backendDefaultModel: "Backend default",

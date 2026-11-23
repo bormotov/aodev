@@ -1223,21 +1223,21 @@ a {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.captured-skills {
+.session-skills {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
   gap: 0.5rem;
 }
-.captured-skill summary {
+.session-skill summary {
   cursor: pointer;
   font-weight: 600;
 }
-.captured-skill p {
+.session-skill p {
   margin: 0.35rem 0;
 }
-.captured-skill-body {
+.session-skill-body {
   max-height: 18rem;
   overflow: auto;
   overflow-wrap: anywhere;

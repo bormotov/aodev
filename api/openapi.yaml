@@ -856,8 +856,10 @@ paths:
       summary: Create a session
       description: |
         Creates a session from an active agent or deprecated inline settings.
-        Creation by reference requires the agents capability. Both forms
-        capture an immutable configuration and return 201 with the session.
+        Creation by reference requires the agents capability. Inline settings
+        are persisted to a durable agent for compatibility. The session keeps
+        an agent reference; its response resolves the agent's current
+        configuration and attached Skills.
       security:
         - bearerAuth: []
       requestBody:
@@ -1392,7 +1394,7 @@ components:
           type: integer
           minimum: 1
           description: Maximum number of backend calls per turn.
-          default: 8
+          default: 100
         skill_ids:
           type: array
           uniqueItems: true
@@ -1640,7 +1642,7 @@ components:
         max_steps:
           type: integer
           minimum: 1
-          default: 8
+          default: 100
           description: |
             Maximum number of backend calls per turn. In client mode this is
             the per-turn call limit. In native mode the initial call consumes
@@ -1674,7 +1676,7 @@ components:
           description: Persisted agent identifier. Present when the agents capability is advertised.
         agent:
           type: ["object", "null"]
-          description: Immutable agent configuration snapshot, or null when history has no usable snapshot.
+          description: Current configuration of the referenced agent, or null when no agent can be resolved.
           required: [system_prompt, backend_id, max_steps]
           properties:
             system_prompt:
@@ -1690,10 +1692,10 @@ components:
               description: Maximum number of backend calls per turn.
             model:
               type: ["string", "null"]
-              description: Captured model reference. Null uses the backend default.
+              description: Current model reference. Null uses the backend default.
             skills:
               type: array
-              description: Full immutable Skill values captured at session creation. Present when
+              description: Current full Skill values attached to the agent. Present when
                 skills is advertised.
               items:
                 $ref: '#/components/schemas/Skill'
@@ -1995,7 +1997,7 @@ components:
           type: ["integer", "null"]
           minimum: 1
           description: |
-            Maximum number of backend calls for this turn only. Defaults to 8
+            Maximum number of backend calls for this turn only. Defaults to 100
             when omitted. In native mode the initial call consumes one step
             and each attempted native tool call reserves one further step
             before execution; the first over-budget call aborts generation

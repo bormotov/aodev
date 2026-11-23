@@ -80,7 +80,7 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
   await expect(page.getByText("No sessions yet.")).toBeVisible();
 });
 
-test("manages an agent and keeps captured settings on existing sessions", async ({
+test("manages an agent and refreshes settings on existing sessions", async ({
   page,
 }) => {
   const unique = `Managed ${Date.now()}`;
@@ -89,7 +89,7 @@ test("manages an agent and keeps captured settings on existing sessions", async 
   await page.getByRole("link", { name: "Agents" }).click();
   await page.getByRole("button", { name: "Create agent" }).click();
   await page.getByLabel("Name").fill(unique);
-  await page.getByLabel("System prompt").fill("original snapshot");
+  await page.getByLabel("System prompt").fill("original prompt");
   await page.getByLabel("Maximum steps").fill("3");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText(unique, { exact: true })).toBeVisible();
@@ -101,13 +101,13 @@ test("manages an agent and keeps captured settings on existing sessions", async 
   const oldUrl = page.url();
   await page.getByRole("button", { name: "More actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Details" }).click();
-  await expect(page.getByText("original snapshot")).toBeVisible();
+  await expect(page.getByText("original prompt")).toBeVisible();
   await page.keyboard.press("Escape");
 
   await page.getByRole("link", { name: "Agents" }).click();
   const row = page.locator(".agent-row").filter({ hasText: unique });
   await row.getByRole("button", { name: "Edit" }).click();
-  await page.getByLabel("System prompt").fill("updated snapshot");
+  await page.getByLabel("System prompt").fill("updated prompt");
   await page.getByLabel("Maximum steps").fill("5");
   await page.getByRole("button", { name: "Save" }).click();
   await page.getByRole("link", { name: "New chat" }).click();
@@ -115,7 +115,7 @@ test("manages an agent and keeps captured settings on existing sessions", async 
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await page.getByRole("button", { name: "More actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Details" }).click();
-  await expect(page.getByText("updated snapshot")).toBeVisible();
+  await expect(page.getByText("updated prompt")).toBeVisible();
   await page.keyboard.press("Escape");
 
   await page.getByRole("link", { name: "Agents" }).click();
@@ -134,10 +134,10 @@ test("manages an agent and keeps captured settings on existing sessions", async 
   await page.goto(oldUrl);
   await page.getByRole("button", { name: "More actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Details" }).click();
-  await expect(page.getByText("original snapshot")).toBeVisible();
+  await expect(page.getByText("updated prompt")).toBeVisible();
 });
 
-test("manages Skills, attaches them to Agents, and preserves session captures", async ({
+test("manages Skills and refreshes attached values in existing sessions", async ({
   page,
 }) => {
   const name = `Skill ${Date.now()}`;
@@ -146,12 +146,10 @@ test("manages Skills, attaches them to Agents, and preserves session captures", 
   await page.getByRole("link", { name: "Skills" }).click();
   await page.getByRole("button", { name: "Create Skill" }).click();
   await page.getByLabel("Name").fill(name);
-  await page
-    .getByLabel("Description")
-    .fill("Instructions captured by sessions");
+  await page.getByLabel("Description").fill("Instructions used by sessions");
   await page
     .getByLabel("Markdown instructions")
-    .fill("# Original instructions\n\nKeep the source snapshot.");
+    .fill("# Original instructions\n\nKeep the source instructions clear.");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText(name, { exact: true })).toBeVisible();
 
@@ -171,11 +169,11 @@ test("manages Skills, attaches them to Agents, and preserves session captures", 
   const originalUrl = page.url();
   await page.getByRole("button", { name: "More actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Details" }).click();
-  const captureSummary = page.locator(".captured-skill summary");
-  await expect(captureSummary).toBeVisible();
-  await captureSummary.focus();
+  const skillSummary = page.locator(".session-skill summary");
+  await expect(skillSummary).toBeVisible();
+  await skillSummary.focus();
   await page.keyboard.press("Space");
-  await expect(page.locator(".captured-skill")).toHaveAttribute("open", "");
+  await expect(page.locator(".session-skill")).toHaveAttribute("open", "");
   await expect(page.getByText("Original instructions")).toBeVisible();
   await page.keyboard.press("Escape");
 
@@ -190,6 +188,16 @@ test("manages Skills, attaches them to Agents, and preserves session captures", 
     .getByRole("button", { name: "Delete" })
     .click();
   await expect(page.getByText(/including archived agents/)).toBeVisible();
+
+  await page.goto(originalUrl);
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Details" }).click();
+  const refreshedSummary = page.locator(".session-skill summary");
+  await expect(refreshedSummary).toBeVisible();
+  await refreshedSummary.focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByText("Updated instructions")).toBeVisible();
+  await page.keyboard.press("Escape");
 
   await page.getByRole("link", { name: "Agents" }).click();
   const agentRow = page
@@ -213,12 +221,9 @@ test("manages Skills, attaches them to Agents, and preserves session captures", 
   await page.goto(originalUrl);
   await page.getByRole("button", { name: "More actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Details" }).click();
-  const savedSummary = page.locator(".captured-skill summary");
-  await expect(savedSummary).toBeVisible();
-  await savedSummary.focus();
-  await page.keyboard.press("Space");
-  await expect(page.getByText("Original instructions")).toBeVisible();
-  await expect(page.getByText("Updated instructions")).toHaveCount(0);
+  await expect(
+    page.getByText("No Skills are attached to this agent."),
+  ).toBeVisible();
 
   await page.setViewportSize({ width: 600, height: 800 });
   await page.goto("/#/agents");

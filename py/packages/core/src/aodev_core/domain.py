@@ -360,12 +360,12 @@ class Skill:
 
 @dataclass(frozen=True, slots=True)
 class AgentConfig:
-    """Captured agent settings, with optional turn-local overrides."""
+    """Resolved agent settings, with optional turn-local overrides."""
 
     id: str
     name: str
     system_prompt: str = ""
-    max_steps: int = 8
+    max_steps: int = 100
     backend_id: str = "stub"
     model: str | None = None
     skills: tuple[Skill, ...] = ()
@@ -401,7 +401,7 @@ class Agent:
     id: str
     name: str
     system_prompt: str = ""
-    max_steps: int = 8
+    max_steps: int = 100
     backend_id: str = "stub"
     model: str | None = None
     project_label: str | None = None
@@ -454,8 +454,8 @@ class Agent:
 class Session:
     """A conversation context and its ordered history.
 
-    ``agent_id`` is the durable reference and ``agent`` is the captured configuration.
-    Legacy sessions can have a reference without a usable snapshot.
+    ``agent_id`` is the durable reference. ``agent`` is a transient resolution
+    of the current configuration and is never stored with the session.
     """
 
     id: str

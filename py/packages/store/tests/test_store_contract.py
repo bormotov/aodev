@@ -173,7 +173,9 @@ async def test_agent_patch_preserves_legacy_duplicates_and_inline_successors(
         first.agent.id, lambda agent: replace(agent, system_prompt="Updated")
     )
     assert updated.name == "Legacy" and updated.id == first.agent_id
-    assert (await session_store.get(first.id)).agent == first.agent
+    assert (await session_store.get(first.id)).agent == replace(
+        first.agent, system_prompt="Updated"
+    )
 
     await session_store.archive_agent(first.agent.id)
     successor = await session_store.create(first.agent)
@@ -209,8 +211,8 @@ async def test_agent_edits_apply_to_later_sessions(
 
     assert initial.title == "Initial"
     assert initial.agent_id == later.agent_id == original.id
-    assert initial.agent == original.snapshot(default_model="default-model")
-    assert (await session_store.get(initial.id)).agent == initial.agent
+    assert initial.agent == original.snapshot()
+    assert (await session_store.get(initial.id)).agent == edited.snapshot()
     assert later.agent == edited.snapshot()
     assert (await session_store.get(later.id)).agent == later.agent
     page = await session_store.list(limit=10, agent_id=original.id)
@@ -236,7 +238,7 @@ async def test_agent_archive_and_guarded_delete(
         await session_store.create_for_agent(agent.id)
     with pytest.raises(AgentConflict):
         await session_store.delete_agent(agent.id)
-    assert (await session_store.get(session.id)).agent == agent.snapshot()
+    assert (await session_store.get(session.id)).agent == replace(agent.snapshot(), name="New name")
     assert len((await session_store.list(limit=10)).items) == 1
 
     await session_store.delete(session.id)
@@ -247,7 +249,7 @@ async def test_agent_archive_and_guarded_delete(
         await session_store.create_for_agent(agent.id)
 
 
-async def test_inline_snapshots_reuse_the_active_agent_and_keep_their_settings(
+async def test_inline_creation_updates_the_referenced_agent_configuration(
     session_store: InMemorySessionStore | SqliteSessionStore,
 ) -> None:
     other = replace(AGENT, backend_id="other", system_prompt="Different", max_steps=2)
@@ -256,7 +258,8 @@ async def test_inline_snapshots_reuse_the_active_agent_and_keep_their_settings(
     assert first.agent_id == second.agent_id == AGENT.id
     assert first.agent == AGENT
     assert second.agent == other
-    assert (await session_store.get_agent(AGENT.id)).snapshot() == AGENT
+    assert (await session_store.get_agent(AGENT.id)).snapshot() == other
+    assert (await session_store.get(first.id)).agent == other
 
     await session_store.archive_agent(AGENT.id)
     successor = await session_store.create(other)
@@ -265,7 +268,7 @@ async def test_inline_snapshots_reuse_the_active_agent_and_keep_their_settings(
     assert followup.agent_id == successor.agent_id
     assert successor.agent == replace(other, id=successor.agent_id)
     assert followup.agent == replace(AGENT, id=successor.agent_id)
-    assert (await session_store.get_agent(successor.agent_id)).snapshot() == successor.agent
+    assert (await session_store.get_agent(successor.agent_id)).snapshot() == followup.agent
     assert (await session_store.get(second.id)).agent == other
     assert {s.id for s in (await session_store.list(limit=10, agent_id=AGENT.id)).items} == {
         first.id,
@@ -275,6 +278,34 @@ async def test_inline_snapshots_reuse_the_active_agent_and_keep_their_settings(
     await session_store.archive_agent(successor.agent_id)
     replacement = await session_store.create(AGENT)
     assert replacement.agent_id not in (None, AGENT.id, successor.agent_id)
+
+
+async def test_existing_session_resolves_live_agent_and_skills(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    from aodev_core.domain import Skill
+
+    skill = Skill("live-skill", "Initial", "Use initially", "Initial body")
+    await session_store.create_skill(skill)
+    agent = await session_store.create_agent(
+        Agent("live-agent", "Live", system_prompt="Initial prompt", skill_ids=(skill.id,))
+    )
+    session = await session_store.create_for_agent(agent.id)
+    message = UserMessage(id="live-message", content=(TextPart("history"),))
+    await session_store.append(session.id, [message], expected_count=0)
+
+    await session_store.patch_agent(
+        agent.id, lambda current: replace(current, system_prompt="Updated prompt")
+    )
+    await session_store.patch_skill(skill.id, lambda current: replace(current, body="Updated body"))
+
+    resolved = await session_store.get(session.id)
+    assert resolved.agent_id == agent.id
+    assert resolved.agent is not None
+    assert resolved.agent.system_prompt == "Updated prompt"
+    assert resolved.agent.skills[0].body == "Updated body"
+    assert [(item.id, item.text) for item in resolved.messages] == [("live-message", "history")]
+    assert resolved.messages[0].author == message.author
 
 
 async def test_reusing_a_deleted_agent_id_does_not_restore_its_successor_role(

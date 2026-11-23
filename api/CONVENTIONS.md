@@ -86,14 +86,13 @@ or bind addresses.
   `409 agent_archived`, respectively.
 - The deprecated inline form accepts `backend_id` and optionally
   `system_prompt`, `max_steps`, and `model`. The prompt defaults to an empty
-  string and the step limit defaults to `8`. An explicit model must match the
+  string and the step limit defaults to `100`. An explicit model must match the
   selected backend's configured binding. Both forms accept an optional `title`.
   Mixing inline fields with `agent_id` returns `400 validation_error`.
 - Servers advertising `agents` include the persisted `agent_id` and the
-  captured configuration in `agent`. Edits and archival affect future selection
-  while existing snapshots retain their original settings. A default model is
-  resolved to the configured binding when available. A null snapshot model
-  uses the backend default. An unrecoverable historical snapshot is returned
+  current configuration in `agent`. Existing sessions resolve the current
+  agent settings and attached Skills on each read and turn. A null model uses
+  the backend default. An unrecoverable historical agent is returned
   as `agent: null` with its stored reference. The `listSessions` agent filter
   accepts the returned reference and preserves historical filter matches.
 - `createTurn` returns `202` immediately with a `Turn` (status `running`) and
@@ -208,6 +207,7 @@ Validation uses validation_error (400) with offending field locations.
 Agent responses include ordered unique skill_ids when skills is advertised.
 Create defaults them to an empty array. Agent PATCH replaces supplied arrays,
 preserves omission, and rejects null or duplicate IDs. Unknown references return
-404 skill_not_found atomically with no other agent changes. Sessions expose
-full captured Skill values under agent.skills, including an empty array for
-legacy snapshots. Edits and deletion of live Skills preserve captured values.
+404 skill_not_found atomically with no other agent changes. Session responses
+resolve current full Skill values under agent.skills, including an empty array
+when the agent has no attached Skills. Skill edits and attachment changes
+appear in existing sessions on their next read and turn.

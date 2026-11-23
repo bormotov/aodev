@@ -121,7 +121,7 @@ it("offers a retry after the agent list fails", async () => {
   expect(await screen.findByText("No agents yet.")).toBeTruthy();
 });
 
-it("creates with the backend default, empty prompt, and eight steps", async () => {
+it("creates with the backend default, empty prompt, and 100 steps", async () => {
   mocks.post.mockResolvedValue({
     data: { id: "new" },
     response: { status: 201 },
@@ -140,7 +140,7 @@ it("creates with the backend default, empty prompt, and eight steps", async () =
       backend_id: "stub",
       model: null,
       system_prompt: "",
-      max_steps: 8,
+      max_steps: 100,
     },
   });
 });
@@ -393,7 +393,7 @@ it("creates an Agent with the exact selected catalog identifier", async () => {
         backend_id: "ollama",
         model: "org/model:Q4_K_M",
         system_prompt: "",
-        max_steps: 8,
+        max_steps: 100,
       },
     }),
   );

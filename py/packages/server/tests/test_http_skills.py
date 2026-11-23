@@ -137,7 +137,7 @@ def test_skill_http_authentication(monkeypatch: pytest.MonkeyPatch) -> None:
             assert response.headers["www-authenticate"].lower().startswith("bearer")
 
 
-def test_agent_skill_validation_and_snapshots(skill_client: TestClient) -> None:
+def test_agent_skill_validation_and_live_session_values(skill_client: TestClient) -> None:
     client = skill_client
     first, second = create(client), create(client, "Other")
     agent = checked(
@@ -182,20 +182,22 @@ def test_agent_skill_validation_and_snapshots(skill_client: TestClient) -> None:
     changed = checked(
         client.patch(f"/v1/skills/{first['id']}", json={"body": "new"}, headers=MERGE), 200, "skill"
     )
+    refreshed = checked(client.get(f"/v1/sessions/{session['id']}"), 200, "session")
+    assert refreshed["agent"]["skills"] == [changed, second]
     newer = checked(client.post("/v1/sessions", json={"agent_id": agent["id"]}), 201, "session")
     assert newer["agent"]["skills"] == [changed, second]
     assert checked(client.patch(path, json={}, headers=MERGE), 200, "agent") == agent
     detached = checked(client.patch(path, json={"skill_ids": []}, headers=MERGE), 200, "agent")
     assert detached["skill_ids"] == []
-    assert client.delete(f"/v1/skills/{first['id']}").status_code == 204
     fetched = checked(client.get(f"/v1/sessions/{session['id']}"), 200, "session")
-    assert fetched["agent"]["skills"] == [first, second]
+    assert fetched["agent"]["skills"] == []
+    assert client.delete(f"/v1/skills/{first['id']}").status_code == 204
     patched_session = checked(
         client.patch(f"/v1/sessions/{session['id']}", json={"title": "Named"}, headers=MERGE),
         200,
         "session",
     )
-    assert patched_session["agent"]["skills"] == [first, second]
+    assert patched_session["agent"]["skills"] == []
     assert (
         checked(client.post("/v1/sessions", json={"agent_id": agent["id"]}), 201, "session")[
             "agent"

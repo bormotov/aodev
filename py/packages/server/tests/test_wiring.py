@@ -77,6 +77,7 @@ async def test_build_graph_runs_stub_turn():
     assert graph.session_id == session.id
     assert graph.agent.backend_id == DEFAULT_BACKEND_ID
     assert graph.agent.system_prompt == "Be nice."
+    assert graph.agent.max_steps == 100
 
     events = [event async for event in graph.loop.run(graph.agent, session.id, user_input="hello")]
     assert isinstance(events[-1], TurnFinished)
@@ -142,6 +143,19 @@ async def test_build_graph_continuation_preserves_captured_model():
     assert graph.agent.backend_id == "ollama"
     assert graph.agent.model == "gemma4:12b"
     assert graph.agent.system_prompt == "Be nice."
+
+
+@pytest.mark.asyncio
+async def test_build_graph_continuation_uses_current_max_steps_unless_overridden():
+    loaded = make_loaded_backends()
+    store = InMemorySessionStore()
+    session = await store.create(
+        AgentConfig(id="agent-1", name="aodev", backend_id="stub", max_steps=17)
+    )
+    current = await build_graph(loaded, store, "stub", session_id=session.id)
+    explicit = await build_graph(loaded, store, "stub", session_id=session.id, max_steps=4)
+    assert current.agent.max_steps == 17
+    assert explicit.agent.max_steps == 4
 
 
 @pytest.mark.asyncio

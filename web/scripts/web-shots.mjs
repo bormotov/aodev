@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
  * - Serves the built WebUI from `web/dist`.
  * - Serves fixed API fixtures (fixed timestamps) so the output is reproducible.
  * - Fixes the browser clock, locale and time zone so dates render identically.
- * - Captures deterministic images across the standard four subjects plus Skill management, Agent selection, and captured Skill disclosure.
+ * - Captures deterministic images across the standard four subjects plus Skill management, Agent selection, and current Skill disclosure.
  *   with stable names. The output directory is git-ignored.
  */
 import { chromium } from "@playwright/test";
@@ -43,7 +43,7 @@ const skill = {
   id: "skill-writing",
   name: "Writing guide",
   description: "Keep changes clear, concrete, and easy to review.",
-  body: "# Writing guide\n\nUse short paragraphs and name the action directly.\n\n- Keep instructions specific.\n- Preserve captured values for existing sessions.\n\n## Review notes\n\nThis longer example checks wrapping, bounded disclosure, and readable spacing on narrow screens. Repeat the concrete outcome in the first sentence, then explain why the captured value remains stable after the shared Skill changes.",
+  body: "# Writing guide\n\nUse short paragraphs and name the action directly.\n\n- Keep instructions specific.\n- Update existing sessions when the attached Skill changes.\n\n## Review notes\n\nThis longer example checks wrapping, bounded disclosure, and readable spacing on narrow screens. Repeat the concrete outcome in the first sentence, then explain how the current shared Skill applies to existing sessions.",
   project_label: null,
 };
 const agent = {
@@ -51,7 +51,7 @@ const agent = {
   name: "Writer",
   system_prompt: "",
   backend_id: "conformance",
-  max_steps: 8,
+  max_steps: 100,
   model: null,
   archived: false,
   skill_ids: [skill.id],
@@ -241,9 +241,9 @@ const SUBJECTS = [
     viewport: { width: 1280, height: 800 },
   },
   {
-    name: "captured-skills",
+    name: "session-skills",
     hash: "#/sessions/sess-conv",
-    action: "open-captured-skills",
+    action: "open-session-skills",
     viewport: { width: 1280, height: 800 },
   },
   {
@@ -299,7 +299,7 @@ async function main() {
             await page.getByRole("button", { name: "Create Skill" }).click();
           } else if (subject.action === "create-agent") {
             await page.getByRole("button", { name: "Create agent" }).click();
-          } else if (subject.action === "open-captured-skills") {
+          } else if (subject.action === "open-session-skills") {
             await page
               .getByRole("heading", { name: convSession.title })
               .waitFor();
@@ -307,9 +307,9 @@ async function main() {
               .getByRole("button", { name: "More actions", exact: true })
               .click();
             await page.getByRole("menuitem", { name: "Details" }).click();
-            await page.waitForSelector(".captured-skill summary");
+            await page.waitForSelector(".session-skill summary");
             await page.evaluate(() => {
-              const disclosure = document.querySelector(".captured-skill");
+              const disclosure = document.querySelector(".session-skill");
               if (disclosure instanceof HTMLDetailsElement)
                 disclosure.open = true;
             });

@@ -116,7 +116,7 @@ class ManagedSkillStore(SkillStore, Protocol):
 
 @runtime_checkable
 class AgentStore(Protocol):
-    """Manages agents and atomically captures a selected agent for a session.
+    """Manages agents and resolves a selected agent for a session.
 
     Writes validate all attached skill IDs before changing the record."""
 
@@ -157,7 +157,7 @@ class AgentStore(Protocol):
         *,
         backend_models: Mapping[str, str] | None = None,
     ) -> Session:
-        """Capture an active agent and its skills using optional startup model bindings."""
+        """Create a session referencing an active agent and its current Skills."""
         ...
 
 
@@ -166,8 +166,8 @@ class SessionStore(Protocol):
     """Persists sessions and their ordered message history.
 
     Nothing SQLite-specific (or store-specific) leaks through this protocol: ids
-    and cursors are opaque strings, and the agent configuration is carried as a
-    domain snapshot so a cluster can adopt a different store.
+    and cursors are opaque strings. A session stores an agent reference; reads
+    resolve its current configuration so a cluster can adopt a different store.
     """
 
     async def create(self, agent: AgentConfig, title: str | None = None) -> Session: ...

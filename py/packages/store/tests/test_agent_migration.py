@@ -68,7 +68,7 @@ async def test_v5_agent_migration_preserves_snapshots_authors_and_turns(tmp_path
     path = tmp_path / "sessions.db"
     _create_v5(path)
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 7
+    assert await store.schema_version() == 8
     await store.aclose()
 
     reopened = SqliteSessionStore(path)
@@ -76,7 +76,7 @@ async def test_v5_agent_migration_preserves_snapshots_authors_and_turns(tmp_path
     later = await reopened.get("z")
     unknown = await reopened.get("unknown")
     assert (first.agent_id, first.agent, first.title) == (EARLY.id, EARLY, "First session")
-    assert (later.agent_id, later.agent, later.title) == (LATE.id, LATE, "Later session")
+    assert (later.agent_id, later.agent, later.title) == (EARLY.id, EARLY, "Later session")
     assert (later.created_at, later.updated_at) == (TIMESTAMP, TIMESTAMP)
     assert [(m.id, m.text, m.author) for m in later.messages] == [
         ("reply", "Hello", agent_author(EARLY.id))
@@ -89,7 +89,8 @@ async def test_v5_agent_migration_preserves_snapshots_authors_and_turns(tmp_path
     edited = replace(seeded, project_label="reserved", model="concrete-model")
     await reopened.update_agent(edited)
     assert await SqliteSessionStore(path).get_agent(EARLY.id) == edited
-    assert (await reopened.get("a")).agent == EARLY
+    assert (await reopened.get("a")).agent == edited.snapshot()
+    assert (await reopened.get("z")).agent == edited.snapshot()
 
     assert unknown.agent is None and unknown.agent_id is not None
     assert (await reopened.get_agent(unknown.agent_id)).archived
@@ -114,7 +115,9 @@ async def test_migrated_sqlite_requires_an_immutable_valid_agent_reference(tmp_p
         for reference, error in [(None, "requires an agent reference"), ("unknown", "FOREIGN KEY")]:
             with pytest.raises(sqlite3.IntegrityError, match=error):
                 db.execute(
-                    "INSERT INTO sessions VALUES ('new', '', '{}', '', ?, ?, ?)",
+                    "INSERT INTO sessions "
+                    "(id, agent_id, title, created_at, updated_at, agent_ref) "
+                    "VALUES ('new', '', '', ?, ?, ?)",
                     (TIMESTAMP, TIMESTAMP, reference),
                 )
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):

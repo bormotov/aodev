@@ -34,7 +34,7 @@ class SessionCreateInline(BaseModel):
         "", deprecated=True, description=("System prompt prepended to every turn.")
     )
     max_steps: int | None = Field(
-        8,
+        100,
         deprecated=True,
         description=(
             "Maximum number of backend calls "

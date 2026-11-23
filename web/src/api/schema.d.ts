@@ -358,8 +358,10 @@ export interface paths {
         /**
          * Create a session
          * @description Creates a session from an active agent or deprecated inline settings.
-         *     Creation by reference requires the agents capability. Both forms
-         *     capture an immutable configuration and return 201 with the session.
+         *     Creation by reference requires the agents capability. Inline settings
+         *     are persisted to a durable agent for compatibility. The session keeps
+         *     an agent reference; its response resolves the agent's current
+         *     configuration and attached Skills.
          */
         post: operations["createSession"];
         delete?: never;
@@ -578,7 +580,7 @@ export interface components {
             system_prompt: string;
             /**
              * @description Maximum number of backend calls per turn.
-             * @default 8
+             * @default 100
              */
             max_steps: number;
             /** @description Ordered attached Skill IDs. Present when skills is advertised. Omission defaults to an empty array. */
@@ -704,7 +706,7 @@ export interface components {
              *     one step and each attempted native tool call reserves one further
              *     step before execution. The first over-budget call aborts generation
              *     with `max_steps_exceeded`.
-             * @default 8
+             * @default 100
              */
             max_steps: number;
             /**
@@ -721,7 +723,7 @@ export interface components {
             id: string;
             /** @description Persisted agent identifier. Present when the agents capability is advertised. */
             agent_id?: string;
-            /** @description Immutable agent configuration snapshot, or null when history has no usable snapshot. */
+            /** @description Current configuration of the referenced agent, or null when no agent can be resolved. */
             agent?: {
                 /** @description System prompt prepended to every turn. */
                 system_prompt: string;
@@ -729,9 +731,9 @@ export interface components {
                 backend_id: string;
                 /** @description Maximum number of backend calls per turn. */
                 max_steps: number;
-                /** @description Captured model reference. Null uses the backend default. */
+                /** @description Current model reference. Null uses the backend default. */
                 model?: string | null;
-                /** @description Full immutable Skill values captured at session creation. Present when skills is advertised. */
+                /** @description Current full Skill values attached to the agent. Present when skills is advertised. */
                 skills?: components["schemas"]["Skill"][];
             } | null;
             /** @description User-facing session title. */
@@ -881,7 +883,7 @@ export interface components {
             /** @description Backend id for this turn only. */
             backend_id?: string | null;
             /**
-             * @description Maximum number of backend calls for this turn only. Defaults to 8
+             * @description Maximum number of backend calls for this turn only. Defaults to 100
              *     when omitted. In native mode the initial call consumes one step
              *     and each attempted native tool call reserves one further step
              *     before execution; the first over-budget call aborts generation

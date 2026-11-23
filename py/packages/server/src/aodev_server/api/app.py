@@ -1096,7 +1096,7 @@ def create_app(
             backend_id=payload.backend_id,
             model=payload.model,
             system_prompt=payload.system_prompt if payload.system_prompt is not None else "",
-            max_steps=payload.max_steps if payload.max_steps is not None else 8,
+            max_steps=payload.max_steps if payload.max_steps is not None else 100,
             skill_ids=tuple(item.root for item in (payload.skill_ids or ())),
         )
         try:
@@ -1369,7 +1369,7 @@ def create_app(
                     return _agent_validation_problem(request, f"{field} must not be null", [field])
             backend_id = body["backend_id"]
             system_prompt = body.get("system_prompt", "")
-            max_steps = body.get("max_steps", 8)
+            max_steps = body.get("max_steps", 100)
             model = body.get("model")
             if model is not None:
                 binding = backend_bindings.get(backend_id)
@@ -1523,7 +1523,7 @@ def create_app(
         limit = min(limit, 200)
         cursor = request.query_params.get("cursor")
         try:
-            # The session snapshot supplies the agent that authors its messages.
+            # Resolve current agent labels; message authors remain stored metadata.
             session = await store.get(session_id)
             page = await store.list_messages(session_id, limit, cursor)
         except SessionNotFound:

@@ -206,7 +206,7 @@ function AgentForm({
   );
   const [model, setModel] = useState(agent?.model ?? "");
   const [prompt, setPrompt] = useState(agent?.system_prompt ?? "");
-  const [steps, setSteps] = useState(agent?.max_steps ?? 8);
+  const [steps, setSteps] = useState(agent?.max_steps ?? 100);
   const skillsSupported = connection.capabilities.includes("skills");
   const originalSkillIds = agent?.skill_ids ?? [];
   const [skillIds, setSkillIds] = useState<string[]>(originalSkillIds);

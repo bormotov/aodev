@@ -1,7 +1,7 @@
 import ReactMarkdown from "react-markdown";
 import { text as ui } from "../strings";
 
-/** Safe Markdown shared by assistant output and immutable Skill captures. */
+/** Safe Markdown shared by assistant output and Skill instructions. */
 export function MarkdownText({ value }: { value: string }) {
   return (
     <ReactMarkdown

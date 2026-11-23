@@ -1415,7 +1415,7 @@ async def test_failure_retains_the_authors_of_committed_messages() -> None:
 
 @pytest.mark.parametrize("backend_type", [ChunkBackend, NativeChunkBackend])
 @pytest.mark.parametrize("system_prompt", ["Original instructions", ""])
-async def test_prompt_uses_the_snapshot_and_omits_transcript_authors(
+async def test_prompt_uses_the_resolved_turn_agent_and_omits_transcript_authors(
     backend_type: type[ChunkBackend] | type[NativeChunkBackend], system_prompt: str
 ) -> None:
     agent = AgentConfig(id="agent-1", name="aodev", system_prompt=system_prompt)
@@ -1429,14 +1429,17 @@ async def test_prompt_uses_the_snapshot_and_omits_transcript_authors(
     memory = FakeMemory(records=(MemoryRecord(id="m1", text="recalled"),))
     loop = build_loop(backend, store=store, memory=memory)
 
-    updated = replace(agent, system_prompt="Changed instructions").for_turn(max_steps=2)
+    updated = replace(
+        agent,
+        system_prompt="Changed instructions" if system_prompt else "",
+    ).for_turn(max_steps=2)
     events = [event async for event in loop.run(updated, session_id, user_input="again")]
 
     assert isinstance(events[-1], TurnFinished)
     prompt = backend.requests[0].messages
     expected = [("system", "recalled"), ("user", "hi"), ("user", "again")]
-    if system_prompt:
-        expected.insert(0, ("system", system_prompt))
+    if updated.system_prompt:
+        expected.insert(0, ("system", updated.system_prompt))
     assert [(message.role, message.text) for message in prompt] == expected
     assert all(message.author is None for message in prompt if isinstance(message, UserMessage))
 
@@ -1446,7 +1449,7 @@ async def test_prompt_uses_the_snapshot_and_omits_transcript_authors(
 
 
 @pytest.mark.parametrize("native", [False, True])
-async def test_skill_loader_returns_captured_body_on_demand(native: bool) -> None:
+async def test_skill_loader_returns_resolved_body_on_demand(native: bool) -> None:
     skill = Skill("opaque/one", "python", "When editing Python", "original instructions")
     call = ToolCall(id="load-1", name="load_skill", arguments={"skill_id": skill.id})
     backend = (
@@ -1471,12 +1474,12 @@ async def test_skill_loader_returns_captured_body_on_demand(native: bool) -> Non
     assert skill.description in first.messages[0].text
     assert skill.body not in first.messages[0].text
     result = next(event for event in events if isinstance(event, ToolReturned))
-    assert result.result.content == skill.body
+    assert result.result.content == "changed instructions"
     assert result.author == builtin_tool_author("load_skill")
     if isinstance(backend, SubmittingNativeBackend):
-        assert backend.results[0].content == skill.body
+        assert backend.results[0].content == "changed instructions"
     else:
-        assert backend.requests[1].messages[-1].text == skill.body
+        assert backend.requests[1].messages[-1].text == "changed instructions"
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -1492,10 +1495,7 @@ async def test_skill_loader_rejects_ids_outside_the_session(native: bool) -> Non
     session = await store.create(agent)
     loop = build_loop(backend, store=store)
 
-    events = [
-        event
-        async for event in loop.run(replace(agent, skills=(other,)), session.id, user_input="go")
-    ]
+    events = [event async for event in loop.run(agent, session.id, user_input="go")]
 
     result = next(event for event in events if isinstance(event, ToolReturned))
     assert "outside instructions" not in result.result.content
@@ -1553,7 +1553,7 @@ async def test_skill_summary_order_and_deferred_loading_across_turns() -> None:
     assert [message.text for message in initial[1:]] == ["recalled", "go"]
 
     resumed = backend.requests[2].messages
-    assert resumed[0].text == initial[0].text
+    assert resumed[0].text == "System instructions"
     assert [message.role for message in resumed] == [
         "system",
         "system",

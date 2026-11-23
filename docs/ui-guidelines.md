@@ -7,19 +7,19 @@ Give each datum a home. Show primary information where users act on it. Use quie
 | Information | Where it belongs |
 | --- | --- |
 | Session title | Primary label in the sidebar and editable title in the conversation header |
-| Agent name and reusable settings | Agents management page; selected agent in New chat; session's configured agent and captured settings in conversation Details |
+| Agent name and reusable settings | Agents management page; selected agent in New chat; session's current agent settings in conversation Details |
 | Configured agent identity | Conversation header, matched to the session's agent participant label, with the agent ID as fallback |
 | Participants | Second line in the sidebar and chips in the conversation header, when the API supplies names |
 | Message count and last activity | Secondary text in the sidebar and conversation header |
 | Backend | Configured backend in the header, backend for the next message on the composer chip, and configuration in Details |
 | Session ID | Conversation Details with a copy action, plus Copy session ID in the header menu |
-| Reusable Skill names, descriptions and Markdown instructions | Skills management page; Agent attachment selector; captured session values in conversation Details |
+| Reusable Skill names, descriptions and Markdown instructions | Skills management page; Agent attachment selector; current agent values in conversation Details |
 | Creation time, full activity time, system prompt and maximum steps | Conversation Details, with full activity time also available from the short timestamp |
 | Server implementation, version and capabilities | System |
 | Runtime inventory (storage, memory, tools and sanitized startup configuration) | System, shown as compact rows and escaped text when the server advertises `system-inventory` |
 | Connection state | Sidebar footer by System |
 
-Use backend IDs as labels where the API supplies those IDs. Leave participant names out when the API only supplies a configuration snapshot, and use a generic composer placeholder such as “Message”. Use “Session default” on the backend chip if the session backend is unavailable.
+Use backend IDs as labels where the API supplies those IDs. Leave participant names out when the API only supplies a configuration reference, and use a generic composer placeholder such as “Message”. Use “Session default” on the backend chip if the session backend is unavailable.
 
 ## Typography, spacing and color
 

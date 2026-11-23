@@ -206,7 +206,7 @@ SystemPrompt = Annotated[
     typer.Option("--system-prompt", help="System prompt prepended to every turn."),
 ]
 MaxSteps = Annotated[
-    int,
+    int | None,
     typer.Option("--max-steps", min=1, help="Maximum number of backend calls per turn."),
 ]
 BackendId = Annotated[
@@ -400,7 +400,7 @@ async def _load_graph(
     backend_id: str,
     config_path: ResolvedConfiguration | str | None,
     system_prompt: str,
-    max_steps: int,
+    max_steps: int | None,
     db: Path | None,
     ephemeral: bool,
     session: str | None,
@@ -492,7 +492,7 @@ async def _run_turn(
 def run(
     prompt: Annotated[str, typer.Argument(help="The user prompt for a single turn.")],
     system_prompt: SystemPrompt = "",
-    max_steps: MaxSteps = 8,
+    max_steps: MaxSteps | None = None,
     backend: BackendId = DEFAULT_BACKEND_ID,
     config: ConfigPaths = None,
     data_dir: DataDir = None,
@@ -507,6 +507,10 @@ def run(
     title: TitleOption = None,
 ) -> None:
     """Create one session and run one turn with PROMPT."""
+
+    if max_steps is not None and max_steps < 1:
+        _echo_error("--max-steps must be at least 1")
+        raise typer.Exit(2)
 
     resolved = _resolve_runtime_configuration(
         config,
@@ -549,7 +553,7 @@ def run(
 @app.command()
 def chat(
     system_prompt: SystemPrompt = "",
-    max_steps: MaxSteps = 8,
+    max_steps: MaxSteps | None = None,
     backend: BackendId = DEFAULT_BACKEND_ID,
     config: ConfigPaths = None,
     data_dir: DataDir = None,
@@ -563,6 +567,10 @@ def chat(
     last: LastOption = False,
 ) -> None:
     """Read lines from stdin and run one turn per non-empty line."""
+
+    if max_steps is not None and max_steps < 1:
+        _echo_error("--max-steps must be at least 1")
+        raise typer.Exit(2)
 
     resolved = _resolve_runtime_configuration(
         config,

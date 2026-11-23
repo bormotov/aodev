@@ -159,13 +159,16 @@ class AgentLoop:
                 author=local_human_author(),
             )
 
-        skills = session.agent.skills if session.agent is not None else ()
+        # The caller resolves the current agent once at turn start. Session
+        # reads here are for transcript history; never replace that stable
+        # turn configuration with a later read that can race with an edit.
+        skills = agent.skills
         # Retain tool-call linkage in the prompt while deferring old skill bodies again.
         messages: list[Message] = [
             replace(
                 message, content=(TextPart("[Skill body omitted. Call load_skill to reload.]"),)
             )
-            if skills and isinstance(message, ToolMessage) and message.author == LOAD_SKILL_AUTHOR
+            if isinstance(message, ToolMessage) and message.author == LOAD_SKILL_AUTHOR
             else message
             for message in session.messages
         ]
@@ -216,7 +219,7 @@ class AgentLoop:
         yield MemoryRecalled(records=records, author=recall_author)
         log.info("memory recalled records={}", len(records))
 
-        system_prompt = (session.agent or agent).system_prompt
+        system_prompt = agent.system_prompt
         tool_specs = tuple(self._tools.specs())
         skill_loader = LoadSkillTool(skills) if skills else None
         if skill_loader is not None:
