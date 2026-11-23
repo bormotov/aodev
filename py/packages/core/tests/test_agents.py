@@ -1,6 +1,7 @@
 from dataclasses import replace
 
-from aodev_core.domain import Agent, AgentConfig
+import pytest
+from aodev_core.domain import Agent, AgentConfig, Skill
 
 
 def test_agent_snapshot_is_independent_of_later_settings() -> None:
@@ -39,3 +40,22 @@ def test_snapshot_derives_turn_overrides_without_changing_identity_or_instructio
     assert overridden == replace(snapshot, backend_id="two", max_steps=2, model="two-model")
     assert snapshot.for_turn(backend_id="two").model is None
     assert snapshot.model == "one-model"
+
+
+def test_skill_snapshots_capture_immutable_values() -> None:
+    first = Skill("opaque/1", "python", "When editing Python", "# Instructions", "reserved")
+    second = Skill("opaque/2", "docs", "When editing docs", "Markdown")
+    agent = Agent("agent", "Agent", skill_ids=(first.id, second.id))
+    snapshot = agent.snapshot(skills=(first, second))
+
+    assert snapshot.skills == (first, second)
+    assert snapshot.for_turn(backend_id="other").skills == snapshot.skills
+    assert agent.snapshot(skills=(replace(first, body="Updated"), second)) != snapshot
+    assert first.project_label == "reserved"
+    assert second.project_label is None
+    with pytest.raises(ValueError, match="must match"):
+        agent.snapshot(skills=(second,))
+    with pytest.raises(ValueError, match="unique"):
+        replace(agent, skill_ids=(first.id, first.id))
+    with pytest.raises(ValueError, match="skill id"):
+        replace(first, id="")

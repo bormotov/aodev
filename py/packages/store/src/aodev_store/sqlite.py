@@ -6,7 +6,7 @@ import json
 import os
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +26,7 @@ from aodev_core.domain import (
     Page,
     Session,
     SessionSummary,
+    Skill,
     SystemMessage,
     ToolCall,
     Turn,
@@ -38,6 +39,8 @@ from aodev_core.errors import (
     AmbiguousSessionId,
     SessionConflict,
     SessionNotFound,
+    SkillConflict,
+    SkillNotFound,
     StorageError,
 )
 from aodev_core.protocols import Clock, IdGenerator
@@ -53,7 +56,7 @@ from aodev_store.message_codec import (
 )
 
 AGENT_SCHEMA_VERSION = 6
-SCHEMA_VERSION = AGENT_SCHEMA_VERSION
+SCHEMA_VERSION = 7
 
 # The schema version that added message authors. Databases below it are
 # backfilled with an author identity when they are upgraded.
@@ -170,21 +173,50 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         CREATE INDEX sessions_agent_ref ON sessions(agent_ref);
         """,
     ),
+    (
+        7,
+        """
+        CREATE TABLE skills (
+            id TEXT PRIMARY KEY NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            body TEXT NOT NULL,
+            project_label TEXT
+        );
+        CREATE TABLE agent_skills (
+            agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+            skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE RESTRICT,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (agent_id, skill_id),
+            UNIQUE (agent_id, position)
+        );
+        CREATE INDEX agent_skills_by_skill ON agent_skills(skill_id);
+        """,
+    ),
 )
 
 
-def _agent_to_json(agent: AgentConfig) -> str:
-    return json.dumps(
-        {
-            "id": agent.id,
-            "name": agent.name,
-            "system_prompt": agent.system_prompt,
-            "max_steps": agent.max_steps,
-            "backend_id": agent.backend_id,
-            "model": agent.model,
-        },
-        ensure_ascii=False,
-    )
+_AGENT_SELECT = """
+    SELECT id, config, project_label, archived,
+        (SELECT json_group_array(skill_id) FROM (
+            SELECT skill_id FROM agent_skills WHERE agent_id = agents.id ORDER BY position
+        )) AS skill_ids
+    FROM agents
+"""
+
+
+def _agent_to_json(agent: Agent | AgentConfig) -> str:
+    data = {
+        "id": agent.id,
+        "name": agent.name,
+        "system_prompt": agent.system_prompt,
+        "max_steps": agent.max_steps,
+        "backend_id": agent.backend_id,
+        "model": agent.model,
+    }
+    if isinstance(agent, AgentConfig) and agent.skills:
+        data["skills"] = [asdict(skill) for skill in agent.skills]
+    return json.dumps(data, ensure_ascii=False)
 
 
 def _agent_from_json(text: str | None) -> AgentConfig | None:
@@ -207,6 +239,7 @@ def _agent_from_json(text: str | None) -> AgentConfig | None:
         max_steps=max_steps,
         backend_id=data.get("backend_id", "stub"),
         model=data.get("model"),
+        skills=tuple(Skill(**skill) for skill in data.get("skills", ())),
     )
 
 
@@ -510,8 +543,76 @@ class SqliteSessionStore:
             raise StorageError(f"cannot create pre-migration backup: {exc}") from exc
 
     @staticmethod
+    async def _require_skill(conn: aiosqlite.Connection, skill_id: str) -> Skill:
+        cursor = await conn.execute(
+            "SELECT id, name, description, body, project_label FROM skills WHERE id = ?",
+            (skill_id,),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            raise SkillNotFound(skill_id)
+        return Skill(*row)
+
+    async def create_skill(self, skill: Skill) -> Skill:
+        async with self._agent_transaction() as conn:
+            cursor = await conn.execute(
+                """
+                INSERT INTO skills (id, name, description, body, project_label)
+                VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+                """,
+                (skill.id, skill.name, skill.description, skill.body, skill.project_label),
+            )
+            if cursor.rowcount == 0:
+                raise SkillConflict(skill.id, "identity already exists")
+        return skill
+
+    async def get_skill(self, skill_id: str) -> Skill:
+        async with self._connect() as conn:
+            return await self._require_skill(conn, skill_id)
+
+    async def list_skills(self) -> tuple[Skill, ...]:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                "SELECT id, name, description, body, project_label FROM skills ORDER BY id"
+            )
+            return tuple(Skill(*row) for row in await cursor.fetchall())
+
+    async def update_skill(self, skill: Skill) -> Skill:
+        async with self._agent_transaction() as conn:
+            cursor = await conn.execute(
+                "UPDATE skills SET name = ?, description = ?, body = ?, project_label = ? "
+                "WHERE id = ?",
+                (skill.name, skill.description, skill.body, skill.project_label, skill.id),
+            )
+            if cursor.rowcount == 0:
+                raise SkillNotFound(skill.id)
+        return skill
+
+    async def delete_skill(self, skill_id: str) -> None:
+        async with self._agent_transaction() as conn:
+            cursor = await conn.execute(
+                "SELECT 1 FROM agent_skills WHERE skill_id = ? LIMIT 1", (skill_id,)
+            )
+            if await cursor.fetchone() is not None:
+                raise SkillConflict(skill_id, "still attached to an agent")
+            cursor = await conn.execute("DELETE FROM skills WHERE id = ?", (skill_id,))
+            if cursor.rowcount == 0:
+                raise SkillNotFound(skill_id)
+
+    @staticmethod
+    async def _replace_skill_links(conn: aiosqlite.Connection, agent: Agent) -> None:
+        for skill_id in agent.skill_ids:
+            cursor = await conn.execute("SELECT 1 FROM skills WHERE id = ?", (skill_id,))
+            if await cursor.fetchone() is None:
+                raise SkillNotFound(skill_id)
+        await conn.execute("DELETE FROM agent_skills WHERE agent_id = ?", (agent.id,))
+        await conn.executemany(
+            "INSERT INTO agent_skills (agent_id, skill_id, position) VALUES (?, ?, ?)",
+            [(agent.id, skill_id, position) for position, skill_id in enumerate(agent.skill_ids)],
+        )
+
     async def _insert_agent(
-        conn: aiosqlite.Connection, agent: Agent, inline_predecessor: str | None = None
+        self, conn: aiosqlite.Connection, agent: Agent, inline_predecessor: str | None = None
     ) -> None:
         cursor = await conn.execute(
             """
@@ -520,7 +621,7 @@ class SqliteSessionStore:
             """,
             (
                 agent.id,
-                _agent_to_json(agent.snapshot()),
+                _agent_to_json(agent),
                 agent.project_label,
                 agent.archived,
                 inline_predecessor,
@@ -528,6 +629,8 @@ class SqliteSessionStore:
         )
         if cursor.rowcount == 0:
             raise AgentConflict(agent.id, "identity already exists")
+        if agent.skill_ids:
+            await self._replace_skill_links(conn, agent)
 
     @staticmethod
     def _agent_from_row(row: aiosqlite.Row) -> Agent:
@@ -539,12 +642,11 @@ class SqliteSessionStore:
             Agent.from_snapshot(snapshot),
             project_label=row["project_label"],
             archived=bool(row["archived"]),
+            skill_ids=tuple(json.loads(row["skill_ids"])),
         )
 
     async def _require_agent(self, conn: aiosqlite.Connection, agent_id: str) -> Agent:
-        cursor = await conn.execute(
-            "SELECT id, config, project_label, archived FROM agents WHERE id = ?", (agent_id,)
-        )
+        cursor = await conn.execute(_AGENT_SELECT + "WHERE id = ?", (agent_id,))
         row = await cursor.fetchone()
         if row is None:
             raise AgentNotFound(agent_id)
@@ -579,8 +681,7 @@ class SqliteSessionStore:
         after = cursor if cursor is not None else ""
         async with self._connect() as conn:
             result = await conn.execute(
-                "SELECT id, config, project_label, archived FROM agents "
-                "WHERE id > ? ORDER BY id LIMIT ?",
+                _AGENT_SELECT + "WHERE id > ? ORDER BY id LIMIT ?",
                 (after, limit + 1),
             )
             rows = await result.fetchall()
@@ -612,9 +713,11 @@ class SqliteSessionStore:
             updated = replace(updated, name=updated.name.strip())
             if updated.name != current.name.strip():
                 await self._require_available_agent_name(conn, updated)
+        if updated.skill_ids != current.skill_ids:
+            await self._replace_skill_links(conn, updated)
         await conn.execute(
             "UPDATE agents SET config = ?, project_label = ? WHERE id = ?",
-            (_agent_to_json(updated.snapshot()), updated.project_label, updated.id),
+            (_agent_to_json(updated), updated.project_label, updated.id),
         )
         return updated
 
@@ -671,8 +774,17 @@ class SqliteSessionStore:
             default_model = (
                 backend_models.get(agent.backend_id) if backend_models is not None else None
             )
+            cursor = await conn.execute(
+                """
+                SELECT s.id, s.name, s.description, s.body, s.project_label
+                FROM agent_skills AS link JOIN skills AS s ON s.id = link.skill_id
+                WHERE link.agent_id = ? ORDER BY link.position
+                """,
+                (agent.id,),
+            )
+            skills = tuple(Skill(*row) for row in await cursor.fetchall())
             return await self._insert_session(
-                conn, agent.snapshot(default_model=default_model), title
+                conn, agent.snapshot(default_model=default_model, skills=skills), title
             )
 
     async def _insert_session(

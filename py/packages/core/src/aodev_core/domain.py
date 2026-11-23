@@ -338,6 +338,27 @@ class BackendConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class Skill:
+    """Reusable Markdown instructions with a stable, opaque identity."""
+
+    id: str
+    name: str
+    description: str
+    body: str
+    project_label: str | None = None
+
+    def __post_init__(self) -> None:
+        for field_name in ("id", "name", "description"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"skill {field_name} is required")
+        if not isinstance(self.body, str):
+            raise ValueError("skill body must be text")
+        if self.project_label is not None and not isinstance(self.project_label, str):
+            raise ValueError("skill project label must be text")
+
+
+@dataclass(frozen=True, slots=True)
 class AgentConfig:
     """Captured agent settings, with optional turn-local overrides."""
 
@@ -347,6 +368,15 @@ class AgentConfig:
     max_steps: int = 8
     backend_id: str = "stub"
     model: str | None = None
+    skills: tuple[Skill, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.skills, tuple) or not all(
+            isinstance(skill, Skill) for skill in self.skills
+        ):
+            raise ValueError("captured skills must be a tuple of Skill records")
+        if len({skill.id for skill in self.skills}) != len(self.skills):
+            raise ValueError("captured skill IDs must be unique")
 
     def for_turn(
         self,
@@ -376,14 +406,24 @@ class Agent:
     model: str | None = None
     project_label: str | None = None
     archived: bool = False
+    skill_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.id:
             raise ValueError("agent ID cannot be empty")
+        if not isinstance(self.skill_ids, tuple) or not all(
+            isinstance(skill_id, str) and skill_id.strip() for skill_id in self.skill_ids
+        ):
+            raise ValueError("attached skill IDs must be a tuple of nonempty strings")
+        if len(set(self.skill_ids)) != len(self.skill_ids):
+            raise ValueError("attached skill IDs must be unique")
 
     @classmethod
     def from_snapshot(cls, snapshot: AgentConfig) -> Agent:
-        """Seed a durable record from an inline or historical configuration."""
+        """Seed durable settings from an inline or historical configuration.
+
+        Captured skills belong to the session. Live links are set separately.
+        """
         return cls(
             id=snapshot.id,
             name=snapshot.name,
@@ -393,8 +433,12 @@ class Agent:
             model=snapshot.model,
         )
 
-    def snapshot(self, *, default_model: str | None = None) -> AgentConfig:
+    def snapshot(
+        self, *, default_model: str | None = None, skills: tuple[Skill, ...] = ()
+    ) -> AgentConfig:
         """Capture this record with its backend's configured model, if needed."""
+        if tuple(skill.id for skill in skills) != self.skill_ids:
+            raise ValueError("captured skills must match the agent attachments in order")
         return AgentConfig(
             id=self.id,
             name=self.name,
@@ -402,6 +446,7 @@ class Agent:
             max_steps=self.max_steps,
             backend_id=self.backend_id,
             model=self.model if self.model is not None else default_model,
+            skills=skills,
         )
 
 

@@ -14,6 +14,7 @@ from aodev_core.domain import (
     Page,
     Session,
     SessionSummary,
+    Skill,
     Turn,
 )
 from aodev_core.errors import (
@@ -24,6 +25,8 @@ from aodev_core.errors import (
     AmbiguousSessionId,
     SessionConflict,
     SessionNotFound,
+    SkillConflict,
+    SkillNotFound,
     StorageError,
 )
 from aodev_core.protocols import Clock, IdGenerator
@@ -54,6 +57,7 @@ class InMemorySessionStore:
     ) -> None:
         self._clock = clock or SystemClock()
         self._ids = ids or Uuid4IdGenerator()
+        self._skills: dict[str, Skill] = {}
         self._agents: dict[str, Agent] = {}
         self._inline_successors: dict[str, str] = {}
         self._sessions: dict[str, _Record] = {}
@@ -63,6 +67,40 @@ class InMemorySessionStore:
     def _ensure_open(self) -> None:
         if self._closed:
             raise StorageError("store is closed")
+
+    def _require_skill(self, skill_id: str) -> Skill:
+        try:
+            return self._skills[skill_id]
+        except KeyError:
+            raise SkillNotFound(skill_id) from None
+
+    async def create_skill(self, skill: Skill) -> Skill:
+        self._ensure_open()
+        if skill.id in self._skills:
+            raise SkillConflict(skill.id, "identity already exists")
+        self._skills[skill.id] = skill
+        return skill
+
+    async def get_skill(self, skill_id: str) -> Skill:
+        self._ensure_open()
+        return self._require_skill(skill_id)
+
+    async def list_skills(self) -> tuple[Skill, ...]:
+        self._ensure_open()
+        return tuple(self._skills[skill_id] for skill_id in sorted(self._skills))
+
+    async def update_skill(self, skill: Skill) -> Skill:
+        self._ensure_open()
+        self._require_skill(skill.id)
+        self._skills[skill.id] = skill
+        return skill
+
+    async def delete_skill(self, skill_id: str) -> None:
+        self._ensure_open()
+        self._require_skill(skill_id)
+        if any(skill_id in agent.skill_ids for agent in self._agents.values()):
+            raise SkillConflict(skill_id, "still attached to an agent")
+        del self._skills[skill_id]
 
     def _require_agent(self, agent_id: str) -> Agent:
         try:
@@ -76,6 +114,8 @@ class InMemorySessionStore:
             raise AgentConflict(agent.id, "identity already exists")
         agent = replace(agent, name=agent.name.strip())
         self._require_available_agent_name(agent)
+        for skill_id in agent.skill_ids:
+            self._require_skill(skill_id)
         self._agents[agent.id] = agent
         return agent
 
@@ -121,6 +161,8 @@ class InMemorySessionStore:
             updated = replace(updated, name=updated.name.strip())
             if updated.name != current.name.strip():
                 self._require_available_agent_name(updated)
+        for skill_id in updated.skill_ids:
+            self._require_skill(skill_id)
         self._agents[updated.id] = updated
         return updated
 
@@ -175,7 +217,10 @@ class InMemorySessionStore:
         if agent.archived:
             raise AgentArchived(agent_id)
         default_model = backend_models.get(agent.backend_id) if backend_models is not None else None
-        return self._insert_session(agent.snapshot(default_model=default_model), title)
+        skills = tuple(self._require_skill(skill_id) for skill_id in agent.skill_ids)
+        return self._insert_session(
+            agent.snapshot(default_model=default_model, skills=skills), title
+        )
 
     def _insert_session(self, agent: AgentConfig, title: str | None) -> Session:
         session_id = self._ids.new_id()

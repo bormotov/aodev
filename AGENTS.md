@@ -312,6 +312,12 @@ Rules for changing the API contract:
   version 5 code, or use the backup and code for the original version when upgrading from an
   older schema. Restoring the backup discards writes made after the upgrade.
 
+- Skills: SQLite schema version 7 adds reusable Markdown instruction records and agent attachments.
+  Sessions capture the full skill values at creation. Later edits and detachment affect new
+  sessions, and older snapshots decode with no skills. To roll back, stop the server and restore
+  the verified `<database>.bak-6` with matching version 6 code, or use the backup and code for
+  the original version when upgrading from an older schema. Restoring discards later writes.
+
 - Viewer identity: `GET /v1/me` (operation id `getMe`) returns the current viewer as a participant.
   It rides the existing bearer flow rather than the public path list, so it answers `401` with a
   bearer challenge when authentication is enabled and returns the viewer when it is disabled. The

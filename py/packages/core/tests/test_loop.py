@@ -27,6 +27,7 @@ from aodev_core.domain import (
     ReasoningDelta,
     Session,
     SessionSummary,
+    Skill,
     TextDelta,
     TextPart,
     ToolCall,
@@ -1442,3 +1443,126 @@ async def test_prompt_uses_the_snapshot_and_omits_transcript_authors(
     # The stored history keeps its authors even though the prompt drops them.
     session = await store.get(session_id)
     assert session.messages[0].author == local_human_author()
+
+
+@pytest.mark.parametrize("native", [False, True])
+async def test_skill_loader_returns_captured_body_on_demand(native: bool) -> None:
+    skill = Skill("opaque/one", "python", "When editing Python", "original instructions")
+    call = ToolCall(id="load-1", name="load_skill", arguments={"skill_id": skill.id})
+    backend = (
+        SubmittingNativeBackend(call)
+        if native
+        else ScriptedBackend(
+            Completion(tool_calls=(call,)), Completion(content=(TextPart("done"),))
+        )
+    )
+    store = FakeStore()
+    session_agent = AgentConfig("agent", "Agent", skills=(skill,))
+    session = await store.create(session_agent)
+    loop = build_loop(backend, store=store)
+    caller = replace(session_agent, skills=(replace(skill, body="changed instructions"),))
+
+    events = [event async for event in loop.run(caller, session.id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFinished)
+    first = backend.requests[0]
+    assert [spec.name for spec in first.tools] == ["load_skill"]
+    assert skill.name in first.messages[0].text
+    assert skill.description in first.messages[0].text
+    assert skill.body not in first.messages[0].text
+    result = next(event for event in events if isinstance(event, ToolReturned))
+    assert result.result.content == skill.body
+    assert result.author == builtin_tool_author("load_skill")
+    if isinstance(backend, SubmittingNativeBackend):
+        assert backend.results[0].content == skill.body
+    else:
+        assert backend.requests[1].messages[-1].text == skill.body
+
+
+@pytest.mark.parametrize("native", [False, True])
+async def test_skill_loader_rejects_ids_outside_the_session(native: bool) -> None:
+    attached = Skill("attached", "python", "When editing Python", "attached instructions")
+    other = Skill("other", "private", "When needed", "outside instructions")
+    call = ToolCall(id="load-1", name="load_skill", arguments={"skill_id": other.id})
+    backend = (
+        SubmittingNativeBackend(call) if native else ScriptedBackend(Completion(tool_calls=(call,)))
+    )
+    store = FakeStore()
+    agent = AgentConfig("agent", "Agent", skills=(attached,))
+    session = await store.create(agent)
+    loop = build_loop(backend, store=store)
+
+    events = [
+        event
+        async for event in loop.run(replace(agent, skills=(other,)), session.id, user_input="go")
+    ]
+
+    result = next(event for event in events if isinstance(event, ToolReturned))
+    assert "outside instructions" not in result.result.content
+    if isinstance(backend, SubmittingNativeBackend):
+        assert isinstance(events[-1], TurnFinished)
+        assert "not attached" in backend.results[0].content
+    else:
+        assert isinstance(events[-1], TurnFailed)
+        assert events[-1].reason is TurnFailureReason.TOOL_ERROR
+        assert "not attached" in events[-1].detail
+
+
+async def test_skill_loader_obeys_tool_mode_none() -> None:
+    backend = NoneModeBackend()
+    store = FakeStore()
+    skill = Skill("skill", "python", "When editing Python", "instructions")
+    agent = AgentConfig("agent", "Agent", skills=(skill,))
+    session = await store.create(agent)
+    loop = build_loop(backend, store=store)
+
+    events = [event async for event in loop.run(agent, session.id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].error_kind is BackendErrorKind.REJECTED
+    assert not backend.requests
+
+
+async def test_skill_summary_order_and_deferred_loading_across_turns() -> None:
+    first = Skill("z", "python", "When editing Python", "first captured Markdown body")
+    second = Skill("a", "docs", "When editing docs", "second captured Markdown body", "reserved")
+    call = ToolCall(id="load-1", name="load_skill", arguments={"skill_id": first.id})
+    backend = ScriptedBackend(
+        Completion(tool_calls=(call,)),
+        Completion(content=(TextPart("done"),)),
+        Completion(content=(TextPart("resumed"),)),
+    )
+    store = FakeStore()
+    agent = AgentConfig(
+        "agent", "Agent", system_prompt="System instructions", skills=(first, second)
+    )
+    session = await store.create(agent)
+    memory = FakeMemory(records=(MemoryRecord(id="m1", text="recalled"),))
+    loop = build_loop(backend, store=store, memory=memory)
+
+    assert [event async for event in loop.run(agent, session.id, user_input="go")]
+    assert [
+        event async for event in loop.run(replace(agent, skills=()), session.id, user_input="next")
+    ]
+
+    initial = backend.requests[0].messages
+    assert [message.role for message in initial] == ["system", "system", "user"]
+    assert initial[0].text.startswith("System instructions\n\n")
+    assert initial[0].text.index(first.description) < initial[0].text.index(second.description)
+    assert "reserved" not in initial[0].text
+    assert [message.text for message in initial[1:]] == ["recalled", "go"]
+
+    resumed = backend.requests[2].messages
+    assert resumed[0].text == initial[0].text
+    assert [message.role for message in resumed] == [
+        "system",
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+    ]
+    assert all(skill.body not in message.text for skill in (first, second) for message in resumed)
+    assert resumed[4].tool_call_id == call.id
+    assert (await store.get(session.id)).messages[2].text == first.body

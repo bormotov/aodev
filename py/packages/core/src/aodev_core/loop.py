@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import aclosing
 from dataclasses import replace
@@ -12,6 +13,7 @@ from loguru import logger
 
 from aodev_core.authors import (
     agent_author,
+    builtin_tool_author,
     client_executor_author,
     local_human_author,
     runtime_author,
@@ -36,6 +38,7 @@ from aodev_core.domain import (
     ToolMessage,
     ToolMode,
     ToolResult,
+    ToolSpec,
     UserMessage,
 )
 from aodev_core.errors import (
@@ -70,9 +73,10 @@ from aodev_core.protocols import (
     ToolRegistry,
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
-from aodev_core.tools import NativeToolExecutor
+from aodev_core.tools import LoadSkillTool, NativeToolExecutor
 
 MEMORY_RECALL_LIMIT = 3
+LOAD_SKILL_AUTHOR = builtin_tool_author(LoadSkillTool.spec.name)
 
 
 def _failure_detail(exc: BaseException) -> str:
@@ -155,7 +159,16 @@ class AgentLoop:
                 author=local_human_author(),
             )
 
-        messages: list[Message] = list(session.messages)
+        skills = session.agent.skills if session.agent is not None else ()
+        # Retain tool-call linkage in the prompt while deferring old skill bodies again.
+        messages: list[Message] = [
+            replace(
+                message, content=(TextPart("[Skill body omitted. Call load_skill to reload.]"),)
+            )
+            if skills and isinstance(message, ToolMessage) and message.author == LOAD_SKILL_AUTHOR
+            else message
+            for message in session.messages
+        ]
         expected_count = len(messages)
         if not already_persisted:
             try:
@@ -204,6 +217,23 @@ class AgentLoop:
         log.info("memory recalled records={}", len(records))
 
         system_prompt = (session.agent or agent).system_prompt
+        tool_specs = tuple(self._tools.specs())
+        skill_loader = LoadSkillTool(skills) if skills else None
+        if skill_loader is not None:
+            tool_specs = tuple(spec for spec in tool_specs if spec.name != skill_loader.spec.name)
+            tool_specs += (skill_loader.spec,)
+            summaries = json.dumps(
+                [
+                    {"skill_id": skill.id, "name": skill.name, "description": skill.description}
+                    for skill in skills
+                ],
+                ensure_ascii=False,
+            )
+            skill_prompt = (
+                "Available skills (call load_skill with a skill_id to read its instructions):\n"
+                + summaries
+            )
+            system_prompt = f"{system_prompt}\n\n{skill_prompt}" if system_prompt else skill_prompt
         author = agent_author(agent.id)
         native = self._backend.capabilities.tool_mode is ToolMode.native
         steps = 0
@@ -222,7 +252,7 @@ class AgentLoop:
             yield ModelRequested(step=steps, message_count=len(prompt), author=author)
             log.info("model requested step={} message_count={}", steps, len(prompt))
 
-            if self._backend.capabilities.tool_mode is ToolMode.none and self._tools.specs():
+            if self._backend.capabilities.tool_mode is ToolMode.none and tool_specs:
                 yield self._failure(
                     log,
                     TurnFailureReason.BACKEND_ERROR,
@@ -240,6 +270,8 @@ class AgentLoop:
                     author=author,
                     session_id=session_id,
                     prompt=prompt,
+                    tool_specs=tool_specs,
+                    skill_loader=skill_loader,
                     steps=steps,
                     started=started,
                     expected_count=expected_count,
@@ -253,7 +285,7 @@ class AgentLoop:
                     self._backend.stream(
                         CompletionRequest(
                             messages=prompt,
-                            tools=tuple(self._tools.specs()),
+                            tools=tool_specs,
                             conversation_id=session_id,
                             model=agent.model,
                         )
@@ -358,7 +390,7 @@ class AgentLoop:
                 steps += 1
                 log.info("tool step step={}", steps)
                 try:
-                    resolved = self._resolve_tool(call)
+                    resolved = self._resolve_tool(call, skill_loader)
                 except Exception as exc:
                     resolved = exc
                 tool_author = None if isinstance(resolved, Exception) else resolved[1]
@@ -443,6 +475,8 @@ class AgentLoop:
         author: Author,
         session_id: str,
         prompt: Sequence[Message],
+        tool_specs: tuple[ToolSpec, ...],
+        skill_loader: LoadSkillTool | None,
         steps: int,
         started: datetime,
         expected_count: int,
@@ -466,7 +500,7 @@ class AgentLoop:
                 self._backend.stream(
                     CompletionRequest(
                         messages=prompt,
-                        tools=tuple(self._tools.specs()),
+                        tools=tool_specs,
                         conversation_id=session_id,
                         tool_executor=executor,
                         model=agent.model,
@@ -529,7 +563,7 @@ class AgentLoop:
                             )
                             return
                         steps += 1
-                        resolved = self._resolve_tool(call)
+                        resolved = self._resolve_tool(call, skill_loader)
                         tool_author = None if isinstance(resolved, ToolNotFound) else resolved[1]
                         yield ToolCalled(call=call, author=author, tool_author=tool_author)
                         log.info("tool called name={} call_id={}", call.name, call.id)
@@ -628,7 +662,11 @@ class AgentLoop:
         yield TurnFinished(message=stored[0])
         log.info("turn finished steps={}", steps)
 
-    def _resolve_tool(self, call: ToolCall) -> tuple[Tool, Author] | ToolNotFound:
+    def _resolve_tool(
+        self, call: ToolCall, skill_loader: LoadSkillTool | None
+    ) -> tuple[Tool, Author] | ToolNotFound:
+        if call.name == LoadSkillTool.spec.name and skill_loader is not None:
+            return skill_loader, LOAD_SKILL_AUTHOR
         try:
             return self._tools.get(call.name), self._tools.author_for(call.name)
         except ToolNotFound as exc:

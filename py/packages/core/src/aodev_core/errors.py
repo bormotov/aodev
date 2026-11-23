@@ -79,6 +79,22 @@ class AgentArchived(RuntimeError):
         super().__init__(f"agent is archived: {agent_id}")
 
 
+class SkillNotFound(LookupError):
+    """Raised when the requested skill does not exist."""
+
+    def __init__(self, skill_id: str) -> None:
+        self.skill_id = skill_id
+        super().__init__(f"skill not found: {skill_id!r}")
+
+
+class SkillConflict(RuntimeError):
+    """Raised when a skill mutation conflicts with persisted state."""
+
+    def __init__(self, skill_id: str, detail: str) -> None:
+        self.skill_id = skill_id
+        super().__init__(f"skill conflict for {skill_id!r}: {detail}")
+
+
 class ToolNotFound(LookupError):
     """Raised when a tool registry does not know the requested tool."""
 

@@ -23,6 +23,7 @@ from aodev_core.domain import (
     Page,
     Session,
     SessionSummary,
+    Skill,
     ToolCall,
     ToolResult,
     ToolSpec,
@@ -80,8 +81,31 @@ class ToolExecutor(Protocol):
 
 
 @runtime_checkable
+class SkillStore(Protocol):
+    """Stores reusable instructions referenced by agents."""
+
+    async def create_skill(self, skill: Skill) -> Skill:
+        """Create a skill, rejecting a duplicate identity."""
+        ...
+
+    async def get_skill(self, skill_id: str) -> Skill: ...
+
+    async def list_skills(self) -> tuple[Skill, ...]:
+        """Return skills ordered by opaque ID."""
+        ...
+
+    async def update_skill(self, skill: Skill) -> Skill: ...
+
+    async def delete_skill(self, skill_id: str) -> None:
+        """Delete a skill only when no durable agent references it."""
+        ...
+
+
+@runtime_checkable
 class AgentStore(Protocol):
-    """Manages agents and atomically captures a selected agent for a session."""
+    """Manages agents and atomically captures a selected agent for a session.
+
+    Writes validate all attached skill IDs before changing the record."""
 
     async def create_agent(self, agent: Agent) -> Agent:
         """Create a record and atomically check its active name for conflicts."""
@@ -120,7 +144,7 @@ class AgentStore(Protocol):
         *,
         backend_models: Mapping[str, str] | None = None,
     ) -> Session:
-        """Capture an active agent using optional startup model bindings by backend ID."""
+        """Capture an active agent and its skills using optional startup model bindings."""
         ...
 
 

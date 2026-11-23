@@ -16,6 +16,7 @@ from aodev_core.domain import (
     Page,
     Session,
     SessionSummary,
+    Skill,
     TextDelta,
     ToolCall,
     ToolMode,
@@ -36,6 +37,7 @@ from aodev_core.protocols import (
     InferenceBackend,
     Memory,
     SessionStore,
+    SkillStore,
     Tool,
     ToolRegistry,
 )
@@ -181,3 +183,24 @@ def test_storage_error_carries_detail() -> None:
     error = StorageError("database is locked")
     assert error.detail == "database is locked"
     assert "database is locked" in str(error)
+
+
+def test_skill_store_is_structural() -> None:
+    class FakeSkillStore:
+        async def create_skill(self, skill: Skill) -> Skill:
+            return skill
+
+        async def get_skill(self, skill_id: str) -> Skill:
+            raise NotImplementedError
+
+        async def list_skills(self) -> tuple[Skill, ...]:
+            return ()
+
+        async def update_skill(self, skill: Skill) -> Skill:
+            return skill
+
+        async def delete_skill(self, skill_id: str) -> None:
+            pass
+
+    assert isinstance(FakeSkillStore(), SkillStore)
+    assert not isinstance(FakeStore(), SkillStore)

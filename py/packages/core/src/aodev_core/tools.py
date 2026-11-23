@@ -14,7 +14,7 @@ from aodev_core.authors import (
     native_executor_author,
     tool_author_id,
 )
-from aodev_core.domain import Author, ToolCall, ToolResult, ToolSpec
+from aodev_core.domain import Author, Skill, ToolCall, ToolResult, ToolSpec
 from aodev_core.errors import ToolNotFound
 from aodev_core.protocols import Tool
 
@@ -33,6 +33,31 @@ class StubTool:
                 f"received arguments={dict(call.arguments)!r} and would run here."
             ),
         )
+
+
+class LoadSkillTool:
+    """Read one skill body from the current session's captured configuration."""
+
+    spec = ToolSpec(
+        name="load_skill",
+        description="Load the Markdown instructions for a skill attached to this session.",
+        parameters={
+            "type": "object",
+            "properties": {"skill_id": {"type": "string"}},
+            "required": ["skill_id"],
+            "additionalProperties": False,
+        },
+    )
+
+    def __init__(self, skills: tuple[Skill, ...]) -> None:
+        self._skills = {skill.id: skill for skill in skills}
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        skill_id = call.arguments.get("skill_id")
+        skill = self._skills.get(skill_id) if isinstance(skill_id, str) else None
+        if skill is None:
+            raise ValueError("requested skill is not attached to this session")
+        return ToolResult(tool_call_id=call.id, content=skill.body)
 
 
 class ToolRegistry:
