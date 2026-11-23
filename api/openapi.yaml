@@ -368,6 +368,55 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
 
+  /backends/{backend_id}/models:
+    get:
+      tags: [backends]
+      operationId: listBackendModels
+      summary: List models available on a backend
+      description: Reads the backend's live catalog on every request without loading a model or starting a turn.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/backendId'
+      responses:
+        '200':
+          description: Current catalog, possibly empty
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackendModelCatalog'
+              example:
+                models:
+                  - id: gemma4:12b
+                  - id: qwen3:8b
+        '401':
+          description: Missing or invalid bearer token (unauthorized)
+          headers:
+            WWW-Authenticate:
+              required: true
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Unknown backend (backend_not_found) or discovery unsupported (backend_model_catalog_unsupported)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '502':
+          $ref: '#/components/responses/BackendModelCatalogBadResponse'
+        '503':
+          $ref: '#/components/responses/BackendModelCatalogUnavailable'
+
   /agents:
     get:
       tags:
@@ -400,8 +449,9 @@ paths:
         - agents
       operationId: createAgent
       summary: Create an agent
-      description: The backend must be configured. An explicit model must match the selected backend's configured
-        binding.
+      description: |
+        The backend must be configured. An explicit model must match its configured binding or an
+        exact identifier in its live catalog when discovery is supported. Null selects the backend default.
       security:
         - bearerAuth: []
       requestBody:
@@ -436,6 +486,10 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '502':
+          $ref: '#/components/responses/BackendModelCatalogBadResponse'
+        '503':
+          $ref: '#/components/responses/BackendModelCatalogUnavailable'
   /agents/{agent_id}:
     parameters:
       - $ref: '#/components/parameters/agentIdPath'
@@ -463,8 +517,11 @@ paths:
         - agents
       operationId: updateAgent
       summary: Update an active agent
-      description: Omitted values are preserved. Null model selects the backend default. An explicit model
-        must match the resulting backend.
+      description: |
+        Omitted values are preserved. Null model selects the backend default.
+        A newly supplied binding must match the resulting backend's configured binding
+        or an exact identifier in its live catalog when discovery is supported.
+        An unchanged backend and model can be retained even if the model has since disappeared.
       security:
         - bearerAuth: []
       requestBody:
@@ -491,11 +548,17 @@ paths:
         '404':
           $ref: '#/components/responses/AgentNotFound'
         '409':
-          description: Duplicate active name (agent_name_conflict) or archived agent (agent_archived)
+          description: |
+            Duplicate active name (agent_name_conflict), archived agent (agent_archived),
+            or a concurrent change that invalidated catalog validation (agent_model_binding_conflict).
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '502':
+          $ref: '#/components/responses/BackendModelCatalogBadResponse'
+        '503':
+          $ref: '#/components/responses/BackendModelCatalogUnavailable'
   /agents/{agent_id}/archive:
     parameters:
       - $ref: '#/components/parameters/agentIdPath'
@@ -984,7 +1047,7 @@ components:
             - string
             - 'null'
           minLength: 1
-          description: Configured model reference. Null selects the backend default.
+          description: Configured binding or exact identifier from the backend's live catalog. Null selects the backend default.
           default: null
         system_prompt:
           type: string
@@ -1013,7 +1076,7 @@ components:
             - string
             - 'null'
           minLength: 1
-          description: Configured model reference. Null selects the backend default.
+          description: Configured binding or exact identifier from the backend's live catalog. Null selects the backend default.
         system_prompt:
           type: string
           description: System prompt prepended to every turn.
@@ -1087,6 +1150,10 @@ components:
             - config_read_only
             - config_conflict
             - config_precondition_required
+            - backend_model_catalog_unsupported
+            - backend_model_catalog_bad_response
+            - backend_model_catalog_unavailable
+            - agent_model_binding_conflict
         errors:
           type: array
           description: Optional list of offending field names or locations when validation fails.
@@ -1106,8 +1173,11 @@ components:
           type: string
           description: Backend kind (e.g. stub, ollama, llamacpp).
         model:
-          type: string
+          type: ["string", "null"]
           description: The model id the backend serves, if any.
+        supports_model_catalog:
+          type: boolean
+          description: Whether this backend supports live model discovery.
         node:
           type: ["string", "null"]
           pattern: ^[A-Za-z0-9_-]{1,128}$
@@ -1130,6 +1200,25 @@ components:
               type: boolean
               description: Whether the backend reports usage metadata.
           additionalProperties: false
+      additionalProperties: false
+
+    BackendModelCatalog:
+      type: object
+      required: [models]
+      properties:
+        models:
+          type: array
+          description: Distinct model identifiers in lexical order.
+          uniqueItems: true
+          items:
+            type: object
+            required: [id]
+            properties:
+              id:
+                type: string
+                minLength: 1
+                description: Exact model identifier accepted by the backend.
+            additionalProperties: false
       additionalProperties: false
 
     Author:
@@ -1674,10 +1763,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Set of supported capability names.
+          description: Includes backend-model-catalog when model discovery is supported.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, backend-model-catalog]
           uniqueItems: true
       additionalProperties: false
 
@@ -2054,6 +2143,18 @@ components:
       additionalProperties: false
 
   responses:
+    BackendModelCatalogBadResponse:
+      description: The provider returned an unsuccessful response or a malformed catalog (backend_model_catalog_bad_response)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    BackendModelCatalogUnavailable:
+      description: The backend is disabled, unreachable or timed out (backend_model_catalog_unavailable)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     UnauthorizedAgentRequest:
       description: Missing or invalid bearer token (unauthorized)
       headers:

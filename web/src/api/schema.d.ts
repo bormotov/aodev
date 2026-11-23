@@ -189,6 +189,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/backends/{backend_id}/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List models available on a backend
+         * @description Reads the backend's live catalog on every request without loading a model or starting a turn.
+         */
+        get: operations["listBackendModels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents": {
         parameters: {
             query?: never;
@@ -204,7 +224,8 @@ export interface paths {
         put?: never;
         /**
          * Create an agent
-         * @description The backend must be configured. An explicit model must match the selected backend's configured binding.
+         * @description The backend must be configured. An explicit model must match its configured binding or an
+         *     exact identifier in its live catalog when discovery is supported. Null selects the backend default.
          */
         post: operations["createAgent"];
         delete?: never;
@@ -235,7 +256,10 @@ export interface paths {
         head?: never;
         /**
          * Update an active agent
-         * @description Omitted values are preserved. Null model selects the backend default. An explicit model must match the resulting backend.
+         * @description Omitted values are preserved. Null model selects the backend default.
+         *     A newly supplied binding must match the resulting backend's configured binding
+         *     or an exact identifier in its live catalog when discovery is supported.
+         *     An unchanged backend and model can be retained even if the model has since disappeared.
          */
         patch: operations["updateAgent"];
         trace?: never;
@@ -455,7 +479,7 @@ export interface components {
             /** @description Configured backend identifier. */
             backend_id: string;
             /**
-             * @description Configured model reference. Null selects the backend default.
+             * @description Configured binding or exact identifier from the backend's live catalog. Null selects the backend default.
              * @default null
              */
             model: string | null;
@@ -475,7 +499,7 @@ export interface components {
             name?: string;
             /** @description Configured backend identifier. */
             backend_id?: string;
-            /** @description Configured model reference. Null selects the backend default. */
+            /** @description Configured binding or exact identifier from the backend's live catalog. Null selects the backend default. */
             model?: string | null;
             /** @description System prompt prepended to every turn. */
             system_prompt?: string;
@@ -508,7 +532,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required";
+            code: "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict";
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
         };
@@ -518,7 +542,9 @@ export interface components {
             /** @description Backend kind (e.g. stub, ollama, llamacpp). */
             kind: string;
             /** @description The model id the backend serves, if any. */
-            model?: string;
+            model?: string | null;
+            /** @description Whether this backend supports live model discovery. */
+            supports_model_catalog?: boolean;
             /** @description Optional node hosting the backend; omitted when not applicable. */
             node?: string | null;
             /**
@@ -537,6 +563,13 @@ export interface components {
                 /** @description Whether the backend reports usage metadata. */
                 reports_usage?: boolean;
             };
+        };
+        BackendModelCatalog: {
+            /** @description Distinct model identifiers in lexical order. */
+            models: {
+                /** @description Exact model identifier accepted by the backend. */
+                id: string;
+            }[];
         };
         Author: {
             /** @description Extensible participant kind, such as human, agent, or tool. */
@@ -811,8 +844,8 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Set of supported capability names. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents")[];
+            /** @description Includes backend-model-catalog when model discovery is supported. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "backend-model-catalog")[];
         };
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {
@@ -1025,6 +1058,24 @@ export interface components {
         };
     };
     responses: {
+        /** @description The provider returned an unsuccessful response or a malformed catalog (backend_model_catalog_bad_response) */
+        BackendModelCatalogBadResponse: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The backend is disabled, unreachable or timed out (backend_model_catalog_unavailable) */
+        BackendModelCatalogUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description Missing or invalid bearer token (unauthorized) */
         UnauthorizedAgentRequest: {
             headers: {
@@ -1427,6 +1478,63 @@ export interface operations {
             };
         };
     };
+    listBackendModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque backend identifier. */
+                backend_id: components["parameters"]["backendId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current catalog, possibly empty */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "models": [
+                     *         {
+                     *           "id": "gemma4:12b"
+                     *         },
+                     *         {
+                     *           "id": "qwen3:8b"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["BackendModelCatalog"];
+                };
+            };
+            /** @description Missing or invalid bearer token (unauthorized) */
+            401: {
+                headers: {
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown backend (backend_not_found) or discovery unsupported (backend_model_catalog_unsupported) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            502: components["responses"]["BackendModelCatalogBadResponse"];
+            503: components["responses"]["BackendModelCatalogUnavailable"];
+        };
+    };
     listAgents: {
         parameters: {
             query?: {
@@ -1504,6 +1612,8 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            502: components["responses"]["BackendModelCatalogBadResponse"];
+            503: components["responses"]["BackendModelCatalogUnavailable"];
         };
     };
     getAgent: {
@@ -1567,7 +1677,10 @@ export interface operations {
             };
             401: components["responses"]["UnauthorizedAgentRequest"];
             404: components["responses"]["AgentNotFound"];
-            /** @description Duplicate active name (agent_name_conflict) or archived agent (agent_archived) */
+            /**
+             * @description Duplicate active name (agent_name_conflict), archived agent (agent_archived),
+             *     or a concurrent change that invalidated catalog validation (agent_model_binding_conflict).
+             */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1576,6 +1689,8 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            502: components["responses"]["BackendModelCatalogBadResponse"];
+            503: components["responses"]["BackendModelCatalogUnavailable"];
         };
     };
     archiveAgent: {

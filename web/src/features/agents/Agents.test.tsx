@@ -45,48 +45,50 @@ beforeEach(() => {
   mocks.get.mockImplementation(
     (path: string, options?: { params?: { query?: { cursor?: string } } }) =>
       Promise.resolve(
-        path === "/backends"
-          ? {
-              data: {
-                backends: [
-                  { id: "stub", model: "tiny" },
-                  { id: "other", model: "other-model" },
-                ],
-              },
-            }
-          : options?.params?.query?.cursor
+        path === "/info"
+          ? { data: { capabilities: ["agents"] } }
+          : path === "/backends"
             ? {
                 data: {
-                  items: [
-                    {
-                      id: "b",
-                      name: "Second",
-                      backend_id: "stub",
-                      model: null,
-                      system_prompt: "",
-                      max_steps: 8,
-                      archived: true,
-                    },
+                  backends: [
+                    { id: "stub", model: "tiny" },
+                    { id: "other", model: "other-model" },
                   ],
-                  next_cursor: null,
                 },
               }
-            : {
-                data: {
-                  items: [
-                    {
-                      id: "a",
-                      name: "First",
-                      backend_id: "stub",
-                      model: null,
-                      system_prompt: "",
-                      max_steps: 8,
-                      archived: false,
-                    },
-                  ],
-                  next_cursor: "next",
+            : options?.params?.query?.cursor
+              ? {
+                  data: {
+                    items: [
+                      {
+                        id: "b",
+                        name: "Second",
+                        backend_id: "stub",
+                        model: null,
+                        system_prompt: "",
+                        max_steps: 8,
+                        archived: true,
+                      },
+                    ],
+                    next_cursor: null,
+                  },
+                }
+              : {
+                  data: {
+                    items: [
+                      {
+                        id: "a",
+                        name: "First",
+                        backend_id: "stub",
+                        model: null,
+                        system_prompt: "",
+                        max_steps: 8,
+                        archived: false,
+                      },
+                    ],
+                    next_cursor: "next",
+                  },
                 },
-              },
       ),
   );
 });
@@ -140,6 +142,98 @@ it("creates with the backend default, empty prompt, and eight steps", async () =
       max_steps: 8,
     },
   });
+});
+
+it("creates an Agent with the exact selected catalog identifier", async () => {
+  mocks.post.mockResolvedValue({
+    data: { id: "new" },
+    response: { status: 201 },
+  });
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/info")
+      return Promise.resolve({
+        data: { capabilities: ["agents", "backend-model-catalog"] },
+      });
+    if (path === "/backends")
+      return Promise.resolve({
+        data: {
+          backends: [
+            { id: "ollama", kind: "ollama", supports_model_catalog: true },
+          ],
+        },
+      });
+    if (path === "/backends/{backend_id}/models")
+      return Promise.resolve({
+        data: { models: [{ id: "org/model:Q4_K_M" }] },
+      });
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Catalog agent" },
+  });
+  await screen.findByRole("option", { name: "org/model:Q4_K_M" });
+  fireEvent.change(screen.getByLabelText("Model"), {
+    target: { value: "org/model:Q4_K_M" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: {
+        name: "Catalog agent",
+        backend_id: "ollama",
+        model: "org/model:Q4_K_M",
+        system_prompt: "",
+        max_steps: 8,
+      },
+    }),
+  );
+});
+
+it("requires a new choice when a refreshed catalog removes the selected model", async () => {
+  let refreshes = 0;
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/info")
+      return Promise.resolve({
+        data: { capabilities: ["agents", "backend-model-catalog"] },
+      });
+    if (path === "/backends")
+      return Promise.resolve({
+        data: {
+          backends: [
+            { id: "ollama", kind: "ollama", supports_model_catalog: true },
+          ],
+        },
+      });
+    if (path === "/backends/{backend_id}/models") {
+      refreshes += 1;
+      return Promise.resolve({
+        data: {
+          models: refreshes === 1 ? [{ id: "model-a" }] : [{ id: "model-b" }],
+        },
+      });
+    }
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Catalog agent" },
+  });
+  await screen.findByRole("option", { name: "model-a" });
+  fireEvent.change(screen.getByLabelText("Model"), {
+    target: { value: "model-a" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(
+    /saved model is no longer listed/i,
+  );
+  expect(
+    (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  expect(mocks.post).not.toHaveBeenCalled();
 });
 
 it("sends changed edit fields as merge patch and archives after confirmation", async () => {

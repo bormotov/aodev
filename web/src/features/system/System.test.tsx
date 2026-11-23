@@ -648,7 +648,9 @@ it("shows backend enablement without an editor when managed writes are unavailab
   });
   renderSystem("backends");
   expect(await screen.findByText("false")).toBeTruthy();
-  expect(screen.getByText("backend disabled by configuration")).toBeTruthy();
+  expect(
+    await screen.findByText("backend disabled by configuration"),
+  ).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Edit enabled" })).toBeNull();
 });
 

@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ from aodev_core.domain import (
     ToolSpec,
     UserMessage,
 )
+from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.tools import ToolRegistry
 from aodev_server.api.app import create_app
@@ -72,6 +74,20 @@ class FakeBackend:
 
     async def check(self, load: bool = False) -> BackendStatus:
         return BackendStatus(ok=True, detail="ready")
+
+
+class CatalogBackend(FakeBackend):
+    kind = "ollama"
+
+    def __init__(self, models=("gemma:latest", "qwen:8b"), error=None):
+        super().__init__(backend_id="ollama")
+        self.models = tuple(models)
+        self.catalog_error = error
+
+    async def list_models(self):
+        if self.catalog_error is not None:
+            raise self.catalog_error
+        return self.models
 
 
 class BlockingBackend:
@@ -225,6 +241,97 @@ def test_create_session_captures_backend_model_binding():
     assert stored.agent.backend_id == "ollama"
     assert stored.agent.model == "gemma4:12b"
     assert stored.agent.system_prompt == "You are helpful."
+
+
+def test_backend_model_catalog_is_live_public_metadata_and_refreshable():
+    backend = CatalogBackend()
+    configs = {"ollama": BackendConfig(id="ollama", kind="ollama", params={"model": None})}
+    client = TestClient(_build_app(backends={"ollama": backend}, backend_configs=configs))
+    assert "backend-model-catalog" in client.get("/v1/info").json()["capabilities"]
+    assert client.get("/v1/backends").json()["backends"][0]["supports_model_catalog"] is True
+    assert client.get("/v1/backends/ollama").json()["supports_model_catalog"] is True
+    first = client.get("/v1/backends/ollama/models")
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "no-store"
+    assert first.json() == {"models": [{"id": "gemma:latest"}, {"id": "qwen:8b"}]}
+    backend.models = ("next-model",)
+    assert client.get("/v1/backends/ollama/models").json() == {"models": [{"id": "next-model"}]}
+
+
+def test_backend_catalog_requires_auth_and_maps_catalog_failures():
+    backend = CatalogBackend(error=BackendError(BackendErrorKind.TIMEOUT, "private url token"))
+    configs = {"ollama": BackendConfig(id="ollama", kind="ollama")}
+    client = TestClient(
+        _build_app(
+            backends={"ollama": backend},
+            backend_configs=configs,
+            settings=_settings(auth_enabled=True, token="secret-token"),
+        )
+    )
+    assert client.get("/v1/backends/ollama/models").status_code == 401
+    failed = client.get(
+        "/v1/backends/ollama/models", headers={"Authorization": "Bearer secret-token"}
+    )
+    assert failed.status_code == 503
+    assert failed.json()["code"] == "backend_model_catalog_unavailable"
+    assert "private" not in failed.text
+    ready = client.post("/v1/backends/ollama/check")
+    assert ready.status_code == 200
+
+
+def test_agent_catalog_model_binding_and_disabled_backend():
+    store = InMemorySessionStore()
+    backend = CatalogBackend(models=("custom:tag",))
+    configs = {"ollama": BackendConfig(id="ollama", kind="ollama", params={"model": "default"})}
+    client = TestClient(
+        _build_app(backends={"ollama": backend}, backend_configs=configs, store=store)
+    )
+    created = client.post(
+        "/v1/agents", json={"name": "Custom", "backend_id": "ollama", "model": "custom:tag"}
+    )
+    assert created.status_code == 201, created.text
+    session = client.post("/v1/sessions", json={"agent_id": created.json()["id"]})
+    assert session.json()["agent"]["model"] == "custom:tag"
+    missing = client.post(
+        "/v1/agents", json={"name": "Missing", "backend_id": "ollama", "model": "gone"}
+    )
+    assert missing.status_code == 400 and missing.json()["errors"] == ["model"]
+    retained = client.patch(
+        f"/v1/agents/{created.json()['id']}", json={"system_prompt": "new"}, headers=MERGE_PATCH
+    )
+    assert retained.status_code == 200 and retained.json()["model"] == "custom:tag"
+    disabled = TestClient(
+        _build_app(
+            backends={},
+            backend_configs={"ollama": BackendConfig(id="ollama", kind="ollama", enabled=False)},
+        )
+    )
+    unavailable = disabled.get("/v1/backends/ollama/models")
+    assert unavailable.status_code == 503
+    assert unavailable.json()["code"] == "backend_model_catalog_unavailable"
+
+
+def test_agent_patch_rejects_catalog_result_if_binding_changes_concurrently():
+    store = InMemorySessionStore()
+    backend = CatalogBackend(models=("selected",))
+    configs = {"ollama": BackendConfig(id="ollama", kind="ollama", params={"model": None})}
+    client = TestClient(
+        _build_app(backends={"ollama": backend}, backend_configs=configs, store=store)
+    )
+    agent = client.post("/v1/agents", json={"name": "Concurrent", "backend_id": "ollama"}).json()
+
+    async def change_binding_during_validation():
+        current = await store.get_agent(agent["id"])
+        await store.update_agent(replace(current, model="concurrent-change"))
+        return ("selected",)
+
+    backend.list_models = change_binding_during_validation
+    response = client.patch(
+        f"/v1/agents/{agent['id']}", json={"model": "selected"}, headers=MERGE_PATCH
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "agent_model_binding_conflict"
+    assert asyncio.run(store.get_agent(agent["id"])).model == "concurrent-change"
 
 
 def _agent_app(**overrides):

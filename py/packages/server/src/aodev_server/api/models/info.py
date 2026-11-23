@@ -17,6 +17,7 @@ class Capability(Enum):
     system_configuration = "system-configuration"
     system_configuration_write = "system-configuration-write"
     agents = "agents"
+    backend_model_catalog = "backend-model-catalog"
 
 
 class Info(BaseModel):
@@ -27,4 +28,6 @@ class Info(BaseModel):
     implementation: str = Field(
         ..., description=("Implementation name (e.g. python-mvp, rust-cluster).")
     )
-    capabilities: list[Capability] = Field(..., description="Set of supported capability names.")
+    capabilities: list[Capability] = Field(
+        ..., description=("Includes backend-model-catalog when model discovery is supported.")
+    )

@@ -10,8 +10,10 @@ and the per-turn event cap.
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from aodev_core.authors import agent_author, local_human_author, runtime_author
 from aodev_core.domain import (
@@ -36,6 +38,8 @@ from aodev_core.errors import (
 )
 from aodev_core.events import TurnFailureReason
 from aodev_core.runtime import Uuid4IdGenerator
+from aodev_core.tools import StubTool, ToolRegistry
+from aodev_inference.ollama.backend import OllamaBackend
 from aodev_server.config import ServerSettings
 from aodev_server.runtime.turn_runner import TurnRunner
 from aodev_store import InMemorySessionStore
@@ -159,12 +163,12 @@ def _settings(**overrides) -> ServerSettings:
     return ServerSettings(**base)
 
 
-def _build_runner(*, store, backends=None, clock=None, settings=None) -> TurnRunner:
+def _build_runner(*, store, backends=None, clock=None, settings=None, tools=None) -> TurnRunner:
     return TurnRunner(
         store=store,
         turn_store=store,
         backends=backends or {},
-        tools=FakeTools(),
+        tools=tools if tools is not None else FakeTools(),
         clock=clock or _utc_clock(),
         ids=Uuid4IdGenerator(),
         settings=settings or _settings(),
@@ -599,6 +603,112 @@ async def test_cancellation_retains_the_authors_of_committed_messages():
 
 
 # -- captured backend/model binding -----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_ollama_concurrent_turns_keep_their_models_through_tool_calls() -> None:
+    store = InMemorySessionStore()
+    requested: dict[str, list[str]] = {"first": [], "second": []}
+    requests_started = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/chat"
+        payload = json.loads(request.content)
+        messages = payload["messages"]
+        user_text = next(message["content"] for message in messages if message["role"] == "user")
+        requested[user_text].append(payload["model"])
+        if any(message["role"] == "tool" for message in messages):
+            message = {"role": "assistant", "content": f"reply to {user_text}"}
+        else:
+            if all(requested.values()):
+                requests_started.set()
+            await asyncio.wait_for(requests_started.wait(), timeout=1)
+            message = {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": "echo", "arguments": {"text": user_text}}}],
+            }
+        return httpx.Response(
+            200, json={"message": message, "done": True, "model": payload["model"]}
+        )
+
+    ollama = OllamaBackend(
+        backend_id="ollama",
+        base_url="http://ollama.test",
+        model="configured:latest",
+        transport=httpx.MockTransport(handler),
+    )
+    runner = _build_runner(
+        store=store, backends={"ollama": ollama}, tools=ToolRegistry([StubTool("echo")])
+    )
+    first = await store.create(
+        AgentConfig(id="first", name="First", backend_id="ollama", model="first:7b")
+    )
+    second = await store.create(
+        AgentConfig(id="second", name="Second", backend_id="ollama", model="second:8b")
+    )
+    turns = await asyncio.gather(
+        runner.start_turn(first.id, _user_message("first", "user-first")),
+        runner.start_turn(second.id, _user_message("second", "user-second")),
+    )
+    results = await asyncio.gather(*(_wait_for_terminal(runner, turn.id) for turn in turns))
+
+    assert [result.status for result in results] == ["finished", "finished"]
+    assert requested == {"first": ["first:7b"] * 2, "second": ["second:8b"] * 2}
+
+
+@pytest.mark.asyncio
+async def test_ollama_turn_override_uses_target_default_and_snapshot_resumes() -> None:
+    store = InMemorySessionStore()
+    requested: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        requested.append((request.url.host, model))
+        if model == "removed:8b":
+            return httpx.Response(404, json={"error": "model removed:8b not found"})
+        return httpx.Response(
+            200, json={"message": {"role": "assistant", "content": "reply"}, "done": True}
+        )
+
+    transport = httpx.MockTransport(handler)
+    runner = _build_runner(
+        store=store,
+        backends={
+            "original": OllamaBackend(
+                backend_id="original",
+                base_url="http://original.test",
+                model="original:latest",
+                transport=transport,
+            ),
+            "other": OllamaBackend(
+                backend_id="other",
+                base_url="http://other.test",
+                model="other:latest",
+                transport=transport,
+            ),
+        },
+    )
+    captured = AgentConfig(
+        id="captured", name="Captured", backend_id="original", model="removed:8b"
+    )
+    session = await store.create(captured)
+    legacy = await store.create(AgentConfig(id="legacy", name="Legacy", backend_id="original"))
+
+    override = await runner.start_turn(session.id, _user_message(), backend_id="other")
+    assert (await _wait_for_terminal(runner, override.id)).status == "finished"
+    resumed = await runner.start_turn(session.id, _user_message(message_id="msg-2"))
+    failure = await _wait_for_terminal(runner, resumed.id)
+    assert failure.status == "failed"
+    assert failure.error_kind == BackendErrorKind.MODEL_NOT_FOUND
+    assert (await store.get(session.id)).agent == captured
+    fallback = await runner.start_turn(legacy.id, _user_message(message_id="msg-3"))
+    assert (await _wait_for_terminal(runner, fallback.id)).status == "finished"
+    assert requested == [
+        ("other.test", "other:latest"),
+        ("original.test", "removed:8b"),
+        ("original.test", "original:latest"),
+    ]
 
 
 @pytest.mark.asyncio

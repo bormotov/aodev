@@ -25,7 +25,7 @@
         "null"
       ],
       "minLength": 1,
-      "description": "Configured model reference. Null selects the backend default.",
+      "description": "Configured binding or exact identifier from the backend's live catalog. Null selects the backend default.",
       "default": null
     },
     "system_prompt": {

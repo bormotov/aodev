@@ -162,6 +162,13 @@ export const text = {
   backendId: "Backend id",
   backendKind: "Kind",
   backendModel: "Model",
+  backendModels: "Available models",
+  backendModelsEmpty: "No models are currently available.",
+  backendModelsLoadError: "Could not load the model catalog.",
+  backendModelsOutOfDate:
+    "The catalog could not be refreshed. Showing the last loaded list.",
+  agentModelUnavailable:
+    "The saved model is no longer listed. Choose another model or keep this binding.",
   backendNode: "Node",
   backendNodeAbsent: "—",
   check: "Check",

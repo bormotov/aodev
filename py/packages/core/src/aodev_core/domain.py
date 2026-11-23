@@ -273,6 +273,7 @@ class CompletionRequest:
 
     ``tool_executor`` is the loop-owned executor handed to native-mode
     backends; it is ``None`` for client and none tool modes.
+    ``model`` is the effective turn binding, or ``None`` to use the backend default.
     """
 
     messages: tuple[Message, ...] = ()
@@ -281,6 +282,7 @@ class CompletionRequest:
     max_tokens: int | None = None
     conversation_id: str | None = None
     tool_executor: ToolExecutor | None = None
+    model: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

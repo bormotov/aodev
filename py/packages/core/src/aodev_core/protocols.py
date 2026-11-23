@@ -50,6 +50,13 @@ class BackendHealth(Protocol):
 
 
 @runtime_checkable
+class BackendModelCatalog(Protocol):
+    """Lists model identifiers currently available from a supporting backend."""
+
+    async def list_models(self) -> tuple[str, ...]: ...
+
+
+@runtime_checkable
 class ToolExecutor(Protocol):
     """Executes native tool calls on behalf of a backend.
 

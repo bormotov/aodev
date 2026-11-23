@@ -21,7 +21,12 @@ class AgentPatch(BaseModel):
     )
     model: str | None = Field(
         None,
-        description=("Configured model reference. Null selects the backend default."),
+        description=(
+            "Configured binding or exact iden"
+            "tifier from the backend's live c"
+            "atalog. Null selects the backend"
+            " default."
+        ),
         min_length=1,
     )
     system_prompt: str | None = Field(None, description="System prompt prepended to every turn.")

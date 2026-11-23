@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
 import { routeHref } from "../../app/routes";
 import { Button, Card } from "../../components/ui";
 import { text as ui } from "../../strings";
+import { useBackendModelCatalog } from "../backends/useBackendModelCatalog";
 import type { ConnectionInfo } from "../connection/Connection";
 import { checkBackend } from "./checkBackend";
 
@@ -17,13 +18,21 @@ export function BackendDetail({
   connection: ConnectionInfo;
   backendId: string;
 }) {
-  const api = createApi(connection.baseUrl, connection.token, () => {});
+  const api = useMemo(
+    () => createApi(connection.baseUrl, connection.token, () => {}),
+    [connection.baseUrl, connection.token],
+  );
   const [backend, setBackend] = useState<Backend | null>(null);
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; detail: string } | null>(
     null,
   );
   const [error, setError] = useState("");
+  const { supported, catalog } = useBackendModelCatalog(
+    api,
+    connection,
+    backend ?? undefined,
+  );
 
   const load = useCallback(async () => {
     setError("");
@@ -112,6 +121,38 @@ export function BackendDetail({
           <dd>{backend.node ?? ui.backendNodeAbsent}</dd>
         </dl>
       </Card>
+      {supported && (
+        <Card className="backend-card">
+          <div className="backend-card-heading">
+            <h3>{ui.backendModels}</h3>
+            <Button
+              type="button"
+              onClick={() => void catalog.refetch()}
+              disabled={catalog.isFetching}
+            >
+              {catalog.isFetching ? ui.refreshing : ui.refresh}
+            </Button>
+          </div>
+          {catalog.isPending && <p>{ui.loadingMessages}</p>}
+          {catalog.isError && (
+            <p role="alert">
+              {catalog.data
+                ? ui.backendModelsOutOfDate
+                : ui.backendModelsLoadError}
+            </p>
+          )}
+          {catalog.data && catalog.data.length === 0 && (
+            <p>{ui.backendModelsEmpty}</p>
+          )}
+          {catalog.data && catalog.data.length > 0 && (
+            <ul aria-label={ui.backendModels}>
+              {catalog.data.map((model) => (
+                <li key={model}>{model}</li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      )}
     </Page>
   );
 }

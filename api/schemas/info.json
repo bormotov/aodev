@@ -16,7 +16,7 @@
     },
     "capabilities": {
       "type": "array",
-      "description": "Set of supported capability names.",
+      "description": "Includes backend-model-catalog when model discovery is supported.",
       "items": {
         "type": "string",
         "enum": [
@@ -27,7 +27,8 @@
           "system-inventory",
           "system-configuration",
           "system-configuration-write",
-          "agents"
+          "agents",
+          "backend-model-catalog"
         ]
       },
       "uniqueItems": true

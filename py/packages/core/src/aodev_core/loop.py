@@ -255,6 +255,7 @@ class AgentLoop:
                             messages=prompt,
                             tools=tuple(self._tools.specs()),
                             conversation_id=session_id,
+                            model=agent.model,
                         )
                     )
                 ) as chunks:
@@ -468,6 +469,7 @@ class AgentLoop:
                         tools=tuple(self._tools.specs()),
                         conversation_id=session_id,
                         tool_executor=executor,
+                        model=agent.model,
                     )
                 )
             ) as chunks:

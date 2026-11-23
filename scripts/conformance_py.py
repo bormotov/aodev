@@ -9,6 +9,7 @@ Usage::
 
     uv run python scripts/conformance_py.py
     CONFORMANCE_TOKEN=test-token uv run python scripts/conformance_py.py
+    AODEV_CONFORMANCE_OLLAMA=1 uv run python scripts/conformance_py.py
     CONFORMANCE_BASE_URL=http://127.0.0.1:9000/v1 uv run python scripts/conformance_py.py
 
 Exits with the conformance suite's exit code.
@@ -16,16 +17,110 @@ Exits with the conformance suite's exit code.
 
 from __future__ import annotations
 
+import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@contextmanager
+def _ollama_fixture() -> Iterator[str]:
+    """Serve in-memory Ollama tags and accept changes from the conformance tests."""
+    models = ("fixture-default:latest", "fixture-alternate:8b")
+    requested_models: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/requests":
+                payload = json.dumps({"models": requested_models}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            if self.path != "/api/tags":
+                self.send_error(404)
+                return
+            payload = json.dumps({"models": [{"name": model} for model in models]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_POST(self) -> None:
+            if self.path != "/api/chat":
+                self.send_error(404)
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(size))
+                model = body["model"]
+                if not isinstance(model, str) or not model:
+                    raise ValueError
+            except (KeyError, TypeError, ValueError):
+                self.send_error(400)
+                return
+            requested_models.append(model)
+            payload = (
+                json.dumps(
+                    {
+                        "model": model,
+                        "message": {"role": "assistant", "content": "fixture reply"},
+                        "done": True,
+                        "done_reason": "stop",
+                    }
+                ).encode()
+                + b"\n"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_PUT(self) -> None:
+            nonlocal models
+            if self.path != "/catalog":
+                self.send_error(404)
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError
+                values = json.loads(self.rfile.read(size))
+                if not isinstance(values, list) or not all(
+                    isinstance(model, str) and model for model in values
+                ):
+                    raise ValueError
+            except ValueError:
+                self.send_error(400)
+                return
+            models = tuple(values)
+            self.send_response(204)
+            self.end_headers()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def _wait_for_server(base_url: str, timeout: float = 30.0) -> None:
@@ -48,6 +143,7 @@ def _serve_authenticated() -> None:
     """Compose the test backend with normal bearer authentication."""
     import uvicorn
     from aodev_core.domain import BackendConfig
+    from aodev_core.protocols import InferenceBackend
     from aodev_core.runtime import SystemClock, Uuid4IdGenerator
     from aodev_server.api.app import create_app
     from aodev_server.config import load_server_settings
@@ -59,10 +155,22 @@ def _serve_authenticated() -> None:
         None, host="127.0.0.1", port=port, token_env="CONFORMANCE_TOKEN"
     )
     store = InMemorySessionStore()
+    backends: dict[str, InferenceBackend] = {"conformance": ConformanceBackend()}
+    backend_configs = {"conformance": BackendConfig(id="conformance", kind="stub")}
+    if ollama_url := os.environ.get("CONFORMANCE_OLLAMA_FIXTURE_URL"):
+        from aodev_server.backends import ollama_factory
+
+        config = BackendConfig(
+            id="conformance-ollama",
+            kind="ollama",
+            params={"base_url": ollama_url, "model": "fixture-default:latest"},
+        )
+        backend_configs[config.id] = config
+        backends[config.id] = ollama_factory(config)
     app = create_app(
         settings=settings,
-        backends={"conformance": ConformanceBackend()},
-        backend_configs={"conformance": BackendConfig(id="conformance", kind="stub")},
+        backends=backends,
+        backend_configs=backend_configs,
         store=store,
         turn_store=store,
         tools=PermissiveToolRegistry(),
@@ -83,6 +191,16 @@ def main() -> int:
     env["AODEV_LOG_FILE"] = env.get("AODEV_LOG_FILE", "logs/aodev-conformance.log")
     env["AODEV_LOG_LEVEL"] = env.get("AODEV_LOG_LEVEL", "INFO")
 
+    with ExitStack() as stack:
+        env.pop("CONFORMANCE_OLLAMA_FIXTURE_URL", None)
+        if env.get("AODEV_CONFORMANCE_OLLAMA") == "1":
+            env["CONFORMANCE_OLLAMA_FIXTURE_URL"] = stack.enter_context(_ollama_fixture())
+            if not env.get("CONFORMANCE_TOKEN"):
+                env["CONFORMANCE_TOKEN"] = secrets.token_urlsafe()
+        return _run_suite(base_url, port, env)
+
+
+def _run_suite(base_url: str, port: str, env: dict[str, str]) -> int:
     if env.get("CONFORMANCE_TOKEN"):
         command = ["python", __file__, "--serve-authenticated", port]
     else:

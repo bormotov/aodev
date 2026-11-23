@@ -1,0 +1,6 @@
+{
+  "models": [
+    {"id": "gemma4:12b"},
+    {"id": "qwen3:8b"}
+  ]
+}

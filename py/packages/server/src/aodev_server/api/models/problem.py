@@ -32,6 +32,10 @@ class Code(Enum):
     agent_not_found = "agent_not_found"
     agent_name_conflict = "agent_name_conflict"
     agent_archived = "agent_archived"
+    backend_model_catalog_unsupported = "backend_model_catalog_unsupported"
+    backend_model_catalog_bad_response = "backend_model_catalog_bad_response"
+    backend_model_catalog_unavailable = "backend_model_catalog_unavailable"
+    agent_model_binding_conflict = "agent_model_binding_conflict"
 
 
 class Problem(BaseModel):

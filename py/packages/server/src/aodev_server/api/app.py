@@ -33,10 +33,18 @@ from aodev_core.errors import (
     AgentArchived,
     AgentNameConflict,
     AgentNotFound,
+    BackendError,
+    BackendErrorKind,
     SessionConflict,
     SessionNotFound,
 )
-from aodev_core.protocols import AgentStore, SessionStore, ToolRegistry, TurnStore
+from aodev_core.protocols import (
+    AgentStore,
+    BackendModelCatalog,
+    SessionStore,
+    ToolRegistry,
+    TurnStore,
+)
 from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
 from loguru import logger
 from pydantic import ValidationError
@@ -67,6 +75,9 @@ from aodev_server.api.models import session as session_models
 from aodev_server.api.models import session_create as session_create_models
 from aodev_server.api.models.agent_create import AgentCreate
 from aodev_server.api.models.agent_patch import AgentPatch
+from aodev_server.api.models.backend_model_catalog import (
+    BackendModelCatalog as BackendModelCatalogDto,
+)
 from aodev_server.api.models.system_config import SystemConfig
 from aodev_server.api.models.system_config_sources import SystemConfigSources
 from aodev_server.composition import backend_model_bindings, inline_agent_config
@@ -186,8 +197,15 @@ def _heartbeat_frame() -> str:
     return ": heartbeat\n\n"
 
 
-def _is_public_path(path: str) -> bool:
-    return path == "/v1/info" or path == "/v1/backends" or path.startswith("/v1/backends/")
+def _is_public_path(method: str, path: str) -> bool:
+    if path in {"/v1/info", "/v1/backends"}:
+        return method == "GET"
+    match = re.fullmatch(r"/v1/backends/[^/]+(?:/(check))?", path)
+    if match is None:
+        return False
+    return (method == "GET" and match.group(1) is None) or (
+        method == "POST" and match.group(1) == "check"
+    )
 
 
 def _viewer_author() -> Author:
@@ -346,7 +364,7 @@ class _AuthMiddleware:
                 return
         if (
             scope["type"] != "http"
-            or _is_public_path(scope["path"])
+            or _is_public_path(scope["method"], scope["path"])
             or (
                 scope["method"] in {"GET", "HEAD"}
                 and (
@@ -594,6 +612,12 @@ def create_app(
         }
     )
     backend_bindings = backend_model_bindings(effective_backend_configs)
+    catalog_backend_ids = {
+        backend_id
+        for backend_id, config in effective_backend_configs.items()
+        if isinstance(backends.get(backend_id), BackendModelCatalog)
+        or (config.kind == "ollama" and not config.enabled)
+    }
 
     # ------------------------------------------------------------------ routes
 
@@ -607,6 +631,8 @@ def create_app(
         ]
         if agents_supported:
             capabilities.append("agents")
+        if catalog_backend_ids:
+            capabilities.append("backend-model-catalog")
         if system_config is not None:
             capabilities.append("system-configuration")
             if managed_config_store is not None:
@@ -763,7 +789,12 @@ def create_app(
             request,
             {
                 "backends": [
-                    {"id": c.id, "kind": c.kind, "model": c.params.get("model")}
+                    {
+                        "id": c.id,
+                        "kind": c.kind,
+                        "model": c.params.get("model"),
+                        **({"supports_model_catalog": True} if c.id in catalog_backend_ids else {}),
+                    }
                     for c in configs.values()
                 ]
             },
@@ -792,7 +823,83 @@ def create_app(
                     if config is not None
                     else getattr(backend, "model", None)
                 ),
+                **({"supports_model_catalog": True} if backend_id in catalog_backend_ids else {}),
             },
+        )
+
+    def _catalog_problem(request: Request, *, unavailable: bool) -> JSONResponse:
+        code = (
+            "backend_model_catalog_unavailable"
+            if unavailable
+            else "backend_model_catalog_bad_response"
+        )
+        status = 503 if unavailable else 502
+        title = (
+            "Backend model catalog unavailable" if unavailable else "Invalid backend model catalog"
+        )
+        return _problem_response(
+            request,
+            typ=f"https://aodev.dev/problems/{code.replace('_', '-')}",
+            title=title,
+            status=status,
+            code=code,
+            detail="The backend model catalog could not be read.",
+        )
+
+    async def _read_model_catalog(
+        request: Request, backend_id: str
+    ) -> tuple[tuple[str, ...] | None, Response | None]:
+        config = effective_backend_configs.get(backend_id)
+        if config is None:
+            return None, _problem_response(
+                request,
+                typ="https://aodev.dev/problems/backend-not-found",
+                title="Backend not found",
+                status=404,
+                code="backend_not_found",
+                detail=f"No backend configured with id {backend_id!r}.",
+            )
+        if backend_id not in catalog_backend_ids:
+            return None, _problem_response(
+                request,
+                typ="https://aodev.dev/problems/backend-model-catalog-unsupported",
+                title="Backend model catalog unsupported",
+                status=404,
+                code="backend_model_catalog_unsupported",
+                detail="This backend does not support model discovery.",
+            )
+        backend = backends.get(backend_id)
+        if not config.enabled or backend is None:
+            return None, _catalog_problem(request, unavailable=True)
+        if not isinstance(backend, BackendModelCatalog):
+            return None, _problem_response(
+                request,
+                typ="https://aodev.dev/problems/backend-model-catalog-unsupported",
+                title="Backend model catalog unsupported",
+                status=404,
+                code="backend_model_catalog_unsupported",
+                detail="This backend does not support model discovery.",
+            )
+        try:
+            return await backend.list_models(), None
+        except BackendError as error:
+            return None, _catalog_problem(
+                request,
+                unavailable=error.kind in {BackendErrorKind.UNAVAILABLE, BackendErrorKind.TIMEOUT},
+            )
+        except Exception:
+            logger.exception("backend model catalog failed backend={}", backend_id)
+            return None, _catalog_problem(request, unavailable=True)
+
+    async def list_backend_models(request: Request) -> Response:
+        models, error = await _read_model_catalog(request, request.path_params["backend_id"])
+        if error is not None:
+            return error
+        dto = BackendModelCatalogDto(models=[{"id": model_id} for model_id in models or ()])
+        return _json_response(
+            request,
+            dto.model_dump(mode="json"),
+            headers={"Cache-Control": "no-store"},
         )
 
     async def check_backend(request: Request) -> Response:
@@ -857,11 +964,19 @@ def create_app(
         if payload.model is not None:
             binding = backend_bindings.get(payload.backend_id)
             if binding is None or payload.model != binding:
-                return _agent_validation_problem(
-                    request,
-                    "model does not match the backend's configured binding",
-                    ["model"],
-                )
+                if payload.backend_id not in catalog_backend_ids:
+                    return _agent_validation_problem(
+                        request,
+                        "model does not match the backend's configured binding",
+                        ["model"],
+                    )
+                models, error = await _read_model_catalog(request, payload.backend_id)
+                if error is not None:
+                    return error
+                if payload.model not in (models or ()):
+                    return _agent_validation_problem(
+                        request, "model is not present in the backend's catalog", ["model"]
+                    )
         agent = Agent(
             id=ids.new_id(),
             name=payload.name.strip(),
@@ -930,6 +1045,38 @@ def create_app(
             if field in patch.model_fields_set and getattr(patch, field) is None:
                 return _agent_validation_problem(request, f"{field} must not be null", [field])
 
+        try:
+            before = await store.get_agent(agent_id)
+        except AgentNotFound:
+            return _agent_not_found_problem(request, agent_id)
+        validation_pair: tuple[str, str] | None = None
+        validation_models: tuple[str, ...] | None = None
+        resulting_backend = (
+            patch.backend_id if "backend_id" in patch.model_fields_set else before.backend_id
+        )
+        if resulting_backend not in effective_backend_configs:
+            return _agent_validation_problem(
+                request, "backend_id is not a configured backend", ["backend_id"]
+            )
+        changes_binding = (
+            "model" in patch.model_fields_set
+            and patch.model is not None
+            and (resulting_backend != before.backend_id or patch.model != before.model)
+        )
+        if changes_binding and patch.model != backend_bindings.get(resulting_backend):
+            if resulting_backend not in catalog_backend_ids:
+                return _agent_validation_problem(
+                    request, "model does not match the backend's configured binding", ["model"]
+                )
+            validation_models, error = await _read_model_catalog(request, resulting_backend)
+            if error is not None:
+                return error
+            if patch.model not in (validation_models or ()):
+                return _agent_validation_problem(
+                    request, "model is not present in the backend's catalog", ["model"]
+                )
+            validation_pair = (resulting_backend, patch.model)
+
         def apply_patch(current: Agent) -> Agent:
             resulting_backend = (
                 patch.backend_id if "backend_id" in patch.model_fields_set else current.backend_id
@@ -941,6 +1088,25 @@ def create_app(
                 raise _AgentPatchValidationError(
                     "backend_id", "backend_id is not a configured backend"
                 )
+            if validation_pair is not None:
+                current_resulting_backend = (
+                    patch.backend_id
+                    if "backend_id" in patch.model_fields_set
+                    else current.backend_id
+                )
+                if (
+                    current.backend_id != before.backend_id
+                    or current.model != before.model
+                    or (current_resulting_backend, patch.model) != validation_pair
+                ):
+                    raise _AgentPatchValidationError(
+                        "agent_model_binding_conflict",
+                        "Agent backend or model changed during catalog validation.",
+                    )
+                if patch.model not in (validation_models or ()):
+                    raise _AgentPatchValidationError(
+                        "model", "model is not present in the backend's catalog"
+                    )
             if "model" in patch.model_fields_set and patch.model is not None:
                 binding = backend_bindings.get(resulting_backend)
                 if binding is None or patch.model != binding:
@@ -963,6 +1129,15 @@ def create_app(
         try:
             updated = await store.patch_agent(agent_id, apply_patch)
         except _AgentPatchValidationError as error:
+            if error.field == "agent_model_binding_conflict":
+                return _problem_response(
+                    request,
+                    typ="https://aodev.dev/problems/agent-model-binding-conflict",
+                    title="Agent model binding conflict",
+                    status=409,
+                    code="agent_model_binding_conflict",
+                    detail=error.detail,
+                )
             return _agent_validation_problem(request, error.detail, [error.field])
         except AgentArchived:
             return _problem_response(
@@ -1455,6 +1630,7 @@ def create_app(
         Route("/v1/system/config", get_system_config, methods=["GET"]),
         Route("/v1/system/config/sources", get_system_config_sources, methods=["GET"]),
         Route("/v1/backends", list_backends, methods=["GET"]),
+        Route("/v1/backends/{backend_id}/models", list_backend_models, methods=["GET"]),
         Route("/v1/backends/{backend_id}", get_backend, methods=["GET"]),
         Route("/v1/backends/{backend_id}/check", check_backend, methods=["POST"]),
         Route("/v1/sessions", create_session, methods=["POST"]),

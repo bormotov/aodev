@@ -28,7 +28,7 @@ from aodev_inference.ollama.mapping import (
 
 
 class OllamaBackend:
-    """Streams completions from Ollama's ``/api/chat`` endpoint."""
+    """Streams Ollama completions and discovers models over HTTP."""
 
     supports_tools = True
 
@@ -47,7 +47,7 @@ class OllamaBackend:
         api_key: str | None = None,
         think: bool | str | None = None,
         ids: IdGenerator | None = None,
-        transport: httpx.BaseTransport | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._backend_id = backend_id
         self._base_url = base_url.rstrip("/")
@@ -67,8 +67,20 @@ class OllamaBackend:
             headers["Authorization"] = f"Bearer {self._api_key}"
         return headers
 
+    def _client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            transport=self._transport,
+            timeout=httpx.Timeout(
+                connect=self._connect_timeout,
+                read=self._read_timeout,
+                write=self._connect_timeout,
+                pool=self._connect_timeout,
+            ),
+        )
+
     def _build_request(self, request: CompletionRequest) -> dict[str, object]:
-        if not self._model:
+        model = request.model if request.model is not None else self._model
+        if not model:
             raise BackendError(BackendErrorKind.MODEL_NOT_FOUND, "Ollama model is not configured")
         messages = messages_to_ollama(request.messages)
         tools = tools_to_ollama(request.tools)
@@ -78,7 +90,7 @@ class OllamaBackend:
         if request.max_tokens is not None:
             options["num_predict"] = request.max_tokens
         body: dict[str, object] = {
-            "model": self._model,
+            "model": model,
             "messages": messages,
             "stream": True,
         }
@@ -93,13 +105,11 @@ class OllamaBackend:
         return body
 
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
-        if not self._model:
-            raise BackendError(BackendErrorKind.MODEL_NOT_FOUND, "Ollama model is not configured")
         body = self._build_request(request)
         logger.info(
             "ollama stream start backend={} model={} messages={} tools={}",
             self._backend_id,
-            self._model,
+            body["model"],
             len(request.messages),
             len(request.tools),
         )
@@ -110,15 +120,7 @@ class OllamaBackend:
         )
         started = monotonic()
         try:
-            async with httpx.AsyncClient(
-                transport=self._transport,
-                timeout=httpx.Timeout(
-                    connect=self._connect_timeout,
-                    read=self._read_timeout,
-                    write=self._connect_timeout,
-                    pool=self._connect_timeout,
-                ),
-            ) as client:
+            async with self._client() as client:
                 async with client.stream(
                     "POST",
                     f"{self._base_url}/api/chat",
@@ -207,63 +209,61 @@ class OllamaBackend:
             detail,
         )
 
+    async def list_models(self) -> tuple[str, ...]:
+        """Read exact model identifiers from the configured Ollama instance."""
+        try:
+            async with self._client() as client:
+                response = await client.get(f"{self._base_url}/api/tags", headers=self._headers())
+        except httpx.TimeoutException:
+            raise BackendError(BackendErrorKind.TIMEOUT, "Ollama model catalog timed out") from None
+        except httpx.DecodingError:
+            raise BackendError(
+                BackendErrorKind.BAD_RESPONSE, "Ollama model catalog could not be decoded"
+            ) from None
+        except httpx.RequestError:
+            raise BackendError(BackendErrorKind.UNAVAILABLE, "Cannot reach Ollama") from None
+
+        if not response.is_success:
+            raise BackendError(
+                BackendErrorKind.BAD_RESPONSE,
+                f"Ollama model catalog returned HTTP {response.status_code}",
+                status_code=response.status_code,
+            )
+        try:
+            data = response.json()
+        except ValueError:
+            raise BackendError(
+                BackendErrorKind.BAD_RESPONSE, "Ollama model catalog is not valid JSON"
+            ) from None
+        models = data.get("models") if isinstance(data, Mapping) else None
+        if not isinstance(models, list):
+            raise BackendError(
+                BackendErrorKind.BAD_RESPONSE, "Ollama model catalog needs a models list"
+            )
+        names: set[str] = set()
+        for entry in models:
+            name = None
+            if isinstance(entry, Mapping):
+                name = entry.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    name = entry.get("model")
+            if not isinstance(name, str) or not name.strip():
+                raise BackendError(
+                    BackendErrorKind.BAD_RESPONSE, "Ollama model catalog contains an invalid entry"
+                )
+            names.add(name)
+        return tuple(sorted(names))
+
     async def check(self, load: bool = False) -> BackendStatus:
         if not self._model:
             return BackendStatus(ok=False, detail="Ollama model is not configured")
         try:
-            async with httpx.AsyncClient(
-                transport=self._transport,
-                timeout=httpx.Timeout(
-                    connect=self._connect_timeout,
-                    read=self._read_timeout,
-                    write=self._connect_timeout,
-                    pool=self._connect_timeout,
-                ),
-            ) as client:
-                response = await client.get(
-                    f"{self._base_url}/api/tags",
-                    headers=self._headers(),
-                )
-                if response.status_code >= 400:
-                    return BackendStatus(
-                        ok=False,
-                        detail=f"server returned {response.status_code}",
-                    )
-                data = response.json()
-        except httpx.ConnectError as exc:
-            return BackendStatus(
-                ok=False,
-                detail=f"cannot connect to {self._base_url}: {exc}",
-            )
-        except httpx.HTTPError as exc:
-            return BackendStatus(
-                ok=False,
-                detail=f"transport error: {exc}",
-            )
-        except (ValueError, json.JSONDecodeError) as exc:
-            return BackendStatus(
-                ok=False,
-                detail=f"invalid /api/tags response: {exc}",
-            )
-
-        models = data.get("models", [])
-        if not isinstance(models, list):
-            return BackendStatus(
-                ok=False,
-                detail="/api/tags returned a non-list models field",
-            )
-        model_names: list[str] = []
-        for entry in models:
-            if isinstance(entry, Mapping):
-                name = entry.get("name")
-                if isinstance(name, str):
-                    model_names.append(name)
+            model_names = await self.list_models()
+        except BackendError as exc:
+            return BackendStatus(ok=False, detail=exc.detail)
         if self._model in model_names or f"{self._model}:latest" in model_names:
             return BackendStatus(ok=True, detail=f"model {self._model} is available")
-        return BackendStatus(
-            ok=False,
-            detail=f"model {self._model} not found (available: {', '.join(model_names) or 'none'})",
-        )
+        return BackendStatus(ok=False, detail=f"model {self._model} not found")
 
     def _elapsed_ms(self, started: float) -> int:
         return int((monotonic() - started) * 1000)

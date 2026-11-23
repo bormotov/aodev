@@ -11,6 +11,7 @@ import { ConfirmDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
+import { useBackendModelCatalog } from "../backends/useBackendModelCatalog";
 import type { ConnectionInfo } from "../connection/Connection";
 
 type Agent = components["schemas"]["Agent"];
@@ -153,6 +154,7 @@ export function Agents({
           agent={editing}
           backends={backends.data ?? []}
           api={api}
+          connection={connection}
           onClose={() => {
             setCreating(false);
             setEditing(null);
@@ -185,12 +187,14 @@ function AgentForm({
   agent,
   backends,
   api,
+  connection,
   onClose,
   onSaved,
 }: {
   agent: Agent | null;
   backends: components["schemas"]["Backend"][];
   api: ReturnType<typeof createApi>;
+  connection: ConnectionInfo;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -205,6 +209,20 @@ function AgentForm({
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
   const selectedBackend = backends.find((item) => item.id === backend);
+  const { supported: catalogSupported, catalog } = useBackendModelCatalog(
+    api,
+    connection,
+    selectedBackend,
+  );
+  const catalogModels =
+    catalogSupported && !catalog.isError ? (catalog.data ?? []) : [];
+  const savedBindingCanBeRetained =
+    agent?.backend_id === backend && agent.model === model;
+  const selectedCatalogModelUnavailable =
+    catalogSupported &&
+    !!model &&
+    !catalogModels.includes(model) &&
+    !savedBindingCanBeRetained;
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setError("");
@@ -294,18 +312,75 @@ function AgentForm({
           {ui.agentModel}
           <select value={model} onChange={(e) => setModel(e.target.value)}>
             <option value="">{ui.backendDefaultModel}</option>
-            {selectedBackend?.model && (
+            {!catalogSupported && selectedBackend?.model && (
               <option value={selectedBackend.model}>
                 {selectedBackend.model}
               </option>
             )}
+            {catalogModels.map((modelId) => (
+              <option key={modelId} value={modelId}>
+                {modelId}
+              </option>
+            ))}
             {agent?.backend_id === backend &&
               agent.model &&
-              agent.model !== selectedBackend?.model && (
-                <option value={agent.model}>{agent.model}</option>
+              !catalogModels.includes(agent.model) && (
+                <option value={agent.model}>
+                  {agent.model} ({ui.agentModelUnavailable})
+                </option>
+              )}
+            {model &&
+              selectedCatalogModelUnavailable &&
+              model !== agent?.model && (
+                <option value={model} disabled>
+                  {model} ({ui.agentModelUnavailable})
+                </option>
               )}
           </select>
         </label>
+        {selectedCatalogModelUnavailable && (
+          <p role="alert">{ui.agentModelUnavailable}</p>
+        )}
+        {catalogSupported && (
+          <div className="agent-model-catalog" aria-live="polite">
+            {catalog.isPending && <p>{ui.loadingMessages}</p>}
+            {catalog.isError && (
+              <p role="alert">
+                {ui.backendModelsLoadError}{" "}
+                <Button
+                  size="sm"
+                  onClick={() => void catalog.refetch()}
+                  disabled={catalog.isFetching}
+                >
+                  {catalog.isFetching ? ui.refreshing : ui.refresh}
+                </Button>
+              </p>
+            )}
+            {!catalog.isPending &&
+              !catalog.isError &&
+              catalogModels.length === 0 && (
+                <p>
+                  {ui.backendModelsEmpty}{" "}
+                  <Button
+                    size="sm"
+                    onClick={() => void catalog.refetch()}
+                    disabled={catalog.isFetching}
+                  >
+                    {catalog.isFetching ? ui.refreshing : ui.refresh}
+                  </Button>
+                </p>
+              )}
+            {catalogModels.length > 0 && (
+              <Button
+                size="sm"
+                onClick={() => void catalog.refetch()}
+                disabled={catalog.isFetching}
+              >
+                {catalog.isFetching ? ui.refreshing : ui.refresh}
+              </Button>
+            )}
+          </div>
+        )}
         <label>
           {ui.systemPrompt}
           <textarea
@@ -323,7 +398,9 @@ function AgentForm({
             onChange={(e) => setSteps(Number(e.target.value))}
           />
         </label>
-        <Button type="submit">{ui.save}</Button>{" "}
+        <Button type="submit" disabled={selectedCatalogModelUnavailable}>
+          {ui.save}
+        </Button>{" "}
         <Button type="button" onClick={onClose}>
           {ui.cancel}
         </Button>

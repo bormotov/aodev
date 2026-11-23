@@ -34,6 +34,9 @@ class Backend(BaseModel):
     id: str = Field(..., description="Opaque backend identifier.", pattern="^[A-Za-z0-9_-]{1,128}$")
     kind: str = Field(..., description="Backend kind (e.g. stub, ollama, llamacpp).")
     model: str | None = Field(None, description="The model id the backend serves, if any.")
+    supports_model_catalog: bool | None = Field(
+        None, description=("Whether this backend supports live model discovery.")
+    )
     node: str | None = Field(
         None,
         description=("Optional node hosting the backend; omitted when not applicable."),

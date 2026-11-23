@@ -1,6 +1,7 @@
 """Unit tests for the Ollama backend using a fake httpx transport."""
 
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -12,6 +13,7 @@ from aodev_core.domain import (
     UserMessage,
 )
 from aodev_core.errors import BackendError, BackendErrorKind
+from aodev_core.protocols import BackendModelCatalog
 from aodev_core.runtime import Uuid4IdGenerator
 from aodev_inference.ollama.backend import OllamaBackend
 
@@ -78,6 +80,25 @@ async def test_unset_model_fails_readiness_and_generation_without_network() -> N
     with pytest.raises(BackendError) as excinfo:
         await collect(backend, text_request())
     assert excinfo.value.kind is BackendErrorKind.MODEL_NOT_FOUND
+
+
+async def test_stream_uses_explicit_model_without_default() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["model"] == "selected:8b"
+        return httpx.Response(
+            200,
+            json={"done": True, "model": "provider-model:8b"},
+        )
+
+    backend = OllamaBackend(
+        backend_id="ollama",
+        base_url="http://localhost:11434",
+        model=None,
+        transport=httpx.MockTransport(handler),
+    )
+    assert await collect(backend, replace(text_request(), model="selected:8b")) == [
+        Done(finish_reason="stop", model="provider-model:8b")
+    ]
 
 
 async def test_tool_call_is_emitted_as_a_chunk() -> None:
@@ -334,3 +355,107 @@ async def test_check_reports_failure_when_model_missing() -> None:
 
     assert status.ok is False
     assert "llama3" in status.detail
+    assert "other-model" not in status.detail
+    assert await backend.list_models() == ("other-model",)
+
+
+async def test_list_models_works_without_default_and_preserves_provider_ids() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert str(request.url) == "http://localhost:11434/api/tags"
+        assert request.headers["authorization"] == "Bearer catalog-key"
+        assert request.extensions["timeout"]["connect"] == 0.5
+        assert request.extensions["timeout"]["read"] == 1.5
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {"name": "qwen:8b"},
+                    {"name": "Llama:Latest", "model": "ignored"},
+                    {"name": "", "model": "org/gemma:2b"},
+                    {"model": "qwen:8b"},
+                ]
+            },
+        )
+
+    backend = OllamaBackend(
+        backend_id="ollama",
+        base_url="http://localhost:11434/",
+        model=None,
+        api_key="catalog-key",
+        connect_timeout=0.5,
+        read_timeout=1.5,
+        transport=httpx.MockTransport(handler),
+    )
+    assert isinstance(backend, BackendModelCatalog)
+    assert await backend.list_models() == ("Llama:Latest", "org/gemma:2b", "qwen:8b")
+    assert not (await backend.check()).ok
+
+
+async def test_list_models_returns_empty_catalog() -> None:
+    backend = OllamaBackend(
+        backend_id="ollama",
+        base_url="http://localhost:11434",
+        model="llama3",
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"models": []})),
+    )
+    assert await backend.list_models() == ()
+
+
+@pytest.mark.parametrize(
+    ("status", "payload"),
+    [
+        (302, b'{"models":[]}'),
+        (500, b'{"error":"private value"}'),
+        (200, b"private value"),
+        (200, b"[]"),
+        (200, b"{}"),
+        (200, b'{"models":null}'),
+        (200, b'{"models":["private value"]}'),
+        (200, b'{"models":[{"name":" ","model":1}]}'),
+    ],
+)
+async def test_catalog_bad_responses_are_classified_and_sanitized(
+    status: int, payload: bytes
+) -> None:
+    backend = OllamaBackend(
+        backend_id="ollama",
+        base_url="http://private-host:11434",
+        model="llama3",
+        transport=httpx.MockTransport(lambda _: httpx.Response(status, content=payload)),
+    )
+    with pytest.raises(BackendError) as caught:
+        await backend.list_models()
+    assert caught.value.kind is BackendErrorKind.BAD_RESPONSE
+    readiness = await backend.check()
+    assert not readiness.ok
+    assert readiness.detail == caught.value.detail
+    assert "private" not in readiness.detail
+
+
+@pytest.mark.parametrize(
+    ("failure", "kind"),
+    [
+        (httpx.ReadTimeout, BackendErrorKind.TIMEOUT),
+        (httpx.ConnectError, BackendErrorKind.UNAVAILABLE),
+    ],
+)
+async def test_catalog_transport_failures_are_classified_and_sanitized(
+    failure: type[httpx.RequestError], kind: BackendErrorKind
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise failure("private credentials and URL", request=request)
+
+    backend = OllamaBackend(
+        backend_id="ollama",
+        base_url="http://private-host:11434",
+        model="llama3",
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(BackendError) as caught:
+        await backend.list_models()
+    assert caught.value.kind is kind
+    readiness = await backend.check()
+    assert not readiness.ok
+    assert readiness.detail == caught.value.detail
+    assert "private" not in readiness.detail
