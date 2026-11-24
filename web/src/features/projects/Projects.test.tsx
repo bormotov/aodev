@@ -1,0 +1,279 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { Projects } from "./Projects";
+import { projectDetailKey } from "./useProjects";
+
+const connection = {
+  baseUrl: "https://example.test/v1",
+  token: "",
+  implementation: "test",
+  version: "1.0",
+  capabilities: ["projects"],
+  active_workspace_id: "workspace-a",
+};
+const research = {
+  id: "p1",
+  workspace_id: "workspace-a",
+  name: "Research",
+  directory: "src/research",
+};
+const design = { ...research, id: "p2", name: "Design", directory: null };
+
+function problem(status: number, code: string, title: string) {
+  return Response.json(
+    { status, code, title },
+    { status, headers: { "Content-Type": "application/problem+json" } },
+  );
+}
+
+function setup(fetch: (request: Request) => Promise<Response>) {
+  vi.stubGlobal("fetch", fetch);
+  const cache = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={cache}>
+      <Projects connection={connection} onUnauthorized={vi.fn()} />
+    </QueryClientProvider>,
+  );
+  return cache;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it("distinguishes loading, list failure and empty results", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockImplementationOnce(async () =>
+      Response.json({ items: [], next_cursor: null }),
+    );
+  setup(fetch);
+  expect(screen.getByRole("status")).toHaveTextContent("Loading projects");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Could not load projects.",
+  );
+  expect(screen.queryByText("No projects yet.")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("No projects yet.")).toBeVisible();
+});
+
+it("retries a failed next page using the same cursor and keeps existing rows", async () => {
+  let pageAttempts = 0;
+  const fetch = vi.fn(async (request: Request) => {
+    const cursor = new URL(request.url).searchParams.get("cursor");
+    if (!cursor)
+      return Response.json({ items: [research], next_cursor: "next" });
+    if (pageAttempts++ === 0) return new Response(null, { status: 503 });
+    return Response.json({ items: [research, design], next_cursor: null });
+  });
+  setup(fetch);
+  expect(await screen.findByText("Research")).toBeVisible();
+  expect(screen.getByText("src/research")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.getByText("Research")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("Design")).toBeVisible();
+  expect(screen.getAllByText("Research")).toHaveLength(1);
+  expect(
+    fetch.mock.calls.map(([request]) =>
+      new URL(request.url).searchParams.get("cursor"),
+    ),
+  ).toEqual([null, "next", "next"]);
+});
+
+it("creates a directoryless project and refreshes the list using the returned data", async () => {
+  let items: (typeof design)[] = [];
+  const requests: unknown[] = [];
+  const fetch = vi.fn(async (request: Request) => {
+    if (request.method === "GET")
+      return Response.json({ items, next_cursor: null });
+    requests.push(await request.json());
+    items = [design];
+    return Response.json(design, { status: 201 });
+  });
+  const cache = setup(fetch);
+  await screen.findByText("No projects yet.");
+  const create = screen.getByRole("button", { name: "Create project" });
+  fireEvent.click(create);
+  const name = screen.getByRole("textbox", { name: "Project name" });
+  expect(name).toHaveFocus();
+  fireEvent.change(name, { target: { value: "  Design  " } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Design")).toBeVisible();
+  await waitFor(() => expect(create).toHaveFocus());
+  expect(requests).toEqual([{ name: "Design" }]);
+  expect(
+    fetch.mock.calls.filter(([request]) => request.method === "GET"),
+  ).toHaveLength(2);
+  expect(
+    cache.getQueryData(
+      projectDetailKey(connection.baseUrl, "workspace-a", "p2"),
+    ),
+  ).toEqual(design);
+});
+
+it("patches only the changed name or the cleared directory", async () => {
+  let item = { ...research, directory: research.directory as string | null };
+  const patches: unknown[] = [];
+  setup(async (request) => {
+    if (request.method === "GET")
+      return Response.json({ items: [item], next_cursor: null });
+    expect(request.method).toBe("PATCH");
+    expect(new URL(request.url).pathname).toBe(
+      "/v1/workspaces/workspace-a/projects/p1",
+    );
+    expect(request.headers.get("content-type")).toBe(
+      "application/merge-patch+json",
+    );
+    const patch = await request.json();
+    patches.push(patch);
+    item = { ...item, ...patch };
+    return Response.json(item);
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Edit project “Research”" }),
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), {
+    target: { value: "Research Lab" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  const edit = await screen.findByRole("button", {
+    name: "Edit project “Research Lab”",
+  });
+  await waitFor(() => expect(edit).toBeEnabled());
+  fireEvent.click(edit);
+  fireEvent.change(
+    screen.getByRole("textbox", { name: /workspace-relative directory/i }),
+    {
+      target: { value: "" },
+    },
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.queryByText("src/research")).toBeNull());
+  expect(patches).toEqual([{ name: "Research Lab" }, { directory: null }]);
+});
+
+it("retains entered values for an invalid directory and a duplicate name", async () => {
+  const requests: unknown[] = [];
+  setup(async (request) => {
+    if (request.method === "GET")
+      return Response.json({ items: [research], next_cursor: null });
+    requests.push(await request.json());
+    return requests.length === 1
+      ? problem(
+          400,
+          "validation_error",
+          "Directory must be inside the workspace",
+        )
+      : problem(409, "project_name_conflict", "Project name conflict");
+  });
+  await screen.findByText("Research");
+  fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+  const name = screen.getByRole("textbox", { name: "Project name" });
+  const directory = screen.getByRole("textbox", {
+    name: /workspace-relative directory/i,
+  });
+  fireEvent.change(name, { target: { value: "Research" } });
+  fireEvent.change(directory, { target: { value: "../outside" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Directory must be inside the workspace",
+  );
+  expect(name).toHaveValue("Research");
+  expect(directory).toHaveValue("../outside");
+  fireEvent.change(directory, { target: { value: "src/research" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Project name conflict",
+    ),
+  );
+  expect(name).toHaveValue("Research");
+  expect(directory).toHaveValue("src/research");
+  expect(requests).toEqual([
+    { name: "Research", directory: "../outside" },
+    { name: "Research", directory: "src/research" },
+  ]);
+});
+
+it("requires named confirmation, restores focus on cancel, and refreshes after deletion", async () => {
+  let items = [research, design];
+  const fetch = vi.fn(async (request: Request) => {
+    if (request.method === "GET")
+      return Response.json({ items, next_cursor: null });
+    expect(request.method).toBe("DELETE");
+    expect(new URL(request.url).pathname).toBe(
+      "/v1/workspaces/workspace-a/projects/p1",
+    );
+    items = [design];
+    return new Response(null, { status: 204 });
+  });
+  setup(fetch);
+  const trigger = await screen.findByRole("button", {
+    name: "Delete project “Research”",
+  });
+  fireEvent.click(trigger);
+  const dialog = screen.getByRole("dialog", { name: "Delete project" });
+  expect(dialog).toHaveAccessibleDescription(
+    "Delete “Research” from this workspace?",
+  );
+  const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+  expect(cancel).toHaveFocus();
+  fireEvent.click(cancel);
+  await waitFor(() => expect(trigger).toHaveFocus());
+  expect(fetch.mock.calls.map(([request]) => request.method)).toEqual(["GET"]);
+  fireEvent.click(trigger);
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }),
+  );
+  await waitFor(() => expect(screen.queryByText("Research")).toBeNull());
+  expect(screen.getByText("Design")).toBeVisible();
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Create project" }),
+    ).toHaveFocus(),
+  );
+  expect(fetch.mock.calls.map(([request]) => request.method)).toEqual([
+    "GET",
+    "DELETE",
+    "GET",
+  ]);
+});
+
+it("keeps a project with sessions and explains why deletion failed", async () => {
+  const fetch = vi.fn(async (request: Request) =>
+    request.method === "DELETE"
+      ? problem(409, "project_in_use", "Project still has sessions")
+      : Response.json({ items: [research], next_cursor: null }),
+  );
+  setup(fetch);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Delete project “Research”" }),
+  );
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This project still has sessions and cannot be deleted.",
+  );
+  expect(screen.getByText("Research")).toBeVisible();
+  expect(fetch.mock.calls.map(([request]) => request.method)).toEqual([
+    "GET",
+    "DELETE",
+  ]);
+});

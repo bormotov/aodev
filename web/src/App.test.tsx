@@ -13,6 +13,7 @@ import { Root } from "./App";
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   capabilities: [] as string[],
+  workspaceId: null as string | null,
 }));
 vi.mock("./api/client", async (original) => ({
   ...(await original()),
@@ -43,6 +44,7 @@ vi.mock("./features/connection/Connection", () => ({
           implementation: "test",
           version: "1",
           capabilities: mocks.capabilities,
+          active_workspace_id: mocks.workspaceId,
         })
       }
     >
@@ -95,6 +97,7 @@ beforeEach(() => {
   window.history.replaceState(null, "", "/");
   mocks.get.mockReset();
   mocks.capabilities = [];
+  mocks.workspaceId = null;
   mocks.get.mockResolvedValue({
     data: { items: [] },
     response: { status: 200 },
@@ -208,6 +211,40 @@ it("keeps the Skills route unavailable without issuing Skill requests", async ()
     await screen.findByText("Skill management is unavailable on this server."),
   ).toBeTruthy();
   expect(mocks.get).not.toHaveBeenCalledWith("/skills", expect.anything());
+});
+
+it.each([
+  { capabilities: [], workspaceId: "workspace-a" },
+  { capabilities: ["projects"], workspaceId: null },
+])("requires both the projects capability and an active workspace", (info) => {
+  window.history.replaceState(null, "", "/#/projects");
+  Object.assign(mocks, info);
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(
+    screen.getByText("Project management is unavailable for this connection."),
+  ).toBeTruthy();
+  expect(mocks.get).not.toHaveBeenCalledWith(
+    "/workspaces/{workspace_id}/projects",
+    expect.anything(),
+  );
+});
+
+it("opens Projects inside the shell on direct navigation and reload", async () => {
+  window.history.replaceState(null, "", "/#/projects");
+  mocks.capabilities = ["projects"];
+  mocks.workspaceId = "workspace-a";
+  mocks.get.mockResolvedValue({ data: { items: [], next_cursor: null } });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const view = render(<Root />);
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const heading = screen.getByRole("heading", { name: "Projects" });
+    expect(screen.getByRole("main").contains(heading)).toBe(true);
+    expect(document.activeElement).toBe(heading);
+    expect(await screen.findByText("No projects yet.")).toBeTruthy();
+    expect(window.location.hash).toBe("#/projects");
+    view.unmount();
+  }
 });
 
 it("opens a direct Skills route inside the shell when the capability is present", async () => {

@@ -508,6 +508,10 @@ Product code never imports `devtools` or `xtask`.
 - When the server advertises `skills`, the sidebar exposes Skills at `#/skills`. Direct navigation
   without that capability shows an unavailable state inside the authenticated shell and makes no
   Skill requests; session-resolved Skills already supplied by the server remain viewable independently of this capability.
+- When the server advertises `projects` and reports an active workspace, the sidebar exposes
+  Projects at `#/projects` for paginated listing, creation, editing and confirmed deletion.
+  Project directories are optional and workspace-relative. Direct navigation without support shows
+  an unavailable state inside the shell and makes no project requests.
 
 ## 9. Commands
 

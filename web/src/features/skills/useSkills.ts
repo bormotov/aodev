@@ -1,9 +1,11 @@
-import { useInfiniteQuery, useQueries } from "@tanstack/react-query";
+import { skipToken, useInfiniteQuery, useQueries } from "@tanstack/react-query";
 import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
+import type { ConnectionInfo } from "../connection/Connection";
 
 export type Skill = components["schemas"]["Skill"];
 export type DiskSkill = components["schemas"]["DiskSkill"];
+export type SkillCatalogEntry = components["schemas"]["SkillCatalogEntry"];
 type Api = ReturnType<typeof createApi>;
 
 /** Shared cursor catalogue and metadata lookup for IDs outside loaded pages. */
@@ -95,4 +97,43 @@ export function useDiskSkills(api: Api, baseUrl: string, enabled = true) {
     ).values(),
   );
   return { query, skills };
+}
+
+/** Live, workspace-bound Skill names and qualified references for projects. */
+export function useProjectSkillCatalog(
+  api: Api,
+  connection: ConnectionInfo,
+  enabled = true,
+) {
+  const workspaceId = connection.active_workspace_id ?? null;
+  const supported =
+    enabled &&
+    workspaceId !== null &&
+    connection.capabilities.includes("project-skill-catalog");
+  const query = useInfiniteQuery({
+    queryKey: ["skill-catalog", connection.baseUrl, workspaceId],
+    initialPageParam: "",
+    queryFn: supported
+      ? async ({ pageParam, signal }) => {
+          const result = await api.GET("/skill-catalog", {
+            params: {
+              query: { limit: 50, ...(pageParam ? { cursor: pageParam } : {}) },
+            },
+            signal,
+          });
+          if (!result.data)
+            throw new ApiError(result.response.status, result.error);
+          return result.data;
+        }
+      : skipToken,
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+  });
+  const entries = Array.from(
+    new Map(
+      (query.data?.pages.flatMap((page) => page.items) ?? [])
+        .filter((item) => item.origin === "project")
+        .map((item) => [item.skill_ref, item]),
+    ).values(),
+  );
+  return { query, entries, supported };
 }

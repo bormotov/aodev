@@ -35,7 +35,9 @@ it("selects qualified global and project namesakes across catalog pages", async 
     "skills",
     "skill-references",
     "disk-skills",
+    "project-skill-catalog",
   ];
+  connection.active_workspace_id = "w";
   const managed = {
     id: "managed",
     name: "Review",
@@ -75,6 +77,23 @@ it("selects qualified global and project namesakes across catalog pages", async 
           ? { items: [project], next_cursor: null }
           : { items: [workspace], next_cursor: "more" },
       });
+    if (path === "/skill-catalog")
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              id: "live-project",
+              name: "Review",
+              description: "Live project description",
+              origin: "project",
+              scope_id: "p",
+              scope_label: "Live Service",
+              skill_ref: "/w/p/Review",
+            },
+          ],
+          next_cursor: null,
+        },
+      });
     return Promise.resolve({ data: { items: [], next_cursor: null } });
   });
   mocks.post.mockResolvedValue({ data: { id: "created" } });
@@ -88,7 +107,9 @@ it("selects qualified global and project namesakes across catalog pages", async 
   fireEvent.click(
     screen.getByRole("button", { name: "Load more disk Skills" }),
   );
-  fireEvent.click(await screen.findByLabelText(/Review.*Project · Service/));
+  fireEvent.click(
+    await screen.findByLabelText(/Review.*Project · Live Service/),
+  );
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
     expect(mocks.post).toHaveBeenCalledWith("/agents", {
@@ -96,6 +117,7 @@ it("selects qualified global and project namesakes across catalog pages", async 
     }),
   );
   expect(mocks.post.mock.calls[0][1].body).not.toHaveProperty("skill_ids");
+  connection.active_workspace_id = null;
 });
 
 it("retains saved missing paths during an unrelated edit on a managed-only qualified server", async () => {

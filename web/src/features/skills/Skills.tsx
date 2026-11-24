@@ -10,7 +10,7 @@ import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import type { Skill } from "./useSkills";
-import { useDiskSkills, useSkills } from "./useSkills";
+import { useDiskSkills, useProjectSkillCatalog, useSkills } from "./useSkills";
 
 type SkillInstallTarget = components["schemas"]["SkillInstallTarget"];
 type SkillInstallPreview = components["schemas"]["SkillInstallPreview"];
@@ -32,6 +32,7 @@ export function Skills({
   const catalogue = useSkills(api, connection.baseUrl);
   const diskSupported = connection.capabilities.includes("disk-skills");
   const diskCatalogue = useDiskSkills(api, connection.baseUrl, diskSupported);
+  const projectCatalogue = useProjectSkillCatalog(api, connection);
   const installSupported =
     connection.capabilities.includes("skill-installation");
   const [editing, setEditing] = useState<Skill | null>(null);
@@ -235,6 +236,7 @@ export function Skills({
             <li className="skill-row" key={skill.id}>
               <div>
                 <strong>{skill.name}</strong>
+                <p className="muted">{ui.globalScope}</p>
                 <p>{skill.description}</p>
                 {skill.provenance && (
                   <p className="muted">
@@ -287,6 +289,52 @@ export function Skills({
           </Button>
         )}
       </section>
+      {projectCatalogue.supported && (
+        <section aria-labelledby="project-skills-heading">
+          <h2 id="project-skills-heading">{ui.projectSkills}</h2>
+          {projectCatalogue.query.isPending && <p>{ui.loadingSkills}</p>}
+          {projectCatalogue.query.isError && (
+            <p role="alert">
+              {ui.projectSkillsLoadError}{" "}
+              <Button
+                size="sm"
+                onClick={() => void projectCatalogue.query.refetch()}
+              >
+                {ui.retry}
+              </Button>
+            </p>
+          )}
+          {!projectCatalogue.query.isPending &&
+            !projectCatalogue.query.isError &&
+            projectCatalogue.entries.length === 0 && (
+              <EmptyState title={ui.noProjectSkills} headingLevel={3} />
+            )}
+          <ul className="skill-list">
+            {projectCatalogue.entries.map((skill) => (
+              <li className="skill-row" key={skill.skill_ref}>
+                <div>
+                  <strong>{skill.name}</strong>
+                  {skill.description && <p>{skill.description}</p>}
+                  <p className="muted">
+                    {ui.projectScope}: {skill.scope_label}
+                  </p>
+                </div>
+                <span className="skill-readonly-tag">{ui.readOnly}</span>
+              </li>
+            ))}
+          </ul>
+          {projectCatalogue.query.hasNextPage && (
+            <Button
+              onClick={() => void projectCatalogue.query.fetchNextPage()}
+              disabled={projectCatalogue.query.isFetchingNextPage}
+            >
+              {projectCatalogue.query.isFetchingNextPage
+                ? ui.loadingSkills
+                : ui.loadMoreProjectSkills}
+            </Button>
+          )}
+        </section>
+      )}
       {diskSupported && (
         <section className="disk-skills" aria-labelledby="disk-skills-heading">
           <h2 id="disk-skills-heading">{ui.diskSkills}</h2>

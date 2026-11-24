@@ -85,6 +85,101 @@ it("loads subsequent pages and links to new chat", async () => {
   ).toBe("#/new");
 });
 
+it("shows the Projects link for a capable workspace and closes the drawer on navigation", async () => {
+  const closeNavigation = vi.fn();
+  const client = new QueryClient();
+  const sidebar = (workspaceId: string | null) => (
+    <QueryClientProvider client={client}>
+      <Sessions
+        connection={{
+          ...connection,
+          capabilities: ["sessions", "projects"],
+          active_workspace_id: workspaceId,
+        }}
+        selected=""
+        onSelect={() => {}}
+        onUnauthorized={() => {}}
+        closeNavigation={closeNavigation}
+      />
+    </QueryClientProvider>
+  );
+  const { rerender } = render(sidebar(null));
+  expect(screen.queryByRole("link", { name: "Projects" })).toBeNull();
+  rerender(sidebar("workspace-a"));
+  await screen.findByText(session.title);
+  const link = screen.getByRole("link", { name: "Projects" });
+  expect(link).toHaveAttribute("href", "#/projects");
+  fireEvent.click(link);
+  expect(closeNavigation).toHaveBeenCalledOnce();
+});
+
+it("scopes first and later session pages by project and can restore all sessions", async () => {
+  const scopedConnection = {
+    ...connection,
+    capabilities: ["sessions", "projects"],
+    active_workspace_id: "workspace-a",
+  };
+  mocks.get.mockImplementation(async (path: string, options) => {
+    if (path === "/workspaces/{workspace_id}/projects")
+      return {
+        data: { items: [{ id: "p1", name: "Research" }], next_cursor: null },
+      };
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    if (options?.params?.query?.project_id)
+      return {
+        data: options.params.query.cursor
+          ? {
+              items: [
+                { ...session, id: "project-later", title: "Project later" },
+              ],
+              next_cursor: null,
+            }
+          : {
+              items: [
+                { ...session, id: "project-first", title: "Project first" },
+              ],
+              next_cursor: "project-cursor",
+            },
+      };
+    return {
+      data: {
+        items: [{ ...session, id: "all", title: "All projects" }],
+        next_cursor: null,
+      },
+    };
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <Sessions
+        connection={scopedConnection}
+        selected=""
+        onSelect={() => {}}
+        onUnauthorized={() => {}}
+      />
+    </QueryClientProvider>,
+  );
+  await screen.findByRole("option", { name: "Research" });
+  fireEvent.change(screen.getByLabelText("Filter by project"), {
+    target: { value: "p1" },
+  });
+  expect(await screen.findByText("Project first")).toBeTruthy();
+  expect(mocks.get).toHaveBeenCalledWith("/sessions", {
+    params: { query: { project_id: "p1" } },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  expect(await screen.findByText("Project later")).toBeTruthy();
+  expect(mocks.get).toHaveBeenCalledWith("/sessions", {
+    params: { query: { cursor: "project-cursor", project_id: "p1" } },
+  });
+  fireEvent.change(screen.getByLabelText("Filter by project"), {
+    target: { value: "" },
+  });
+  expect(await screen.findByText("All projects")).toBeTruthy();
+});
+
 it("gates new chat and Agents links on capability and closes the drawer on navigation", async () => {
   const closeNavigation = vi.fn();
   const client = new QueryClient({

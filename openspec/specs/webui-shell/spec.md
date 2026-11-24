@@ -22,7 +22,7 @@ The page header SHALL contain the page title, breadcrumbs for nested pages and a
 - **AND** the app-name header remains compact
 
 ### Requirement: Responsive navigation
-The sidebar SHALL offer New chat, a session filter, grouped sessions, Agents on servers advertising `agents`, Skills on servers advertising `skills`, System with a connection indicator, and Sign out. Its collapsed state SHALL persist on wide screens. On narrow screens it SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
+The sidebar SHALL offer New chat, a session filter, grouped sessions, Agents on servers advertising `agents`, Skills on servers advertising `skills`, Projects on servers advertising `projects` with an active workspace, System with a connection indicator, and Sign out. Its collapsed state SHALL persist on wide screens. On narrow screens it SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
 
 #### Scenario: Drawer keyboard dismissal
 - **WHEN** a user opens the narrow-screen drawer and presses Escape
@@ -40,6 +40,11 @@ The sidebar SHALL offer New chat, a session filter, grouped sessions, Agents on 
 - **WHEN** a user selects Skills in the narrow-screen drawer on a server advertising skills
 - **THEN** the drawer closes and focus moves to the Skills page title
 
+#### Scenario: Navigate to Projects from the drawer
+
+- **WHEN** a user selects Projects in the narrow-screen drawer on a server with project support
+- **THEN** the drawer closes and focus moves to the Projects page title
+
 ### Requirement: Compact sidebar layout
 The expanded desktop sidebar SHALL default to 260 CSS pixels. It SHALL show a compact primary New chat link, an accessible filter with a visible placeholder, and sticky date headings. Active, hovered and focused sessions SHALL have distinguishable states.
 
@@ -55,7 +60,7 @@ The shell SHALL provide navigation, banner and main landmarks, a skip link, keyb
 - **THEN** focus moves to the System page title
 
 ### Requirement: Group and filter loaded sessions
-The sidebar SHALL group loaded sessions by local calendar date derived from `updated_at`: Today, Yesterday, Previous 7 days (the seven calendar dates preceding Yesterday), and Older. Filtering SHALL apply only to loaded sessions and communicate that limitation.
+The sidebar SHALL group loaded sessions by local calendar date derived from `updated_at`: Today, Yesterday, Previous 7 days (the seven calendar dates preceding Yesterday), and Older. The text filter SHALL apply only to loaded sessions and communicate that limitation.
 
 #### Scenario: Date boundary
 - **WHEN** a session was updated before local midnight on the preceding calendar day
@@ -88,7 +93,7 @@ A non-authentication failure of the landing lookup SHALL open the new-chat page 
 - **THEN** New chat remains usable when the server supports agents and retry repeats the lookup
 
 ### Requirement: Hash routes
-The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `#/system`, `#/system#<tab>` and `#/system/backends/<id>` through a shared route table and render unknown routes inside the authenticated shell. Reloading a route SHALL retain that destination. A System route with an unknown or unavailable tab SHALL display the default System tab.
+The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `#/projects`, `#/system`, `#/system#<tab>` and `#/system/backends/<id>` through a shared route table and render unknown routes inside the authenticated shell. Reloading a route SHALL retain that destination. A System route with an unknown or unavailable tab SHALL display the default System tab.
 
 #### Scenario: Unknown route
 - **WHEN** an authenticated user opens an unrecognized hash route
@@ -113,3 +118,30 @@ The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `
 #### Scenario: Open or reload Skills
 - **WHEN** an authenticated user opens or reloads `#/skills`
 - **THEN** the Skills page or capability-unavailable state opens inside the authenticated shell
+
+#### Scenario: Open or reload Projects
+
+- **WHEN** an authenticated user opens or reloads `#/projects`
+- **THEN** the Projects page opens inside the shell if an active workspace supports projects
+- **AND** otherwise the shell shows a project-unavailable state and the UI issues no project requests
+
+### Requirement: Filter the session sidebar by project
+
+When projects are available, the sidebar SHALL offer a project filter with All projects as its default, including projectless sessions. A selected project SHALL scope session results before pagination, and the sidebar SHALL retain date groups and the text filter within that result. Clearing the selection SHALL restore all sessions.
+
+#### Scenario: Select a project when other session pages are loaded
+
+- **WHEN** the user selects a project
+- **THEN** the list starts at the first page for that project
+- **AND** loading more continues within that project
+- **AND** the current conversation remains open
+
+#### Scenario: Clear an unavailable project filter
+
+- **WHEN** the active workspace changes or the selected project is reported missing
+- **THEN** the sidebar clears the selection and lists sessions across projects again
+
+#### Scenario: Loading project choices fails
+
+- **WHEN** the projects request fails
+- **THEN** the sidebar offers a retry for the project choices and the unfiltered session list remains usable

@@ -3,12 +3,13 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import { Page } from "../../app/Page";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import { projectWorkspaceId, useProjects } from "../projects/useProjects";
 
 export const LAST_AGENT_KEY = "aodev.agent";
 export function readLastAgent(baseUrl: string): string {
@@ -47,9 +48,24 @@ export function NewChat({
   const [agentId, setAgentId] = useState(() =>
     readLastAgent(connection.baseUrl),
   );
+  const [projectSelection, setProjectSelection] = useState<{
+    workspaceId: string | null;
+    id: string;
+  } | null>(null);
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
   const workspaceId = connection.active_workspace_id ?? null;
+  const projectId =
+    projectSelection?.workspaceId === workspaceId ? projectSelection.id : "";
+  const previousWorkspaceId = useRef(workspaceId);
+  const projectsSupported = projectWorkspaceId(connection) !== null;
+  const projectList = useProjects(api, connection);
+  useEffect(() => {
+    if (previousWorkspaceId.current !== workspaceId) {
+      previousWorkspaceId.current = workspaceId;
+      setProjectSelection(null);
+    }
+  }, [workspaceId]);
   const agents = useInfiniteQuery({
     queryKey: ["agents", connection.baseUrl, workspaceId],
     initialPageParam: "",
@@ -94,7 +110,10 @@ export function NewChat({
   const create = useMutation({
     mutationFn: async () => {
       const result = await api.POST("/sessions", {
-        body: { agent_id: agentId },
+        body: {
+          agent_id: agentId,
+          ...(projectsSupported && projectId ? { project_id: projectId } : {}),
+        },
       });
       if (!result.data)
         throw new ApiError(result.response.status, result.error);
@@ -113,6 +132,10 @@ export function NewChat({
       ) {
         setAgentId("");
         void agents.refetch();
+      }
+      if (e instanceof ApiError && e.problem?.code === "project_not_found") {
+        setProjectSelection(null);
+        void projectList.query.refetch();
       }
       e instanceof ApiError && e.problem
         ? setProblem(e.problem)
@@ -171,6 +194,51 @@ export function NewChat({
             ))}
           </select>
         </label>
+        {projectsSupported && (
+          <label>
+            {ui.project}
+            <select
+              value={projectId}
+              onChange={(event) =>
+                setProjectSelection(
+                  event.target.value
+                    ? { workspaceId, id: event.target.value }
+                    : null,
+                )
+              }
+              disabled={projectList.query.isPending}
+            >
+              <option value="">{ui.noProject}</option>
+              {projectList.projects.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {projectsSupported && projectList.query.isError && (
+          <p role="alert">
+            {ui.projectsLoadError}{" "}
+            <button
+              type="button"
+              onClick={() => void projectList.query.refetch()}
+            >
+              {ui.retry}
+            </button>
+          </p>
+        )}
+        {projectsSupported && projectList.query.hasNextPage && (
+          <button
+            type="button"
+            onClick={() => void projectList.query.fetchNextPage()}
+            disabled={projectList.query.isFetchingNextPage}
+          >
+            {projectList.query.isFetchingNextPage
+              ? ui.loadingProjects
+              : ui.loadMoreProjects}
+          </button>
+        )}
         <button
           type="submit"
           disabled={

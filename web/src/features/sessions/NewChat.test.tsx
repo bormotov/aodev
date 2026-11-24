@@ -221,3 +221,116 @@ it("uses a separate agent result set and clears remembered selection after works
       .disabled,
   ).toBe(true);
 });
+
+it("offers projects from later pages and submits the selected project", async () => {
+  connection.capabilities = ["agents", "projects"];
+  connection.active_workspace_id = "workspace-a";
+  mocks.get.mockImplementation(
+    (path: string, options?: { params?: { query?: { cursor?: string } } }) => {
+      if (path === "/agents")
+        return Promise.resolve({
+          data: {
+            items: [{ id: "a1", name: "Helper", archived: false }],
+            next_cursor: null,
+          },
+        });
+      return Promise.resolve(
+        options?.params?.query?.cursor
+          ? {
+              data: {
+                items: [{ id: "p2", name: "Later project" }],
+                next_cursor: null,
+              },
+            }
+          : {
+              data: {
+                items: [{ id: "p1", name: "First project" }],
+                next_cursor: "opaque",
+              },
+            },
+      );
+    },
+  );
+  mocks.post.mockResolvedValue({ data: session, response: { ok: true } });
+  const onCreated = renderNewChat();
+  await screen.findByRole("option", { name: "First project" });
+  fireEvent.click(screen.getByRole("button", { name: "Load more projects" }));
+  await screen.findByRole("option", { name: "Later project" });
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
+  fireEvent.change(screen.getByLabelText("Project"), {
+    target: { value: "p2" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith(session.id));
+  expect(mocks.post).toHaveBeenCalledWith("/sessions", {
+    body: { agent_id: "a1", project_id: "p2" },
+  });
+});
+
+it("keeps projectless creation and makes no project request when unsupported", async () => {
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve({
+      data:
+        path === "/agents"
+          ? {
+              items: [{ id: "a1", name: "Helper", archived: false }],
+              next_cursor: null,
+            }
+          : undefined,
+    }),
+  );
+  mocks.post.mockResolvedValue({ data: session, response: { ok: true } });
+  renderNewChat();
+  await screen.findByRole("option", { name: "Helper" });
+  expect(screen.queryByLabelText("Project")).toBeNull();
+  expect(mocks.get).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(mocks.post).toHaveBeenCalled());
+  expect(mocks.post).toHaveBeenCalledWith("/sessions", {
+    body: { agent_id: "a1" },
+  });
+});
+
+it("recovers from a deleted project without clearing the selected agent", async () => {
+  connection.capabilities = ["agents", "projects"];
+  connection.active_workspace_id = "workspace-a";
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve({
+      data:
+        path === "/agents"
+          ? {
+              items: [{ id: "a1", name: "Helper", archived: false }],
+              next_cursor: null,
+            }
+          : { items: [{ id: "p1", name: "Project" }], next_cursor: null },
+    }),
+  );
+  mocks.post.mockResolvedValue({
+    data: undefined,
+    response: { status: 404 },
+    error: { code: "project_not_found", title: "Missing" },
+  });
+  renderNewChat();
+  const agent = await screen.findByLabelText("Agent");
+  await screen.findByRole("option", { name: "Project" });
+  fireEvent.change(agent, { target: { value: "a1" } });
+  fireEvent.change(screen.getByLabelText("Project"), {
+    target: { value: "p1" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect((agent as HTMLSelectElement).value).toBe("a1"));
+  await waitFor(() =>
+    expect((screen.getByLabelText("Project") as HTMLSelectElement).value).toBe(
+      "",
+    ),
+  );
+  expect(mocks.get).toHaveBeenCalledWith(
+    "/workspaces/{workspace_id}/projects",
+    expect.objectContaining({
+      params: expect.objectContaining({
+        path: { workspace_id: "workspace-a" },
+      }),
+    }),
+  );
+});

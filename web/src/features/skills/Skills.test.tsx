@@ -32,6 +32,7 @@ const connection = {
   implementation: "test",
   version: "1",
   capabilities: ["skills"],
+  active_workspace_id: null as string | null,
 };
 const row = {
   id: "s1",
@@ -63,6 +64,44 @@ beforeEach(() => {
   mocks.patch.mockResolvedValue({ data: row, response: { status: 200 } });
 });
 afterEach(cleanup);
+
+it("labels managed Skills Global and shows paginated live project Skills read-only", async () => {
+  connection.capabilities = ["skills", "project-skill-catalog"];
+  connection.active_workspace_id = "w1";
+  const entry = {
+    id: "catalog-p1",
+    name: "Review",
+    description: "Project guide",
+    origin: "project",
+    scope_id: "p1",
+    scope_label: "Service",
+    skill_ref: "/w1/p1/Review",
+  };
+  mocks.get.mockImplementation((path: string, options) =>
+    Promise.resolve(
+      path === "/skill-catalog"
+        ? options?.params?.query?.cursor
+          ? { data: { items: [entry], next_cursor: null } }
+          : { data: { items: [], next_cursor: "page-2" } }
+        : { data: { items: [row], next_cursor: null } },
+    ),
+  );
+  renderSkills();
+  await screen.findByText("Writer");
+  expect(screen.getByText("Global")).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load more project Skills" }),
+  );
+  expect(await screen.findByText("Review")).toBeTruthy();
+  expect(screen.getByText("Project: Service")).toBeTruthy();
+  expect(screen.getByText("Read-only")).toBeTruthy();
+  expect(mocks.get).toHaveBeenCalledWith(
+    "/skill-catalog",
+    expect.objectContaining({
+      params: { query: { limit: 50, cursor: "page-2" } },
+    }),
+  );
+});
 
 it("creates a Skill with an empty Markdown body", async () => {
   renderSkills();

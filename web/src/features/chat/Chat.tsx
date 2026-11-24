@@ -18,6 +18,7 @@ import { ProblemNotice } from "../../components/ProblemNotice";
 import { IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import { useProject } from "../projects/useProjects";
 import {
   formatLastActivity,
   formatMessageCount,
@@ -450,6 +451,7 @@ export function Chat({
       return r.data;
     },
   });
+  const project = useProject(api, connection, session.data?.project_id ?? null);
   const messages = useQuery({
     queryKey: ["messages", sessionId],
     queryFn: async () => {
@@ -708,6 +710,14 @@ export function Chat({
           {ui.agent} {agentLabel}
         </span>
       )}
+      {sessionData?.project_id &&
+        (project.data ? (
+          <span className="chip" title={`${ui.project}: ${project.data.name}`}>
+            {ui.project} {project.data.name}
+          </span>
+        ) : project.isError ? (
+          <output className="chip">{ui.projectUnavailable}</output>
+        ) : null)}
       {sessionData && (
         <>
           <span>{formatMessageCount(sessionData.message_count)}</span>

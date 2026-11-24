@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import { routeHref } from "../../app/routes";
 import { ConfirmDialog, Menu } from "../../components/overlays";
@@ -7,6 +7,7 @@ import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import { projectWorkspaceId, useProjects } from "../projects/useProjects";
 import {
   filterSessions,
   groupSessions,
@@ -71,22 +72,52 @@ export function Sessions({
   const api = createApi(connection.baseUrl, connection.token, onUnauthorized);
   const client = useQueryClient();
   const [filter, setFilter] = useState("");
+  const [projectSelection, setProjectSelection] = useState<{
+    workspaceId: string | null;
+    id: string;
+  } | null>(null);
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [deletingId, setDeletingId] = useState("");
+  const workspaceId = projectWorkspaceId(connection);
+  const projectId =
+    projectSelection?.workspaceId === workspaceId ? projectSelection.id : "";
+  const previousWorkspaceId = useRef(workspaceId);
+  const projectChoices = useProjects(api, connection);
+  useEffect(() => {
+    if (previousWorkspaceId.current !== workspaceId) {
+      previousWorkspaceId.current = workspaceId;
+      setProjectSelection(null);
+    }
+  }, [workspaceId]);
   const sessions = useInfiniteQuery({
-    queryKey: ["sessions", connection.baseUrl],
+    queryKey: ["sessions", connection.baseUrl, workspaceId, projectId || null],
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
       const result = await api.GET("/sessions", {
-        params: { query: pageParam ? { cursor: pageParam } : {} },
+        params: {
+          query: {
+            ...(pageParam ? { cursor: pageParam } : {}),
+            ...(projectId && workspaceId ? { project_id: projectId } : {}),
+          },
+        },
       });
       if (!result.data) throw new ApiError(result.response.status);
       return result.data;
     },
     getNextPageParam: (page) => page.next_cursor || undefined,
   });
+  useEffect(() => {
+    if (
+      projectId &&
+      sessions.error instanceof ApiError &&
+      sessions.error.problem?.code === "project_not_found"
+    ) {
+      setProjectSelection(null);
+      void projectChoices.query.refetch();
+    }
+  }, [projectId, sessions.error, projectChoices.query]);
   async function rename(id: string, oldTitle: string) {
     setError("");
     setProblem(undefined);
@@ -163,6 +194,62 @@ export function Sessions({
         >
           {ui.agents}
         </a>
+      )}
+      {projectWorkspaceId(connection) && (
+        <a
+          className="new-chat-link"
+          href={routeHref({ name: "projects" })}
+          onClick={closeNavigation}
+        >
+          {ui.projects}
+        </a>
+      )}
+      {workspaceId && (
+        <>
+          <label className="filter">
+            {ui.filterProjects}
+            <select
+              value={projectId}
+              onChange={(event) =>
+                setProjectSelection(
+                  event.target.value
+                    ? { workspaceId, id: event.target.value }
+                    : null,
+                )
+              }
+              disabled={
+                projectChoices.query.isPending || projectChoices.query.isError
+              }
+            >
+              <option value="">{ui.allProjects}</option>
+              {projectChoices.projects.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {projectChoices.query.isError && (
+            <p role="alert">
+              {ui.projectsLoadError}{" "}
+              <Button
+                size="sm"
+                onClick={() => void projectChoices.query.refetch()}
+              >
+                {ui.retry}
+              </Button>
+            </p>
+          )}
+          {projectChoices.query.hasNextPage && (
+            <Button
+              size="sm"
+              onClick={() => void projectChoices.query.fetchNextPage()}
+              disabled={projectChoices.query.isFetchingNextPage}
+            >
+              {ui.loadMoreProjects}
+            </Button>
+          )}
+        </>
       )}
       <label className="filter">
         {ui.filterSessions}

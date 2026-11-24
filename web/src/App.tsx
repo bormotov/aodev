@@ -19,6 +19,8 @@ import {
   consumeLoginFragment,
   useRequestStatus,
 } from "./features/connection/Connection";
+import { Projects } from "./features/projects/Projects";
+import { projectWorkspaceId } from "./features/projects/useProjects";
 import { NewChat } from "./features/sessions/NewChat";
 import { Sessions } from "./features/sessions/Sessions";
 import { Skills } from "./features/skills/Skills";
@@ -195,6 +197,21 @@ export function App() {
         </Page>
       );
       break;
+    case "projects": {
+      const workspaceId = projectWorkspaceId(connection);
+      content = workspaceId ? (
+        <Projects
+          key={JSON.stringify([connection.baseUrl, workspaceId])}
+          connection={connection}
+          onUnauthorized={unauthorized}
+        />
+      ) : (
+        <Page title={ui.projects}>
+          <p>{ui.projectsUnavailable}</p>
+        </Page>
+      );
+      break;
+    }
     case "system":
       content = <System connection={connection} section={route.section} />;
       break;

@@ -37,6 +37,7 @@ const connection = {
   implementation: "test",
   version: "1.0.0",
   capabilities: ["sessions"],
+  active_workspace_id: null as string | null,
 };
 function renderChat() {
   const client = new QueryClient({
@@ -83,6 +84,49 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+it("resolves a deep-linked session's current project name by stored project ID", async () => {
+  connection.capabilities = ["sessions", "projects"];
+  connection.active_workspace_id = "workspace-a";
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return { data: { id: "s1", title: "Chat", project_id: "p1" } };
+    if (path === "/workspaces/{workspace_id}/projects/{project_id}")
+      return { data: { id: "p1", name: "Renamed project", directory: null } };
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    return { data: { items: [], next_cursor: null } };
+  });
+  renderChat();
+  expect(await screen.findByText("Project Renamed project")).toBeTruthy();
+  expect(mocks.get).toHaveBeenCalledWith(
+    "/workspaces/{workspace_id}/projects/{project_id}",
+    expect.objectContaining({
+      params: { path: { workspace_id: "workspace-a", project_id: "p1" } },
+    }),
+  );
+  connection.capabilities = ["sessions"];
+  connection.active_workspace_id = null;
+});
+
+it("keeps the composer usable when a session project cannot be resolved", async () => {
+  connection.capabilities = ["sessions", "projects"];
+  connection.active_workspace_id = "workspace-a";
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return { data: { id: "s1", title: "Chat", project_id: "missing" } };
+    if (path === "/workspaces/{workspace_id}/projects/{project_id}")
+      throw new Error("offline");
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    return { data: { items: [], next_cursor: null } };
+  });
+  renderChat();
+  expect(await screen.findByText("Project unavailable")).toBeTruthy();
+  expect(
+    (screen.getByLabelText("Message") as HTMLTextAreaElement).disabled,
+  ).toBe(false);
+  connection.capabilities = ["sessions"];
+  connection.active_workspace_id = null;
 });
 
 it("shows a missing session view with a link back", async () => {

@@ -13,7 +13,11 @@ import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
 import { useBackendModelCatalog } from "../backends/useBackendModelCatalog";
 import type { ConnectionInfo } from "../connection/Connection";
-import { useDiskSkills, useSkills } from "../skills/useSkills";
+import {
+  useDiskSkills,
+  useProjectSkillCatalog,
+  useSkills,
+} from "../skills/useSkills";
 import { fetchAffectedChats } from "./affectedChats";
 
 type Agent = components["schemas"]["Agent"];
@@ -251,6 +255,11 @@ function AgentForm({
     connection.baseUrl,
     diskSkillsSupported,
   );
+  const projectCatalogue = useProjectSkillCatalog(
+    api,
+    connection,
+    skillRefsSupported,
+  );
   const selectedWorkspace = scope === "workspace" ? workspaceId : null;
   const skillOptions = new Map<
     string,
@@ -282,6 +291,13 @@ function AgentForm({
       });
     }
   }
+  for (const skill of projectCatalogue.entries) {
+    skillOptions.set(skill.skill_ref, {
+      name: skill.name,
+      description: skill.description,
+      scope: ui.diskSkillScope(ui.projectScope, skill.scope_label),
+    });
+  }
   for (const key of [...originalSkills, ...skillSelection]) {
     if (skillOptions.has(key)) continue;
     const id = skillRefsSupported ? legacyManagedId(key) : key;
@@ -306,6 +322,7 @@ function AgentForm({
   function refreshSkills() {
     void skillCatalogue.query.refetch();
     if (diskSkillsSupported) void diskCatalogue.query.refetch();
+    if (projectCatalogue.supported) void projectCatalogue.query.refetch();
   }
   const affectedChats = useQuery({
     queryKey: ["affected-chats", connection.baseUrl, agent?.id],
