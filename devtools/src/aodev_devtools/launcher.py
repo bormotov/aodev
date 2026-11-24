@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from collections import deque
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -57,7 +58,10 @@ def _print_output(name: str, line: str) -> None:
     print(f"{prefix} {line}", file=sys.stderr, flush=True)
 
 
-def _flush_exited_output(children: list[subprocess.Popen], lines: queue.Queue) -> None:
+def _flush_exited_output(
+    children: list[subprocess.Popen], lines: queue.Queue
+) -> list[tuple[str, str]]:
+    flushed: list[tuple[str, str]] = []
     for child in children:
         if child.poll() is not None:
             reader = getattr(child, "_aodev_output_reader", None)
@@ -67,11 +71,17 @@ def _flush_exited_output(children: list[subprocess.Popen], lines: queue.Queue) -
         try:
             name, line = lines.get_nowait()
         except queue.Empty:
-            return
+            return flushed
         # The launcher normally withholds login URLs until health checks pass.
         # Never leak a bearer token while draining output after a failed start.
-        if not line.startswith(("http://", "https://")):
+        if not _is_url_output(line):
             _print_output(name, line)
+            flushed.append((name, line))
+    return flushed
+
+
+def _is_url_output(line: str) -> bool:
+    return "http://" in line or "https://" in line
 
 
 def _stop(children: list[subprocess.Popen]) -> None:
@@ -106,6 +116,7 @@ def _available(port: int, option: str) -> None:
 def launch(args: object, root: Path, forwarded: list[str]) -> int:
     children: list[subprocess.Popen] = []
     lines: queue.Queue[tuple[str, str]] = queue.Queue()
+    recent_output: dict[str, deque[str]] = {}
     interrupted = 0
     building = False
 
@@ -144,11 +155,18 @@ def launch(args: object, root: Path, forwarded: list[str]) -> int:
         while not interrupted:
             for child in children:
                 if child.poll() is not None:
-                    _flush_exited_output(children, lines)
                     name = getattr(child, "_aodev_process_name", "child")
+                    for output_name, line in _flush_exited_output(children, lines):
+                        if not _is_url_output(line):
+                            recent_output.setdefault(output_name, deque(maxlen=8)).append(line)
+                    details = recent_output.get(name)
+                    detail = (
+                        f" Recent {name} output: {' | '.join(list(details)[-4:])}"
+                        if details
+                        else " The process produced no diagnostic output."
+                    )
                     raise RuntimeError(
-                        f"The {name} process exited unexpectedly ({child.returncode}); "
-                        f"see the preceding [{name}] output for details."
+                        f"The {name} process exited unexpectedly ({child.returncode}).{detail}"
                     )
             try:
                 name, line = lines.get(timeout=0.1)
@@ -156,6 +174,8 @@ def launch(args: object, root: Path, forwarded: list[str]) -> int:
                     login_url = line
                 else:
                     _print_output(name, line)
+                    if not _is_url_output(line):
+                        recent_output.setdefault(name, deque(maxlen=8)).append(line)
             except queue.Empty:
                 pass
             if login_url and not announced:

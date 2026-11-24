@@ -12,6 +12,7 @@ from aodev_core.domain import (
     Author,
     Message,
     Page,
+    Project,
     Session,
     SessionSummary,
     Skill,
@@ -23,6 +24,8 @@ from aodev_core.errors import (
     AgentNameConflict,
     AgentNotFound,
     AmbiguousSessionId,
+    ProjectConflict,
+    ProjectNotFound,
     SessionConflict,
     SessionNotFound,
     SkillConflict,
@@ -46,6 +49,7 @@ class _Record:
     messages: tuple[Message, ...]
     created_at: datetime
     updated_at: datetime
+    project_id: str | None
 
 
 class InMemorySessionStore:
@@ -60,6 +64,7 @@ class InMemorySessionStore:
         self._ids = ids or Uuid4IdGenerator()
         self._skills: dict[str, Skill] = {}
         self._agents: dict[str, Agent] = {}
+        self._projects: dict[str, Project] = {}
         self._inline_successors: dict[str, str] = {}
         self._sessions: dict[str, _Record] = {}
         self._turns: dict[str, Turn] = {}
@@ -68,6 +73,41 @@ class InMemorySessionStore:
     def _ensure_open(self) -> None:
         if self._closed:
             raise StorageError("store is closed")
+
+    async def create_project(self, project: Project) -> Project:
+        self._ensure_open()
+        if project.id in self._projects:
+            raise ProjectConflict(project.id)
+        self._projects[project.id] = project
+        return project
+
+    def _require_project(self, project_id: str) -> Project:
+        try:
+            return self._projects[project_id]
+        except KeyError:
+            raise ProjectNotFound(project_id) from None
+
+    async def get_project(self, project_id: str) -> Project:
+        self._ensure_open()
+        return self._require_project(project_id)
+
+    async def list_projects(self) -> tuple[Project, ...]:
+        self._ensure_open()
+        return tuple(sorted(self._projects.values(), key=lambda project: project.id))
+
+    async def bind_project_legacy_scope(self, project_id: str, scope_id: str) -> Project:
+        self._ensure_open()
+        project = self._require_project(project_id)
+        if any(
+            other.id != project_id and other.legacy_scope_id == scope_id
+            for other in self._projects.values()
+        ):
+            raise ProjectConflict(scope_id)
+        if project.legacy_scope_id not in (None, scope_id):
+            raise ProjectConflict(project.legacy_scope_id)
+        updated = replace(project, legacy_scope_id=scope_id)
+        self._projects[project_id] = updated
+        return updated
 
     def _require_skill(self, skill_id: str) -> Skill:
         try:
@@ -268,26 +308,38 @@ class InMemorySessionStore:
             if successor != agent_id
         }
 
-    async def create(self, agent: AgentConfig, title: str | None = None) -> Session:
+    async def create(
+        self,
+        agent: AgentConfig,
+        title: str | None = None,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+    ) -> Session:
         self._ensure_open()
+        agent_scope = agent.workspace_id
+        if project_id is not None:
+            self._require_project(project_id).require_workspace(workspace_id)
+            if agent.workspace_id not in (None, workspace_id):
+                raise AgentNotFound(agent.id)
+            agent_scope = workspace_id
         successor_id = self._inline_successors.get(agent.id)
         successor = self._agents.get(successor_id) if successor_id is not None else None
         if successor is not None and not successor.archived:
-            if successor.is_eligible_in_workspace(agent.workspace_id):
+            if successor.is_eligible_in_workspace(agent_scope):
                 agent = replace(agent, id=successor.id)
                 self._agents[successor.id] = self._agent_record(agent, successor)
-                return self._insert_session(successor.id, title)
+                return self._insert_session(successor.id, title, project_id)
 
         current = self._agents.get(agent.id)
-        if (
-            current is not None
-            and not current.archived
-            and current.is_eligible_in_workspace(agent.workspace_id)
-        ):
-            self._agents[agent.id] = self._agent_record(agent, current)
-            if successor is not None and not successor.archived:
-                del self._inline_successors[agent.id]
-            return self._insert_session(agent.id, title)
+        if current is not None and not current.archived:
+            if current.is_eligible_in_workspace(agent_scope):
+                self._agents[agent.id] = self._agent_record(agent, current)
+                if successor is not None and not successor.archived:
+                    del self._inline_successors[agent.id]
+                return self._insert_session(agent.id, title, project_id)
+            if project_id is not None:
+                raise AgentNotFound(agent.id)
 
         snapshot = agent if current is None else replace(agent, id=self._ids.new_id())
         if snapshot.id in self._agents:
@@ -298,7 +350,7 @@ class InMemorySessionStore:
             self._inline_successors[agent.id] = snapshot.id
         elif successor is not None and not successor.archived:
             del self._inline_successors[agent.id]
-        return self._insert_session(snapshot.id, title)
+        return self._insert_session(snapshot.id, title, project_id)
 
     @staticmethod
     def _agent_record(config: AgentConfig, current: Agent | None = None) -> Agent:
@@ -327,6 +379,7 @@ class InMemorySessionStore:
         *,
         backend_models: Mapping[str, str] | None = None,
         workspace_id: str | None = None,
+        project_id: str | None = None,
     ) -> Session:
         self._ensure_open()
         agent = self._require_agent(agent_id)
@@ -334,9 +387,11 @@ class InMemorySessionStore:
             raise AgentNotFound(agent_id)
         if agent.archived:
             raise AgentArchived(agent_id)
-        return self._insert_session(agent_id, title)
+        if project_id is not None:
+            self._require_project(project_id).require_workspace(workspace_id)
+        return self._insert_session(agent_id, title, project_id)
 
-    def _insert_session(self, agent_id: str, title: str | None) -> Session:
+    def _insert_session(self, agent_id: str, title: str | None, project_id: str | None) -> Session:
         session_id = self._ids.new_id()
         now = self._clock.now()
         record = _Record(
@@ -346,12 +401,14 @@ class InMemorySessionStore:
             messages=(),
             created_at=now,
             updated_at=now,
+            project_id=project_id,
         )
         self._sessions[session_id] = record
         return Session(
             id=session_id,
             agent=self._resolved_agent(agent_id),
             agent_id=agent_id,
+            project_id=project_id,
             title=title or "",
             messages=(),
             created_at=now.isoformat(),
@@ -366,6 +423,7 @@ class InMemorySessionStore:
             id=record.id,
             agent=self._resolved_agent(record.agent_id),
             agent_id=record.agent_id,
+            project_id=record.project_id,
             title=record.title,
             messages=record.messages,
             created_at=record.created_at.isoformat(),
@@ -387,14 +445,7 @@ class InMemorySessionStore:
         stored: list[Message] = []
         for message in messages:
             stored.append(stored_message(message, now.isoformat()))
-        updated = _Record(
-            id=record.id,
-            agent_id=record.agent_id,
-            title=record.title,
-            messages=record.messages + tuple(stored),
-            created_at=record.created_at,
-            updated_at=now,
-        )
+        updated = replace(record, messages=record.messages + tuple(stored), updated_at=now)
         self._sessions[session_id] = updated
         return stored
 
@@ -555,14 +606,7 @@ class InMemorySessionStore:
         if record is None:
             raise SessionNotFound(session_id)
         now = self._clock.now()
-        updated = _Record(
-            id=record.id,
-            agent_id=record.agent_id,
-            title=title,
-            messages=record.messages,
-            created_at=record.created_at,
-            updated_at=now,
-        )
+        updated = replace(record, title=title, updated_at=now)
         self._sessions[session_id] = updated
 
     async def delete(self, session_id: str) -> None:

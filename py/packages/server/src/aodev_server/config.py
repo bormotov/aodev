@@ -196,11 +196,14 @@ def _workspace_root_from_data(data: Mapping[str, Any], source: str) -> Path | No
         raise ConfigError(f"{source}: [workspace].root must be a string")
     candidate = Path(root)
     if not candidate.is_absolute():
-        raise ConfigError(f"{source}: [workspace].root must be an absolute path: {root}")
-    resolved = candidate.resolve()
-    if not resolved.is_dir():
         raise ConfigError(
-            f"{source}: [workspace].root does not exist or is not a directory: {root}"
+            f"{source}: [workspace].root must be an absolute path (configured value: {root!r})"
+        )
+    resolved = candidate.resolve()
+    if not resolved.is_dir() or not os.access(resolved, os.R_OK | os.X_OK):
+        raise ConfigError(
+            f"{source}: [workspace].root directory is missing or inaccessible: {root!r}; "
+            "create it, update [workspace].root, or remove that setting to disable workspace tools"
         )
     logger.info("workspace config source={} root={}", source, resolved)
     return resolved
@@ -243,8 +246,12 @@ def load_workspace_root(config: str | Path | Mapping[str, Any] | None = None) ->
     if not candidate.is_absolute():
         raise ConfigError(f"{path}: [workspace].root must be an absolute path: {root}")
     resolved = candidate.resolve()
-    if not resolved.is_dir():
-        raise ConfigError(f"{path}: [workspace].root does not exist or is not a directory: {root}")
+    if not resolved.is_dir() or not os.access(resolved, os.R_OK | os.X_OK):
+        raise ConfigError(
+            f"{path}: [workspace].root directory is missing or inaccessible: {root!r}; "
+            "create it, update [workspace].root, or check its read/search permissions; "
+            "remove that setting only after disabling workspace tools"
+        )
     logger.info("workspace config source={} root={}", path, resolved)
     return resolved
 

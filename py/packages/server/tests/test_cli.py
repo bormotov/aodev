@@ -285,6 +285,7 @@ async def load_graph_stub(
         loop=ScriptedLoop(),
         agent=AgentConfig(id="agent-1", name="aodev", backend_id=backend_id),
         session_id="s",
+        project_id=None,
     )
     return graph, make_loaded_backends(), InMemorySessionStore(), None
 
@@ -294,6 +295,7 @@ async def load_graph_failing(*args, **kwargs):
         loop=FailingLoop(),
         agent=AgentConfig(id="agent-1", name="aodev"),
         session_id="s",
+        project_id=None,
     )
     return graph, make_loaded_backends(), InMemorySessionStore(), None
 
@@ -375,10 +377,12 @@ def test_stdout_carries_only_the_reply_with_logging_and_events(tmp_path, monkeyp
 
 def test_chat_shares_history_between_lines(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_load_graph", load_graph_stub)
+    config = tmp_path / "catalog.toml"
+    config.write_text(f'[disk_skills]\nworkspace_roots = ["{tmp_path}"]\n', encoding="utf-8")
 
     result = runner.invoke(
         app=cli.app,
-        args=["chat", "--log-file", str(tmp_path / "aodev.log")],
+        args=["chat", "--config", str(config), "--log-file", str(tmp_path / "aodev.log")],
         input="first line\nsecond line\n",
     )
 
@@ -1166,7 +1170,7 @@ def test_db_info(tmp_path):
     result = _run_cli(tmp_path, db, "db", "info")
     assert result.exit_code == 0
     assert str(db) in result.output
-    assert "schema version: 11" in result.output
+    assert "schema version: 13" in result.output
     assert "sessions: 1" in result.output
     assert "messages: 2" in result.output
 
@@ -1428,6 +1432,7 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
 def test_serve_disk_skill_catalog_startup_snapshot_and_conformance_skip(
     tmp_path, monkeypatch, profile
 ):
+    monkeypatch.setenv("AODEV_DATA_DIR", str(tmp_path / "managed-data"))
     applications = []
 
     class Server:

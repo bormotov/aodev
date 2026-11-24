@@ -1,3 +1,4 @@
+import os
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -6,7 +7,7 @@ from threading import Barrier
 import pytest
 from aodev_server.config import ConfigError
 from aodev_server.config_snapshot import capture_config_snapshot_from_text
-from aodev_server.config_validation import ConfigOptionError
+from aodev_server.config_validation import ConfigOptionError, validate_file_options
 from aodev_server.managed_config import (
     ManagedRevisionConflict,
     apply_managed_patch,
@@ -77,6 +78,50 @@ def test_disk_skill_roots_require_absolute_paths(tmp_path: Path) -> None:
     source.write_text('[disk_skills]\nproject_roots = ["relative/project"]\n', encoding="utf-8")
     with pytest.raises(ConfigOptionError, match="disk_skills.project_roots.0.*absolute"):
         resolve_configuration(config_paths=[source], cwd=tmp_path)
+
+
+def test_missing_workspace_root_error_includes_value_and_recovery(tmp_path: Path) -> None:
+    missing = tmp_path / "moved-workspace"
+    with pytest.raises(ConfigOptionError) as error:
+        validate_file_options({"workspace": {"root": str(missing)}})
+    message = str(error.value)
+    assert str(missing) in message
+    assert "create it" in message
+    assert "update [workspace].root" in message
+    assert "remove that setting" in message
+
+
+def test_workspace_write_features_reject_read_only_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    monkeypatch.setattr(
+        "aodev_server.config_validation.os.access",
+        lambda _path, mode: mode != (os.W_OK | os.X_OK),
+    )
+    with pytest.raises(ConfigOptionError) as error:
+        validate_file_options({"workspace": {"root": str(root), "write_enabled": True}})
+    assert str(root) in str(error.value)
+    assert "not writable by the service account" in str(error.value)
+    assert "workspace.write_enabled" in str(error.value)
+
+
+@pytest.mark.parametrize("section,option", [("logging", "file"), ("storage", "path")])
+def test_file_destination_errors_name_path_and_required_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    section: str,
+    option: str,
+) -> None:
+    destination = tmp_path / "out" / "data.db"
+    destination.parent.mkdir()
+    destination.touch()
+    monkeypatch.setattr("aodev_server.config_validation.os.access", lambda *_args: False)
+    with pytest.raises(ConfigOptionError) as error:
+        validate_file_options({section: {option: str(destination)}})
+    assert str(destination) in str(error.value)
+    assert "readable and writable" in str(error.value)
 
 
 def test_false_and_empty_values_override(tmp_path: Path) -> None:

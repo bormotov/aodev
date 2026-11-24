@@ -79,6 +79,22 @@ class AgentArchived(RuntimeError):
         super().__init__(f"agent is archived: {agent_id}")
 
 
+class ProjectNotFound(LookupError):
+    """Raised when the requested project does not exist."""
+
+    def __init__(self, project_id: str) -> None:
+        self.project_id = project_id
+        super().__init__(f"project not found: {project_id!r}")
+
+
+class ProjectConflict(RuntimeError):
+    """Raised when a project mutation conflicts with persisted state."""
+
+    def __init__(self, project_id: str) -> None:
+        self.project_id = project_id
+        super().__init__(f"project already exists: {project_id!r}")
+
+
 class SkillNotFound(LookupError):
     """Raised when the requested skill does not exist."""
 

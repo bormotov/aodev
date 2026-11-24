@@ -35,7 +35,10 @@ def visible_in_context(candidate: SkillCandidate, context: SkillContext) -> bool
         return False
     if candidate.origin == "workspace":
         return True
-    return context.project_id is not None and candidate.project_id == context.project_id
+    return context.project_id is not None and candidate.project_id in {
+        context.project_id,
+        context.project_alias_id,
+    }
 
 
 def agent_can_attach_candidate(agent: Agent, candidate: SkillCandidate) -> bool:

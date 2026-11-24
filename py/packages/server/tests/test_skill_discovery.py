@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from aodev_core.domain import Agent, AgentConfig, Skill, SkillContext
+from aodev_core.domain import Agent, AgentConfig, Project, Skill, SkillContext
 from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_server.skill_discovery import (
     DiskSkillMetadata,
@@ -106,9 +106,16 @@ def test_catalog_keeps_shadowed_candidates_and_reports_each_source(tmp_path):
 
 
 def test_catalog_reports_missing_configured_root(tmp_path):
-    result = discover_skill_sources(tmp_path / "missing", origin="project", summarize=True)
+    records = []
+    sink_id = logger.add(records.append, format="{message}", level="WARNING")
+    try:
+        missing = tmp_path / "missing"
+        result = discover_skill_sources(missing, origin="project", summarize=True)
+    finally:
+        logger.remove(sink_id)
     assert result.catalog == ()
     assert [item.outcome for item in result.summaries] == ["missing"] * 3
+    assert any(str(missing) in str(record) and "reason=" in str(record) for record in records)
 
 
 def test_catalog_reports_rejected_source_that_escapes_root(tmp_path):
@@ -193,7 +200,7 @@ def test_startup_catalog_deduplicates_roots_and_is_a_snapshot(tmp_path):
 
 def test_explicit_project_context_overrides_workspace_skill(tmp_path):
     workspace = tmp_path / "workspace"
-    project = tmp_path / "project"
+    project = workspace / "project"
     _write(
         workspace / ".agents/skills/guide.md",
         "---\nname: guide\ndescription: workspace\n---\nworkspace body",
@@ -282,3 +289,35 @@ def test_catalog_refs_resolve_live_in_the_selected_workspace_and_project(tmp_pat
     )
     explicit_project = next(item for item in explicit_catalog if item.origin == "project")
     assert explicit_project.skill_ref == "/explicit-workspace/explicit-project/guide"
+
+
+def test_catalog_includes_stored_projects_with_owner_and_legacy_alias(tmp_path, monkeypatch):
+    import aodev_server.skill_discovery as discovery
+    from aodev_core.skill_refs import SkillRef
+
+    workspace = tmp_path / "workspace"
+    project = workspace / "nested" / "project"
+    skill = project / ".agents/skills/local.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: local\ndescription: Local\n---\nBody", encoding="utf-8")
+    scanned = []
+    original = discovery.discover_skill_sources
+
+    def counted(root, **kwargs):
+        scanned.append((root.resolve(), kwargs["origin"]))
+        return original(root, **kwargs)
+
+    monkeypatch.setattr(discovery, "discover_skill_sources", counted)
+    catalog = build_disk_skill_catalog(
+        workspace,
+        project_roots=(project,),
+        stored_projects=(
+            Project("project-id", "workspace-id", "Project", str(project), "legacy-id"),
+        ),
+        workspace_roots_by_id={"workspace-id": workspace},
+    )
+    refs = {item.skill_ref for item in catalog}
+    assert str(SkillRef("local", "workspace-id", "project-id")) in refs
+    assert str(SkillRef("local", "workspace-id", "legacy-id")) in refs
+    assert sum(item.origin == "project" for item in catalog) == 3
+    assert scanned.count((project.resolve(), "project")) == 1

@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
-from aodev_core.domain import Agent, AgentConfig, Skill, SkillContext, SkillProvenance
+from aodev_core.domain import Agent, AgentConfig, Project, Skill, SkillContext, SkillProvenance
 from aodev_core.skill_context import SkillCandidate, resolve_attached_skills
 from aodev_core.skill_refs import SkillRef
 from loguru import logger
@@ -79,7 +80,12 @@ def resolve_skill_context(
 def _parse(path: Path, fallback: str, skill_id: str) -> tuple[Skill | None, bool]:
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except OSError as exc:
+        logger.warning(
+            "Disk Skill file unreadable path={!r} reason={!r}; check file read permission",
+            str(path),
+            str(exc),
+        )
         return None, True
     except UnicodeError:
         return None, False
@@ -123,6 +129,7 @@ def discover_skill_sources(
     origin: str,
     workspace_id: str | None = None,
     project_id: str | None = None,
+    within: Path | None = None,
     summarize: bool = False,
 ) -> SkillDiscovery:
     """Walk one configured root once and retain all valid candidates and outcomes."""
@@ -135,8 +142,17 @@ def discover_skill_sources(
         canonical = root.resolve(strict=True)
         if not canonical.is_dir():
             raise NotADirectoryError
-    except FileNotFoundError:
+        if within is not None and not canonical.is_relative_to(within):
+            return SkillDiscovery((), (), ())
+    except FileNotFoundError as exc:
         canonical = root.absolute()
+        if summarize:
+            logger.warning(
+                "Disk Skill catalog root missing origin={} root={!r} reason={!r}; skipping root",
+                origin,
+                str(canonical),
+                str(exc),
+            )
         for source in _SOURCES:
             location = canonical / source
             summaries.append(
@@ -151,8 +167,16 @@ def discover_skill_sources(
                     str(location),
                 )
         return SkillDiscovery((), (), tuple(summaries))
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError) as exc:
         canonical = root.absolute()
+        if summarize:
+            logger.warning(
+                "Disk Skill catalog root unavailable origin={} root={!r} reason={!r}; "
+                "check the configured path and read/search permissions",
+                origin,
+                str(canonical),
+                str(exc),
+            )
         for source in _SOURCES:
             location = canonical / source
             summaries.append(
@@ -190,18 +214,19 @@ def discover_skill_sources(
                     outcome,
                 )
             continue
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as exc:
             outcome = "unavailable"
             summaries.append(
                 SkillSourceSummary(origin, str(canonical), str(source_path), outcome, 0)
             )
             if summarize:
-                logger.info(
-                    "Disk Skill source origin={} root={!r} location={!r} outcome={} candidates=0",
+                logger.warning(
+                    "Disk Skill source unavailable origin={} root={!r} location={!r} reason={!r}; "
+                    "check the configured path and read/search permissions",
                     origin,
                     str(canonical),
                     str(source_path),
-                    outcome,
+                    str(exc),
                 )
             continue
         if not _inside(source_root, canonical):
@@ -240,6 +265,18 @@ def discover_skill_sources(
                 if depth > 0 and "SKILL.md" in files:
                     paths.append(directory / "SKILL.md")
                     dirs.clear()
+
+            if traversal_errors:
+                error = traversal_errors[0]
+                logger.warning(
+                    "Disk Skill traversal incomplete origin={} root={!r} path={!r} "
+                    "reason={!r} errors={}; check read/search permissions",
+                    origin,
+                    str(canonical),
+                    error.filename or str(source_root),
+                    error.strerror or str(error),
+                    len(traversal_errors),
+                )
 
             rejected_paths = False
             read_errors = False
@@ -328,12 +365,13 @@ def discover_skills(
     origin: str,
     workspace_id: str | None = None,
     project_id: str | None = None,
+    within: Path | None = None,
 ) -> tuple[SkillCandidate, ...]:
     """Discover and project the per-name winners for live turn resolution."""
     if root is None or not SKILL_DIRECTORIES_TRUSTED:
         return ()
     discovered = discover_skill_sources(
-        root, origin=origin, workspace_id=workspace_id, project_id=project_id
+        root, origin=origin, workspace_id=workspace_id, project_id=project_id, within=within
     )
     winners: dict[str, SkillCandidate] = {}
     for candidate in discovered.candidates:
@@ -346,6 +384,8 @@ def build_disk_skill_catalog(
     *,
     workspace_roots: tuple[Path, ...] = (),
     project_roots: tuple[Path, ...] = (),
+    stored_projects: tuple[Project, ...] = (),
+    workspace_roots_by_id: Mapping[str, Path] | None = None,
     context: SkillContext | None = None,
 ) -> tuple[DiskSkillMetadata, ...]:
     """Build a stable metadata-only snapshot, deduplicated per role and root."""
@@ -354,6 +394,24 @@ def build_disk_skill_catalog(
         configured.append(("workspace", workspace_root))
     configured.extend(("workspace", root) for root in workspace_roots)
     configured.extend(("project", root) for root in project_roots)
+    stored_scopes: dict[Path, list[tuple[str, str, str | None]]] = {}
+    stored_workspace_ids: dict[Path, str] = {}
+    for project in stored_projects:
+        owner_root = (workspace_roots_by_id or {}).get(project.workspace_id)
+        if owner_root is None or project.directory is None:
+            continue
+        try:
+            owner = owner_root.resolve(strict=True)
+            canonical = Path(project.directory).resolve(strict=True)
+            if not owner.is_dir() or not canonical.is_dir() or not canonical.is_relative_to(owner):
+                continue
+        except (OSError, RuntimeError, ValueError):
+            continue
+        stored_scopes.setdefault(canonical, []).append(
+            (project.workspace_id, project.id, project.legacy_scope_id)
+        )
+        stored_workspace_ids[owner] = project.workspace_id
+        configured.append(("project", canonical))
     roots: dict[tuple[str, Path], None] = {}
     for origin, root in configured:
         try:
@@ -365,6 +423,9 @@ def build_disk_skill_catalog(
     workspace_ids = {
         root: _disk_scope_id(origin, root) for origin, root in roots if origin == "workspace"
     }
+    workspace_ids.update(
+        {root: workspace_id for root, workspace_id in stored_workspace_ids.items()}
+    )
     if context is not None and context.workspace_root is not None:
         explicit_workspace = Path(context.workspace_root).resolve()
         if explicit_workspace in workspace_ids and context.workspace_id is not None:
@@ -390,14 +451,34 @@ def build_disk_skill_catalog(
                 workspace_id = context.workspace_id
                 project_id = context.project_id
         result = discover_skill_sources(canonical, origin=origin, summarize=True)
-        for item in result.catalog:
-            if workspace_id is not None:
-                item = replace(
-                    item,
-                    scope_id=project_id or workspace_id,
-                    skill_ref=str(SkillRef(item.name.strip(), workspace_id, project_id)),
-                )
-            entries.append(item)
+        qualifications = [(workspace_id, project_id, None)]
+        if origin == "project":
+            qualifications.extend(stored_scopes.get(canonical, ()))
+        for scoped_workspace, scoped_project, alias in qualifications:
+            for item in result.catalog:
+                if scoped_workspace is not None:
+                    item = replace(
+                        item,
+                        id=f"{item.id}-{scoped_project}" if scoped_project else item.id,
+                        scope_id=scoped_project or scoped_workspace,
+                        skill_ref=str(
+                            SkillRef(item.name.strip(), scoped_workspace, scoped_project)
+                        ),
+                    )
+                entries.append(item)
+                if (
+                    alias is not None
+                    and scoped_workspace is not None
+                    and scoped_project is not None
+                ):
+                    entries.append(
+                        replace(
+                            item,
+                            id=f"{item.id}-{alias}",
+                            scope_id=alias,
+                            skill_ref=str(SkillRef(item.name.strip(), scoped_workspace, alias)),
+                        )
+                    )
     return tuple(sorted(entries, key=lambda item: item.id))
 
 
@@ -432,6 +513,18 @@ def publish_workspace_catalog_entry(
 def resolve_effective_agent(agent: AgentConfig, context: SkillContext) -> AgentConfig:
     """Capture managed and disk definitions into one immutable turn value."""
     managed = tuple(SkillCandidate(skill, "global") for skill in agent.skills)
+    project_candidates = discover_skills(
+        Path(context.project_root) if context.project_root is not None else None,
+        origin="project",
+        workspace_id=context.workspace_id,
+        project_id=context.project_id,
+        within=Path(context.workspace_root) if context.workspace_root is not None else None,
+    )
+    if context.project_alias_id is not None:
+        project_candidates = (
+            *project_candidates,
+            *(replace(item, project_id=context.project_alias_id) for item in project_candidates),
+        )
     candidates = (
         *managed,
         *discover_skills(
@@ -439,12 +532,7 @@ def resolve_effective_agent(agent: AgentConfig, context: SkillContext) -> AgentC
             origin="workspace",
             workspace_id=context.workspace_id,
         ),
-        *discover_skills(
-            Path(context.project_root) if context.project_root is not None else None,
-            origin="project",
-            workspace_id=context.workspace_id,
-            project_id=context.project_id,
-        ),
+        *project_candidates,
     )
     durable = replace(
         Agent.from_snapshot(agent),

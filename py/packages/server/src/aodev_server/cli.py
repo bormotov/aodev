@@ -34,7 +34,7 @@ from aodev_core.logging import (
     DEFAULT_LOG_LEVEL,
     setup_logging,
 )
-from aodev_core.protocols import BackendHealth, InferenceBackend
+from aodev_core.protocols import BackendHealth, InferenceBackend, ProjectStore
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from loguru import logger
 
@@ -74,7 +74,12 @@ from aodev_server.managed_config import (
     setup_resolved_logging,
 )
 from aodev_server.managed_store import ManagedConfigurationStore
-from aodev_server.skill_discovery import build_disk_skill_catalog, resolve_effective_agent
+from aodev_server.projects import bind_legacy_project_scopes, project_workspace_roots
+from aodev_server.skill_discovery import (
+    build_disk_skill_catalog,
+    resolve_effective_agent,
+    resolve_skill_context,
+)
 from aodev_server.skill_installation.workspace_destination import recover_workspace_publications
 from aodev_server.system_config import (
     build_system_config,
@@ -439,6 +444,10 @@ def _build_store(
     return SqliteSessionStore(db_path)
 
 
+def _skill_workspace_roots(config: ResolvedConfiguration) -> tuple[Path, ...]:
+    return tuple(Path(path) for path in config.get("disk_skills", "workspace_roots", default=()))
+
+
 async def _load_graph(
     backend_id: str,
     config_path: ResolvedConfiguration | str | None,
@@ -493,6 +502,11 @@ async def _load_graph(
         session_id=session_id,
         title=title,
         workspace_root=workspace_root,
+        skill_workspace_roots=(
+            _skill_workspace_roots(config_path)
+            if isinstance(config_path, ResolvedConfiguration)
+            else ()
+        ),
         exec_enabled=exec_enabled,
         edit_enabled=edit_enabled,
         write_enabled=write_enabled,
@@ -648,6 +662,10 @@ def chat(
         raise typer.Exit(2) from None
 
     session_id = graph.session_id
+    skill_workspace_roots = _skill_workspace_roots(resolved)
+    refresh_graph = workspace_root is not None or (
+        bool(skill_workspace_roots) and graph.project_id is not None
+    )
     exec_enabled = load_workspace_exec_enabled(resolved.values)
     edit_enabled = load_workspace_edit_enabled(resolved.values)
     write_enabled = load_workspace_write_enabled(resolved.values)
@@ -658,10 +676,8 @@ def chat(
             if not text.strip():
                 break
             turn_graph = graph
-            if workspace_root is not None:
-                # A fresh registry per input when a workspace is configured, so
-                # each turn starts at the workspace root and navigation never
-                # leaks between chat inputs. The existing session is continued.
+            if refresh_graph:
+                # Reset workspace tools and recheck the stored project's directory each turn.
                 turn_graph = await build_graph(
                     loaded,
                     store,
@@ -671,6 +687,7 @@ def chat(
                     session_id=session_id,
                     title=None,
                     workspace_root=workspace_root,
+                    skill_workspace_roots=skill_workspace_roots,
                     exec_enabled=exec_enabled,
                     edit_enabled=edit_enabled,
                     write_enabled=write_enabled,
@@ -1203,14 +1220,34 @@ def serve(
         runner_workspace_root = workspace_root
 
     disk_skills_snapshot = None
+    skill_workspace_roots = ()
     if not conformance:
         if workspace_root is not None:
             recover_workspace_publications(workspace_root)
         disk_skills = resolved.get("disk_skills", default={})
+        skill_workspace_roots = _skill_workspace_roots(resolved)
+        configured_project_roots = tuple(
+            Path(path) for path in disk_skills.get("project_roots", ())
+        )
+        catalog_context = resolve_skill_context(workspace_root)
+        workspace_roots_by_id = project_workspace_roots(catalog_context, skill_workspace_roots)
+        stored_projects = ()
+        if isinstance(store, ProjectStore):
+            stored_projects = asyncio.run(
+                bind_legacy_project_scopes(
+                    store,
+                    asyncio.run(store.list_projects()),
+                    workspace_roots_by_id,
+                    configured_project_roots,
+                )
+            )
         disk_skills_snapshot = build_disk_skill_catalog(
             workspace_root,
-            workspace_roots=tuple(Path(path) for path in disk_skills.get("workspace_roots", ())),
-            project_roots=tuple(Path(path) for path in disk_skills.get("project_roots", ())),
+            workspace_roots=skill_workspace_roots,
+            project_roots=configured_project_roots,
+            stored_projects=stored_projects,
+            workspace_roots_by_id=workspace_roots_by_id,
+            context=catalog_context,
         )
 
     if resolved.file_snapshots:
@@ -1231,6 +1268,7 @@ def serve(
         tools=tools,
         inventory_tools=inventory_tools,
         workspace_root=runner_workspace_root,
+        skill_workspace_roots=skill_workspace_roots,
         disk_skills_snapshot=disk_skills_snapshot,
         skill_install_enabled=not conformance,
         exec_enabled=exec_enabled,

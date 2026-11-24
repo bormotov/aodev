@@ -181,9 +181,13 @@ Rules for changing the API contract:
   root must be an absolute path to an existing directory and is resolved at startup; a relative,
   missing or non-directory root is a configuration error before any turn runs, and omitting the key
   keeps the file tools disabled. Only point it at material the model may read.
-- Disk Skills: regular CLI and server turns use the configured workspace root as their default Skill
-  context. Internal callers may supply an active project directory belonging to that workspace;
-  project context is never inferred from the process working directory. Discovery reads root-level
+- Disk Skills: projectless CLI and server sessions use the configured workspace as their default
+  Skill context. Internal callers can register a project in a known workspace and associate it with
+  a session at creation. Relative project directories resolve from the owning workspace. Each
+  turn reads the session's stored project reference and checks that its directory still resolves
+  inside that workspace. A directoryless or unavailable project falls back to its workspace and
+  global Skills. If the owning workspace is unavailable, only global Skills are eligible.
+  The working directory has no role in selecting the project. Discovery reads root-level
   `*.md` files and nested `SKILL.md` packages from `.claude/skills`, `.agents/skills` and
   `.opencode/skills`. Hidden entries, `node_modules`, paths escaping the selected root, and content
   inside a discovered Skill package are skipped. Valid UTF-8 Markdown may start with YAML
@@ -194,8 +198,10 @@ Rules for changing the API contract:
   followed by managed global definitions. Legacy name selectors retain implicit shadowing.
   The regular server's optional `[disk_skills] workspace_roots` and `project_roots` arrays add
   absolute roots to the startup read-only catalog. Project paths use the deepest configured
-  workspace root that contains the project. Live turns still use the active scope, and missing
-  or inaccessible catalog locations are logged and skipped.
+  workspace root that contains the project. Eligible directories of stored projects are also
+  cataloged with their recorded workspace and project IDs; a project stores at most one durable
+  alias for a matching legacy configured scope. Live turns still use the active session scope, and
+  missing or inaccessible catalog locations are logged and skipped.
 - Workspace execution: an optional `[workspace] exec_enabled = true` in the config file additionally
   enables the `exec` agent tool for `run`, `chat` and the regular server. The root must be an absolute
   path to an existing directory and is resolved at startup; a relative, missing or non-directory
@@ -378,6 +384,17 @@ Rules for changing the API contract:
   schema version 11 adds imported Skill text and provenance. To roll back, stop the server and
   restore the verified `<database>.bak-10` with matching version 10 code. Restoring discards later
   database writes; confirmed workspace packages remain discoverable Skills.
+
+- Projects: SQLite schema version 12 adds workspace-owned project records and nullable session
+  project references. Existing sessions keep their agent references, history, and turns and have no
+  project. To roll back, stop the server and restore the verified `<database>.bak-11` with version
+  11 code, or the backup and code for the original version when upgrading from an older schema.
+  Restoring discards writes made since the upgrade.
+
+- Project Skill compatibility: SQLite schema version 13 adds one optional unique legacy catalog
+  scope alias to each project. Existing projects have no alias until a matching configured project
+  root is linked during regular server startup. To roll back, stop the server and restore the
+  verified `<database>.bak-12` with matching version 12 code. Restoring discards later writes.
 
 - Viewer identity: `GET /v1/me` (operation id `getMe`) returns the current viewer as a participant.
   It rides the existing bearer flow rather than the public path list, so it answers `401` with a

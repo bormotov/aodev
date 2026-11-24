@@ -390,14 +390,17 @@ class SkillContext:
     workspace_root: str | None = None
     project_id: str | None = None
     project_root: str | None = None
+    project_alias_id: str | None = None
 
     def __post_init__(self) -> None:
         if (self.workspace_id is None) != (self.workspace_root is None):
             raise ValueError("workspace identity and root must be supplied together")
-        if (self.project_id is None) != (self.project_root is None):
-            raise ValueError("project identity and root must be supplied together")
+        if self.project_root is not None and self.project_id is None:
+            raise ValueError("a project root requires a project identity")
         if self.project_id is not None and self.workspace_id is None:
             raise ValueError("a project context requires a workspace identity")
+        if self.project_alias_id is not None and self.project_id is None:
+            raise ValueError("a project alias requires a project identity")
 
 
 @dataclass(frozen=True, slots=True)
@@ -565,6 +568,33 @@ class Agent:
 
 
 @dataclass(frozen=True, slots=True)
+class Project:
+    """A named session grouping owned by a workspace."""
+
+    id: str
+    workspace_id: str
+    name: str
+    directory: str | None = None
+    legacy_scope_id: str | None = None
+
+    def __post_init__(self) -> None:
+        for field_name in ("id", "workspace_id", "name"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"project {field_name} is required")
+        if self.directory is not None and (
+            not isinstance(self.directory, str) or not self.directory.strip()
+        ):
+            raise ValueError("project directory must be nonblank text")
+        if self.legacy_scope_id is not None and not self.legacy_scope_id.strip():
+            raise ValueError("legacy project scope must be nonblank text")
+
+    def require_workspace(self, workspace_id: str | None) -> None:
+        if self.workspace_id != workspace_id:
+            raise ValueError("project does not belong to the session workspace")
+
+
+@dataclass(frozen=True, slots=True)
 class Session:
     """A conversation context and its ordered history.
 
@@ -579,6 +609,7 @@ class Session:
     created_at: str | None = None
     updated_at: str | None = None
     agent_id: str | None = None
+    project_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

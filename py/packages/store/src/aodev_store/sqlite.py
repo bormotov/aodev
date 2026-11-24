@@ -25,6 +25,7 @@ from aodev_core.domain import (
     Author,
     Message,
     Page,
+    Project,
     Session,
     SessionSummary,
     Skill,
@@ -40,6 +41,8 @@ from aodev_core.errors import (
     AgentNameConflict,
     AgentNotFound,
     AmbiguousSessionId,
+    ProjectConflict,
+    ProjectNotFound,
     SessionConflict,
     SessionNotFound,
     SkillConflict,
@@ -61,7 +64,7 @@ from aodev_store.message_codec import (
 )
 
 AGENT_SCHEMA_VERSION = 6
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 13
 
 # The schema version that added message authors. Databases below it are
 # backfilled with an author identity when they are upgraded.
@@ -251,6 +254,24 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             PRIMARY KEY (skill_id, path)
         );
         """,
+    ),
+    (
+        12,
+        """
+        CREATE TABLE projects (
+            id TEXT PRIMARY KEY NOT NULL,
+            workspace_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            directory TEXT
+        );
+        ALTER TABLE sessions ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE RESTRICT;
+        """,
+    ),
+    (
+        13,
+        "ALTER TABLE projects ADD COLUMN legacy_scope_id TEXT;\n"
+        "CREATE UNIQUE INDEX projects_legacy_scope_id ON projects(legacy_scope_id) "
+        "WHERE legacy_scope_id IS NOT NULL;",
     ),
 )
 
@@ -1083,18 +1104,88 @@ class SqliteSessionStore:
             if cursor.rowcount == 0:
                 raise AgentNotFound(agent_id)
 
-    async def create(self, agent: AgentConfig, title: str | None = None) -> Session:
+    async def create_project(self, project: Project) -> Project:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                """
+                INSERT INTO projects (id, workspace_id, name, directory, legacy_scope_id)
+                VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+                """,
+                (
+                    project.id,
+                    project.workspace_id,
+                    project.name,
+                    project.directory,
+                    project.legacy_scope_id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise ProjectConflict(project.id)
+            await conn.commit()
+        return project
+
+    async def _require_project(self, conn: aiosqlite.Connection, project_id: str) -> Project:
+        cursor = await conn.execute(
+            "SELECT id, workspace_id, name, directory, legacy_scope_id FROM projects WHERE id = ?",
+            (project_id,),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            raise ProjectNotFound(project_id)
+        return Project(**dict(row))
+
+    async def get_project(self, project_id: str) -> Project:
+        async with self._connect() as conn:
+            return await self._require_project(conn, project_id)
+
+    async def list_projects(self) -> tuple[Project, ...]:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                "SELECT id, workspace_id, name, directory, legacy_scope_id "
+                "FROM projects ORDER BY id"
+            )
+            return tuple(Project(**dict(row)) for row in await cursor.fetchall())
+
+    async def bind_project_legacy_scope(self, project_id: str, scope_id: str) -> Project:
         async with self._agent_transaction() as conn:
+            project = await self._require_project(conn, project_id)
+            if project.legacy_scope_id not in (None, scope_id):
+                raise ProjectConflict(project.legacy_scope_id)
+            try:
+                await conn.execute(
+                    "UPDATE projects SET legacy_scope_id = ? WHERE id = ?",
+                    (scope_id, project_id),
+                )
+            except aiosqlite.IntegrityError:
+                raise ProjectConflict(scope_id) from None
+            return replace(project, legacy_scope_id=scope_id)
+
+    async def create(
+        self,
+        agent: AgentConfig,
+        title: str | None = None,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+    ) -> Session:
+        async with self._agent_transaction() as conn:
+            agent_scope = agent.workspace_id
+            if project_id is not None:
+                project = await self._require_project(conn, project_id)
+                project.require_workspace(workspace_id)
+                if agent.workspace_id not in (None, workspace_id):
+                    raise AgentNotFound(agent.id)
+                agent_scope = workspace_id
             cursor = await conn.execute(
                 _AGENT_SELECT + "WHERE inline_predecessor = ? AND archived = 0",
                 (agent.id,),
             )
             if (successor_row := await cursor.fetchone()) is not None:
                 successor = self._agent_from_row(successor_row)
-                if successor.is_eligible_in_workspace(agent.workspace_id):
+                if successor.is_eligible_in_workspace(agent_scope):
                     agent = replace(agent, id=successor.id)
                     await self._replace_agent(conn, successor, self._inline_agent(agent, successor))
-                    return await self._insert_session(conn, agent.id, title)
+                    return await self._insert_session(conn, agent.id, title, project_id)
                 # A successor that left the inline scope keeps its chats and
                 # releases the slot for the next compatible implicit agent.
                 await conn.execute(
@@ -1107,7 +1198,10 @@ class SqliteSessionStore:
                 await self._insert_agent(conn, Agent.from_snapshot(agent))
             else:
                 current = self._agent_from_row(current_row)
-                if current.archived or not current.is_eligible_in_workspace(agent.workspace_id):
+                eligible = current.is_eligible_in_workspace(agent_scope)
+                if project_id is not None and not current.archived and not eligible:
+                    raise AgentNotFound(agent.id)
+                if current.archived or not eligible:
                     successor_snapshot = replace(agent, id=self._ids.new_id())
                     await self._insert_agent(
                         conn, Agent.from_snapshot(successor_snapshot), inline_predecessor=agent.id
@@ -1115,7 +1209,7 @@ class SqliteSessionStore:
                     agent = successor_snapshot
                 else:
                     await self._replace_agent(conn, current, self._inline_agent(agent, current))
-            return await self._insert_session(conn, agent.id, title)
+            return await self._insert_session(conn, agent.id, title, project_id)
 
     @staticmethod
     def _inline_agent(config: AgentConfig, current: Agent) -> Agent:
@@ -1136,6 +1230,7 @@ class SqliteSessionStore:
         *,
         backend_models: Mapping[str, str] | None = None,
         workspace_id: str | None = None,
+        project_id: str | None = None,
     ) -> Session:
         async with self._agent_transaction() as conn:
             agent = await self._require_agent(conn, agent_id)
@@ -1143,25 +1238,30 @@ class SqliteSessionStore:
                 raise AgentNotFound(agent_id)
             if agent.archived:
                 raise AgentArchived(agent_id)
-            return await self._insert_session(conn, agent.id, title)
+            if project_id is not None:
+                project = await self._require_project(conn, project_id)
+                project.require_workspace(workspace_id)
+            return await self._insert_session(conn, agent.id, title, project_id)
 
     async def _insert_session(
-        self, conn: aiosqlite.Connection, agent_id: str, title: str | None
+        self, conn: aiosqlite.Connection, agent_id: str, title: str | None, project_id: str | None
     ) -> Session:
         session_id = self._ids.new_id()
         now = self._clock.now().isoformat()
         title_value = title or ""
         await conn.execute(
             """
-            INSERT INTO sessions (id, agent_id, title, created_at, updated_at, agent_ref)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO sessions
+                (id, agent_id, title, created_at, updated_at, agent_ref, project_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (session_id, agent_id, title_value, now, now, agent_id),
+            (session_id, agent_id, title_value, now, now, agent_id, project_id),
         )
         return Session(
             id=session_id,
             agent=await self._resolve_agent(conn, agent_id),
             agent_id=agent_id,
+            project_id=project_id,
             title=title_value,
             created_at=now,
             updated_at=now,
@@ -1171,7 +1271,8 @@ class SqliteSessionStore:
         async with self._connect() as conn:
             await conn.execute("BEGIN")
             cursor = await conn.execute(
-                "SELECT id, title, created_at, updated_at, agent_ref FROM sessions WHERE id = ?",
+                "SELECT id, title, created_at, updated_at, agent_ref, project_id "
+                "FROM sessions WHERE id = ?",
                 (session_id,),
             )
             row = await cursor.fetchone()
@@ -1195,6 +1296,7 @@ class SqliteSessionStore:
                 id=row["id"],
                 agent=agent,
                 agent_id=agent_id,
+                project_id=row["project_id"],
                 title=row["title"],
                 messages=messages,
                 created_at=row["created_at"],

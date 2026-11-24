@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from collections.abc import Iterator, Mapping, Set
 from pathlib import Path
@@ -154,12 +155,84 @@ def validate_file_options(data: Any, *, patch: bool = False, verify_paths: bool 
                 not value or "\x00" in value
             ):
                 raise ConfigOptionError(path, "expected a non-empty string")
-            if key == "root" and (
-                not Path(value).is_absolute() or (verify_paths and not Path(value).is_dir())
-            ):
-                raise ConfigOptionError(path, "expected an existing absolute directory")
-            if key == "web_dir" and verify_paths and not Path(value).is_dir():
-                raise ConfigOptionError(path, "expected an existing directory")
+            if key == "root":
+                root = Path(value)
+                if not root.is_absolute():
+                    raise ConfigOptionError(
+                        path, f"must be an absolute directory (configured value: {value!r})"
+                    )
+                if verify_paths and (not root.is_dir() or not os.access(root, os.R_OK | os.X_OK)):
+                    raise ConfigOptionError(
+                        path,
+                        f"directory is missing or not readable/searchable: {value!r}; create it, "
+                        "update [workspace].root, or check its read/search permissions; "
+                        "remove that setting only after disabling workspace tools",
+                    )
+            if key == "web_dir" and verify_paths:
+                web_dir = Path(value)
+                if not web_dir.is_dir() or not os.access(web_dir, os.R_OK | os.X_OK):
+                    raise ConfigOptionError(
+                        path,
+                        f"directory is missing or not readable/searchable: {value!r}; check "
+                        "the configured path and directory permissions",
+                    )
+            if key == "path" and section == "storage" and verify_paths:
+                issue = _file_write_access_issue(value, parent_required=True)
+                if issue is not None:
+                    raise ConfigOptionError(path, issue)
+            if key == "file" and section == "logging" and verify_paths:
+                issue = _file_write_access_issue(value, parent_required=False)
+                if issue is not None:
+                    raise ConfigOptionError(path, issue)
+
+    workspace = known.get("workspace", {})
+    root = workspace.get("root") if isinstance(workspace, dict) else None
+    expects_writes = isinstance(workspace, dict) and any(
+        workspace.get(flag) for flag in ("edit_enabled", "write_enabled")
+    )
+    if verify_paths and root is not None and expects_writes:
+        directory = Path(root)
+        if not os.access(directory, os.W_OK | os.X_OK):
+            enabled = ", ".join(
+                f"workspace.{flag}"
+                for flag in ("edit_enabled", "write_enabled")
+                if workspace.get(flag)
+            )
+            raise ConfigOptionError(
+                ("workspace", "root"),
+                f"directory is not writable by the service account: {str(directory)!r}; "
+                f"check its write/search permissions or disable {enabled}",
+            )
+
+
+def _file_write_access_issue(value: str, *, parent_required: bool) -> str | None:
+    """Check a configured output file and the directory needed to create it."""
+    target = Path(value)
+    display = str(target.absolute())
+    try:
+        if target.exists() and target.is_dir():
+            return f"expected a file path, but this is a directory: {display!r}"
+        exists = target.exists()
+        if exists and not os.access(target, os.R_OK | os.W_OK):
+            return (
+                f"file is not readable and writable by the service account: {display!r}; "
+                "check its file permissions"
+            )
+        parent = target.parent
+        if (parent_required or not exists) and not parent.is_dir():
+            return (
+                f"parent directory does not exist: {str(parent.absolute())!r} "
+                f"(configured file: {display!r}); create the directory"
+            )
+        if (parent_required or not exists) and not os.access(parent, os.W_OK | os.X_OK):
+            return (
+                f"parent directory is not writable/searchable by the service account: "
+                f"{str(parent.absolute())!r} (configured file: {display!r}); check its "
+                "directory permissions"
+            )
+    except OSError as exc:
+        return f"cannot check configured file path {display!r}: {exc}"
+    return None
 
 
 def _validate_option_value(value: Any, path: tuple[str, ...]) -> None:

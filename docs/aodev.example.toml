@@ -112,7 +112,9 @@ shutdown_grace_seconds = 10
 
 # Optional additional read-only Disk Skill catalog roots. These roots are
 # scanned at regular server startup for the catalog and Skill attachment
-# paths. A project path uses the nearest configured ancestor workspace.
+# paths. Stored project directories are included with their recorded workspace and project IDs;
+# a matching configured project root keeps one durable legacy scope alias. A configured project
+# path uses the nearest configured ancestor workspace.
 # These settings do not change which project is active for a turn. Paths must be absolute. Missing
 # or unreadable locations are reported in startup logs and do not block other
 # roots. Each list replaces the value from lower-priority configuration.

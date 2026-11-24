@@ -21,6 +21,7 @@ from aodev_core.domain import (
     MemoryRecord,
     Message,
     Page,
+    Project,
     Session,
     SessionSummary,
     Skill,
@@ -181,12 +182,26 @@ class AgentStore(Protocol):
         *,
         backend_models: Mapping[str, str] | None = None,
         workspace_id: str | None = None,
+        project_id: str | None = None,
     ) -> Session:
         """Atomically select an eligible active agent and create a session.
 
         An out-of-scope agent raises AgentNotFound.
         """
         ...
+
+
+@runtime_checkable
+class ProjectStore(Protocol):
+    """Persists project metadata validated by the host."""
+
+    async def create_project(self, project: Project) -> Project: ...
+
+    async def get_project(self, project_id: str) -> Project: ...
+
+    async def list_projects(self) -> tuple[Project, ...]: ...
+
+    async def bind_project_legacy_scope(self, project_id: str, scope_id: str) -> Project: ...
 
 
 @runtime_checkable
@@ -198,7 +213,14 @@ class SessionStore(Protocol):
     resolve its current configuration so a cluster can adopt a different store.
     """
 
-    async def create(self, agent: AgentConfig, title: str | None = None) -> Session: ...
+    async def create(
+        self,
+        agent: AgentConfig,
+        title: str | None = None,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+    ) -> Session: ...
 
     async def get(self, session_id: str) -> Session: ...
 

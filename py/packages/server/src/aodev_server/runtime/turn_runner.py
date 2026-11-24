@@ -43,6 +43,7 @@ from aodev_server.api.mappers import event_from_core, turn_to_dto
 from aodev_server.api.models import event as event_models
 from aodev_server.composition import build_tools
 from aodev_server.config import ServerSettings
+from aodev_server.projects import project_workspace_roots, session_skill_context
 from aodev_server.skill_discovery import resolve_effective_agent, resolve_skill_context
 
 AGENT_ID = "agent-1"
@@ -117,6 +118,7 @@ class TurnRunner:
         memory: Memory | None = None,
         workspace_root: Path | None = None,
         skill_context: SkillContext | None = None,
+        skill_workspace_roots: tuple[Path, ...] = (),
         exec_enabled: bool = False,
         edit_enabled: bool = False,
         write_enabled: bool = False,
@@ -131,6 +133,9 @@ class TurnRunner:
         self._memory = memory if memory is not None else StubMemory()
         self._workspace_root = workspace_root
         self._skill_context = resolve_skill_context(workspace_root, skill_context)
+        self._skill_workspace_roots = project_workspace_roots(
+            self._skill_context, skill_workspace_roots
+        )
         self._exec_enabled = exec_enabled
         self._edit_enabled = edit_enabled
         self._write_enabled = write_enabled
@@ -329,7 +334,6 @@ class TurnRunner:
         user_message: Message,
         backend: InferenceBackend,
     ) -> None:
-        agent = resolve_effective_agent(agent, self._skill_context)
         if self._tools is not None:
             tools = self._tools
         else:
@@ -352,6 +356,10 @@ class TurnRunner:
             ids=self._ids,
         )
         try:
+            context = await session_skill_context(
+                self._store, session, self._skill_context, self._skill_workspace_roots
+            )
+            agent = resolve_effective_agent(agent, context)
             terminal_event = None
             async for core_event in loop.run(
                 agent,

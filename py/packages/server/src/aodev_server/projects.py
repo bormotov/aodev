@@ -1,0 +1,142 @@
+"""Host-side workspace lookup and directory validation for stored projects."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+from dataclasses import replace
+from pathlib import Path
+
+from aodev_core.domain import Project, Session, SkillContext
+from aodev_core.errors import ProjectConflict, StorageError
+from aodev_core.protocols import ProjectStore, SessionStore
+
+from aodev_server.skill_discovery import _disk_scope_id, resolve_skill_context
+
+
+def project_workspace_roots(
+    default: SkillContext, additional_roots: tuple[Path, ...] = ()
+) -> dict[str, Path]:
+    """Map the host's configured workspace identities to their canonical roots."""
+    roots: dict[str, Path] = {}
+    if default.workspace_id is not None and default.workspace_root is not None:
+        try:
+            roots[default.workspace_id] = Path(default.workspace_root).resolve()
+        except (OSError, RuntimeError):
+            pass
+
+    for path in additional_roots:
+        try:
+            context = resolve_skill_context(path)
+        except (OSError, RuntimeError):
+            continue
+        assert context.workspace_id is not None and context.workspace_root is not None
+        root = Path(context.workspace_root)
+        if root not in roots.values():
+            roots.setdefault(context.workspace_id, root)
+    return roots
+
+
+def _available_workspace(root: Path) -> bool:
+    try:
+        return root.resolve(strict=True) == root and root.is_dir()
+    except (OSError, RuntimeError):
+        return False
+
+
+def _project_root(directory: str, workspace_root: Path) -> Path:
+    # Relative registrations are resolved from the workspace, independent of cwd.
+    try:
+        canonical = (workspace_root / directory).resolve(strict=True)
+        if canonical.is_relative_to(workspace_root) and canonical.is_dir():
+            return canonical
+    except (OSError, RuntimeError, ValueError):
+        pass
+    raise ValueError("project directory must be an existing directory inside its workspace")
+
+
+async def register_project(
+    store: ProjectStore, project: Project, workspace_roots: Mapping[str, Path]
+) -> Project:
+    """Validate a host project registration before persisting it."""
+    root = workspace_roots.get(project.workspace_id)
+    if root is None or not _available_workspace(root):
+        raise ValueError("project workspace is unknown or unavailable")
+    if project.directory is not None:
+        project = replace(project, directory=str(_project_root(project.directory, root)))
+    return await store.create_project(project)
+
+
+async def bind_legacy_project_scopes(
+    store: ProjectStore,
+    projects: tuple[Project, ...],
+    workspace_roots: Mapping[str, Path],
+    configured_project_roots: tuple[Path, ...],
+) -> tuple[Project, ...]:
+    """Persist one matching configured legacy scope on its owning project."""
+    roots: list[Path] = []
+    for root in configured_project_roots:
+        try:
+            roots.append(root.resolve(strict=True))
+        except (OSError, RuntimeError):
+            continue
+    updated: list[Project] = []
+    for project in projects:
+        if project.legacy_scope_id is not None or project.directory is None:
+            updated.append(project)
+            continue
+        try:
+            canonical = await asyncio.to_thread(Path(project.directory).resolve, strict=True)
+        except (OSError, RuntimeError):
+            updated.append(project)
+            continue
+        owner = max(
+            (root for root in workspace_roots.values() if canonical.is_relative_to(root)),
+            key=lambda root: len(root.parts),
+            default=None,
+        )
+        matching = owner is not None and owner == workspace_roots.get(project.workspace_id)
+        legacy = next((root for root in roots if root == canonical), None) if matching else None
+        if legacy is None:
+            updated.append(project)
+            continue
+        alias = _disk_scope_id("project", legacy)
+        try:
+            project = await store.bind_project_legacy_scope(project.id, alias)
+        except ProjectConflict:
+            # One legacy reference can belong to only one stored project.
+            pass
+        updated.append(project)
+    return tuple(updated)
+
+
+async def session_skill_context(
+    store: SessionStore,
+    session: Session,
+    default: SkillContext,
+    workspace_roots: Mapping[str, Path],
+) -> SkillContext:
+    """Choose the Skill layers from the session's durable project membership."""
+    if session.project_id is None:
+        return SkillContext(default.workspace_id, default.workspace_root)
+    if not isinstance(store, ProjectStore):
+        raise StorageError("the session store cannot resolve its project")
+    project = await store.get_project(session.project_id)
+    workspace_root = workspace_roots.get(project.workspace_id)
+    if workspace_root is None or not _available_workspace(workspace_root):
+        return SkillContext()
+
+    project_root = None
+    if project.directory is not None:
+        try:
+            project_root = str(_project_root(project.directory, workspace_root))
+        except ValueError:
+            # The association survives a missing or ineligible disk directory.
+            pass
+    return SkillContext(
+        project.workspace_id,
+        str(workspace_root),
+        project.id,
+        project_root,
+        project.legacy_scope_id,
+    )

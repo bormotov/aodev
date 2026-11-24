@@ -34,7 +34,34 @@ def test_child_crash_stops_children(tmp_path: Path, capsys: pytest.CaptureFixtur
     ):
         assert launcher.launch(options(), tmp_path, []) == 1
     stop.assert_called_once_with([child])
-    assert "exited unexpectedly" in capsys.readouterr().err
+    output = capsys.readouterr().err
+    assert "exited unexpectedly" in output
+    assert "no diagnostic output" in output
+
+
+def test_api_failure_is_repeated_in_launcher_error(tmp_path: Path, capsys: pytest.CaptureFixture):
+    child = Child(2)
+
+    def start(name, _args, _cwd, lines, env=None):
+        del env
+        child._aodev_process_name = name
+        lines.put((name, "configuration error: workspace.root /work is not writable"))
+        lines.put((name, "https://127.0.0.1/#token=must-not-leak"))
+        return child
+
+    with (
+        patch.object(launcher, "ensure_ui_build"),
+        patch.object(launcher, "_available"),
+        patch.object(launcher, "_start", side_effect=start),
+        patch.object(launcher, "_stop"),
+    ):
+        assert launcher.launch(options(command="up"), tmp_path, []) == 1
+
+    output = capsys.readouterr().err
+    assert "configuration error: workspace.root /work is not writable" in output
+    assert "Recent api output" in output
+    assert "preceding" not in output
+    assert "must-not-leak" not in output
 
 
 def test_timeout_stops_children(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:

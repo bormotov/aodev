@@ -701,7 +701,9 @@ def test_workspace_root_missing_is_an_error(tmp_path, monkeypatch) -> None:
     with pytest.raises(ConfigError) as excinfo:
         load_workspace_root(tmp_path / "aodev.toml")
 
-    assert "does not exist or is not a directory" in str(excinfo.value)
+    assert "directory is missing or inaccessible" in str(excinfo.value)
+    assert str(tmp_path / "missing") in str(excinfo.value)
+    assert "remove that setting" in str(excinfo.value)
 
 
 def test_workspace_root_file_is_an_error(tmp_path, monkeypatch) -> None:
@@ -714,7 +716,8 @@ def test_workspace_root_file_is_an_error(tmp_path, monkeypatch) -> None:
     with pytest.raises(ConfigError) as excinfo:
         load_workspace_root(tmp_path / "aodev.toml")
 
-    assert "does not exist or is not a directory" in str(excinfo.value)
+    assert "directory is missing or inaccessible" in str(excinfo.value)
+    assert str(file_path) in str(excinfo.value)
 
 
 def test_workspace_root_non_string_is_an_error(tmp_path, monkeypatch) -> None:

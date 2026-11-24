@@ -376,6 +376,71 @@ def test_qualified_attachments_keep_unavailable_refs_and_validate_scope(tmp_path
         assert checked(archived, 409, "problem")["code"] == "agent_archived"
 
 
+def test_project_skill_attachments_follow_agent_workspace_scope(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    snapshot = tuple(
+        DiskSkillMetadata(
+            id=f"disk-{scope}",
+            name="Guide",
+            description=scope,
+            origin="project",
+            scope_id=scope,
+            scope_label="project",
+            source_layout="flat",
+            file_path="guide.md",
+            skill_ref=f"/{owner}/{scope}/Guide",
+        )
+        for owner, scope in (("here", "project-a"), ("elsewhere", "project-b"))
+    )
+    store = InMemorySessionStore()
+    with TestClient(
+        _build_app(
+            store=store,
+            backends={"stub": FakeBackend()},
+            disk_skills_snapshot=snapshot,
+            skill_context=SkillContext("here", str(workspace)),
+        )
+    ) as client:
+        local = client.post(
+            "/v1/agents",
+            json={
+                "name": "Local",
+                "backend_id": "stub",
+                "workspace_id": "here",
+                "skill_refs": ["/here/project-a/Guide"],
+            },
+        )
+        assert local.status_code == 201, local.text
+        rejected = client.post(
+            "/v1/agents",
+            json={
+                "name": "Wrong scope",
+                "backend_id": "stub",
+                "workspace_id": "here",
+                "skill_refs": ["/elsewhere/project-b/Guide"],
+            },
+        )
+        assert rejected.status_code == 400
+        assert rejected.json()["code"] == "validation_error"
+        global_agent = client.post(
+            "/v1/agents",
+            json={
+                "name": "Global",
+                "backend_id": "stub",
+                "skill_refs": [
+                    "/here/project-a/Guide",
+                    "/elsewhere/project-b/Guide",
+                ],
+            },
+        )
+        assert global_agent.status_code == 201, global_agent.text
+        assert global_agent.json()["skill_refs"] == [
+            "/here/project-a/Guide",
+            "/elsewhere/project-b/Guide",
+        ]
+
+
 def test_legacy_skill_ref_round_trips(skill_client: TestClient) -> None:
     managed = create(skill_client, "Guide")
     agent = checked(

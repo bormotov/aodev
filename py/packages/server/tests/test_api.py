@@ -10,17 +10,23 @@ import asyncio
 import json
 import os
 import tomllib
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from aodev_core.domain import (
+    Agent,
     Author,
     BackendConfig,
     BackendStatus,
     Capabilities,
     Completion,
+    CompletionChunk,
+    CompletionRequest,
     Done,
+    Project,
+    Skill,
     SkillContext,
     TextDelta,
     TextPart,
@@ -31,13 +37,15 @@ from aodev_core.domain import (
 )
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_core.tools import ToolRegistry
 from aodev_server.api.app import create_app
 from aodev_server.config import ServerSettings, load_backends_from_data
 from aodev_server.config_snapshot import capture_config_snapshot
 from aodev_server.managed_config import resolve_and_save_configuration
 from aodev_server.managed_store import ManagedConfigurationStore
-from aodev_server.skill_discovery import build_disk_skill_catalog
+from aodev_server.projects import register_project
+from aodev_server.skill_discovery import build_disk_skill_catalog, resolve_skill_context
 from aodev_server.system_config import build_system_config, build_system_config_sources
 from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
 from loguru import logger
@@ -1299,6 +1307,99 @@ def test_stream_turn_events(client_and_store):
         replay_lines = [line for line in response.iter_lines() if line.strip()]
     replay_types = [line for line in replay_lines if line.startswith("event:")]
     assert "event: turn.started" not in replay_types
+
+
+@pytest.mark.parametrize("qualified", [False, True], ids=["legacy-name", "qualified"])
+def test_project_turns_resolve_live_skills(tmp_path: Path, qualified: bool) -> None:
+    class RecordingBackend(FakeBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.requests: list[CompletionRequest] = []
+
+        async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+            self.requests.append(request)
+            yield TextDelta("reply")
+            yield Done()
+
+    def write_skill(root: Path, description: str) -> Path:
+        path = root / ".opencode" / "skills" / "guide.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"---\nname: guide\ndescription: {description}\n---\nGuide", encoding="utf-8"
+        )
+        return path
+
+    workspace = tmp_path.resolve() / "workspace"
+    project_dir = workspace / "project"
+    sibling_dir = workspace / "sibling"
+    workspace_file = write_skill(workspace, "workspace")
+    project_file = write_skill(project_dir, "project")
+    write_skill(sibling_dir, "sibling")
+    outside = tmp_path / "outside"
+    write_skill(outside, "outside")
+    workspace_id = resolve_skill_context(workspace).workspace_id
+    assert workspace_id is not None
+    store = InMemorySessionStore()
+    backend = RecordingBackend()
+
+    async def prepare_sessions() -> tuple[str, str, str]:
+        roots = {workspace_id: workspace}
+        project = await register_project(
+            store, Project("project", workspace_id, "Project", str(project_dir)), roots
+        )
+        sibling = await register_project(
+            store, Project("sibling", workspace_id, "Sibling", str(sibling_dir)), roots
+        )
+        managed = await store.create_skill(Skill("managed", "guide", "global", "Managed guide"))
+        agent = Agent("agent", "Agent", skill_ids=(managed.id,), skill_names=("guide",))
+        if qualified:
+            agent = agent.with_skill_attachments(
+                (
+                    SkillAttachment(managed_id=managed.id),
+                    SkillAttachment(ref=SkillRef("guide", workspace_id)),
+                    SkillAttachment(ref=SkillRef("guide", workspace_id, project.id)),
+                )
+            )
+        await store.create_agent(agent)
+        first = await store.create_for_agent(
+            agent.id, workspace_id=workspace_id, project_id=project.id
+        )
+        second = await store.create_for_agent(
+            agent.id, workspace_id=workspace_id, project_id=sibling.id
+        )
+        projectless = await store.create_for_agent(agent.id)
+        return first.id, second.id, projectless.id
+
+    first_id, sibling_id, projectless_id = asyncio.run(prepare_sessions())
+    app = _build_app(backends={"stub": backend}, store=store, workspace_root=workspace)
+    with TestClient(app) as client:
+
+        def selected_skill(session_id: str) -> tuple[str, str]:
+            path = f"/v1/sessions/{session_id}/turns"
+            response = client.post(path, json={"text": "hi"})
+            assert response.status_code == 202, response.text
+            events = client.get(f"{path}/{response.json()['id']}/events")
+            assert "event: turn.finished" in events.text
+            skills = json.loads(backend.requests[-1].messages[0].text.splitlines()[-1])
+            assert len(skills) == 1
+            return skills[0]["origin"], skills[0]["description"]
+
+        assert selected_skill(first_id) == ("project", "project")
+        assert selected_skill(sibling_id) == (
+            ("workspace", "workspace") if qualified else ("project", "sibling")
+        )
+        assert selected_skill(projectless_id) == ("workspace", "workspace")
+
+        project_file.unlink()
+        assert selected_skill(first_id) == ("workspace", "workspace")
+        workspace_file.unlink()
+        assert selected_skill(first_id) == ("global", "global")
+        write_skill(project_dir, "restored")
+        assert selected_skill(first_id) == ("project", "restored")
+
+        project_dir.rename(workspace / "old-project")
+        project_dir.symlink_to(outside, target_is_directory=True)
+        assert selected_skill(first_id) == ("global", "global")
 
 
 @pytest.mark.parametrize("max_events,reason", [(100, "backend_error"), (1, "event_limit_exceeded")])

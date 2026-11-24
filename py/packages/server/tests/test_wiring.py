@@ -1,9 +1,11 @@
 """Tests for the composition root wiring."""
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 from aodev_core.domain import (
+    Agent,
     AgentConfig,
     BackendConfig,
     BackendStatus,
@@ -11,15 +13,19 @@ from aodev_core.domain import (
     CompletionChunk,
     CompletionRequest,
     Done,
+    Project,
     SkillContext,
     TextDelta,
     ToolMode,
 )
 from aodev_core.events import TurnFinished
+from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_inference import StubInferenceBackend
 from aodev_server.config import LoadedBackends
+from aodev_server.projects import project_workspace_roots, register_project
+from aodev_server.skill_discovery import resolve_effective_agent, resolve_skill_context
 from aodev_server.wiring import DEFAULT_BACKEND_ID, build_graph
-from aodev_store import InMemorySessionStore
+from aodev_store import InMemorySessionStore, SqliteSessionStore
 
 
 class NoToolsBackend:
@@ -99,18 +105,116 @@ async def test_build_graph_selects_non_default_backend():
 
 
 @pytest.mark.asyncio
-async def test_build_graph_uses_workspace_default_and_accepts_explicit_project(tmp_path):
+async def test_build_graph_uses_stored_project_and_ignores_default_project(tmp_path: Path):
     workspace = tmp_path / "workspace"
-    project = tmp_path / "external-project"
-    graph = await build_graph(
-        make_loaded_backends(),
-        InMemorySessionStore(),
-        workspace_root=workspace,
-        skill_context=SkillContext("workspace-id", str(workspace), "project-id", str(project)),
+    workspace.mkdir()
+    workspace = workspace.resolve()
+    extra = tmp_path / "additional"
+    extra.mkdir()
+    extra = extra.resolve()
+    default = SkillContext("workspace-id", str(workspace), "injected", str(workspace / "injected"))
+    roots = project_workspace_roots(default, (extra,))
+    extra_id = resolve_skill_context(extra).workspace_id
+    assert extra_id is not None
+
+    store = InMemorySessionStore()
+    loaded = make_loaded_backends()
+    agent = AgentConfig("shared", "Shared")
+    projectless = await store.create(agent)
+    default_graph = await build_graph(
+        loaded, store, session_id=projectless.id, skill_context=default
     )
-    assert graph.skill_context == SkillContext(
-        "workspace-id", str(workspace), "project-id", str(project)
+    assert default_graph.skill_context == SkillContext("workspace-id", str(workspace))
+
+    for name in ("first", "sibling"):
+        path = extra / name
+        path.mkdir()
+        project = await register_project(store, Project(name, extra_id, name, name), roots)
+        session = await store.create(agent, workspace_id=extra_id, project_id=project.id)
+        graph = await build_graph(
+            loaded,
+            store,
+            session_id=session.id,
+            skill_context=default,
+            skill_workspace_roots=(extra,),
+        )
+        assert graph.agent.id == default_graph.agent.id
+        assert graph.skill_context == SkillContext(extra_id, str(extra), project.id, str(path))
+
+
+async def test_build_graph_project_directory_and_workspace_fallback(tmp_path: Path) -> None:
+    default = resolve_skill_context(tmp_path)
+    workspace_id = default.workspace_id
+    assert workspace_id is not None and default.workspace_root is not None
+    workspace = Path(default.workspace_root)
+    directory = workspace / "project"
+    directory.mkdir()
+    roots = {workspace_id: workspace}
+    store = InMemorySessionStore()
+    projects = [
+        await register_project(
+            store, Project("missing", workspace_id, "Missing", str(directory)), roots
+        ),
+        await register_project(store, Project("label", workspace_id, "Label"), roots),
+    ]
+    directory.rmdir()
+    loaded = make_loaded_backends()
+    for project in projects:
+        session = await store.create(
+            AgentConfig("agent", "Agent"), workspace_id=workspace_id, project_id=project.id
+        )
+        fallback = await build_graph(loaded, store, session_id=session.id, workspace_root=workspace)
+        assert fallback.skill_context == SkillContext(workspace_id, str(workspace), project.id)
+        global_only = await build_graph(loaded, store, session_id=session.id)
+        assert global_only.skill_context == SkillContext()
+
+
+@pytest.mark.asyncio
+async def test_reopened_project_and_projectless_sessions_resolve_cli_skill_context(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    project_root = workspace / "project"
+    skill_file = project_root / ".agents/skills/guide.md"
+    skill_file.parent.mkdir(parents=True)
+    skill_file.write_text(
+        "---\nname: guide\ndescription: Project instructions\n---\nProject body",
+        encoding="utf-8",
     )
+    default = resolve_skill_context(workspace)
+    assert default.workspace_id is not None
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    project = await register_project(
+        store,
+        Project("project", default.workspace_id, "Project", str(project_root)),
+        {default.workspace_id: workspace.resolve()},
+    )
+    agent = Agent("agent", "Agent", workspace_id=default.workspace_id).with_skill_attachments(
+        (SkillAttachment(ref=SkillRef("guide", default.workspace_id, project.id)),)
+    )
+    await store.create_agent(agent)
+    project_session = await store.create_for_agent(
+        agent.id, workspace_id=default.workspace_id, project_id=project.id
+    )
+    projectless_session = await store.create_for_agent(agent.id, workspace_id=default.workspace_id)
+    await store.aclose()
+
+    reopened = SqliteSessionStore(tmp_path / "sessions.db")
+    loaded = make_loaded_backends()
+    project_graph = await build_graph(
+        loaded, reopened, session_id=project_session.id, workspace_root=workspace
+    )
+    projectless_graph = await build_graph(
+        loaded, reopened, session_id=projectless_session.id, workspace_root=workspace
+    )
+    assert resolve_effective_agent(project_graph.agent, project_graph.skill_context).skills[
+        0
+    ].body == ("Project body")
+    assert (
+        resolve_effective_agent(projectless_graph.agent, projectless_graph.skill_context).skills
+        == ()
+    )
+    await reopened.aclose()
 
 
 @pytest.mark.asyncio

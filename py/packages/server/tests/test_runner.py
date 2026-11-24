@@ -24,6 +24,7 @@ from aodev_core.domain import (
     Capabilities,
     Completion,
     Done,
+    Project,
     Skill,
     TextDelta,
     TextPart,
@@ -47,6 +48,7 @@ from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_core.tools import StubTool, ToolRegistry
 from aodev_inference.ollama.backend import OllamaBackend
 from aodev_server.config import ServerSettings
+from aodev_server.projects import register_project
 from aodev_server.runtime.turn_runner import TurnRunner
 from aodev_server.skill_discovery import discover_skills, resolve_skill_context
 from aodev_store import InMemorySessionStore, SqliteSessionStore
@@ -934,4 +936,63 @@ async def test_disk_skill_is_turn_scoped_and_reloaded_on_next_turn(tmp_path, mon
         isinstance(message, ToolMessage) and message.content[0].text == "Second body"
         for message in second_history
     )
+
+
+@pytest.mark.asyncio
+async def test_reopened_project_and_projectless_sessions_use_server_skill_context(tmp_path):
+    workspace = tmp_path / "workspace"
+    project_root = workspace / "project"
+    skill_file = project_root / ".agents/skills/guide.md"
+    skill_file.parent.mkdir(parents=True)
+    skill_file.write_text(
+        "---\nname: guide\ndescription: Project instructions\n---\nProject body",
+        encoding="utf-8",
+    )
+    context = resolve_skill_context(workspace)
+    assert context.workspace_id is not None
+    path = tmp_path / "sessions.db"
+    store = SqliteSessionStore(path)
+    project = await register_project(
+        store,
+        Project("project", context.workspace_id, "Project", str(project_root)),
+        {context.workspace_id: workspace.resolve()},
+    )
+    agent = Agent("agent", "Agent", workspace_id=context.workspace_id).with_skill_attachments(
+        (SkillAttachment(ref=SkillRef("guide", context.workspace_id, project.id)),)
+    )
+    await store.create_agent(agent)
+    project_session = await store.create_for_agent(
+        agent.id, workspace_id=context.workspace_id, project_id=project.id
+    )
+    projectless_session = await store.create_for_agent(agent.id, workspace_id=context.workspace_id)
+    await store.aclose()
+
+    class CapturingBackend:
+        capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
+        def __init__(self):
+            self.requests = []
+
+        async def stream(self, request):
+            self.requests.append(request)
+            yield TextDelta("reply")
+            yield Done()
+
+    reopened = SqliteSessionStore(path)
+    backend = CapturingBackend()
+    runner = _build_runner(store=reopened, backends={"stub": backend}, workspace_root=workspace)
+    project_turn = await runner.start_turn(
+        project_session.id, _user_message("project", "u-project")
+    )
+    assert (await _wait_for_terminal(runner, project_turn.id)).status == "finished"
+    projectless_turn = await runner.start_turn(
+        projectless_session.id, _user_message("projectless", "u-projectless")
+    )
+    assert (await _wait_for_terminal(runner, projectless_turn.id)).status == "finished"
+    project_prompt = "\n".join(message.text for message in backend.requests[0].messages)
+    projectless_prompt = "\n".join(message.text for message in backend.requests[1].messages)
+    assert "Project instructions" in project_prompt
+    assert "Project instructions" not in projectless_prompt
+    await runner.shutdown(grace_seconds=0)
+    await reopened.aclose()
     await store.aclose()

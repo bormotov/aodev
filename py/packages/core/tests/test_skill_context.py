@@ -6,14 +6,17 @@ from aodev_core.skill_context import (
     agent_can_use_context,
     resolve_attached_skills,
 )
+from aodev_core.skill_refs import SkillAttachment, SkillRef
 
 
 def test_context_supports_global_only_and_project_without_directory():
     assert SkillContext() == SkillContext(None, None, None, None)
-    # Project directory selection is optional: callers use a workspace-only context.
     assert SkillContext("w", "/workspace")
+    assert SkillContext("w", "/workspace", "p").project_root is None
     with pytest.raises(ValueError):
         SkillContext(project_id="p", project_root="/project")
+    with pytest.raises(ValueError):
+        SkillContext("w", "/workspace", project_root="/project")
 
 
 def test_workspace_identity_limits_bound_agent():
@@ -65,3 +68,20 @@ def test_workspace_fallback_and_deterministic_duplicate_choice():
         candidates[:2],
     )
     assert global_only[0].skill.id == "a"
+
+
+def test_legacy_project_alias_is_active_only_in_its_linked_project():
+    context = SkillContext("workspace", "/workspace", "project-a", "/workspace/a", "legacy")
+    candidate = SkillCandidate(Skill("local", "guide", "", ""), "project", "workspace", "legacy")
+    agent = Agent(
+        "agent",
+        "Agent",
+        skill_attachments=(SkillAttachment(ref=SkillRef("guide", "workspace", "legacy")),),
+    )
+    assert [item.skill.id for item in resolve_attached_skills(agent, context, (candidate,))] == [
+        "local"
+    ]
+    sibling = SkillContext("workspace", "/workspace", "project-b", "/workspace/b")
+    assert resolve_attached_skills(agent, sibling, (candidate,)) == ()
+    projectless = SkillContext("workspace", "/workspace")
+    assert resolve_attached_skills(agent, projectless, (candidate,)) == ()
