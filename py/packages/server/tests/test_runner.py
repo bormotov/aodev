@@ -43,12 +43,14 @@ from aodev_core.errors import (
 )
 from aodev_core.events import TurnFailureReason
 from aodev_core.runtime import Uuid4IdGenerator
+from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_core.tools import StubTool, ToolRegistry
 from aodev_inference.ollama.backend import OllamaBackend
 from aodev_server.config import ServerSettings
 from aodev_server.runtime.turn_runner import TurnRunner
-from aodev_server.skill_discovery import discover_skills
-from aodev_store import InMemorySessionStore
+from aodev_server.skill_discovery import discover_skills, resolve_skill_context
+from aodev_store import InMemorySessionStore, SqliteSessionStore
+from aodev_store import sqlite as sqlite_store
 
 
 class ScriptedBackend:
@@ -880,14 +882,32 @@ async def test_running_turn_keeps_resolved_agent_and_skill_until_next_turn():
 
 
 @pytest.mark.asyncio
-async def test_disk_skill_is_turn_scoped_and_reloaded_on_next_turn(tmp_path):
+@pytest.mark.parametrize("migrated", [False, True], ids=["qualified", "migrated"])
+async def test_disk_skill_is_turn_scoped_and_reloaded_on_next_turn(tmp_path, monkeypatch, migrated):
     skill_file = tmp_path / ".agents/skills/guide/SKILL.md"
     skill_file.parent.mkdir(parents=True)
     skill_file.write_text("---\nname: guide\ndescription: First description\n---\nFirst body")
-    store = InMemorySessionStore()
-    agent = await store.create_agent(Agent("disk-agent", "Disk agent", skill_names=("guide",)))
+    context = resolve_skill_context(tmp_path)
+    ref = SkillRef("guide", workspace_id=context.workspace_id)
+    path = tmp_path / "sessions.db"
+    initial = SqliteSessionStore(path)
+    with monkeypatch.context() as previous:
+        if migrated:
+            previous.setattr(sqlite_store, "SCHEMA_VERSION", 9)
+            previous.setattr(sqlite_store, "MIGRATIONS", sqlite_store.MIGRATIONS[:-1])
+            agent = await initial.create_agent(
+                Agent("disk-agent", "Disk agent", skill_names=("guide",))
+            )
+        else:
+            agent = await initial.create_agent(
+                Agent("disk-agent", "Disk agent").with_skill_attachments(
+                    (SkillAttachment(ref=ref),)
+                )
+            )
+        await initial.aclose()
+    store = SqliteSessionStore(path)
     session = await store.create_for_agent(agent.id)
-    skill_id = discover_skills(tmp_path, origin="workspace", workspace_id="configured-workspace")[
+    skill_id = discover_skills(tmp_path, origin="workspace", workspace_id=context.workspace_id)[
         0
     ].skill.id
     backend = GatedSkillBackend(skill_id)
@@ -914,3 +934,4 @@ async def test_disk_skill_is_turn_scoped_and_reloaded_on_next_turn(tmp_path):
         isinstance(message, ToolMessage) and message.content[0].text == "Second body"
         for message in second_history
     )
+    await store.aclose()

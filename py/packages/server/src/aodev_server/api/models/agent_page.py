@@ -10,6 +10,10 @@ class SkillId(RootModel[str]):
     root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
+class SkillRef(RootModel[str]):
+    root: str = Field(..., min_length=2, pattern="^/")
+
+
 class Agent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -27,8 +31,21 @@ class Agent(BaseModel):
     system_prompt: str = Field(..., description="System prompt prepended to every turn.")
     max_steps: int = Field(..., description="Maximum number of backend calls per turn.", ge=1)
     archived: bool
+    workspace_id: str | None = Field(
+        None,
+        description=(
+            "Workspace binding. Null means global. Present when agent-scope is advertised."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
     skill_ids: list[SkillId] | None = Field(
-        None, description=("Ordered attached Skill IDs. Present when skills is advertised.")
+        None, description=("Ordered attached managed Skill IDs. Present when skills is advertised.")
+    )
+    skill_refs: list[SkillRef] | None = Field(
+        None,
+        description=(
+            "Ordered logical Skill attachments. Present when skill-references is advertised."
+        ),
     )
 
 

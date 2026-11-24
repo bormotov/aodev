@@ -29,6 +29,12 @@ class DiskSkill(BaseModel):
     scope_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     scope_label: str = Field(..., min_length=1)
     source_layout: SourceLayout
+    skill_ref: str | None = Field(
+        None,
+        description=("Logical attachment path when the scope can be identified."),
+        min_length=2,
+        pattern="^/",
+    )
     file_path: str = Field(
         ..., description=("Source-relative path; never an absolute server path."), min_length=1
     )

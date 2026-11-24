@@ -36,9 +36,12 @@ const info = {
     "turn-events-resume",
     "backends",
     "agents",
+    "agent-scope",
     "skills",
     "disk-skills",
+    "skill-references",
   ],
+  active_workspace_id: "workspace-main",
 };
 const skill = {
   id: "skill-writing",
@@ -46,16 +49,18 @@ const skill = {
   description: "Keep changes clear, concrete, and easy to review.",
   body: "# Writing guide\n\nUse short paragraphs and name the action directly.\n\n- Keep instructions specific.\n- Update existing sessions when the attached Skill changes.\n\n## Review notes\n\nThis longer example checks wrapping, bounded disclosure, and readable spacing on narrow screens. Repeat the concrete outcome in the first sentence, then explain how the current shared Skill applies to existing sessions.",
   project_label: null,
+  skill_ref: "/Writing%20guide",
 };
 const diskSkill = {
   id: "disk-guide",
-  name: "Workspace reference",
+  name: "Writing guide",
   description: "Extra project context loaded from the workspace.",
   origin: "workspace",
-  scope_id: "scope-workspace",
+  scope_id: "workspace-main",
   scope_label: "aodev",
   source_layout: "package",
   file_path: "research/SKILL.md",
+  skill_ref: "/workspace-main/Writing%20guide",
 };
 const agent = {
   id: "agent-writer",
@@ -65,7 +70,9 @@ const agent = {
   max_steps: 100,
   model: null,
   archived: false,
+  workspace_id: "workspace-main",
   skill_ids: [skill.id],
+  skill_refs: [skill.skill_ref],
   skills: [skill],
 };
 const convSession = {
@@ -284,6 +291,13 @@ const SUBJECTS = [
     viewport: { width: 1280, height: 800 },
   },
   {
+    name: "agent-edit-no-workspace",
+    hash: "#/agents",
+    action: "edit-agent",
+    workspaceId: null,
+    viewport: { width: 1280, height: 800 },
+  },
+  {
     name: "agent-edit-affected-chats-narrow",
     hash: "#/agents",
     action: "edit-agent",
@@ -310,6 +324,11 @@ async function main() {
   const browser = await chromium.launch();
   try {
     for (const subject of SUBJECTS) {
+      info.active_workspace_id =
+        subject.workspaceId === undefined
+          ? "workspace-main"
+          : subject.workspaceId;
+      agent.workspace_id = info.active_workspace_id;
       for (const palette of PALETTES) {
         for (const theme of ["light", "dark"]) {
           const context = await browser.newContext({
@@ -351,7 +370,7 @@ async function main() {
           } else if (subject.action === "edit-agent") {
             await page.getByRole("button", { name: "Edit" }).click();
             await page.getByText("Earlier: 3 chats").waitFor();
-            await page.locator(".affected-chats").scrollIntoViewIfNeeded();
+            await page.evaluate(() => window.scrollTo(0, 0));
           } else if (subject.action === "open-session-skills") {
             await page
               .getByRole("heading", { name: convSession.title })

@@ -109,6 +109,70 @@ def test_agent_lifecycle(agents_client: httpx.Client, backend: dict) -> None:
     assert {agent["id"], replacement["id"]} <= list_agent_ids(client, limit=1)
 
 
+@pytest.fixture
+def active_workspace_id(agents_client: httpx.Client) -> str | None:
+    info = assert_json(agents_client.get("/info"), 200, "info")
+    if "agent-scope" not in info["capabilities"]:
+        pytest.skip("implementation does not advertise agent-scope")
+    return info["active_workspace_id"]
+
+
+def test_agent_scope_defaults_and_invalid_writes(
+    agents_client: httpx.Client, backend: dict, active_workspace_id: str | None
+) -> None:
+    client = agents_client
+    agent = create_agent(client, backend["id"])
+    path = f"/agents/{agent['id']}"
+    assert agent["workspace_id"] is None
+    assert assert_json(client.get(path), 200, "agent") == agent
+    assert agent["id"] in list_agent_ids(client)
+    assert create_session(client, agent_id=agent["id"])["agent_id"] == agent["id"]
+    assert create_agent(client, backend["id"], workspace_id=None)["workspace_id"] is None
+
+    other_workspace = f"other-{uuid4().hex}"
+    assert other_workspace != active_workspace_id
+    existing = list_agent_ids(client)
+    valid_create = {"name": f"Agent {uuid4().hex}", "backend_id": backend["id"]}
+    for invalid in ("", 42, other_workspace):
+        for response in (
+            client.post("/agents", json={**valid_create, "workspace_id": invalid}),
+            client.patch(path, json={"workspace_id": invalid, "max_steps": 4}, headers=MERGE_PATCH),
+        ):
+            assert_problem(response, 400, "validation_error")
+            assert "workspace_id" in response.json()["errors"]
+    assert assert_json(client.get(path), 200, "agent") == agent
+    assert list_agent_ids(client) == existing
+
+
+def test_workspace_agent_scope_lifecycle(
+    agents_client: httpx.Client, backend: dict, active_workspace_id: str | None
+) -> None:
+    if active_workspace_id is None:
+        pytest.skip("target has no active workspace")
+    client = agents_client
+    agent = create_agent(client, backend["id"], workspace_id=active_workspace_id)
+    agent_id = agent["id"]
+    path = f"/agents/{agent_id}"
+    assert agent["workspace_id"] == active_workspace_id
+    assert assert_json(client.get(path), 200, "agent") == agent
+    assert agent_id in list_agent_ids(client)
+    assert create_session(client, agent_id=agent_id)["agent_id"] == agent_id
+
+    patch = {"max_steps": 4}
+    retained = assert_json(client.patch(path, json=patch, headers=MERGE_PATCH), 200, "agent")
+    assert retained == {**agent, **patch}
+    scope = {"workspace_id": None}
+    cleared = assert_json(client.patch(path, json=scope, headers=MERGE_PATCH), 200, "agent")
+    assert cleared == {**retained, **scope}
+    scope = {"workspace_id": active_workspace_id}
+    rebound = assert_json(client.patch(path, json=scope, headers=MERGE_PATCH), 200, "agent")
+    assert rebound == retained
+    archived = assert_json(client.post(f"{path}/archive"), 200, "agent")
+    assert archived == {**rebound, "archived": True}
+    assert agent_id in list_agent_ids(client)
+    assert_problem(client.post("/sessions", json={"agent_id": agent_id}), 409, "agent_archived")
+
+
 def test_agent_write_errors(agents_client: httpx.Client, backend: dict) -> None:
     client = agents_client
     first = create_agent(client, backend["id"])

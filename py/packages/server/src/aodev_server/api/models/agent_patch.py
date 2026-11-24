@@ -10,6 +10,10 @@ class SkillId(RootModel[str]):
     root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
+class SkillRef(RootModel[str]):
+    root: str = Field(..., min_length=2, pattern="^/")
+
+
 class AgentPatch(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -37,6 +41,26 @@ class AgentPatch(BaseModel):
     max_steps: int | None = Field(
         None, description=("Maximum number of backend calls per turn."), ge=1
     )
+    workspace_id: str | None = Field(
+        None,
+        description=(
+            "Requires agent-scope. Omission p"
+            "reserves scope. Null sets global"
+            " scope. A non-null ID must match"
+            " the active workspace."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
     skill_ids: list[SkillId] | None = Field(
-        None, description=("Ordered attached Skill IDs. Present when skills is advertised.")
+        None,
+        description=("Replaces the managed Skill ID subset. Use one attachment field per request."),
+    )
+    skill_refs: list[SkillRef] | None = Field(
+        None,
+        description=(
+            "Requires skill-references. Repla"
+            "ces the full ordered attachment "
+            "list. Use one attachment field p"
+            "er request."
+        ),
     )

@@ -38,6 +38,10 @@ export const text = {
   diskSkillsSnapshot:
     "Read-only snapshot from server startup. Restart the server to refresh it.",
   diskSkillsLoadError: "Could not load Disk Skills.",
+  loadingDiskSkills: "Loading Disk Skills…",
+  loadMoreManagedSkills: "Load more managed Skills",
+  loadMoreDiskSkills: "Load more disk Skills",
+  legacySkillLookup: "Legacy name lookup",
   noDiskSkills: "No disk Skills were found at server startup.",
   readOnly: "Read-only",
   diskSkillScope: (origin: string, scope: string) => `${origin} · ${scope}`,
@@ -79,6 +83,8 @@ export const text = {
   archiveAgentDescription: (name: string) =>
     `“${name}” will no longer be available for new conversations. Existing conversations use its current settings on their next turn.`,
   agentName: "Name",
+  agentScope: "Availability",
+  globalScope: "Global",
   agentModel: "Model",
   backendDefaultModel: "Backend default",
   active: "Active",

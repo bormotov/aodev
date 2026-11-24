@@ -20,7 +20,7 @@
     },
     "capabilities": {
       "type": "array",
-      "description": "Includes backend-model-catalog when model discovery is supported.",
+      "description": "Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported.",
       "items": {
         "type": "string",
         "enum": [
@@ -32,12 +32,22 @@
           "system-configuration",
           "system-configuration-write",
           "agents",
+          "agent-scope",
           "backend-model-catalog",
           "skills",
-          "disk-skills"
+          "disk-skills",
+          "skill-references"
         ]
       },
       "uniqueItems": true
+    },
+    "active_workspace_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Opaque active workspace ID, or null without an active workspace. Present when agent-scope is advertised."
     }
   },
   "additionalProperties": false

@@ -114,22 +114,31 @@ class ManagedSkillStore(SkillStore, Protocol):
     async def list_skills_page(self, limit: int = 50, cursor: str | None = None) -> Page[Skill]: ...
 
 
+ResolveSkillAttachments = Callable[[Agent, tuple[Skill, ...]], Agent]
+
+
 @runtime_checkable
 class AgentStore(Protocol):
     """Manages agents and resolves a selected agent for a session.
 
     Writes validate all attached skill IDs before changing the record."""
 
-    async def create_agent(self, agent: Agent) -> Agent:
+    async def create_agent(
+        self, agent: Agent, *, resolve_attachments: ResolveSkillAttachments | None = None
+    ) -> Agent:
         """Create a record and atomically check its active name for conflicts."""
         ...
 
     async def get_agent(self, agent_id: str) -> Agent: ...
 
-    async def list_agents(self, limit: int = 50, cursor: str | None = None) -> Page[Agent]:
-        """Page through active and archived agents in ascending ID order.
+    async def list_agents(
+        self, limit: int = 50, cursor: str | None = None, *, workspace_id: str | None = None
+    ) -> Page[Agent]:
+        """Page through eligible active and archived agents in ascending ID order.
 
-        The limit must be between 1 and 200. Treat the cursor as opaque.
+        A workspace includes its own agents and global agents. Without a
+        workspace only global agents are eligible. The limit must be between
+        1 and 200. Treat the cursor as opaque.
         """
         ...
 
@@ -137,12 +146,19 @@ class AgentStore(Protocol):
         """Replace settings for the same ID while preserving archival state."""
         ...
 
-    async def patch_agent(self, agent_id: str, update: Callable[[Agent], Agent]) -> Agent:
+    async def patch_agent(
+        self,
+        agent_id: str,
+        update: Callable[[Agent], Agent],
+        *,
+        resolve_attachments: ResolveSkillAttachments | None = None,
+    ) -> Agent:
         """Apply a synchronous configuration update to the current active agent.
 
         The callback can validate against current settings before returning a
         revised record with the same ID and archival state. Callback failures
-        leave the saved record unchanged.
+        leave the saved record unchanged. The optional attachment resolver
+        sees the managed Skills from the same transaction, before the update.
         """
         ...
 
@@ -156,8 +172,12 @@ class AgentStore(Protocol):
         title: str | None = None,
         *,
         backend_models: Mapping[str, str] | None = None,
+        workspace_id: str | None = None,
     ) -> Session:
-        """Create a session referencing an active agent and its current Skills."""
+        """Atomically select an eligible active agent and create a session.
+
+        An out-of-scope agent raises AgentNotFound.
+        """
         ...
 
 

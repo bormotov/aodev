@@ -69,6 +69,10 @@ shutdown_grace_seconds = 10
 # the model may read.
 # [workspace]
 # root = "/absolute/path/to/workspace"
+# The root also selects the active workspace for agent listing and new chats.
+# Its opaque ID is stable across restarts for the same canonical directory.
+# Changing the canonical directory selects a different workspace. With no
+# root configured, only global agents are listed and selectable.
 # Optional: enable the exec agent tool. Requires a valid [workspace] root;
 # enabling it without one is a startup configuration error. The workspace root
 # constrains the process startup directory (and optional cwd), but executable
@@ -107,13 +111,14 @@ shutdown_grace_seconds = 10
 # write_enabled = true
 
 # Optional additional read-only Disk Skill catalog roots. These roots are
-# scanned at regular server startup for the browse-only catalog; they do not
-# change which project is active for a turn. Paths must be absolute. Missing
+# scanned at regular server startup for the catalog and Skill attachment
+# paths. A project path uses the nearest configured ancestor workspace.
+# These settings do not change which project is active for a turn. Paths must be absolute. Missing
 # or unreadable locations are reported in startup logs and do not block other
 # roots. Each list replaces the value from lower-priority configuration.
 # [disk_skills]
 # workspace_roots = ["/absolute/path/to/shared-workspace"]
-# project_roots = ["/absolute/path/to/project"]
+# project_roots = ["/absolute/path/to/shared-workspace/project"]
 
 # Ollama reasoning can be requested per backend: think = true (or a model-supported level such as "high").
 

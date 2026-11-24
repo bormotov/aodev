@@ -25,3 +25,9 @@ class Skill(BaseModel):
     description: str = Field(..., min_length=1, pattern="\\S")
     body: str
     project_label: str | None = Field(..., description="Reserved metadata.")
+    skill_ref: str | None = Field(
+        None,
+        description=("Canonical managed attachment path when skill-references is advertised."),
+        min_length=2,
+        pattern="^/",
+    )

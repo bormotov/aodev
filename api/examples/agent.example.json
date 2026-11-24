@@ -8,5 +8,8 @@
   "archived": false,
   "skill_ids": [
     "skill-1"
+  ],
+  "skill_refs": [
+    "/Python"
   ]
 }

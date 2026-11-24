@@ -45,8 +45,9 @@ from aodev_core.errors import (
     SkillNotFound,
     StorageError,
 )
-from aodev_core.protocols import Clock, IdGenerator
+from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+from aodev_core.skill_refs import SkillAttachment, SkillRef
 from loguru import logger
 
 from aodev_store.message_codec import (
@@ -58,7 +59,7 @@ from aodev_store.message_codec import (
 )
 
 AGENT_SCHEMA_VERSION = 6
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # The schema version that added message authors. Databases below it are
 # backfilled with an author identity when they are upgraded.
@@ -208,14 +209,44 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         ALTER TABLE agents ADD COLUMN skill_names_json TEXT NOT NULL DEFAULT '[]';
         """,
     ),
+    (
+        10,
+        """
+        CREATE TABLE agent_skill_attachments (
+            agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            skill_id TEXT REFERENCES skills(id) ON DELETE RESTRICT,
+            reference TEXT,
+            PRIMARY KEY (agent_id, position),
+            CHECK (
+                (kind IN ('managed', 'legacy-managed') AND skill_id IS NOT NULL
+                    AND reference IS NULL)
+                OR (kind IN ('disk', 'legacy-name') AND skill_id IS NULL
+                    AND reference IS NOT NULL)
+            )
+        );
+        CREATE INDEX agent_skill_attachments_by_skill ON agent_skill_attachments(skill_id);
+        INSERT INTO agent_skill_attachments (agent_id, position, kind, reference)
+            SELECT agents.id, names.key, 'legacy-name', names.value
+            FROM agents, json_each(agents.skill_names_json) AS names;
+        INSERT INTO agent_skill_attachments (agent_id, position, kind, skill_id)
+            SELECT old.agent_id, json_array_length(agents.skill_names_json) + old.position,
+                   'legacy-managed', old.skill_id
+            FROM agent_skills AS old JOIN agents ON agents.id = old.agent_id;
+        DROP TABLE agent_skills;
+        ALTER TABLE agents DROP COLUMN skill_names_json;
+        """,
+    ),
 )
 
 
 _AGENT_SELECT = """
-    SELECT id, config, project_label, archived, workspace_id, skill_names_json,
-        (SELECT json_group_array(skill_id) FROM (
-            SELECT skill_id FROM agent_skills WHERE agent_id = agents.id ORDER BY position
-        )) AS skill_ids
+    SELECT id, config, project_label, archived, workspace_id,
+        (SELECT json_group_array(json_array(kind, skill_id, reference)) FROM (
+            SELECT kind, skill_id, reference FROM agent_skill_attachments
+            WHERE agent_id = agents.id ORDER BY position
+        )) AS skill_attachments
     FROM agents
 """
 
@@ -229,10 +260,11 @@ def _agent_to_json(agent: Agent | AgentConfig) -> str:
         "backend_id": agent.backend_id,
         "model": agent.model,
         "workspace_id": getattr(agent, "workspace_id", None),
-        "skill_names": list(getattr(agent, "skill_names", ())),
     }
-    if isinstance(agent, AgentConfig) and agent.skills:
-        data["skills"] = [asdict(skill) for skill in agent.skills]
+    if isinstance(agent, AgentConfig):
+        data["skill_names"] = list(agent.skill_names)
+        if agent.skills:
+            data["skills"] = [asdict(skill) for skill in agent.skills]
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -667,10 +699,14 @@ class SqliteSessionStore:
 
     async def list_skills(self) -> tuple[Skill, ...]:
         async with self._connect() as conn:
-            cursor = await conn.execute(
-                "SELECT id, name, description, body, project_label FROM skills ORDER BY id"
-            )
-            return tuple(Skill(*row) for row in await cursor.fetchall())
+            return await self._all_skills(conn)
+
+    @staticmethod
+    async def _all_skills(conn: aiosqlite.Connection) -> tuple[Skill, ...]:
+        cursor = await conn.execute(
+            "SELECT id, name, description, body, project_label FROM skills ORDER BY id"
+        )
+        return tuple(Skill(*row) for row in await cursor.fetchall())
 
     async def update_skill(self, skill: Skill) -> Skill:
         async with self._agent_transaction() as conn:
@@ -686,7 +722,7 @@ class SqliteSessionStore:
     async def delete_skill(self, skill_id: str) -> None:
         async with self._agent_transaction() as conn:
             cursor = await conn.execute(
-                "SELECT 1 FROM agent_skills WHERE skill_id = ? LIMIT 1", (skill_id,)
+                "SELECT 1 FROM agent_skill_attachments WHERE skill_id = ? LIMIT 1", (skill_id,)
             )
             if await cursor.fetchone() is not None:
                 raise SkillConflict(skill_id, "still attached to an agent")
@@ -695,23 +731,34 @@ class SqliteSessionStore:
                 raise SkillNotFound(skill_id)
 
     @staticmethod
-    async def _replace_skill_links(conn: aiosqlite.Connection, agent: Agent) -> None:
+    async def _replace_skill_attachments(conn: aiosqlite.Connection, agent: Agent) -> None:
         for skill_id in agent.skill_ids:
             cursor = await conn.execute("SELECT 1 FROM skills WHERE id = ?", (skill_id,))
             if await cursor.fetchone() is None:
                 raise SkillNotFound(skill_id)
-        await conn.execute("DELETE FROM agent_skills WHERE agent_id = ?", (agent.id,))
+        rows = []
+        for position, attachment in enumerate(agent.ordered_skill_attachments):
+            ref = attachment.ref
+            if ref is None:
+                kind = "legacy-managed" if attachment.legacy_managed else "managed"
+                reference = None
+            else:
+                kind = "legacy-name" if ref.legacy else "disk"
+                reference = ref.name if ref.legacy else str(ref)
+            rows.append((agent.id, position, kind, attachment.managed_id, reference))
+        await conn.execute("DELETE FROM agent_skill_attachments WHERE agent_id = ?", (agent.id,))
         await conn.executemany(
-            "INSERT INTO agent_skills (agent_id, skill_id, position) VALUES (?, ?, ?)",
-            [(agent.id, skill_id, position) for position, skill_id in enumerate(agent.skill_ids)],
+            "INSERT INTO agent_skill_attachments (agent_id, position, kind, skill_id, reference) "
+            "VALUES (?, ?, ?, ?, ?)",
+            rows,
         )
 
     async def _insert_agent(
         self, conn: aiosqlite.Connection, agent: Agent, inline_predecessor: str | None = None
     ) -> None:
         columns = await (await conn.execute("PRAGMA table_info(agents)")).fetchall()
-        has_context = any(row["name"] == "workspace_id" for row in columns)
-        if has_context:
+        names = {row["name"] for row in columns}
+        if "skill_names_json" in names:
             cursor = await conn.execute(
                 "INSERT INTO agents (id, config, project_label, archived, inline_predecessor, "
                 "workspace_id, skill_names_json) VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -724,6 +771,19 @@ class SqliteSessionStore:
                     inline_predecessor,
                     agent.workspace_id,
                     json.dumps(agent.skill_names, ensure_ascii=False),
+                ),
+            )
+        elif "workspace_id" in names:
+            cursor = await conn.execute(
+                "INSERT INTO agents (id, config, project_label, archived, inline_predecessor, "
+                "workspace_id) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+                (
+                    agent.id,
+                    _agent_to_json(agent),
+                    agent.project_label,
+                    agent.archived,
+                    inline_predecessor,
+                    agent.workspace_id,
                 ),
             )
         else:
@@ -740,8 +800,16 @@ class SqliteSessionStore:
             )
         if cursor.rowcount == 0:
             raise AgentConflict(agent.id, "identity already exists")
-        if agent.skill_ids:
-            await self._replace_skill_links(conn, agent)
+        if "workspace_id" in names and "skill_names_json" not in names:
+            if agent.ordered_skill_attachments:
+                await self._replace_skill_attachments(conn, agent)
+        elif agent.skill_ids:
+            for skill_id in agent.skill_ids:
+                await self._require_skill(conn, skill_id)
+            await conn.executemany(
+                "INSERT INTO agent_skills (agent_id, skill_id, position) VALUES (?, ?, ?)",
+                [(agent.id, skill_id, pos) for pos, skill_id in enumerate(agent.skill_ids)],
+            )
 
     @staticmethod
     def _agent_from_row(row: aiosqlite.Row) -> Agent:
@@ -749,14 +817,24 @@ class SqliteSessionStore:
         snapshot = _agent_from_json(row["config"])
         if snapshot is None or snapshot.id != agent_id:
             raise StorageError(f"invalid configuration for agent {agent_id!r}")
-        return replace(
+        agent = replace(
             Agent.from_snapshot(snapshot),
             project_label=row["project_label"],
             archived=bool(row["archived"]),
-            skill_ids=tuple(json.loads(row["skill_ids"])),
             workspace_id=row["workspace_id"],
-            skill_names=tuple(json.loads(row["skill_names_json"])),
         )
+        attachments = []
+        for kind, skill_id, reference in json.loads(row["skill_attachments"]):
+            if skill_id is not None:
+                attachment = SkillAttachment(
+                    managed_id=skill_id, legacy_managed=kind == "legacy-managed"
+                )
+            elif kind == "legacy-name":
+                attachment = SkillAttachment(ref=SkillRef(reference.strip(), legacy=True))
+            else:
+                attachment = SkillAttachment(ref=SkillRef.parse(reference))
+            attachments.append(attachment)
+        return agent.with_skill_attachments(tuple(attachments))
 
     async def _require_agent(self, conn: aiosqlite.Connection, agent_id: str) -> Agent:
         cursor = await conn.execute(_AGENT_SELECT + "WHERE id = ?", (agent_id,))
@@ -765,9 +843,13 @@ class SqliteSessionStore:
             raise AgentNotFound(agent_id)
         return self._agent_from_row(row)
 
-    async def create_agent(self, agent: Agent) -> Agent:
+    async def create_agent(
+        self, agent: Agent, *, resolve_attachments: ResolveSkillAttachments | None = None
+    ) -> Agent:
         agent = replace(agent, name=agent.name.strip())
         async with self._agent_transaction() as conn:
+            if resolve_attachments is not None:
+                agent = resolve_attachments(agent, await self._all_skills(conn))
             await self._require_available_agent_name(conn, agent)
             await self._insert_agent(conn, agent)
             return agent
@@ -788,14 +870,17 @@ class SqliteSessionStore:
         async with self._connect() as conn:
             return await self._require_agent(conn, agent_id)
 
-    async def list_agents(self, limit: int = 50, cursor: str | None = None) -> Page[Agent]:
+    async def list_agents(
+        self, limit: int = 50, cursor: str | None = None, *, workspace_id: str | None = None
+    ) -> Page[Agent]:
         if not 1 <= limit <= 200:
             raise ValueError("agent page limit must be between 1 and 200")
         after = cursor if cursor is not None else ""
         async with self._connect() as conn:
             result = await conn.execute(
-                _AGENT_SELECT + "WHERE id > ? ORDER BY id LIMIT ?",
-                (after, limit + 1),
+                _AGENT_SELECT + "WHERE id > ? AND (workspace_id IS NULL OR workspace_id = ?) "
+                "ORDER BY id LIMIT ?",
+                (after, workspace_id, limit + 1),
             )
             rows = await result.fetchall()
         return Page(
@@ -810,12 +895,21 @@ class SqliteSessionStore:
                 conn, current, replace(agent, archived=current.archived)
             )
 
-    async def patch_agent(self, agent_id: str, update: Callable[[Agent], Agent]) -> Agent:
+    async def patch_agent(
+        self,
+        agent_id: str,
+        update: Callable[[Agent], Agent],
+        *,
+        resolve_attachments: ResolveSkillAttachments | None = None,
+    ) -> Agent:
         async with self._agent_transaction() as conn:
             current = await self._require_agent(conn, agent_id)
             if current.archived:
                 raise AgentArchived(agent_id)
-            return await self._replace_agent(conn, current, update(current))
+            proposed = current
+            if resolve_attachments is not None:
+                proposed = resolve_attachments(current, await self._all_skills(conn))
+            return await self._replace_agent(conn, current, update(proposed))
 
     async def _replace_agent(
         self, conn: aiosqlite.Connection, current: Agent, updated: Agent
@@ -826,17 +920,14 @@ class SqliteSessionStore:
             updated = replace(updated, name=updated.name.strip())
             if updated.name != current.name.strip():
                 await self._require_available_agent_name(conn, updated)
-        if updated.skill_ids != current.skill_ids:
-            await self._replace_skill_links(conn, updated)
+        if updated.ordered_skill_attachments != current.ordered_skill_attachments:
+            await self._replace_skill_attachments(conn, updated)
         await conn.execute(
-            "UPDATE agents SET config = ?, project_label = ?, workspace_id = ?, "
-            "skill_names_json = ? "
-            "WHERE id = ?",
+            "UPDATE agents SET config = ?, project_label = ?, workspace_id = ? WHERE id = ?",
             (
                 _agent_to_json(updated),
                 updated.project_label,
                 updated.workspace_id,
-                json.dumps(updated.skill_names, ensure_ascii=False),
                 updated.id,
             ),
         )
@@ -862,31 +953,35 @@ class SqliteSessionStore:
     async def create(self, agent: AgentConfig, title: str | None = None) -> Session:
         async with self._agent_transaction() as conn:
             cursor = await conn.execute(
-                "SELECT id FROM agents WHERE inline_predecessor = ? AND archived = 0",
+                _AGENT_SELECT + "WHERE inline_predecessor = ? AND archived = 0",
                 (agent.id,),
             )
-            successor = await cursor.fetchone()
-            if successor is not None:
-                agent = replace(agent, id=successor["id"])
-                current = await self._require_agent(conn, agent.id)
-                await self._replace_agent(conn, current, self._inline_agent(agent, current))
-                return await self._insert_session(conn, agent.id, title)
+            if (successor_row := await cursor.fetchone()) is not None:
+                successor = self._agent_from_row(successor_row)
+                if successor.is_eligible_in_workspace(agent.workspace_id):
+                    agent = replace(agent, id=successor.id)
+                    await self._replace_agent(conn, successor, self._inline_agent(agent, successor))
+                    return await self._insert_session(conn, agent.id, title)
+                # A successor that left the inline scope keeps its chats and
+                # releases the slot for the next compatible implicit agent.
+                await conn.execute(
+                    "UPDATE agents SET inline_predecessor = NULL WHERE id = ?", (successor.id,)
+                )
 
-            cursor = await conn.execute("SELECT archived FROM agents WHERE id = ?", (agent.id,))
-            current = await cursor.fetchone()
-            if current is None:
+            cursor = await conn.execute(_AGENT_SELECT + "WHERE id = ?", (agent.id,))
+            current_row = await cursor.fetchone()
+            if current_row is None:
                 await self._insert_agent(conn, Agent.from_snapshot(agent))
-            elif current["archived"]:
-                successor_snapshot = replace(agent, id=self._ids.new_id())
-                await self._insert_agent(
-                    conn, Agent.from_snapshot(successor_snapshot), inline_predecessor=agent.id
-                )
-                agent = successor_snapshot
             else:
-                current_agent = await self._require_agent(conn, agent.id)
-                await self._replace_agent(
-                    conn, current_agent, self._inline_agent(agent, current_agent)
-                )
+                current = self._agent_from_row(current_row)
+                if current.archived or not current.is_eligible_in_workspace(agent.workspace_id):
+                    successor_snapshot = replace(agent, id=self._ids.new_id())
+                    await self._insert_agent(
+                        conn, Agent.from_snapshot(successor_snapshot), inline_predecessor=agent.id
+                    )
+                    agent = successor_snapshot
+                else:
+                    await self._replace_agent(conn, current, self._inline_agent(agent, current))
             return await self._insert_session(conn, agent.id, title)
 
     @staticmethod
@@ -907,9 +1002,12 @@ class SqliteSessionStore:
         title: str | None = None,
         *,
         backend_models: Mapping[str, str] | None = None,
+        workspace_id: str | None = None,
     ) -> Session:
         async with self._agent_transaction() as conn:
             agent = await self._require_agent(conn, agent_id)
+            if not agent.is_eligible_in_workspace(workspace_id):
+                raise AgentNotFound(agent_id)
             if agent.archived:
                 raise AgentArchived(agent_id)
             return await self._insert_session(conn, agent.id, title)
@@ -938,6 +1036,7 @@ class SqliteSessionStore:
 
     async def get(self, session_id: str) -> Session:
         async with self._connect() as conn:
+            await conn.execute("BEGIN")
             cursor = await conn.execute(
                 "SELECT id, title, created_at, updated_at, agent_ref FROM sessions WHERE id = ?",
                 (session_id,),
@@ -984,8 +1083,8 @@ class SqliteSessionStore:
         cursor = await conn.execute(
             """
             SELECT s.id, s.name, s.description, s.body, s.project_label
-            FROM agent_skills AS link JOIN skills AS s ON s.id = link.skill_id
-            WHERE link.agent_id = ? ORDER BY link.position
+            FROM agent_skill_attachments AS link JOIN skills AS s ON s.id = link.skill_id
+            WHERE link.agent_id = ? GROUP BY s.id ORDER BY MIN(link.position)
             """,
             (agent.id,),
         )

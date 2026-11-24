@@ -46,6 +46,14 @@
     "archived": {
       "type": "boolean"
     },
+    "workspace_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Workspace binding. Null means global. Present when agent-scope is advertised."
+    },
     "skill_ids": {
       "type": "array",
       "uniqueItems": true,
@@ -53,7 +61,17 @@
         "type": "string",
         "pattern": "^[A-Za-z0-9_-]{1,128}$"
       },
-      "description": "Ordered attached Skill IDs. Present when skills is advertised."
+      "description": "Ordered attached managed Skill IDs. Present when skills is advertised."
+    },
+    "skill_refs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 2,
+        "pattern": "^/"
+      },
+      "description": "Ordered logical Skill attachments. Present when skill-references is advertised."
     }
   },
   "additionalProperties": false,
@@ -68,6 +86,9 @@
       "archived": false,
       "skill_ids": [
         "skill-1"
+      ],
+      "skill_refs": [
+        "/Python"
       ]
     },
     {

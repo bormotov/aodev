@@ -52,7 +52,7 @@ async def test_fresh_database_gets_current_version(db_path: str) -> None:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert version == 9
+    assert version == 10
 
 
 async def test_newer_schema_is_refused(db_path: str) -> None:
@@ -176,6 +176,32 @@ async def test_session_creation_resolves_a_complete_agent_during_an_edit(db_path
     )
     assert (await editor.get(session.id)).agent == updated.snapshot()
     assert await creator.get_agent(original.id) == saved == updated
+
+
+async def test_session_selection_is_atomic_with_an_agent_scope_edit(db_path: str) -> None:
+    creator = SqliteSessionStore(db_path)
+    editor = SqliteSessionStore(db_path)
+    original = await creator.create_agent(Agent(id="agent", name="Original"))
+    scoped = replace(original, workspace_id="owner")
+
+    result, saved = await asyncio.gather(
+        creator.create_for_agent(original.id, workspace_id="other"),
+        editor.patch_agent(original.id, lambda _: scoped),
+        return_exceptions=True,
+    )
+
+    assert saved == scoped
+    sessions = (await creator.list(limit=10, agent_id=original.id)).items
+    if isinstance(result, Session):
+        assert result.agent == original.snapshot()
+        assert [session.id for session in sessions] == [result.id]
+        assert (await creator.get(result.id)).agent == scoped.snapshot()
+    else:
+        assert isinstance(result, AgentNotFound)
+        assert sessions == ()
+    with pytest.raises(AgentNotFound):
+        await creator.create_for_agent(original.id, workspace_id="other")
+    assert (await creator.list(limit=10, agent_id=original.id)).items == sessions
 
 
 async def test_concurrent_inline_creates_share_one_successor(db_path: str) -> None:

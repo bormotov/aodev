@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from aodev_core.domain import AgentConfig, SkillContext
+from aodev_core.domain import Agent, AgentConfig, Skill, SkillContext
+from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_server.skill_discovery import (
     build_disk_skill_catalog,
     discover_skill_sources,
@@ -192,3 +193,60 @@ def test_global_only_context_does_not_read_disk_skills(monkeypatch):
     resolved = resolve_effective_agent(AgentConfig(id="agent", name="Agent"), SkillContext())
     assert resolved.skills == ()
     assert calls == [None, None]
+
+
+def test_catalog_refs_resolve_live_in_the_selected_workspace_and_project(tmp_path):
+    workspace = tmp_path / "workspace"
+    nested_workspace = workspace / "nested-workspace"
+    project = nested_workspace / "project"
+    orphan = tmp_path / "orphan"
+    project_file = project / ".agents/skills/guide.md"
+    _write(project_file, "project")
+    _write(nested_workspace / ".agents/skills/guide.md", "workspace")
+    _write(nested_workspace / ".claude/skills/guide.md", "earlier layout")
+    _write(orphan / ".agents/skills/guide.md", "orphan")
+    catalog = build_disk_skill_catalog(
+        workspace, workspace_roots=(nested_workspace,), project_roots=(project, orphan)
+    )
+    workspace_entries = [item for item in catalog if item.origin == "workspace"]
+    workspace_ref = workspace_entries[0].skill_ref
+    assert {item.skill_ref for item in workspace_entries} == {workspace_ref}
+    assert workspace_ref is not None
+    project_entry = next(item for item in catalog if item.scope_label == "project")
+    assert project_entry.skill_ref is not None
+    assert next(item for item in catalog if item.scope_label == "orphan").skill_ref is None
+    parsed = SkillRef.parse(project_entry.skill_ref)
+    assert parsed.workspace_id == SkillRef.parse(workspace_ref).workspace_id
+    assert parsed.project_id == project_entry.scope_id
+    context = SkillContext(
+        parsed.workspace_id, str(nested_workspace), parsed.project_id, str(project)
+    )
+    sibling = SkillContext(parsed.workspace_id, str(nested_workspace), "sibling", str(project))
+
+    managed = Skill("managed", "guide", "Use", "managed")
+    global_attachment = SkillAttachment(managed_id=managed.id)
+    explicit = Agent("agent", "Agent").with_skill_attachments((global_attachment,))
+    pinned = explicit.snapshot(skills=(managed,))
+    assert resolve_effective_agent(pinned, context).skills == (managed,)
+
+    attachments = (
+        global_attachment,
+        SkillAttachment(ref=SkillRef.parse(workspace_ref)),
+        SkillAttachment(ref=parsed),
+    )
+    agent = explicit.with_skill_attachments(attachments).snapshot(skills=(managed,))
+    assert resolve_effective_agent(agent, context).skills[0].body == "project"
+    assert resolve_effective_agent(agent, sibling).skills[0].body == "workspace"
+    project_file.unlink()
+    assert resolve_effective_agent(agent, context).skills[0].body == "workspace"
+    _write(project_file, "restored project")
+    assert resolve_effective_agent(agent, context).skills[0].body == "restored project"
+
+    explicit_context = SkillContext(
+        "explicit-workspace", str(nested_workspace), "explicit-project", str(project)
+    )
+    explicit_catalog = build_disk_skill_catalog(
+        nested_workspace, project_roots=(project,), context=explicit_context
+    )
+    explicit_project = next(item for item in explicit_catalog if item.origin == "project")
+    assert explicit_project.skill_ref == "/explicit-workspace/explicit-project/guide"

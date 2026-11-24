@@ -105,6 +105,50 @@ async def test_agent_listing_rejects_invalid_limits(session_store: AgentStore, l
         await session_store.list_agents(limit=limit)
 
 
+async def test_agent_pages_and_selection_use_workspace_eligibility(
+    session_store: AgentStore,
+) -> None:
+    for agent_id, workspace in (("a", None), ("b", "other"), ("c", "local"), ("d", None)):
+        await session_store.create_agent(Agent(id=agent_id, name=agent_id, workspace_id=workspace))
+    await session_store.archive_agent("c")
+
+    first = await session_store.list_agents(limit=2, workspace_id="local")
+    assert [(agent.id, agent.archived) for agent in first.items] == [("a", False), ("c", True)]
+    assert first.cursor is not None
+    second = await session_store.list_agents(limit=2, cursor=first.cursor, workspace_id="local")
+    assert [agent.id for agent in second.items] == ["d"]
+    assert second.cursor is None
+    assert [agent.id for agent in (await session_store.list_agents()).items] == ["a", "d"]
+
+    assert (await session_store.create_for_agent("a", workspace_id="local")).agent_id == "a"
+    assert (await session_store.create_for_agent("b", workspace_id="other")).agent_id == "b"
+    with pytest.raises(AgentNotFound):
+        await session_store.create_for_agent("b")
+    with pytest.raises(AgentNotFound):
+        await session_store.create_for_agent("c", workspace_id="other")
+    with pytest.raises(AgentArchived):
+        await session_store.create_for_agent("c", workspace_id="local")
+
+
+async def test_inline_sessions_keep_using_global_agents_after_scope_edits(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    first = await session_store.create(AGENT)
+    await session_store.patch_agent(AGENT.id, lambda a: replace(a, workspace_id="local"))
+
+    second = await session_store.create(replace(AGENT, system_prompt="Second"))
+    assert second.agent is not None and second.agent.workspace_id is None
+    assert second.agent_id != first.agent_id
+    await session_store.patch_agent(second.agent.id, lambda a: replace(a, workspace_id="local"))
+
+    third = await session_store.create(replace(AGENT, system_prompt="Third"))
+    assert third.agent is not None and third.agent.workspace_id is None
+    assert third.agent_id not in (first.agent_id, second.agent_id)
+    assert (await session_store.create(AGENT)).agent_id == third.agent_id
+    assert (await session_store.get(first.id)).agent == replace(AGENT, workspace_id="local")
+    assert (await session_store.get(second.id)).agent == replace(second.agent, workspace_id="local")
+
+
 async def test_managed_agent_names_conflict_only_with_other_active_agents(
     session_store: AgentStore,
 ) -> None:

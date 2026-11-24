@@ -15,6 +15,7 @@ from aodev_server.composition import (
     build_tools,
     inline_agent_config,
 )
+from aodev_server.skill_discovery import resolve_skill_context
 
 DEFAULT_AGENT_ID = "agent-1"
 DEFAULT_AGENT_NAME = "aodev"
@@ -89,9 +90,5 @@ async def build_graph(
             backend_models=backend_models,
         )
         session = await store.create(agent, title=title)
-    context = skill_context or (
-        SkillContext("configured-workspace", str(workspace_root))
-        if workspace_root is not None
-        else SkillContext()
-    )
+    context = resolve_skill_context(workspace_root, skill_context)
     return Graph(loop=loop, agent=agent, session_id=session.id, skill_context=context)

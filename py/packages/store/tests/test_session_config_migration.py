@@ -18,7 +18,9 @@ from aodev_store import sqlite as sqlite_store
 async def _create_v7_database(path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     with monkeypatch.context() as v7:
         v7.setattr(sqlite_store, "SCHEMA_VERSION", 7)
-        v7.setattr(sqlite_store, "MIGRATIONS", sqlite_store.MIGRATIONS[:-2])
+        v7.setattr(
+            sqlite_store, "MIGRATIONS", tuple(m for m in sqlite_store.MIGRATIONS if m[0] <= 7)
+        )
         store = SqliteSessionStore(path)
         agent = await store.create_agent(
             Agent(id="agent-v7", name="Legacy", system_prompt="Current agent")
@@ -58,7 +60,7 @@ async def test_v8_drops_session_copy_and_preserves_references_and_history(
     path = tmp_path / "sessions.db"
     session_id = await _create_v7_database(path, monkeypatch)
 
-    assert await SqliteSessionStore(path).schema_version() == 9
+    assert await SqliteSessionStore(path).schema_version() == 10
     with closing(sqlite3.connect(path)) as db:
         columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
         assert "agent" not in columns
@@ -115,14 +117,12 @@ async def test_v8_migration_failure_preserves_v7_database(
     if failure == "existing backup":
         await asyncio.to_thread(backup.write_text, "preserve me")
     else:
-        last = sqlite_store.MIGRATIONS[-2]
         monkeypatch.setattr(
             sqlite_store,
             "MIGRATIONS",
-            (
-                *sqlite_store.MIGRATIONS[:-2],
-                (8, last[1] + " INVALID SQL;"),
-                sqlite_store.MIGRATIONS[-1],
+            tuple(
+                (version, sql + " INVALID SQL;" if version == 8 else sql)
+                for version, sql in sqlite_store.MIGRATIONS
             ),
         )
 

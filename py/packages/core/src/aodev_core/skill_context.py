@@ -1,4 +1,4 @@
-"""Pure name-based Skill resolution for an explicit session context."""
+"""Pure Skill attachment resolution for an explicit session context."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ class SkillCandidate:
 
 def agent_can_use_context(agent: Agent, context: SkillContext) -> bool:
     """Whether the active context is within a workspace-bound agent's scope."""
-    return agent.workspace_id is None or agent.workspace_id == context.workspace_id
+    return agent.is_eligible_in_workspace(context.workspace_id)
 
 
 def visible_in_context(candidate: SkillCandidate, context: SkillContext) -> bool:
@@ -49,42 +49,53 @@ def resolve_attached_skills(
     agent: Agent,
     context: SkillContext,
     candidates: tuple[SkillCandidate, ...],
-    *,
-    managed_skill_ids: tuple[str, ...] = (),
 ) -> tuple[EffectiveSkill, ...]:
-    """Resolve explicit name attachments, preferring project, workspace, then global.
-
-    Managed links contribute their current name and retain their original order.
-    The resolver never exposes un-attached candidates and skips unresolved names.
-    """
+    """Resolve eligible attachments and choose the most local match per name."""
     disk_context_allowed = agent_can_use_context(agent, context)
-    attached = list(agent.skill_names)
-    by_id = {
-        candidate.skill.id: candidate.skill
+    visible = tuple(
+        candidate
         for candidate in candidates
-        if candidate.origin == "global"
+        if visible_in_context(candidate, context)
+        and (disk_context_allowed or candidate.origin == "global")
+    )
+    attachments = agent.ordered_skill_attachments
+    managed = {
+        candidate.skill.id: candidate for candidate in visible if candidate.origin == "global"
     }
-    for skill_id in managed_skill_ids:
-        managed = by_id.get(skill_id)
-        if managed is not None:
-            attached.append(managed.name)
-    selected: list[EffectiveSkill] = []
-    seen: set[str] = set()
+    exact_ids = {
+        item.managed_id for item in attachments if item.managed_id and not item.legacy_managed
+    }
+    exact_only_ids = exact_ids - {item.managed_id for item in attachments if item.legacy_managed}
+    legacy_by_name: dict[str, list[SkillCandidate]] = {}
+    disk_by_ref: dict[tuple[str | None, str | None, str], list[SkillCandidate]] = {}
+    for candidate in visible:
+        name = candidate.skill.name.strip()
+        if candidate.origin != "global":
+            key = (candidate.workspace_id, candidate.project_id, name)
+            disk_by_ref.setdefault(key, []).append(candidate)
+        if candidate.origin != "global" or candidate.skill.id not in exact_only_ids:
+            legacy_by_name.setdefault(name, []).append(candidate)
+
     rank = {"global": 0, "workspace": 1, "project": 2}
-    for raw_name in attached:
-        name = raw_name.strip()
-        if not name or name in seen:
-            continue
-        seen.add(name)
-        matches = [
-            item
-            for item in candidates
-            if item.skill.name.strip() == name
-            and visible_in_context(item, context)
-            and (disk_context_allowed or item.origin == "global")
-        ]
+    winners: dict[str, SkillCandidate] = {}
+    for item in attachments:
+        if item.managed_id is not None:
+            target = managed.get(item.managed_id)
+            if target is None:
+                continue
+            name = target.skill.name.strip()
+            matches = legacy_by_name.get(name, []) if item.legacy_managed else [target]
+        else:
+            assert item.ref is not None
+            ref = item.ref
+            name = ref.name
+            if ref.legacy:
+                matches = legacy_by_name.get(name, [])
+            else:
+                matches = disk_by_ref.get((ref.workspace_id, ref.project_id, name), [])
         if not matches:
             continue
-        winner = min(matches, key=lambda item: (-rank[item.origin], item.skill.id))
-        selected.append(EffectiveSkill(winner.skill, winner.origin))
-    return tuple(selected)
+        current = winners.get(name)
+        pool = matches if current is None else [current, *matches]
+        winners[name] = min(pool, key=lambda item: (-rank[item.origin], item.skill.id))
+    return tuple(EffectiveSkill(item.skill, item.origin) for item in winners.values())

@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 from aodev_core.domain import Agent, AgentConfig, Skill, SkillContext
 from aodev_core.skill_context import SkillCandidate, resolve_attached_skills
+from aodev_core.skill_refs import SkillRef
 from loguru import logger
 
 SKILL_DIRECTORIES_TRUSTED = True
@@ -27,6 +28,7 @@ class DiskSkillMetadata:
     scope_label: str
     source_layout: str
     file_path: str
+    skill_ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +53,23 @@ def _inside(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _disk_scope_id(origin: str, canonical_root: Path) -> str:
+    identity = f"{origin}\0{canonical_root}"
+    return "scope-" + hashlib.sha256(identity.encode()).hexdigest()[:24]
+
+
+def resolve_skill_context(
+    workspace_root: Path | None, context: SkillContext | None = None
+) -> SkillContext:
+    """Use an explicit workspace ID or derive one from the configured root."""
+    if context is not None and context.workspace_id is not None:
+        return context
+    if workspace_root is None:
+        return SkillContext()
+    canonical = workspace_root.resolve()
+    return SkillContext(_disk_scope_id("workspace", canonical), str(canonical))
 
 
 def _parse(path: Path, fallback: str, skill_id: str) -> tuple[Skill | None, bool]:
@@ -129,8 +148,7 @@ def discover_skill_sources(
                 )
         return SkillDiscovery((), (), tuple(summaries))
 
-    scope_identity = f"{origin}\0{canonical}"
-    scope_id = "scope-" + hashlib.sha256(scope_identity.encode()).hexdigest()[:24]
+    scope_id = _disk_scope_id(origin, canonical)
     scope_label = canonical.name or "root"
     for source in _SOURCES:
         source_path = canonical / source
@@ -302,6 +320,7 @@ def build_disk_skill_catalog(
     *,
     workspace_roots: tuple[Path, ...] = (),
     project_roots: tuple[Path, ...] = (),
+    context: SkillContext | None = None,
 ) -> tuple[DiskSkillMetadata, ...]:
     """Build a stable metadata-only snapshot, deduplicated per role and root."""
     configured: list[tuple[str, Path]] = []
@@ -309,19 +328,50 @@ def build_disk_skill_catalog(
         configured.append(("workspace", workspace_root))
     configured.extend(("workspace", root) for root in workspace_roots)
     configured.extend(("project", root) for root in project_roots)
-    seen: set[tuple[str, str]] = set()
-    entries: list[DiskSkillMetadata] = []
+    roots: dict[tuple[str, Path], None] = {}
     for origin, root in configured:
         try:
             canonical = root.resolve()
         except (OSError, RuntimeError):
             canonical = root.absolute()
-        key = (origin, str(canonical))
-        if key in seen:
-            continue
-        seen.add(key)
+        roots[origin, canonical] = None
+
+    workspace_ids = {
+        root: _disk_scope_id(origin, root) for origin, root in roots if origin == "workspace"
+    }
+    if context is not None and context.workspace_root is not None:
+        explicit_workspace = Path(context.workspace_root).resolve()
+        if explicit_workspace in workspace_ids and context.workspace_id is not None:
+            workspace_ids[explicit_workspace] = context.workspace_id
+
+    entries: list[DiskSkillMetadata] = []
+    for origin, canonical in roots:
+        workspace_id = workspace_ids.get(canonical)
+        project_id = None
+        if origin == "project":
+            owner = max(
+                (root for root in workspace_ids if _inside(canonical, root)),
+                key=lambda root: len(root.parts),
+                default=None,
+            )
+            workspace_id = workspace_ids.get(owner) if owner is not None else None
+            project_id = _disk_scope_id(origin, canonical)
+            if (
+                context is not None
+                and context.project_root is not None
+                and Path(context.project_root).resolve() == canonical
+            ):
+                workspace_id = context.workspace_id
+                project_id = context.project_id
         result = discover_skill_sources(canonical, origin=origin, summarize=True)
-        entries.extend(result.catalog)
+        for item in result.catalog:
+            if workspace_id is not None:
+                item = replace(
+                    item,
+                    scope_id=project_id or workspace_id,
+                    skill_ref=str(SkillRef(item.name.strip(), workspace_id, project_id)),
+                )
+            entries.append(item)
     return tuple(sorted(entries, key=lambda item: item.id))
 
 
@@ -342,20 +392,11 @@ def resolve_effective_agent(agent: AgentConfig, context: SkillContext) -> AgentC
             project_id=context.project_id,
         ),
     )
-    durable = Agent(
-        id=agent.id,
-        name=agent.name,
-        system_prompt=agent.system_prompt,
-        max_steps=agent.max_steps,
-        backend_id=agent.backend_id,
-        model=agent.model,
-        workspace_id=agent.workspace_id,
+    durable = replace(
+        Agent.from_snapshot(agent),
         skill_ids=tuple(skill.id for skill in agent.skills),
-        skill_names=agent.skill_names,
     )
-    effective = resolve_attached_skills(
-        durable, context, tuple(candidates), managed_skill_ids=durable.skill_ids
-    )
+    effective = resolve_attached_skills(durable, context, candidates)
     return replace(
         agent,
         skills=tuple(item.skill for item in effective),

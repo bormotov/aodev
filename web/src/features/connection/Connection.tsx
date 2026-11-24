@@ -8,6 +8,7 @@ export interface ConnectionInfo {
   implementation: string;
   version: string;
   capabilities: string[];
+  active_workspace_id?: string | null;
 }
 const TOKEN_KEY = "aodev.token";
 const URL_KEY = "aodev.url";

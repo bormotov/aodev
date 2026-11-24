@@ -8,8 +8,79 @@ import pytest
 from aodev_core.domain import Agent, Skill
 from aodev_core.errors import SkillConflict, SkillNotFound
 from aodev_core.protocols import SkillStore
+from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from aodev_store import sqlite as sqlite_store
+
+
+async def test_mixed_attachments_preserve_order_and_managed_links(
+    skill_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    first = await skill_store.create_skill(Skill("first", "First", "Use", "body"))
+    second = await skill_store.create_skill(Skill("second", "Second", "Use", "body"))
+    attachments = (
+        SkillAttachment(managed_id=first.id),
+        SkillAttachment(ref=SkillRef.parse("/workspace/project/guide")),
+        SkillAttachment(managed_id=second.id, legacy_managed=True),
+    )
+    agent = await skill_store.create_agent(
+        Agent("mixed", "Mixed").with_skill_attachments(attachments)
+    )
+    with pytest.raises(SkillNotFound):
+        await skill_store.patch_agent(
+            agent.id,
+            lambda current: replace(current, name="Changed").with_skill_attachments(
+                (*attachments, SkillAttachment(managed_id="missing"))
+            ),
+        )
+    assert await skill_store.get_agent(agent.id) == agent
+    await skill_store.update_skill(replace(first, name="Renamed"))
+    session = await skill_store.create_for_agent(agent.id)
+    assert session.agent is not None
+    assert session.agent.skill_attachments == attachments
+    assert [skill.name for skill in session.agent.skills] == ["Renamed", "Second"]
+    await skill_store.archive_agent(agent.id)
+    with pytest.raises(SkillConflict):
+        await skill_store.delete_skill(first.id)
+
+
+async def test_v9_migrates_names_before_managed_ids_in_archived_agents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "mixed.db"
+    with monkeypatch.context() as legacy:
+        legacy.setattr(sqlite_store, "SCHEMA_VERSION", 9)
+        legacy.setattr(sqlite_store, "MIGRATIONS", sqlite_store.MIGRATIONS[:-1])
+        old = SqliteSessionStore(path)
+        first = await old.create_skill(Skill("first", "First", "Use", "body"))
+        second = await old.create_skill(Skill("second", "Second", "Use", "body"))
+        original = await old.create_agent(
+            Agent(
+                "archived",
+                "Archived",
+                archived=True,
+                workspace_id="workspace",
+                skill_ids=(second.id, first.id),
+                skill_names=("missing", "guide"),
+            )
+        )
+        await old.aclose()
+    upgraded = SqliteSessionStore(path)
+    assert await upgraded.schema_version() == 10
+    agent = await upgraded.get_agent(original.id)
+    assert agent == original
+    assert agent.ordered_skill_attachments == (
+        SkillAttachment(ref=SkillRef.parse("/*/missing")),
+        SkillAttachment(ref=SkillRef.parse("/*/guide")),
+        SkillAttachment(managed_id=second.id, legacy_managed=True),
+        SkillAttachment(managed_id=first.id, legacy_managed=True),
+    )
+    with pytest.raises(SkillConflict):
+        await upgraded.delete_skill(second.id)
+    with closing(sqlite3.connect(f"{path}.bak-9")) as backup:
+        assert backup.execute("PRAGMA user_version").fetchone() == (9,)
+        assert backup.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    await upgraded.aclose()
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -60,12 +131,14 @@ async def test_v6_skill_migration_and_session_config_migration(
     all_migrations = sqlite_store.MIGRATIONS
     with monkeypatch.context() as legacy:
         legacy.setattr(sqlite_store, "SCHEMA_VERSION", 6)
-        legacy.setattr(sqlite_store, "MIGRATIONS", all_migrations[:-3])
+        legacy.setattr(sqlite_store, "MIGRATIONS", tuple(m for m in all_migrations if m[0] <= 6))
         agent = await store.create_agent(Agent("legacy", "Legacy"))
 
     with monkeypatch.context() as skill_migration:
         skill_migration.setattr(sqlite_store, "SCHEMA_VERSION", 7)
-        skill_migration.setattr(sqlite_store, "MIGRATIONS", all_migrations[:-2])
+        skill_migration.setattr(
+            sqlite_store, "MIGRATIONS", tuple(m for m in all_migrations if m[0] <= 7)
+        )
         assert await store.schema_version() == 7
         session_id = "legacy-session"
         async with store._connect() as conn:
@@ -100,21 +173,20 @@ async def test_v6_skill_migration_and_session_config_migration(
         monkeypatch.setattr(
             sqlite_store,
             "MIGRATIONS",
-            (
-                *all_migrations[:-2],
-                (8, all_migrations[-2][1] + " INVALID SQL;"),
-                all_migrations[-1],
+            tuple(
+                (version, sql + " INVALID SQL;" if version == 8 else sql)
+                for version, sql in all_migrations
             ),
         )
         with pytest.raises(sqlite3.OperationalError):
             await store.schema_version()
     else:
-        assert await store.schema_version() == 9
+        assert await store.schema_version() == 10
         assert await store.get_agent(agent.id) == agent
         assert (await store.get(session_id)).agent == agent.snapshot()
 
     with closing(sqlite3.connect(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (7 if fail else 9,)
+        assert db.execute("PRAGMA user_version").fetchone() == (7 if fail else 10,)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         tables = db.execute("SELECT name FROM sqlite_master WHERE name = 'skills'").fetchall()
         assert tables
@@ -273,7 +345,7 @@ async def test_attachment_delete_and_capture_races(
             await skill_store.get_skill(skill.id)
 
 
-async def test_archived_reference_and_schema_nine_reopen(
+async def test_archived_reference_survives_reopen(
     skill_store: InMemorySessionStore | SqliteSessionStore,
 ) -> None:
     skill = await skill_store.create_skill(Skill("skill", "Name", "Use", "body"))
@@ -289,7 +361,7 @@ async def test_archived_reference_and_schema_nine_reopen(
         path = skill_store.db_path
         await skill_store.aclose()
         reopened = SqliteSessionStore(path)
-        assert await reopened.schema_version() == 9
+        assert await reopened.schema_version() == 10
         assert await reopened.get(session.id) == session
         assert await reopened.get_skill(skill.id) == skill
         assert not path.with_suffix(".db.bak-7").exists()
@@ -321,7 +393,7 @@ async def test_v8_to_v9_migration_preserves_managed_links_sessions_and_history(
     all_migrations = sqlite_store.MIGRATIONS
     with monkeypatch.context() as legacy:
         legacy.setattr(sqlite_store, "SCHEMA_VERSION", 8)
-        legacy.setattr(sqlite_store, "MIGRATIONS", all_migrations[:-1])
+        legacy.setattr(sqlite_store, "MIGRATIONS", tuple(m for m in all_migrations if m[0] <= 8))
         old = SqliteSessionStore(path)
         skill = await old.create_skill(Skill("managed", "Managed", "Use", "body"))
         agent = await old.create_agent(Agent("agent", "Agent", skill_ids=(skill.id,)))
@@ -355,7 +427,7 @@ async def test_v8_to_v9_migration_preserves_managed_links_sessions_and_history(
         await old.aclose()
 
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == 9
+    assert await upgraded.schema_version() == 10
     assert (await upgraded.get_agent(agent.id)).skill_ids == (skill.id,)
     assert (await upgraded.get(session_id)).messages[0].id == "history"
     with closing(sqlite3.connect(f"{path}.bak-8")) as backup:

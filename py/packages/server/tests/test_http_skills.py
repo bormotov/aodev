@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -9,6 +10,8 @@ from pathlib import Path
 import httpx
 import jsonschema
 import pytest
+from aodev_core.domain import Agent, SkillContext
+from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_server.skill_discovery import DiskSkillMetadata
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from referencing import Registry, Resource
@@ -233,7 +236,10 @@ def test_agent_skill_validation_and_live_session_values(skill_client: TestClient
     )
     path = f"/v1/agents/{agent['id']}"
     session = checked(client.post("/v1/sessions", json={"agent_id": agent["id"]}), 201, "session")
-    assert session["agent"]["skills"] == [first, second]
+    assert session["agent"]["skills"] == [
+        {key: value for key, value in skill.items() if key != "skill_ref"}
+        for skill in (first, second)
+    ]
     assert (
         checked(client.delete(f"/v1/skills/{first['id']}"), 409, "problem")["code"]
         == "skill_in_use"
@@ -266,9 +272,15 @@ def test_agent_skill_validation_and_live_session_values(skill_client: TestClient
         client.patch(f"/v1/skills/{first['id']}", json={"body": "new"}, headers=MERGE), 200, "skill"
     )
     refreshed = checked(client.get(f"/v1/sessions/{session['id']}"), 200, "session")
-    assert refreshed["agent"]["skills"] == [changed, second]
+    assert refreshed["agent"]["skills"] == [
+        {key: value for key, value in skill.items() if key != "skill_ref"}
+        for skill in (changed, second)
+    ]
     newer = checked(client.post("/v1/sessions", json={"agent_id": agent["id"]}), 201, "session")
-    assert newer["agent"]["skills"] == [changed, second]
+    assert newer["agent"]["skills"] == [
+        {key: value for key, value in skill.items() if key != "skill_ref"}
+        for skill in (changed, second)
+    ]
     assert checked(client.patch(path, json={}, headers=MERGE), 200, "agent") == agent
     detached = checked(client.patch(path, json={"skill_ids": []}, headers=MERGE), 200, "agent")
     assert detached["skill_ids"] == []
@@ -297,3 +309,85 @@ def test_agent_skill_validation_and_live_session_values(skill_client: TestClient
         checked(client.patch(path, json={"skill_ids": []}, headers=MERGE), 409, "problem")["code"]
         == "agent_archived"
     )
+
+
+def test_qualified_attachments_keep_unavailable_refs_and_validate_scope(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = SqliteSessionStore(tmp_path / "app.db")
+    existing = Agent("agent", "Agent").with_skill_attachments(
+        (SkillAttachment(ref=SkillRef.parse("/other/missing")),)
+    )
+    asyncio.run(store.create_agent(existing))
+    snapshot = (
+        DiskSkillMetadata(
+            "disk-local",
+            "Guide",
+            "Local",
+            "workspace",
+            "here",
+            "Here",
+            "flat",
+            "guide.md",
+            skill_ref="/here/Guide",
+        ),
+    )
+    with TestClient(
+        _build_app(
+            store=store,
+            backends={"stub": FakeBackend()},
+            disk_skills_snapshot=snapshot,
+            skill_context=SkillContext("here", str(workspace)),
+        )
+    ) as client:
+        managed = create(client, "Guide")
+        assert (
+            checked(client.get("/v1/disk-skills"), 200, "disk_skill_page")["items"][0]["skill_ref"]
+            == "/here/Guide"
+        )
+        path = "/v1/agents/agent"
+        mixed = ["/other/missing", managed["skill_ref"], "/here/Guide"]
+        agent = checked(client.patch(path, json={"skill_refs": mixed}, headers=MERGE), 200, "agent")
+        assert agent["skill_refs"] == mixed
+        assert agent["skill_ids"] == [managed["id"]]
+        error = client.patch(path, json={"workspace_id": "here", "name": "New"}, headers=MERGE)
+        assert checked(error, 400, "problem")["code"] == "validation_error"
+        assert client.get(path).json() == agent
+        error = client.patch(path, json={"skill_refs": ["/*/Guide"]}, headers=MERGE)
+        assert checked(error, 400, "problem")["code"] == "validation_error"
+
+        scoped = checked(
+            client.patch(
+                path, json={"workspace_id": "here", "skill_refs": mixed[1:]}, headers=MERGE
+            ),
+            200,
+            "agent",
+        )
+        assert scoped["skill_refs"] == mixed[1:]
+        legacy = checked(
+            client.patch(path, json={"skill_ids": [managed["id"]]}, headers=MERGE), 200, "agent"
+        )
+        assert legacy == scoped
+        cleared = checked(client.patch(path, json={"skill_ids": []}, headers=MERGE), 200, "agent")
+        assert cleared["skill_refs"] == ["/here/Guide"]
+
+        client.post(path + "/archive")
+        archived = client.patch(path, json={"skill_refs": []}, headers=MERGE)
+        assert checked(archived, 409, "problem")["code"] == "agent_archived"
+
+
+def test_legacy_skill_ref_round_trips(skill_client: TestClient) -> None:
+    managed = create(skill_client, "Guide")
+    agent = checked(
+        skill_client.post(
+            "/v1/agents",
+            json={"name": "Legacy", "backend_id": "stub", "skill_ids": [managed["id"]]},
+        ),
+        201,
+        "agent",
+    )
+    assert agent["skill_refs"] == [f"/*/Guide~{managed['id']}"]
+    response = skill_client.patch(
+        f"/v1/agents/{agent['id']}", json={"skill_refs": agent["skill_refs"]}, headers=MERGE
+    )
+    assert checked(response, 200, "agent") == agent

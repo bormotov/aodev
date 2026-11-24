@@ -43,7 +43,7 @@ from aodev_server.api.mappers import event_from_core, turn_to_dto
 from aodev_server.api.models import event as event_models
 from aodev_server.composition import build_tools
 from aodev_server.config import ServerSettings
-from aodev_server.skill_discovery import resolve_effective_agent
+from aodev_server.skill_discovery import resolve_effective_agent, resolve_skill_context
 
 AGENT_ID = "agent-1"
 AGENT_NAME = "aodev"
@@ -130,11 +130,7 @@ class TurnRunner:
         self._tools = tools
         self._memory = memory if memory is not None else StubMemory()
         self._workspace_root = workspace_root
-        self._skill_context = skill_context or (
-            SkillContext("configured-workspace", str(workspace_root))
-            if workspace_root is not None
-            else SkillContext()
-        )
+        self._skill_context = resolve_skill_context(workspace_root, skill_context)
         self._exec_enabled = exec_enabled
         self._edit_enabled = edit_enabled
         self._write_enabled = write_enabled
@@ -333,19 +329,7 @@ class TurnRunner:
         user_message: Message,
         backend: InferenceBackend,
     ) -> None:
-        workspace_root = (
-            Path(self._skill_context.workspace_root)
-            if self._skill_context.workspace_root is not None
-            else self._workspace_root
-        )
-        context = self._skill_context
-        if context.workspace_root is None and workspace_root is not None:
-            context = replace(
-                context,
-                workspace_id=context.workspace_id or "configured-workspace",
-                workspace_root=str(workspace_root),
-            )
-        agent = resolve_effective_agent(agent, context)
+        agent = resolve_effective_agent(agent, self._skill_context)
         if self._tools is not None:
             tools = self._tools
         else:

@@ -13,10 +13,20 @@ import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
 import { useBackendModelCatalog } from "../backends/useBackendModelCatalog";
 import type { ConnectionInfo } from "../connection/Connection";
-import { useSkills } from "../skills/useSkills";
+import { useDiskSkills, useSkills } from "../skills/useSkills";
 import { fetchAffectedChats } from "./affectedChats";
 
 type Agent = components["schemas"]["Agent"];
+
+function legacyManagedId(ref: string): string | undefined {
+  const separator = ref.lastIndexOf("~");
+  if (!ref.startsWith("/*/") || separator < 0) return;
+  try {
+    return decodeURIComponent(ref.slice(separator + 1));
+  } catch {
+    return;
+  }
+}
 
 export function Agents({
   connection,
@@ -35,8 +45,9 @@ export function Agents({
   const [archiving, setArchiving] = useState<Agent | null>(null);
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
+  const workspaceId = connection.active_workspace_id ?? null;
   const agents = useInfiniteQuery({
-    queryKey: ["agents", connection.baseUrl],
+    queryKey: ["agents", connection.baseUrl, workspaceId],
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
       const result = await api.GET("/agents", {
@@ -208,23 +219,106 @@ function AgentForm({
   const [model, setModel] = useState(agent?.model ?? "");
   const [prompt, setPrompt] = useState(agent?.system_prompt ?? "");
   const [steps, setSteps] = useState(agent?.max_steps ?? 100);
+  const scopeSupported = connection.capabilities.includes("agent-scope");
+  const workspaceId = connection.active_workspace_id ?? null;
+  const [scope, setScope] = useState<"global" | "workspace">(
+    agent?.workspace_id ? "workspace" : "global",
+  );
   const skillsSupported = connection.capabilities.includes("skills");
-  const originalSkillIds = agent?.skill_ids ?? [];
-  const [skillIds, setSkillIds] = useState<string[]>(originalSkillIds);
+  const skillRefsSupported =
+    connection.capabilities.includes("skill-references");
+  const diskSkillsSupported =
+    skillRefsSupported && connection.capabilities.includes("disk-skills");
+  const originalSkills =
+    (skillRefsSupported ? agent?.skill_refs : agent?.skill_ids) ?? [];
+  const [skillSelection, setSkillSelection] =
+    useState<string[]>(originalSkills);
+  const selectedManagedIds = skillRefsSupported
+    ? [
+        ...new Set(
+          skillSelection.map(legacyManagedId).filter((id) => id !== undefined),
+        ),
+      ]
+    : skillSelection;
   const skillCatalogue = useSkills(
     api,
     connection.baseUrl,
-    skillIds,
+    selectedManagedIds,
     skillsSupported,
   );
+  const diskCatalogue = useDiskSkills(
+    api,
+    connection.baseUrl,
+    diskSkillsSupported,
+  );
+  const selectedWorkspace = scope === "workspace" ? workspaceId : null;
+  const skillOptions = new Map<
+    string,
+    { name: string; description: string; scope?: string }
+  >();
+  for (const skill of skillCatalogue.skills) {
+    const key = skillRefsSupported ? skill.skill_ref : skill.id;
+    if (key)
+      skillOptions.set(key, {
+        name: skill.name,
+        description: skill.description,
+        scope: skillRefsSupported ? ui.globalScope : undefined,
+      });
+  }
+  for (const skill of diskCatalogue.skills) {
+    const ref = skill.skill_ref;
+    if (
+      diskSkillsSupported &&
+      ref &&
+      (!selectedWorkspace || ref.split("/")[1] === selectedWorkspace)
+    ) {
+      skillOptions.set(ref, {
+        name: skill.name,
+        description: skill.description,
+        scope: ui.diskSkillScope(
+          skill.origin === "project" ? ui.projectScope : ui.workspaceScope,
+          skill.scope_label,
+        ),
+      });
+    }
+  }
+  for (const key of [...originalSkills, ...skillSelection]) {
+    if (skillOptions.has(key)) continue;
+    const id = skillRefsSupported ? legacyManagedId(key) : key;
+    const managed = id
+      ? (skillCatalogue.skills.find((skill) => skill.id === id) ??
+        skillCatalogue.selectedById.get(id))
+      : undefined;
+    const legacy = skillRefsSupported && key.startsWith("/*/");
+    skillOptions.set(key, {
+      name: managed?.name ?? key,
+      description: managed?.description ?? (legacy ? "" : ui.skillUnavailable),
+      scope: legacy ? ui.legacySkillLookup : undefined,
+    });
+  }
+  const optionLabel = (option: { name: string; scope?: string }) =>
+    JSON.stringify([option.name, option.scope]);
+  const labelCounts = new Map<string, number>();
+  for (const option of skillOptions.values()) {
+    const label = optionLabel(option);
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  }
+  function refreshSkills() {
+    void skillCatalogue.query.refetch();
+    if (diskSkillsSupported) void diskCatalogue.query.refetch();
+  }
   const affectedChats = useQuery({
     queryKey: ["affected-chats", connection.baseUrl, agent?.id],
     enabled: !!agent,
     queryFn: ({ signal }) => fetchAffectedChats(api, agent?.id ?? "", signal),
   });
   const skillsChanged =
-    skillIds.length !== originalSkillIds.length ||
-    skillIds.some((id, index) => id !== originalSkillIds[index]);
+    skillSelection.length !== originalSkills.length ||
+    skillSelection.some((id, index) => id !== originalSkills[index]);
+  const skillFields = skillRefsSupported
+    ? { skill_refs: skillSelection }
+    : { skill_ids: skillSelection };
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
   const selectedBackend = backends.find((item) => item.id === backend);
@@ -244,12 +338,14 @@ function AgentForm({
     !savedBindingCanBeRetained;
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (saving) return;
     setError("");
     setProblem(undefined);
     if (!name.trim() || !Number.isInteger(steps) || steps < 1) {
       setError(ui.agentInvalidForm);
       return;
     }
+    setSaving(true);
     try {
       if (!agent) {
         const body: components["schemas"]["AgentCreate"] = {
@@ -258,7 +354,10 @@ function AgentForm({
           model: model || null,
           system_prompt: prompt,
           max_steps: steps,
-          ...(skillsSupported ? { skill_ids: skillIds } : {}),
+          ...(scopeSupported && scope === "workspace" && workspaceId
+            ? { workspace_id: workspaceId }
+            : {}),
+          ...(skillsSupported ? skillFields : {}),
         };
         const result = await api.POST("/agents", {
           body,
@@ -273,7 +372,12 @@ function AgentForm({
           body.model = model || null;
         if (prompt !== agent.system_prompt) body.system_prompt = prompt;
         if (steps !== agent.max_steps) body.max_steps = steps;
-        if (skillsSupported && skillsChanged) body.skill_ids = skillIds;
+        if (
+          scopeSupported &&
+          scope !== (agent.workspace_id ? "workspace" : "global")
+        )
+          body.workspace_id = scope === "workspace" ? workspaceId : null;
+        if (skillsSupported && skillsChanged) Object.assign(body, skillFields);
         if (Object.keys(body).length) {
           const result = await api.PATCH("/agents/{agent_id}", {
             params: { path: { agent_id: agent.id } },
@@ -290,6 +394,8 @@ function AgentForm({
       e instanceof ApiError && e.problem
         ? setProblem(e.problem)
         : setError(e instanceof Error ? e.message : ui.agentSaveError);
+    } finally {
+      setSaving(false);
     }
   }
   return (
@@ -300,9 +406,7 @@ function AgentForm({
         <ProblemNotice
           problem={problem}
           onRetry={
-            problem.code === "skill_not_found"
-              ? () => void skillCatalogue.query.refetch()
-              : undefined
+            problem.code === "skill_not_found" ? refreshSkills : undefined
           }
         />
       )}
@@ -315,6 +419,22 @@ function AgentForm({
             required
           />
         </label>
+        {scopeSupported && (
+          <label>
+            {ui.agentScope}
+            <select
+              value={scope}
+              onChange={(event) =>
+                setScope(event.target.value as "global" | "workspace")
+              }
+            >
+              <option value="global">{ui.globalScope}</option>
+              <option value="workspace" disabled={!workspaceId}>
+                {ui.workspaceScope}
+              </option>
+            </select>
+          </label>
+        )}
         <label>
           {ui.backend}
           <select
@@ -387,67 +507,75 @@ function AgentForm({
                 </Button>
               </p>
             )}
-            {[
-              ...skillCatalogue.skills,
-              ...skillIds
-                .filter(
-                  (id) => !skillCatalogue.skills.some((item) => item.id === id),
-                )
-                .map(
-                  (id) =>
-                    skillCatalogue.selectedById.get(id) ??
-                    ({
-                      id,
-                      name: id,
-                      description: ui.skillUnavailable,
-                    } as const),
-                ),
-            ].map((skill) => (
-              <label key={skill.id} className="skill-option">
+            {diskSkillsSupported && diskCatalogue.query.isPending && (
+              <p>{ui.loadingDiskSkills}</p>
+            )}
+            {diskSkillsSupported && diskCatalogue.query.isError && (
+              <p role="alert">
+                {ui.diskSkillsLoadError}{" "}
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void diskCatalogue.query.refetch()}
+                >
+                  {ui.refresh}
+                </Button>
+              </p>
+            )}
+            {[...skillOptions].map(([key, skill]) => (
+              <label key={key} className="skill-option">
                 <input
                   type="checkbox"
-                  checked={skillIds.includes(skill.id)}
+                  checked={skillSelection.includes(key)}
                   onChange={(event) =>
-                    setSkillIds((current) =>
+                    setSkillSelection((current) =>
                       event.target.checked
-                        ? current.includes(skill.id)
-                          ? current
-                          : [...current, skill.id]
-                        : current.filter((id) => id !== skill.id),
+                        ? [...current, key]
+                        : current.filter((ref) => ref !== key),
                     )
                   }
                 />
                 <span>
                   <strong>{skill.name}</strong>
-                  <span className="session-meta">{skill.description}</span>
+                  {skill.scope && (
+                    <span className="session-meta">{skill.scope}</span>
+                  )}
+                  {skillRefsSupported &&
+                    (labelCounts.get(optionLabel(skill)) ?? 0) > 1 && (
+                      <code className="session-meta">{key}</code>
+                    )}
+                  {skill.description && (
+                    <span className="session-meta">{skill.description}</span>
+                  )}
                 </span>
               </label>
             ))}
-            {skillIds
-              .filter((id) => skillCatalogue.selectedErrors.has(id))
-              .map((id) => (
-                <p key={id} role="alert">
-                  {ui.selectedSkillUnavailable(id)}{" "}
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => void skillCatalogue.refreshSelected(id)}
-                  >
-                    {ui.refresh}
-                  </Button>{" "}
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() =>
-                      setSkillIds((current) =>
-                        current.filter((value) => value !== id),
-                      )
-                    }
-                  >
-                    {ui.removeSkill}
-                  </Button>
-                </p>
-              ))}
+            {!skillRefsSupported &&
+              skillSelection
+                .filter((id) => skillCatalogue.selectedErrors.has(id))
+                .map((id) => (
+                  <p key={id} role="alert">
+                    {ui.selectedSkillUnavailable(id)}{" "}
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => void skillCatalogue.refreshSelected(id)}
+                    >
+                      {ui.refresh}
+                    </Button>{" "}
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() =>
+                        setSkillSelection((current) =>
+                          current.filter((value) => value !== id),
+                        )
+                      }
+                    >
+                      {ui.removeSkill}
+                    </Button>
+                  </p>
+                ))}
             {skillCatalogue.query.hasNextPage && (
               <Button
                 type="button"
@@ -455,7 +583,17 @@ function AgentForm({
                 onClick={() => void skillCatalogue.query.fetchNextPage()}
                 disabled={skillCatalogue.query.isFetchingNextPage}
               >
-                {ui.loadMore}
+                {diskSkillsSupported ? ui.loadMoreManagedSkills : ui.loadMore}
+              </Button>
+            )}
+            {diskSkillsSupported && diskCatalogue.query.hasNextPage && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void diskCatalogue.query.fetchNextPage()}
+                disabled={diskCatalogue.query.isFetchingNextPage}
+              >
+                {ui.loadMoreDiskSkills}
               </Button>
             )}
           </fieldset>
@@ -556,7 +694,10 @@ function AgentForm({
             )}
           </section>
         )}
-        <Button type="submit" disabled={selectedCatalogModelUnavailable}>
+        <Button
+          type="submit"
+          disabled={saving || selectedCatalogModelUnavailable}
+        >
           {ui.save}
         </Button>{" "}
         <Button type="button" onClick={onClose}>

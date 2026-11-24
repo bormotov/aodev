@@ -323,6 +323,7 @@ paths:
         Reports the API version, the implementation name and the set of
         capabilities it supports. Conformance suites gate tests on these
         capabilities; core capabilities are mandatory.
+        With agent-scope, active_workspace_id identifies the active workspace or is null.
       security: []
       responses:
         '200':
@@ -700,7 +701,10 @@ paths:
         - agents
       operationId: listAgents
       summary: List agents
-      description: Returns agents in ascending ID order, including archived agents.
+      description: |
+        Returns eligible agents in ascending ID order, including archived agents.
+        With agent-scope, eligibility includes global agents and agents bound to
+        the active workspace. Filtering happens before pagination.
       security:
         - bearerAuth: []
       parameters:
@@ -729,6 +733,8 @@ paths:
       description: |
         The backend must be configured. An explicit model must match its configured binding or an
         exact identifier in its live catalog when discovery is supported. Null selects the backend default.
+        With agent-scope, omitted or null workspace_id creates a global agent.
+        An invalid workspace_id or an ID that does not match the active workspace returns validation_error.
       security:
         - bearerAuth: []
       requestBody:
@@ -799,6 +805,8 @@ paths:
         A newly supplied binding must match the resulting backend's configured binding
         or an exact identifier in its live catalog when discovery is supported.
         An unchanged backend and model can be retained even if the model has since disappeared.
+        With agent-scope, omitted workspace_id preserves scope and null sets global scope.
+        An invalid workspace_id or an ID that does not match the active workspace returns validation_error.
       security:
         - bearerAuth: []
       requestBody:
@@ -901,6 +909,9 @@ paths:
         are persisted to a durable agent for compatibility. The session keeps
         an agent reference; its response resolves the agent's current
         configuration and attached Skills.
+        With agent-scope, an agent bound outside the active workspace is
+        ineligible and returns 404 agent_not_found. Existing sessions retain
+        their agent reference when the agent's scope changes.
       security:
         - bearerAuth: []
       requestBody:
@@ -1297,6 +1308,11 @@ components:
           type: string
           minLength: 1
           description: Source-relative path; never an absolute server path.
+        skill_ref:
+          type: string
+          minLength: 2
+          pattern: ^/
+          description: Logical attachment path when the scope can be identified.
       additionalProperties: false
 
     DiskSkillPage:
@@ -1340,6 +1356,11 @@ components:
           - string
           - 'null'
           description: Reserved metadata.
+        skill_ref:
+          type: string
+          minLength: 2
+          pattern: ^/
+          description: Canonical managed attachment path when skill-references is advertised.
       additionalProperties: false
     SkillCreate:
       type: object
@@ -1439,13 +1460,25 @@ components:
           description: Maximum number of backend calls per turn.
         archived:
           type: boolean
+        workspace_id:
+          type: ["string", "null"]
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Workspace binding. Null means global. Present when agent-scope is advertised.
         skill_ids:
           type: array
           uniqueItems: true
           items:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,128}$
-          description: Ordered attached Skill IDs. Present when skills is advertised.
+          description: Ordered attached managed Skill IDs. Present when skills is advertised.
+        skill_refs:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 2
+            pattern: ^/
+          description: Ordered logical Skill attachments. Present when skill-references is advertised.
       additionalProperties: false
     AgentCreate:
       type: object
@@ -1478,13 +1511,27 @@ components:
           minimum: 1
           description: Maximum number of backend calls per turn.
           default: 100
+        workspace_id:
+          type: ["string", "null"]
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Requires agent-scope. A non-null ID must match the active workspace. Omission or null creates a global agent.
         skill_ids:
           type: array
           uniqueItems: true
           items:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,128}$
-          description: Ordered attached Skill IDs. Present when skills is advertised. Omission defaults to an empty array.
+          description: Ordered managed Skill IDs. Omission defaults to an empty array. Use one attachment field per request.
+        skill_refs:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 2
+            pattern: ^/
+          description: Requires skill-references. Ordered logical Skill attachments. Use one attachment field per request.
+      not:
+        required: [skill_ids, skill_refs]
       additionalProperties: false
     AgentPatch:
       type: object
@@ -1511,13 +1558,27 @@ components:
           type: integer
           minimum: 1
           description: Maximum number of backend calls per turn.
+        workspace_id:
+          type: ["string", "null"]
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Requires agent-scope. Omission preserves scope. Null sets global scope. A non-null ID must match the active workspace.
         skill_ids:
           type: array
           uniqueItems: true
           items:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,128}$
-          description: Ordered attached Skill IDs. Present when skills is advertised.
+          description: Replaces the managed Skill ID subset. Use one attachment field per request.
+        skill_refs:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 2
+            pattern: ^/
+          description: Requires skill-references. Replaces the full ordered attachment list. Use one attachment field per request.
+      not:
+        required: [skill_ids, skill_refs]
       additionalProperties: false
     AgentPage:
       type: object
@@ -2206,11 +2267,15 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Includes backend-model-catalog when model discovery is supported.
+          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, backend-model-catalog, skills, disk-skills]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references]
           uniqueItems: true
+        active_workspace_id:
+          type: ["string", "null"]
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque active workspace ID, or null without an active workspace. Present when agent-scope is advertised.
       additionalProperties: false
 
     Inventory:

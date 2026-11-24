@@ -47,10 +47,12 @@ from aodev_core.protocols import (
     AgentStore,
     BackendModelCatalog,
     ManagedSkillStore,
+    ResolveSkillAttachments,
     SessionStore,
     ToolRegistry,
     TurnStore,
 )
+from aodev_core.skill_refs import SkillRef, managed_skill_paths
 from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
 from loguru import logger
 from pydantic import ValidationError
@@ -89,6 +91,12 @@ from aodev_server.api.models.skill_create import SkillCreate
 from aodev_server.api.models.skill_patch import SkillPatch
 from aodev_server.api.models.system_config import SystemConfig
 from aodev_server.api.models.system_config_sources import SystemConfigSources
+from aodev_server.api.skill_attachments import (
+    InvalidSkillAttachment,
+    attachment_path,
+    replace_managed_attachments,
+    resolve_skill_attachments,
+)
 from aodev_server.composition import backend_model_bindings, inline_agent_config
 from aodev_server.config import ServerSettings, _is_loopback
 from aodev_server.config_snapshot import ConfigSnapshot
@@ -98,7 +106,7 @@ from aodev_server.local_token import TokenError, read_token
 from aodev_server.managed_config import ManagedRevisionConflict
 from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.runtime.turn_runner import TurnRunner
-from aodev_server.skill_discovery import DiskSkillMetadata
+from aodev_server.skill_discovery import DiskSkillMetadata, resolve_skill_context
 from aodev_server.system_config import project_config_changes, project_pending_config
 
 
@@ -588,6 +596,8 @@ def create_app(
     ``system-configuration`` capability is advertised.
     """
 
+    resolved_skill_context = resolve_skill_context(workspace_root, skill_context)
+    active_workspace_id = resolved_skill_context.workspace_id
     runner = TurnRunner(
         store=store,
         turn_store=turn_store,
@@ -595,7 +605,7 @@ def create_app(
         memory=memory_obj,
         tools=tools,
         workspace_root=workspace_root,
-        skill_context=skill_context,
+        skill_context=resolved_skill_context,
         exec_enabled=exec_enabled,
         edit_enabled=edit_enabled,
         write_enabled=write_enabled,
@@ -619,6 +629,9 @@ def create_app(
     agents_supported = isinstance(store, AgentStore)
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
     disk_skills_supported = skills_supported and disk_skills_snapshot is not None
+    disk_skill_paths = {
+        item.skill_ref for item in disk_skills_snapshot or () if item.skill_ref is not None
+    }
     effective_backend_configs: Mapping[str, BackendConfig] = (
         backend_configs
         if backend_configs is not None
@@ -645,9 +658,9 @@ def create_app(
             "system-inventory",
         ]
         if agents_supported:
-            capabilities.append("agents")
+            capabilities.extend(("agents", "agent-scope"))
         if skills_supported:
-            capabilities.append("skills")
+            capabilities.extend(("skills", "skill-references"))
         if disk_skills_supported:
             capabilities.append("disk-skills")
         if catalog_backend_ids:
@@ -662,7 +675,10 @@ def create_app(
                 version="1.0.0",
                 implementation="python-mvp",
                 capabilities=capabilities,
-            ).model_dump(mode="json"),
+                active_workspace_id=active_workspace_id,
+            ).model_dump(
+                mode="json", exclude=None if agents_supported else {"active_workspace_id"}
+            ),
         )
 
     async def get_me(request: Request) -> Response:
@@ -973,6 +989,38 @@ def create_app(
             detail=title,
         )
 
+    async def _managed_skill_json(skills: tuple[Skill, ...]) -> list[dict[str, object]]:
+        if not skills:
+            return []
+        catalog = {skill.id: skill for skill in await store.list_skills()}
+        catalog.update((skill.id, skill) for skill in skills)
+        paths = managed_skill_paths(tuple(catalog.values()))
+        return [{**asdict(skill), "skill_ref": paths[skill.id]} for skill in skills]
+
+    async def _agent_json(agents: tuple[Agent, ...]) -> list[dict[str, object]]:
+        if not skills_supported:
+            return [
+                agent_to_dto(agent).model_dump(mode="json", exclude={"skill_refs"})
+                for agent in agents
+            ]
+        managed = (
+            {skill.id: skill for skill in await store.list_skills()}
+            if any(agent.skill_ids for agent in agents)
+            else {}
+        )
+        paths = managed_skill_paths(tuple(managed.values()))
+        return [
+            {
+                **agent_to_dto(agent).model_dump(mode="json", exclude={"skill_refs"}),
+                "skill_refs": [
+                    attachment_path(item, managed, paths)
+                    for item in agent.ordered_skill_attachments
+                    if item.managed_id is None or item.managed_id in managed
+                ],
+            }
+            for agent in agents
+        ]
+
     async def _skill_payload(
         request: Request, *, patch: bool = False
     ) -> SkillCreate | SkillPatch | JSONResponse:
@@ -1010,9 +1058,10 @@ def create_app(
             created = await store.create_managed_skill(skill)
         except (SkillNotFound, SkillConflict) as exc:
             return _skill_problem(request, exc)
+        (result,) = await _managed_skill_json((created,))
         return _json_response(
             request,
-            asdict(created),
+            result,
             status=201,
             headers={"location": f"/v1/skills/{created.id}"},
         )
@@ -1026,7 +1075,7 @@ def create_app(
             return _agent_validation_problem(request, "limit must be between 1 and 200", ["limit"])
         page = await store.list_skills_page(limit=limit, cursor=request.query_params.get("cursor"))
         return _json_response(
-            request, {"items": [asdict(skill) for skill in page.items], "next_cursor": page.cursor}
+            request, {"items": await _managed_skill_json(page.items), "next_cursor": page.cursor}
         )
 
     async def list_disk_skills(request: Request) -> Response:
@@ -1041,7 +1090,10 @@ def create_app(
         ordered = sorted(disk_skills_snapshot, key=lambda item: item.id)
         remaining = [item for item in ordered if cursor is None or item.id > cursor]
         page = remaining[: limit + 1]
-        items = [DiskSkillDto(**asdict(item)).model_dump(mode="json") for item in page[:limit]]
+        items = [
+            DiskSkillDto(**asdict(item)).model_dump(mode="json", exclude_none=True)
+            for item in page[:limit]
+        ]
         next_cursor = page[limit - 1].id if len(page) > limit else None
         return _json_response(request, {"items": items, "next_cursor": next_cursor})
 
@@ -1050,7 +1102,8 @@ def create_app(
             skill = await store.get_skill(request.path_params["skill_id"])
         except SkillNotFound as exc:
             return _skill_problem(request, exc)
-        return _json_response(request, asdict(skill))
+        (result,) = await _managed_skill_json((skill,))
+        return _json_response(request, result)
 
     async def update_skill(request: Request) -> Response:
         payload = await _skill_payload(request, patch=True)
@@ -1063,7 +1116,8 @@ def create_app(
             )
         except (SkillNotFound, SkillConflict) as exc:
             return _skill_problem(request, exc)
-        return _json_response(request, asdict(skill))
+        (result,) = await _managed_skill_json((skill,))
+        return _json_response(request, result)
 
     async def delete_skill(request: Request) -> Response:
         try:
@@ -1071,6 +1125,39 @@ def create_app(
         except (SkillNotFound, SkillConflict) as exc:
             return _skill_problem(request, exc)
         return Response(status_code=204)
+
+    def validate_agent_workspace(request: Request, workspace_id: str | None) -> Response | None:
+        if workspace_id is not None and workspace_id != active_workspace_id:
+            return _agent_validation_problem(
+                request, "workspace_id must match the active workspace", ["workspace_id"]
+            )
+        return None
+
+    def _attachment_resolver(payload: AgentCreate | AgentPatch) -> ResolveSkillAttachments | None:
+        if "skill_refs" not in payload.model_fields_set:
+            return None
+        if not skills_supported:
+            raise InvalidSkillAttachment("skill_refs requires the skill-references capability")
+        if "skill_ids" in payload.model_fields_set:
+            raise InvalidSkillAttachment("Use one attachment field per request")
+        if payload.skill_refs is None:
+            raise InvalidSkillAttachment("skill_refs must not be null")
+        try:
+            refs = tuple(SkillRef.parse(item.root) for item in payload.skill_refs)
+        except ValueError as exc:
+            raise InvalidSkillAttachment(str(exc)) from None
+        if len(refs) != len(set(refs)):
+            raise InvalidSkillAttachment("skill_refs must be unique")
+
+        def resolve(agent: Agent, skills: tuple[Skill, ...]) -> Agent:
+            workspace = (
+                payload.workspace_id
+                if "workspace_id" in payload.model_fields_set
+                else agent.workspace_id
+            )
+            return resolve_skill_attachments(agent, skills, refs, disk_skill_paths, workspace)
+
+        return resolve
 
     async def create_agent(request: Request) -> Response:
         try:
@@ -1088,6 +1175,8 @@ def create_app(
                 }
             )
             return _agent_validation_problem(request, "invalid agent request", errors)
+        if (error := validate_agent_workspace(request, payload.workspace_id)) is not None:
+            return error
         for field in ("system_prompt", "max_steps", "skill_ids"):
             if field in payload.model_fields_set and getattr(payload, field) is None:
                 return _agent_validation_problem(request, f"{field} must not be null", [field])
@@ -1095,6 +1184,10 @@ def create_app(
             payload.skill_ids
         ):
             return _agent_validation_problem(request, "skill_ids must be unique", ["skill_ids"])
+        try:
+            resolve_attachments = _attachment_resolver(payload)
+        except InvalidSkillAttachment as exc:
+            return _agent_validation_problem(request, str(exc), ["skill_refs"])
         if payload.backend_id not in effective_backend_configs:
             return _agent_validation_problem(
                 request, "backend_id is not a configured backend", ["backend_id"]
@@ -1123,11 +1216,17 @@ def create_app(
             system_prompt=payload.system_prompt if payload.system_prompt is not None else "",
             max_steps=payload.max_steps if payload.max_steps is not None else 100,
             skill_ids=tuple(item.root for item in (payload.skill_ids or ())),
+            workspace_id=payload.workspace_id,
         )
         try:
-            created = await store.create_agent(agent)
+            if resolve_attachments is None:
+                created = await store.create_agent(agent)
+            else:
+                created = await store.create_agent(agent, resolve_attachments=resolve_attachments)
         except SkillNotFound as exc:
             return _skill_problem(request, exc)
+        except InvalidSkillAttachment as exc:
+            return _agent_validation_problem(request, str(exc), ["skill_refs"])
         except AgentNameConflict:
             return _problem_response(
                 request,
@@ -1137,10 +1236,10 @@ def create_app(
                 code="agent_name_conflict",
                 detail="Another active agent already uses this name.",
             )
-        dto = agent_to_dto(created)
+        (result,) = await _agent_json((created,))
         return _json_response(
             request,
-            dto.model_dump(mode="json"),
+            result,
             status=201,
             headers={"location": f"/v1/agents/{created.id}"},
         )
@@ -1153,8 +1252,8 @@ def create_app(
         if not 1 <= limit <= 200:
             return _agent_validation_problem(request, "limit must be between 1 and 200", ["limit"])
         cursor = request.query_params.get("cursor")
-        page = await store.list_agents(limit=limit, cursor=cursor)
-        items = [agent_to_dto(agent).model_dump(mode="json") for agent in page.items]
+        page = await store.list_agents(limit=limit, cursor=cursor, workspace_id=active_workspace_id)
+        items = await _agent_json(page.items)
         return _json_response(request, {"items": items, "next_cursor": page.cursor})
 
     async def get_agent(request: Request) -> Response:
@@ -1163,7 +1262,8 @@ def create_app(
             agent = await store.get_agent(agent_id)
         except AgentNotFound:
             return _agent_not_found_problem(request, agent_id)
-        return _json_response(request, agent_to_dto(agent).model_dump(mode="json"))
+        (result,) = await _agent_json((agent,))
+        return _json_response(request, result)
 
     async def update_agent(request: Request) -> Response:
         agent_id = request.path_params["agent_id"]
@@ -1182,6 +1282,8 @@ def create_app(
                 }
             )
             return _agent_validation_problem(request, "invalid agent patch", errors)
+        if (error := validate_agent_workspace(request, patch.workspace_id)) is not None:
+            return error
         for field in ("name", "backend_id", "system_prompt", "max_steps", "skill_ids"):
             if field in patch.model_fields_set and getattr(patch, field) is None:
                 return _agent_validation_problem(request, f"{field} must not be null", [field])
@@ -1190,6 +1292,10 @@ def create_app(
             patch.skill_ids
         ):
             return _agent_validation_problem(request, "skill_ids must be unique", ["skill_ids"])
+        try:
+            resolve_attachments = _attachment_resolver(patch)
+        except InvalidSkillAttachment as exc:
+            return _agent_validation_problem(request, str(exc), ["skill_refs"])
 
         try:
             before = await store.get_agent(agent_id)
@@ -1270,14 +1376,33 @@ def create_app(
                 updates["system_prompt"] = patch.system_prompt
             if "max_steps" in patch.model_fields_set:
                 updates["max_steps"] = patch.max_steps
-            if "skill_ids" in patch.model_fields_set:
-                updates["skill_ids"] = tuple(item.root for item in patch.skill_ids)
+            if patch.skill_ids is not None:
+                current = replace_managed_attachments(
+                    current, tuple(item.root for item in patch.skill_ids)
+                )
+            if "workspace_id" in patch.model_fields_set:
+                updates["workspace_id"] = patch.workspace_id
+                if patch.workspace_id is not None and any(
+                    item.workspace_id not in (None, patch.workspace_id)
+                    for item in current.ordered_skill_attachments
+                ):
+                    raise _AgentPatchValidationError(
+                        "workspace_id",
+                        "Retained Skill references are outside the resulting workspace",
+                    )
             return replace(current, **updates)
 
         try:
-            updated = await store.patch_agent(agent_id, apply_patch)
+            if resolve_attachments is None:
+                updated = await store.patch_agent(agent_id, apply_patch)
+            else:
+                updated = await store.patch_agent(
+                    agent_id, apply_patch, resolve_attachments=resolve_attachments
+                )
         except SkillNotFound as exc:
             return _skill_problem(request, exc)
+        except InvalidSkillAttachment as exc:
+            return _agent_validation_problem(request, str(exc), ["skill_refs"])
         except _AgentPatchValidationError as error:
             if error.field == "agent_model_binding_conflict":
                 return _problem_response(
@@ -1309,7 +1434,8 @@ def create_app(
             )
         except AgentNotFound:
             return _agent_not_found_problem(request, agent_id)
-        return _json_response(request, agent_to_dto(updated).model_dump(mode="json"))
+        (result,) = await _agent_json((updated,))
+        return _json_response(request, result)
 
     async def archive_agent(request: Request) -> Response:
         agent_id = request.path_params["agent_id"]
@@ -1317,7 +1443,8 @@ def create_app(
             archived = await store.archive_agent(agent_id)
         except AgentNotFound:
             return _agent_not_found_problem(request, agent_id)
-        return _json_response(request, agent_to_dto(archived).model_dump(mode="json"))
+        (result,) = await _agent_json((archived,))
+        return _json_response(request, result)
 
     async def create_session(request: Request) -> Response:
         try:
@@ -1367,16 +1494,10 @@ def create_app(
                     root.agent_id,
                     title=root.title,
                     backend_models=backend_bindings,
+                    workspace_id=active_workspace_id,
                 )
             except AgentNotFound:
-                return _problem_response(
-                    request,
-                    typ="https://aodev.dev/problems/agent-not-found",
-                    title="Agent not found",
-                    status=404,
-                    code="agent_not_found",
-                    detail=f"No agent exists with id {root.agent_id!r}.",
-                )
+                return _agent_not_found_problem(request, root.agent_id)
             except AgentArchived:
                 return _problem_response(
                     request,

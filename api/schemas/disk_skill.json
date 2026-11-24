@@ -12,6 +12,7 @@
     "scope_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
     "scope_label": {"type": "string", "minLength": 1},
     "source_layout": {"type": "string", "enum": ["flat", "package"]},
+    "skill_ref": {"type": "string", "minLength": 2, "pattern": "^/", "description": "Logical attachment path when the scope can be identified."},
     "file_path": {"type": "string", "minLength": 1, "description": "Source-relative path; never an absolute server path."}
   },
   "additionalProperties": false

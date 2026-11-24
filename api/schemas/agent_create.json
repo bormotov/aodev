@@ -39,6 +39,14 @@
       "description": "Maximum number of backend calls per turn.",
       "default": 100
     },
+    "workspace_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Requires agent-scope. A non-null ID must match the active workspace. Omission or null creates a global agent."
+    },
     "skill_ids": {
       "type": "array",
       "uniqueItems": true,
@@ -46,8 +54,24 @@
         "type": "string",
         "pattern": "^[A-Za-z0-9_-]{1,128}$"
       },
-      "description": "Ordered attached Skill IDs. Present when skills is advertised. Omission defaults to an empty array."
+      "description": "Ordered managed Skill IDs. Omission defaults to an empty array. Use one attachment field per request."
+    },
+    "skill_refs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 2,
+        "pattern": "^/"
+      },
+      "description": "Requires skill-references. Ordered logical Skill attachments. Use one attachment field per request."
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "not": {
+    "required": [
+      "skill_ids",
+      "skill_refs"
+    ]
+  }
 }

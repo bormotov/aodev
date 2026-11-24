@@ -90,6 +90,7 @@ export interface paths {
          * @description Reports the API version, the implementation name and the set of
          *     capabilities it supports. Conformance suites gate tests on these
          *     capabilities; core capabilities are mandatory.
+         *     With agent-scope, active_workspace_id identifies the active workspace or is null.
          */
         get: operations["getInfo"];
         put?: never;
@@ -292,7 +293,9 @@ export interface paths {
         };
         /**
          * List agents
-         * @description Returns agents in ascending ID order, including archived agents.
+         * @description Returns eligible agents in ascending ID order, including archived agents.
+         *     With agent-scope, eligibility includes global agents and agents bound to
+         *     the active workspace. Filtering happens before pagination.
          */
         get: operations["listAgents"];
         put?: never;
@@ -300,6 +303,8 @@ export interface paths {
          * Create an agent
          * @description The backend must be configured. An explicit model must match its configured binding or an
          *     exact identifier in its live catalog when discovery is supported. Null selects the backend default.
+         *     With agent-scope, omitted or null workspace_id creates a global agent.
+         *     An invalid workspace_id or an ID that does not match the active workspace returns validation_error.
          */
         post: operations["createAgent"];
         delete?: never;
@@ -334,6 +339,8 @@ export interface paths {
          *     A newly supplied binding must match the resulting backend's configured binding
          *     or an exact identifier in its live catalog when discovery is supported.
          *     An unchanged backend and model can be retained even if the model has since disappeared.
+         *     With agent-scope, omitted workspace_id preserves scope and null sets global scope.
+         *     An invalid workspace_id or an ID that does not match the active workspace returns validation_error.
          */
         patch: operations["updateAgent"];
         trace?: never;
@@ -382,6 +389,9 @@ export interface paths {
          *     are persisted to a durable agent for compatibility. The session keeps
          *     an agent reference; its response resolves the agent's current
          *     configuration and attached Skills.
+         *     With agent-scope, an agent bound outside the active workspace is
+         *     ineligible and returns 404 agent_not_found. Existing sessions retain
+         *     their agent reference when the agent's scope changes.
          */
         post: operations["createSession"];
         delete?: never;
@@ -547,6 +557,8 @@ export interface components {
             source_layout: "flat" | "package";
             /** @description Source-relative path; never an absolute server path. */
             file_path: string;
+            /** @description Logical attachment path when the scope can be identified. */
+            skill_ref?: string;
         };
         DiskSkillPage: {
             items: components["schemas"]["DiskSkill"][];
@@ -560,6 +572,8 @@ export interface components {
             body: string;
             /** @description Reserved metadata. */
             project_label: string | null;
+            /** @description Canonical managed attachment path when skill-references is advertised. */
+            skill_ref?: string;
         };
         SkillCreate: {
             /** @description Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes. */
@@ -597,8 +611,12 @@ export interface components {
             /** @description Maximum number of backend calls per turn. */
             max_steps: number;
             archived: boolean;
-            /** @description Ordered attached Skill IDs. Present when skills is advertised. */
+            /** @description Workspace binding. Null means global. Present when agent-scope is advertised. */
+            workspace_id?: string | null;
+            /** @description Ordered attached managed Skill IDs. Present when skills is advertised. */
             skill_ids?: string[];
+            /** @description Ordered logical Skill attachments. Present when skill-references is advertised. */
+            skill_refs?: string[];
         };
         AgentCreate: {
             /** @description Display name. Surrounding whitespace is trimmed on writes. */
@@ -620,8 +638,12 @@ export interface components {
              * @default 100
              */
             max_steps: number;
-            /** @description Ordered attached Skill IDs. Present when skills is advertised. Omission defaults to an empty array. */
+            /** @description Requires agent-scope. A non-null ID must match the active workspace. Omission or null creates a global agent. */
+            workspace_id?: string | null;
+            /** @description Ordered managed Skill IDs. Omission defaults to an empty array. Use one attachment field per request. */
             skill_ids?: string[];
+            /** @description Requires skill-references. Ordered logical Skill attachments. Use one attachment field per request. */
+            skill_refs?: string[];
         };
         AgentPatch: {
             /** @description Display name. Surrounding whitespace is trimmed on writes. */
@@ -634,8 +656,12 @@ export interface components {
             system_prompt?: string;
             /** @description Maximum number of backend calls per turn. */
             max_steps?: number;
-            /** @description Ordered attached Skill IDs. Present when skills is advertised. */
+            /** @description Requires agent-scope. Omission preserves scope. Null sets global scope. A non-null ID must match the active workspace. */
+            workspace_id?: string | null;
+            /** @description Replaces the managed Skill ID subset. Use one attachment field per request. */
             skill_ids?: string[];
+            /** @description Requires skill-references. Replaces the full ordered attachment list. Use one attachment field per request. */
+            skill_refs?: string[];
         };
         AgentPage: {
             items: components["schemas"]["Agent"][];
@@ -977,8 +1003,10 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "backend-model-catalog" | "skills" | "disk-skills")[];
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references")[];
+            /** @description Opaque active workspace ID, or null without an active workspace. Present when agent-scope is advertised. */
+            active_workspace_id?: string | null;
         };
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {

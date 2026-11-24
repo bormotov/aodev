@@ -75,11 +75,18 @@ def backend_config_to_dto(backend: BackendConfig) -> backend_models.Backend:
     )
 
 
-def info_dto(*, version: str, implementation: str, capabilities: list[str]) -> info_models.Info:
+def info_dto(
+    *,
+    version: str,
+    implementation: str,
+    capabilities: list[str],
+    active_workspace_id: str | None = None,
+) -> info_models.Info:
     return info_models.Info(
         version=version,
         implementation=implementation,
         capabilities=capabilities,
+        active_workspace_id=active_workspace_id,
     )
 
 
@@ -102,6 +109,7 @@ def agent_to_dto(agent: Agent) -> agent_models.Agent:
         system_prompt=agent.system_prompt,
         max_steps=agent.max_steps,
         archived=agent.archived,
+        workspace_id=agent.workspace_id,
         skill_ids=list(agent.skill_ids),
     )
 

@@ -49,8 +49,9 @@ export function NewChat({
   );
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
+  const workspaceId = connection.active_workspace_id ?? null;
   const agents = useInfiniteQuery({
-    queryKey: ["agents", connection.baseUrl],
+    queryKey: ["agents", connection.baseUrl, workspaceId],
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
       const result = await api.GET("/agents", {
@@ -71,6 +72,7 @@ export function NewChat({
     ).values(),
   );
   const active = all.filter((agent) => !agent.archived);
+  const selectedAgentEligible = active.some((agent) => agent.id === agentId);
   useEffect(() => {
     if (agents.hasNextPage && !agents.isFetchingNextPage && !agents.isError)
       void agents.fetchNextPage();
@@ -83,11 +85,12 @@ export function NewChat({
   useEffect(() => {
     if (
       agents.isSuccess &&
+      !agents.hasNextPage &&
       agentId &&
       !active.some((agent) => agent.id === agentId)
     )
       setAgentId("");
-  }, [agents.isSuccess, agentId, active]);
+  }, [agents.isSuccess, agents.hasNextPage, agentId, active]);
   const create = useMutation({
     mutationFn: async () => {
       const result = await api.POST("/sessions", {
@@ -171,7 +174,11 @@ export function NewChat({
         <button
           type="submit"
           disabled={
-            !agentId || create.isPending || agents.isPending || agents.isError
+            !agentId ||
+            create.isPending ||
+            agents.isPending ||
+            agents.isError ||
+            !selectedAgentEligible
           }
         >
           {create.isPending ? ui.creating : ui.create}

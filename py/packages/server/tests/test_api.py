@@ -21,6 +21,7 @@ from aodev_core.domain import (
     Capabilities,
     Completion,
     Done,
+    SkillContext,
     TextDelta,
     TextPart,
     ToolMessage,
@@ -36,6 +37,7 @@ from aodev_server.config import ServerSettings, load_backends_from_data
 from aodev_server.config_snapshot import capture_config_snapshot
 from aodev_server.managed_config import resolve_and_save_configuration
 from aodev_server.managed_store import ManagedConfigurationStore
+from aodev_server.skill_discovery import build_disk_skill_catalog
 from aodev_server.system_config import build_system_config, build_system_config_sources
 from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
 from loguru import logger
@@ -150,6 +152,8 @@ def _build_app(
     memory_obj=None,
     backend_configs=None,
     disk_skills_snapshot=None,
+    workspace_root=None,
+    skill_context=None,
 ):
     store = store or InMemorySessionStore()
     return create_app(
@@ -159,7 +163,9 @@ def _build_app(
         store=store,
         turn_store=store,
         tools=FakeTools(),
+        workspace_root=workspace_root,
         disk_skills_snapshot=disk_skills_snapshot,
+        skill_context=skill_context,
         memory_obj=memory_obj,
         clock=SystemClock(),
         ids=Uuid4IdGenerator(),
@@ -318,6 +324,50 @@ def test_agent_catalog_model_binding_and_disabled_backend():
     unavailable = disabled.get("/v1/backends/ollama/models")
     assert unavailable.status_code == 503
     assert unavailable.json()["code"] == "backend_model_catalog_unavailable"
+
+
+def test_agent_workspace_scope_persists_and_preserves_global_rows(tmp_path):
+    database = tmp_path / "sessions.db"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config = {"name": "Existing global agent", "backend_id": "stub"}
+
+    def app(root=None):
+        return _build_app(
+            backends={"stub": FakeBackend()},
+            store=SqliteSessionStore(database),
+            workspace_root=root,
+        )
+
+    with TestClient(app()) as client:
+        response = client.post("/v1/agents", json=config)
+        assert response.status_code == 201, response.text
+        global_agent = response.json()
+        assert global_agent["workspace_id"] is None
+
+    path = f"/v1/agents/{global_agent['id']}"
+    with TestClient(app(workspace)) as client:
+        assert client.get(path).json() == global_agent
+        workspace_id = client.get("/v1/info").json()["active_workspace_id"]
+        response = client.patch(path, json={"workspace_id": workspace_id}, headers=MERGE_PATCH)
+        assert response.status_code == 200, response.text
+        bound = {**global_agent, "workspace_id": workspace_id}
+        assert response.json() == bound
+
+    with TestClient(app(workspace)) as client:
+        assert client.get(path).json() == bound
+        response = client.patch(
+            path, json={"workspace_id": "wrong-workspace", "max_steps": 4}, headers=MERGE_PATCH
+        )
+        assert response.status_code == 400, response.text
+        assert response.json()["errors"] == ["workspace_id"]
+        assert client.get(path).json() == bound
+        response = client.patch(path, json={"max_steps": 4}, headers=MERGE_PATCH)
+        assert response.status_code == 200, response.text
+        assert response.json() == {**bound, "max_steps": 4}
+        response = client.patch(path, json={"workspace_id": None}, headers=MERGE_PATCH)
+        assert response.status_code == 200, response.text
+        assert response.json() == {**global_agent, "max_steps": 4}
 
 
 def test_agent_patch_rejects_catalog_result_if_binding_changes_concurrently():
@@ -619,6 +669,91 @@ def test_session_turn_works_after_agent_archive():
     assert fetched["agent"] == session["agent"]
 
 
+def test_agent_scope_limits_new_chats_across_shared_workspaces(tmp_path):
+    database = tmp_path / "sessions.db"
+    first = tmp_path / "workspace-a"
+    second = tmp_path / "workspace-b"
+    first.mkdir()
+    second.mkdir()
+
+    def app(root=None):
+        return _build_app(
+            backends={"stub": FakeBackend(completions=[Completion(content="reply")])},
+            store=SqliteSessionStore(database),
+            workspace_root=root,
+        )
+
+    def create_agent(client, name, **scope):
+        response = client.post("/v1/agents", json={"name": name, "backend_id": "stub", **scope})
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    def list_ids(client):
+        ids = []
+        params = {"limit": 1}
+        while True:
+            response = client.get("/v1/agents", params=params)
+            assert response.status_code == 200, response.text
+            page = response.json()
+            ids.extend(agent["id"] for agent in page["items"])
+            if page["next_cursor"] is None:
+                return ids
+            params["cursor"] = page["next_cursor"]
+
+    def start_chat(client, agent_id):
+        response = client.post("/v1/sessions", json={"agent_id": agent_id})
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    def finish_turn(client, chat_id, text):
+        response = client.post(f"/v1/sessions/{chat_id}/turns", json={"text": text})
+        assert response.status_code == 202, response.text
+        events = client.get(response.headers["location"] + "/events")
+        assert events.status_code == 200, events.text
+        assert "event: turn.finished" in events.text
+
+    with TestClient(app(first)) as client:
+        global_id = create_agent(client, "Visible everywhere")
+        first_id = create_agent(client, "First workspace")
+        chat_id = start_chat(client, first_id)
+        finish_turn(client, chat_id, "Before scope changed")
+        chat_path = f"/v1/sessions/{chat_id}"
+        history = client.get(f"{chat_path}/messages").json()["items"]
+        workspace_id = client.get("/v1/info").json()["active_workspace_id"]
+        response = client.patch(
+            f"/v1/agents/{first_id}", json={"workspace_id": workspace_id}, headers=MERGE_PATCH
+        )
+        assert response.status_code == 200, response.text
+        assert list_ids(client) == sorted([global_id, first_id])
+        start_chat(client, first_id)
+        first_sessions = client.get("/v1/sessions", params={"agent_id": first_id}).json()["items"]
+
+    with TestClient(app(second)) as client:
+        workspace_id = client.get("/v1/info").json()["active_workspace_id"]
+        second_id = create_agent(client, "Second workspace", workspace_id=workspace_id)
+        assert list_ids(client) == sorted([global_id, second_id])
+        start_chat(client, second_id)
+        start_chat(client, global_id)
+        response = client.post("/v1/sessions", json={"agent_id": first_id})
+        assert response.status_code == 404 and response.json()["code"] == "agent_not_found"
+        assert (
+            client.get("/v1/sessions", params={"agent_id": first_id}).json()["items"]
+            == first_sessions
+        )
+        assert client.get(chat_path).json()["agent_id"] == first_id
+        assert client.get(f"{chat_path}/messages").json()["items"] == history
+        finish_turn(client, chat_id, "Continue from another workspace")
+
+    with TestClient(app()) as client:
+        assert list_ids(client) == [global_id]
+        for agent_id in (first_id, second_id):
+            response = client.post("/v1/sessions", json={"agent_id": agent_id})
+            assert response.status_code == 404 and response.json()["code"] == "agent_not_found"
+        start_chat(client, global_id)
+        assert client.get(chat_path).json()["agent_id"] == first_id
+        assert len(client.get(f"{chat_path}/messages").json()["items"]) > len(history)
+
+
 @pytest.fixture
 def client_and_store():
     store = InMemorySessionStore()
@@ -641,8 +776,40 @@ def test_get_info(client_and_store):
         "backends",
         "system-inventory",
         "agents",
+        "agent-scope",
         "skills",
+        "skill-references",
     }
+    assert body["active_workspace_id"] is None
+
+
+def test_info_reports_the_workspace_identity_across_app_restarts(tmp_path):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(first, target_is_directory=True)
+
+    def info_for(root, context=None):
+        with TestClient(_build_app(workspace_root=root, skill_context=context)) as client:
+            response = client.get("/v1/info")
+            assert response.status_code == 200, response.text
+            return response.json()
+
+    info = info_for(first)
+    workspace_id = info["active_workspace_id"]
+    assert workspace_id.startswith("scope-")
+    assert info_for(alias)["active_workspace_id"] == workspace_id
+    assert info_for(second)["active_workspace_id"] != workspace_id
+    assert info_for(None)["active_workspace_id"] is None
+    explicit = SkillContext("workspace-explicit", str(second), "project-explicit", str(second))
+    assert info_for(first, explicit)["active_workspace_id"] == "workspace-explicit"
+
+    skill = first / ".agents/skills/example.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("Example Skill.")
+    assert build_disk_skill_catalog(first)[0].scope_id == workspace_id
 
 
 def _inventory_app(**overrides):

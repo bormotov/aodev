@@ -204,10 +204,20 @@ Skill problems use skill_not_found (404), skill_name_conflict (409), and
 skill_in_use (409). Attachments from archived agents still block deletion.
 Validation uses validation_error (400) with offending field locations.
 
-Agent responses include ordered unique skill_ids when skills is advertised.
-Create defaults them to an empty array. Agent PATCH replaces supplied arrays,
-preserves omission, and rejects null or duplicate IDs. Unknown references return
-404 skill_not_found atomically with no other agent changes. Session responses
-resolve current full Skill values under agent.skills, including an empty array
-when the agent has no attached Skills. Skill edits and attachment changes
-appear in existing sessions on their next read and turn.
+Agent responses include ordered unique managed `skill_ids` when `skills` is advertised.
+With `skill-references`, Agent responses also include ordered `skill_refs` and selectable
+Skill resources and disk catalog entries publish their canonical `skill_ref`. Logical
+paths use `/<name>`, `/<workspace-id>/<name>`, or
+`/<workspace-id>/<project-id>/<name>`. Names are trimmed and percent-encoded as UTF-8
+segments. Paths are case-sensitive. Multiple eligible attachments with the same name resolve
+in project, workspace, global order.
+
+Send one attachment field per Agent write. `skill_refs` replaces the full list.
+`skill_ids` replaces the managed subset. Omission preserves attachments on PATCH, and
+an empty array clears the corresponding list. Null, duplicates, malformed paths, and
+out-of-scope attachments return `400 validation_error`. Unknown references return
+`404 skill_not_found`. Rejected writes leave the agent unchanged. Existing selectors
+beginning with `/*/` can only be retained or removed using `skill_refs`.
+
+Session responses expose current full managed Skill values under `agent.skills`. Skill
+edits and attachment changes apply from the next turn.

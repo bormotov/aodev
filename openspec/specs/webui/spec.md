@@ -618,27 +618,32 @@ Skill deletion SHALL require confirmation naming the Skill. Successful deletion 
 - **THEN** the UI keeps the Skill visible and explains that the attachments must be resolved before deletion
 
 ### Requirement: Agent forms manage Skill attachments
-On servers advertising skills, Agent create/edit forms SHALL offer labelled multiple selection with Skill names and descriptions and access to all list pages. Selection SHALL use opaque IDs, begin from the saved agent references, persist across pagination and retries, and preserve attachment order for retained IDs. Creation SHALL send selected skill_ids. Editing SHALL send replacement IDs only when selection changes.
+
+On servers advertising skills, Agent create/edit forms SHALL offer labelled multiple selection with Skill names and descriptions and access to all list pages. With `skill-references`, the selection SHALL use qualified references from the managed list and supported disk catalog, show scope for namesakes, and submit `skill_refs`. With only the legacy capability, it SHALL use managed IDs and `skill_ids`. Selections SHALL initialize from saved attachments and preserve retained order across pagination and retries. Editing SHALL send attachments only when the selection changes.
 
 #### Scenario: Select across pages
-- **WHEN** a user selects Skills on different pages and saves a new agent
-- **THEN** every selected ID is submitted once, in selection order
+- **WHEN** a user selects managed and disk Skills from different pages on a qualified server and saves a new agent
+- **THEN** every selected reference is submitted once in selection order
 
 #### Scenario: Detach all
 - **WHEN** a user clears all existing attachments and saves an active agent
-- **THEN** the patch sends an empty skill_ids array
+- **THEN** the patch sends an empty attachment array in the field supported by the server
 
 #### Scenario: Preserve attachments during unrelated edits
 - **WHEN** a user edits other agent settings while Skill pages are loading, unavailable, or only partly loaded
-- **THEN** the patch omits skill_ids and existing attachments remain intact
+- **THEN** the patch omits attachment fields and existing attachments remain intact
 
 #### Scenario: A selected Skill disappears
 - **WHEN** refresh or saving reports that a selected Skill is missing
-- **THEN** the form retains the selection and other draft values, shows the failure, and supports refresh and explicit removal of the unavailable ID
+- **THEN** the form retains the selection and other draft values, shows the failure, and supports refresh and explicit removal of the unavailable reference
 
 #### Scenario: Archived agents
 - **WHEN** an archived agent appears in Agents
 - **THEN** its existing read-only behavior applies to Skill attachments as well
+
+#### Scenario: Select among same-name definitions
+- **WHEN** an eligible managed, workspace, and project definition share a name
+- **THEN** the picker labels their scopes and permits selecting their distinct paths
 
 ### Requirement: Session Details show captured Skills
 Conversation Details SHALL display each available captured Skill's name and description and allow disclosure of its Markdown body using the session snapshot. A captured empty array SHALL show an explicit no-Skills state. Missing legacy skill data or a null agent snapshot SHALL be treated as unavailable information. Display SHALL remain based on the capture after live Skill edits or deletion.
@@ -681,7 +686,7 @@ When `disk-skills` is advertised, the Skills screen SHALL show a separate Disk S
 
 - **WHEN** the managed list and disk catalog both contain a Skill with the same name
 - **THEN** each appears in its respective section
-- **AND** disk rows have no edit or delete controls and do not appear in the managed attachment picker
+- **AND** disk rows have no edit or delete controls and can be selected as attachments when the server provides an eligible qualified reference
 - **AND** the managed row retains its normal actions
 
 #### Scenario: Catalog is empty or fails to load

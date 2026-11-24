@@ -30,7 +30,7 @@ from aodev_core.errors import (
     SkillNotFound,
     StorageError,
 )
-from aodev_core.protocols import Clock, IdGenerator
+from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 
 from aodev_store.message_codec import stored_message
@@ -145,11 +145,15 @@ class InMemorySessionStore:
         except KeyError:
             raise AgentNotFound(agent_id) from None
 
-    async def create_agent(self, agent: Agent) -> Agent:
+    async def create_agent(
+        self, agent: Agent, *, resolve_attachments: ResolveSkillAttachments | None = None
+    ) -> Agent:
         self._ensure_open()
         if agent.id in self._agents:
             raise AgentConflict(agent.id, "identity already exists")
         agent = replace(agent, name=agent.name.strip())
+        if resolve_attachments is not None:
+            agent = resolve_attachments(agent, tuple(self._skills.values()))
         self._require_available_agent_name(agent)
         for skill_id in agent.skill_ids:
             self._require_skill(skill_id)
@@ -168,12 +172,18 @@ class InMemorySessionStore:
     async def get_agent(self, agent_id: str) -> Agent:
         return self._require_agent(agent_id)
 
-    async def list_agents(self, limit: int = 50, cursor: str | None = None) -> Page[Agent]:
+    async def list_agents(
+        self, limit: int = 50, cursor: str | None = None, *, workspace_id: str | None = None
+    ) -> Page[Agent]:
         self._ensure_open()
         if not 1 <= limit <= 200:
             raise ValueError("agent page limit must be between 1 and 200")
         after = cursor if cursor is not None else ""
-        ids = sorted(agent_id for agent_id in self._agents if agent_id > after)
+        ids = sorted(
+            agent.id
+            for agent in self._agents.values()
+            if agent.id > after and agent.is_eligible_in_workspace(workspace_id)
+        )
         return Page(
             items=tuple(self._agents[agent_id] for agent_id in ids[:limit]),
             cursor=ids[limit - 1] if len(ids) > limit else None,
@@ -184,12 +194,21 @@ class InMemorySessionStore:
         current = self._require_agent(agent.id)
         return self._replace_agent(current, replace(agent, archived=current.archived))
 
-    async def patch_agent(self, agent_id: str, update: Callable[[Agent], Agent]) -> Agent:
+    async def patch_agent(
+        self,
+        agent_id: str,
+        update: Callable[[Agent], Agent],
+        *,
+        resolve_attachments: ResolveSkillAttachments | None = None,
+    ) -> Agent:
         self._ensure_open()
         current = self._require_agent(agent_id)
         if current.archived:
             raise AgentArchived(agent_id)
-        return self._replace_agent(current, update(current))
+        proposed = current
+        if resolve_attachments is not None:
+            proposed = resolve_attachments(current, tuple(self._skills.values()))
+        return self._replace_agent(current, update(proposed))
 
     def _replace_agent(self, current: Agent, updated: Agent) -> Agent:
         if updated.id != current.id or updated.archived != current.archived:
@@ -226,13 +245,20 @@ class InMemorySessionStore:
         successor_id = self._inline_successors.get(agent.id)
         successor = self._agents.get(successor_id) if successor_id is not None else None
         if successor is not None and not successor.archived:
-            agent = replace(agent, id=successor.id)
-            self._agents[successor.id] = self._agent_record(agent, successor)
-            return self._insert_session(successor.id, title)
+            if successor.is_eligible_in_workspace(agent.workspace_id):
+                agent = replace(agent, id=successor.id)
+                self._agents[successor.id] = self._agent_record(agent, successor)
+                return self._insert_session(successor.id, title)
 
         current = self._agents.get(agent.id)
-        if current is not None and not current.archived:
+        if (
+            current is not None
+            and not current.archived
+            and current.is_eligible_in_workspace(agent.workspace_id)
+        ):
             self._agents[agent.id] = self._agent_record(agent, current)
+            if successor is not None and not successor.archived:
+                del self._inline_successors[agent.id]
             return self._insert_session(agent.id, title)
 
         snapshot = agent if current is None else replace(agent, id=self._ids.new_id())
@@ -242,6 +268,8 @@ class InMemorySessionStore:
         self._agents[snapshot.id] = record
         if current is not None:
             self._inline_successors[agent.id] = snapshot.id
+        elif successor is not None and not successor.archived:
+            del self._inline_successors[agent.id]
         return self._insert_session(snapshot.id, title)
 
     @staticmethod
@@ -255,6 +283,7 @@ class InMemorySessionStore:
                 skill_ids=current.skill_ids,
                 workspace_id=current.workspace_id,
                 skill_names=current.skill_names,
+                skill_attachments=current.skill_attachments,
             )
         return record
 
@@ -269,9 +298,12 @@ class InMemorySessionStore:
         title: str | None = None,
         *,
         backend_models: Mapping[str, str] | None = None,
+        workspace_id: str | None = None,
     ) -> Session:
         self._ensure_open()
         agent = self._require_agent(agent_id)
+        if not agent.is_eligible_in_workspace(workspace_id):
+            raise AgentNotFound(agent_id)
         if agent.archived:
             raise AgentArchived(agent_id)
         return self._insert_session(agent_id, title)

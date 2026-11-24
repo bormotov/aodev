@@ -118,7 +118,10 @@ def test_skill_attachments_resolve_live_values(skills_client: httpx.Client) -> N
     path = f"/agents/{agent['id']}"
     assert agent["skill_ids"] == [first["id"], second["id"]]
     session = create_session(client, agent_id=agent["id"])
-    assert session["agent"]["skills"] == [first, second]
+    assert session["agent"]["skills"] == [
+        {key: value for key, value in skill.items() if key != "skill_ref"}
+        for skill in (first, second)
+    ]
     assert_problem(client.delete(f"/skills/{first['id']}"), 409, "skill_in_use")
     for value, status, code in (
         (None, 400, "validation_error"),
@@ -136,9 +139,15 @@ def test_skill_attachments_resolve_live_values(skills_client: httpx.Client) -> N
         "skill",
     )
     refreshed = assert_json(client.get(f"/sessions/{session['id']}"), 200, "session")
-    assert refreshed["agent"]["skills"] == [updated, second]
+    assert refreshed["agent"]["skills"] == [
+        {key: value for key, value in skill.items() if key != "skill_ref"}
+        for skill in (updated, second)
+    ]
     newer = create_session(client, agent_id=agent["id"])
-    assert newer["agent"]["skills"] == [updated, second]
+    assert newer["agent"]["skills"] == [
+        {key: value for key, value in skill.items() if key != "skill_ref"}
+        for skill in (updated, second)
+    ]
     preserved = assert_json(
         client.patch(path, json={"system_prompt": "new"}, headers=MERGE_PATCH), 200, "agent"
     )
@@ -183,3 +192,63 @@ def test_skill_authentication(skills_client: httpx.Client, base_url: str) -> Non
                 assert response.headers["www-authenticate"].lower().startswith("bearer")
     finally:
         skills_client.delete(path)
+
+
+def test_qualified_skill_attachments(skills_client: httpx.Client) -> None:
+    client = skills_client
+    if "skill-references" not in assert_json(client.get("/info"), 200, "info")["capabilities"]:
+        pytest.skip("implementation does not advertise skill-references")
+
+    first = create_skill(client, name=f"Review / %{uuid4().hex}")
+    second = create_skill(client)
+    assert first["skill_ref"] == "/" + first["name"].replace("%", "%25").replace(
+        " ", "%20"
+    ).replace("/", "%2F")
+    ids = [second["id"], first["id"]]
+    refs = [second["skill_ref"], first["skill_ref"]]
+    backend_id = client.get("/backends").json()["backends"][0]["id"]
+    agent = create_agent(client, backend_id, skill_refs=refs)
+    path = f"/agents/{agent['id']}"
+    try:
+        assert agent["skill_ids"] == ids
+        assert agent["skill_refs"] == refs
+        for fields, status, code in (
+            ({"skill_refs": None}, 400, "validation_error"),
+            ({"skill_refs": [refs[0], refs[0]]}, 400, "validation_error"),
+            ({"skill_refs": ["/non%2fcanonical"]}, 400, "validation_error"),
+            ({"skill_refs": refs, "skill_ids": ids}, 400, "validation_error"),
+            ({"skill_refs": [f"/unknown-{uuid4().hex}"]}, 404, "skill_not_found"),
+        ):
+            response = client.patch(path, json={"name": "changed", **fields}, headers=MERGE_PATCH)
+            assert_problem(response, status, code)
+            assert assert_json(client.get(path), 200, "agent") == agent
+
+        renamed = assert_json(
+            client.patch(
+                f"/skills/{first['id']}",
+                json={"name": f"Renamed-{uuid4().hex}"},
+                headers=MERGE_PATCH,
+            ),
+            200,
+            "skill",
+        )
+        assert renamed["id"] == first["id"]
+        assert renamed["skill_ref"] == f"/{renamed['name']}"
+        refreshed = assert_json(client.get(path), 200, "agent")
+        assert refreshed["skill_refs"] == [refs[0], renamed["skill_ref"]]
+        assert refreshed["skill_ids"] == ids
+
+        legacy = assert_json(
+            client.patch(path, json={"skill_ids": ids[::-1]}, headers=MERGE_PATCH), 200, "agent"
+        )
+        assert legacy["skill_ids"] == ids[::-1]
+        assert legacy["skill_refs"] == [renamed["skill_ref"], refs[0]]
+        detached = assert_json(
+            client.patch(path, json={"skill_refs": []}, headers=MERGE_PATCH), 200, "agent"
+        )
+        assert detached["skill_refs"] == detached["skill_ids"] == []
+    finally:
+        client.patch(path, json={"skill_refs": []}, headers=MERGE_PATCH)
+        client.post(path + "/archive")
+        for skill_id in ids:
+            client.delete(f"/skills/{skill_id}")

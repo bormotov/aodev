@@ -22,6 +22,7 @@ const connection = {
   implementation: "test",
   version: "1.0.0",
   capabilities: ["agents"],
+  active_workspace_id: null as string | null,
 };
 function renderNewChat(onCreated = vi.fn()) {
   render(
@@ -43,6 +44,8 @@ function renderNewChat(onCreated = vi.fn()) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  connection.capabilities = ["agents"];
+  connection.active_workspace_id = null;
   const data = new Map<string, string>();
   Object.defineProperty(window, "localStorage", {
     configurable: true,
@@ -87,6 +90,7 @@ it("submits only the selected agent reference and remembers after success", asyn
 });
 
 it("finds active agents on later pages and excludes archived records", async () => {
+  window.localStorage.setItem("aodev.agent:http://localhost/v1", "a2");
   mocks.get.mockImplementation(
     (_path: string, options: { params?: { query?: { cursor?: string } } }) =>
       Promise.resolve(
@@ -106,7 +110,10 @@ it("finds active agents on later pages and excludes archived records", async () 
       ),
   );
   renderNewChat();
-  await screen.findByRole("option", { name: "Later" });
+  const select = await screen.findByRole("option", { name: "Later" });
+  await waitFor(() =>
+    expect((select.closest("select") as HTMLSelectElement).value).toBe("a2"),
+  );
   expect(screen.queryByRole("option", { name: "Archived" })).toBeNull();
 });
 
@@ -155,4 +162,62 @@ it("clears a stale agent selection after the server rejects creation", async () 
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
   await waitFor(() => expect((select as HTMLSelectElement).value).toBe(""));
   expect(mocks.get).toHaveBeenCalledTimes(2);
+});
+
+it("uses a separate agent result set and clears remembered selection after workspace changes", async () => {
+  connection.capabilities = ["agents", "agent-scope"];
+  connection.active_workspace_id = "workspace-a";
+  window.localStorage.setItem("aodev.agent:http://localhost/v1", "a1");
+  mocks.get.mockImplementation(() =>
+    Promise.resolve({
+      data: {
+        items: [{ id: "a1", name: "Workspace A", archived: false }],
+        next_cursor: null,
+      },
+    }),
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <NewChat
+        connection={connection}
+        onCreated={() => {}}
+        onUnauthorized={() => {}}
+      />
+    </QueryClientProvider>,
+  );
+  const select = await screen.findByLabelText("Agent");
+  await waitFor(() => expect((select as HTMLSelectElement).value).toBe("a1"));
+  connection.active_workspace_id = "workspace-b";
+  mocks.get.mockResolvedValue({
+    data: {
+      items: [{ id: "b1", name: "Workspace B", archived: false }],
+      next_cursor: null,
+    },
+  });
+  // Re-rendering in the new server context changes the shared query identity.
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <NewChat
+        connection={connection}
+        onCreated={() => {}}
+        onUnauthorized={() => {}}
+      />
+    </QueryClientProvider>,
+  );
+  expect(
+    await screen.findByRole("option", { name: "Workspace B" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("option", { name: "Workspace A" })).toBeNull();
+  await waitFor(() =>
+    expect((screen.getByLabelText("Agent") as HTMLSelectElement).value).toBe(
+      "",
+    ),
+  );
+  expect(
+    (screen.getByRole("button", { name: "Create" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
 });

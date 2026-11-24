@@ -17,9 +17,11 @@ class Capability(Enum):
     system_configuration = "system-configuration"
     system_configuration_write = "system-configuration-write"
     agents = "agents"
+    agent_scope = "agent-scope"
     backend_model_catalog = "backend-model-catalog"
     skills = "skills"
     disk_skills = "disk-skills"
+    skill_references = "skill-references"
 
 
 class Info(BaseModel):
@@ -31,5 +33,21 @@ class Info(BaseModel):
         ..., description=("Implementation name (e.g. python-mvp, rust-cluster).")
     )
     capabilities: list[Capability] = Field(
-        ..., description=("Includes backend-model-catalog when model discovery is supported.")
+        ...,
+        description=(
+            "Includes backend-model-catalog w"
+            "hen model discovery is supported"
+            " and agent-scope when workspace-"
+            "bound agents are supported."
+        ),
+    )
+    active_workspace_id: str | None = Field(
+        None,
+        description=(
+            "Opaque active workspace ID, or n"
+            "ull without an active workspace."
+            " Present when agent-scope is adv"
+            "ertised."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
     )

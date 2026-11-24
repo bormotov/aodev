@@ -13,6 +13,8 @@ from dataclasses import InitVar, dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
+from aodev_core.skill_refs import SkillAttachment, legacy_attachments
+
 if TYPE_CHECKING:
     from aodev_core.protocols import ToolExecutor
 
@@ -404,6 +406,7 @@ class AgentConfig:
     workspace_id: str | None = None
     skill_names: tuple[str, ...] = ()
     skill_origins: tuple[str, ...] = ()
+    skill_attachments: tuple[SkillAttachment, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.skills, tuple) or not all(
@@ -446,6 +449,10 @@ class Agent:
     skill_ids: tuple[str, ...] = ()
     workspace_id: str | None = None
     skill_names: tuple[str, ...] = ()
+    skill_attachments: tuple[SkillAttachment, ...] = ()
+
+    def is_eligible_in_workspace(self, workspace_id: str | None) -> bool:
+        return self.workspace_id is None or self.workspace_id == workspace_id
 
     def __post_init__(self) -> None:
         if not self.id:
@@ -462,6 +469,35 @@ class Agent:
             raise ValueError("attached skill names must be a tuple of nonempty strings")
         if len({name.strip() for name in self.skill_names}) != len(self.skill_names):
             raise ValueError("attached skill names must be unique after trimming")
+        if self.skill_attachments:
+            if len(self.skill_attachments) != len(set(self.skill_attachments)):
+                raise ValueError("attached Skill references must be unique")
+            if self.skill_ids != tuple(
+                dict.fromkeys(
+                    item.managed_id
+                    for item in self.skill_attachments
+                    if item.managed_id is not None
+                )
+            ):
+                raise ValueError("attached Skill IDs must match the managed reference projection")
+
+    @property
+    def ordered_skill_attachments(self) -> tuple[SkillAttachment, ...]:
+        return self.skill_attachments or legacy_attachments(self.skill_names, self.skill_ids)
+
+    def with_skill_attachments(self, attachments: tuple[SkillAttachment, ...]) -> Agent:
+        ids = tuple(
+            dict.fromkeys(item.managed_id for item in attachments if item.managed_id is not None)
+        )
+        names = tuple(
+            item.ref.name for item in attachments if item.ref is not None and item.ref.legacy
+        )
+        return replace(
+            self,
+            skill_ids=ids,
+            skill_names=names,
+            skill_attachments=() if attachments == legacy_attachments(names, ids) else attachments,
+        )
 
     @classmethod
     def from_snapshot(cls, snapshot: AgentConfig) -> Agent:
@@ -478,6 +514,14 @@ class Agent:
             model=snapshot.model,
             workspace_id=snapshot.workspace_id,
             skill_names=snapshot.skill_names,
+            skill_ids=tuple(
+                dict.fromkeys(
+                    item.managed_id
+                    for item in snapshot.skill_attachments
+                    if item.managed_id is not None
+                )
+            ),
+            skill_attachments=snapshot.skill_attachments,
         )
 
     def snapshot(
@@ -496,6 +540,7 @@ class Agent:
             skills=skills,
             workspace_id=self.workspace_id,
             skill_names=self.skill_names,
+            skill_attachments=self.skill_attachments,
         )
 
 

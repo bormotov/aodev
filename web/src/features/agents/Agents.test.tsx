@@ -26,7 +26,120 @@ const connection = {
   implementation: "test",
   version: "1.0.0",
   capabilities: ["agents"],
+  active_workspace_id: null as string | null,
 };
+
+it("selects qualified global and project namesakes across catalog pages", async () => {
+  connection.capabilities = [
+    "agents",
+    "skills",
+    "skill-references",
+    "disk-skills",
+  ];
+  const managed = {
+    id: "managed",
+    name: "Review",
+    description: "Global description",
+    body: "",
+    project_label: null,
+    skill_ref: "/Review",
+  };
+  const workspace = {
+    id: "disk-w",
+    name: "Review",
+    description: "Workspace description",
+    origin: "workspace",
+    scope_id: "w",
+    scope_label: "Team",
+    source_layout: "flat",
+    file_path: "review.md",
+    skill_ref: "/w/Review",
+  };
+  const project = {
+    ...workspace,
+    id: "disk-p",
+    origin: "project",
+    scope_id: "p",
+    scope_label: "Service",
+    description: "Project description",
+    skill_ref: "/w/p/Review",
+  };
+  mocks.get.mockImplementation((path: string, options) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/skills")
+      return Promise.resolve({ data: { items: [managed], next_cursor: null } });
+    if (path === "/disk-skills")
+      return Promise.resolve({
+        data: options?.params?.query?.cursor
+          ? { items: [project], next_cursor: null }
+          : { items: [workspace], next_cursor: "more" },
+      });
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  mocks.post.mockResolvedValue({ data: { id: "created" } });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Reviewer" },
+  });
+  fireEvent.click(await screen.findByLabelText(/Review.*Global/));
+  expect(await screen.findByLabelText(/Review.*Workspace · Team/)).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load more disk Skills" }),
+  );
+  fireEvent.click(await screen.findByLabelText(/Review.*Project · Service/));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: expect.objectContaining({ skill_refs: ["/Review", "/w/p/Review"] }),
+    }),
+  );
+  expect(mocks.post.mock.calls[0][1].body).not.toHaveProperty("skill_ids");
+});
+
+it("retains saved missing paths during an unrelated edit on a managed-only qualified server", async () => {
+  connection.capabilities = ["agents", "skills", "skill-references"];
+  const agent = {
+    id: "saved",
+    name: "Saved",
+    backend_id: "stub",
+    model: null,
+    system_prompt: "",
+    max_steps: 100,
+    archived: false,
+    skill_refs: ["/missing/project/Review"],
+  };
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve({
+      data:
+        path === "/backends"
+          ? { backends: [{ id: "stub" }] }
+          : { items: path === "/agents" ? [agent] : [], next_cursor: null },
+    }),
+  );
+  mocks.patch.mockResolvedValue({ data: agent });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  const savedRef = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: /missing\/project\/Review/,
+  });
+  expect(savedRef.checked).toBe(true);
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Renamed" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/agents/{agent_id}",
+      expect.objectContaining({ body: { name: "Renamed" } }),
+    ),
+  );
+  expect(mocks.get.mock.calls.some(([path]) => path === "/disk-skills")).toBe(
+    false,
+  );
+});
+
 function renderAgents() {
   render(
     <QueryClientProvider
@@ -43,6 +156,7 @@ function renderAgents() {
 beforeEach(() => {
   vi.clearAllMocks();
   connection.capabilities = ["agents"];
+  connection.active_workspace_id = null;
   mocks.get.mockImplementation(
     (path: string, options?: { params?: { query?: { cursor?: string } } }) =>
       Promise.resolve(
@@ -436,6 +550,95 @@ it("creates with the backend default, empty prompt, and 100 steps", async () => 
   });
 });
 
+it("creates workspace agents, reopens their scope, and clears scope with null", async () => {
+  connection.capabilities = ["agents", "agent-scope"];
+  connection.active_workspace_id = "workspace-a";
+  mocks.post.mockResolvedValue({
+    data: { id: "new" },
+    response: { status: 201 },
+  });
+  mocks.patch.mockResolvedValue({
+    data: { id: "a" },
+    response: { status: 200 },
+  });
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === "/backends"
+        ? { data: { backends: [{ id: "stub" }] } }
+        : {
+            data: {
+              items: [
+                {
+                  id: "a",
+                  name: "Bound",
+                  backend_id: "stub",
+                  model: null,
+                  system_prompt: "",
+                  max_steps: 8,
+                  archived: false,
+                  workspace_id: "workspace-a",
+                },
+              ],
+              next_cursor: null,
+            },
+          },
+    ),
+  );
+  renderAgents();
+  await screen.findByText("Bound");
+  fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Scoped" },
+  });
+  fireEvent.change(screen.getByLabelText("Availability"), {
+    target: { value: "workspace" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: {
+        name: "Scoped",
+        backend_id: "stub",
+        model: null,
+        system_prompt: "",
+        max_steps: 100,
+        workspace_id: "workspace-a",
+      },
+    }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(
+    (screen.getByLabelText("Availability") as HTMLSelectElement).value,
+  ).toBe("workspace");
+  fireEvent.change(screen.getByLabelText("Availability"), {
+    target: { value: "global" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/agents/{agent_id}",
+      expect.objectContaining({ body: { workspace_id: null } }),
+    ),
+  );
+});
+
+it("keeps global scope control available without a workspace and omits it on older servers", async () => {
+  connection.capabilities = ["agents", "agent-scope"];
+  connection.active_workspace_id = null;
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  expect(
+    (screen.getByRole("option", { name: "Workspace" }) as HTMLOptionElement)
+      .disabled,
+  ).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  cleanup();
+  connection.capabilities = ["agents"];
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  expect(screen.queryByLabelText("Availability")).toBeNull();
+});
+
 it("creates an Agent with Skill selections kept in selection order across pages", async () => {
   connection.capabilities = ["agents", "skills"];
   mocks.post.mockResolvedValue({
@@ -736,6 +939,8 @@ it("requires a new choice when a refreshed catalog removes the selected model", 
 });
 
 it("sends changed edit fields as merge patch and archives after confirmation", async () => {
+  connection.capabilities = ["agents", "agent-scope"];
+  connection.active_workspace_id = "workspace-a";
   mocks.patch.mockResolvedValue({
     data: { id: "a" },
     response: { status: 200 },

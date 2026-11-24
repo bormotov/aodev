@@ -189,12 +189,13 @@ Rules for changing the API contract:
   inside a discovered Skill package are skipped. Valid UTF-8 Markdown may start with YAML
   frontmatter containing `name` and `description`; missing metadata falls back to the file or
   package name and an empty description. The current directory trust policy allows explicitly
-  selected workspace and project roots. Disk Skills are read live, read-only, and apply only when
-  their names are explicitly attached to the agent. A project definition overrides a workspace
-  definition, which overrides a managed global Skill; only the active project is considered.
+  selected workspace and project roots. Disk Skills are read live and read-only. Among attached
+  definitions of the same name, the active project takes precedence over the active workspace,
+  followed by managed global definitions. Legacy name selectors retain implicit shadowing.
   The regular server's optional `[disk_skills] workspace_roots` and `project_roots` arrays add
-  absolute roots to the startup read-only catalog. They do not change live turn scope; missing or
-  inaccessible catalog locations are logged and skipped.
+  absolute roots to the startup read-only catalog. Project paths use the deepest configured
+  workspace root that contains the project. Live turns still use the active scope, and missing
+  or inaccessible catalog locations are logged and skipped.
 - Workspace execution: an optional `[workspace] exec_enabled = true` in the config file additionally
   enables the `exec` agent tool for `run`, `chat` and the regular server. The root must be an absolute
   path to an existing directory and is resolved at startup; a relative, missing or non-directory
@@ -270,6 +271,9 @@ Rules for changing the API contract:
   persist to a durable agent for compatibility. The default maximum is 100 backend calls per turn.
   These are advertised as the `agents` capability in
   `GET /v1/info` when the store supports them, and require a bearer token when authentication is enabled.
+  The `agent-scope` capability adds a nullable Agent `workspace_id` and Info `active_workspace_id`.
+  Global agents use null. Lists and new sessions by reference include global agents and agents in the
+  active workspace. Scope edits preserve existing chat references and history.
 - `llama-cpp-python` is a required dependency of `aodev-inference`, installed by default with
   `uv sync`. It is imported lazily, only when a `llamacpp` backend is created.
 - Backend capabilities and error policy: every `InferenceBackend` declares a `Capabilities`
@@ -343,19 +347,26 @@ Rules for changing the API contract:
   `<database>.bak-7` with matching version 7 code. Restoring discards later writes.
 
 - Skill HTTP API: servers advertising `skills` expose authenticated create, read, paginated list,
-  merge patch and delete operations under `/v1/skills`. Agents accept and return ordered unique
-  `skill_ids`; full session responses expose current resolved values under `agent.skills`. Managed Skill
+  merge patch and delete operations under `/v1/skills`. With `skill-references`, Agent writes accept
+  ordered `skill_refs` and reads include them alongside the managed `skill_ids` projection. Legacy
+  `skill_ids` writes edit the managed subset. Full session responses expose current managed
+  values under `agent.skills`. Managed Skill
   names are globally unique and case-sensitive after `str.strip()` of leading and trailing
   whitespace. Existing duplicate records remain editable when their comparison name is retained.
   Unknown Skills use `skill_not_found` (404), name conflicts use `skill_name_conflict` (409), and
   deletion while attached to any agent, including archived agents, uses `skill_in_use` (409).
-  Schema version remains 7.
 
 - Disk Skill attachments: SQLite schema version 9 adds an optional agent workspace binding and
   ordered named Skill attachments. Existing agents migrate with no workspace binding and no named
   attachments; managed Skill links, sessions and history are preserved. To roll back, stop the server
   and restore the verified `<database>.bak-8` with matching version 8 code. Restoring discards
   writes made after the upgrade.
+
+- Qualified Skill attachments: SQLite schema version 10 persists one ordered list with managed
+  foreign keys and scoped disk paths. Existing name selectors and managed links retain their
+  lookup behavior and ordering. To roll back, stop the server and restore the verified
+  `<database>.bak-9` with matching version 9 code, or the original version's backup and code
+  for an upgrade from an older schema. Restoring discards later writes.
 
 - Viewer identity: `GET /v1/me` (operation id `getMe`) returns the current viewer as a participant.
   It rides the existing bearer flow rather than the public path list, so it answers `401` with a
