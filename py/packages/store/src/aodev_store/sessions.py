@@ -95,6 +95,23 @@ class InMemorySessionStore:
         self._require_available_skill_name(skill)
         return await self.create_skill(skill)
 
+    async def install_managed_skill(self, skill: Skill, *, expected: Skill | None = None) -> Skill:
+        self._ensure_open()
+        skill = replace(skill, name=skill.name.strip())
+        if expected is None:
+            if skill.id in self._skills:
+                raise SkillConflict(skill.id, "identity already exists")
+            self._require_available_skill_name(skill)
+            self._skills[skill.id] = skill
+            return skill
+        current = self._require_skill(expected.id)
+        if skill.id != expected.id or current != expected:
+            raise SkillConflict(expected.id, "changed since installation preview")
+        skill = replace(skill, project_label=current.project_label)
+        self._require_available_skill_name(skill)
+        self._skills[skill.id] = skill
+        return skill
+
     async def patch_skill(self, skill_id: str, update: Callable[[Skill], Skill]) -> Skill:
         self._ensure_open()
         current = self._require_skill(skill_id)
@@ -127,6 +144,17 @@ class InMemorySessionStore:
         return tuple(self._skills[skill_id] for skill_id in sorted(self._skills))
 
     async def update_skill(self, skill: Skill) -> Skill:
+        self._ensure_open()
+        current = self._require_skill(skill.id)
+        skill = replace(
+            skill,
+            files=skill.files or current.files,
+            provenance=skill.provenance or current.provenance,
+        )
+        self._skills[skill.id] = skill
+        return skill
+
+    async def replace_imported_skill(self, skill: Skill) -> Skill:
         self._ensure_open()
         self._require_skill(skill.id)
         self._skills[skill.id] = skill

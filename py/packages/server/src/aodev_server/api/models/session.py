@@ -15,6 +15,19 @@ class Participant(BaseModel):
     label: str | None = None
 
 
+class Provenance(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source_url: str = Field(
+        ...,
+        description=("Public HTTPS GitHub repository, folder, or Markdown file link."),
+        max_length=2048,
+        min_length=1,
+    )
+    commit: str = Field(..., pattern="^[0-9a-f]{40}$")
+
+
 class Skill(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -34,6 +47,7 @@ class Skill(BaseModel):
     description: str = Field(..., min_length=1, pattern="\\S")
     body: str
     project_label: str | None = Field(..., description="Reserved metadata.")
+    provenance: Provenance | None = None
 
 
 class Agent(BaseModel):

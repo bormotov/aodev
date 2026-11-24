@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
-from aodev_core.domain import Agent, AgentConfig, Skill, SkillContext
+from aodev_core.domain import Agent, AgentConfig, Skill, SkillContext, SkillProvenance
 from aodev_core.skill_context import SkillCandidate, resolve_attached_skills
 from aodev_core.skill_refs import SkillRef
 from loguru import logger
+
+from aodev_server.skill_markdown import split_skill_markdown
 
 SKILL_DIRECTORIES_TRUSTED = True
 MAX_SKILL_DEPTH = 6
@@ -29,6 +32,7 @@ class DiskSkillMetadata:
     source_layout: str
     file_path: str
     skill_ref: str | None = None
+    provenance: SkillProvenance | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,14 +84,10 @@ def _parse(path: Path, fallback: str, skill_id: str) -> tuple[Skill | None, bool
     except UnicodeError:
         return None, False
     try:
-        if text.startswith("---\n"):
-            _, frontmatter, body = text.split("---\n", 2)
-            metadata = yaml.safe_load(frontmatter)
-            if not isinstance(metadata, dict):
-                return None, False
-            body = body.lstrip("\r\n")
-        else:
-            metadata, body = {}, text
+        frontmatter, body = split_skill_markdown(text)
+        metadata = {} if frontmatter is None else yaml.safe_load(frontmatter)
+        if not isinstance(metadata, dict):
+            return None, False
         name = metadata.get("name", fallback)
         description = metadata.get("description", "")
         if not isinstance(name, str) or not name.strip() or not isinstance(description, str):
@@ -95,6 +95,26 @@ def _parse(path: Path, fallback: str, skill_id: str) -> tuple[Skill | None, bool
         return Skill(skill_id, name.strip(), description, body), False
     except (OSError, UnicodeError, ValueError, yaml.YAMLError):
         return None, False
+
+
+def _installed_provenance(path: Path) -> SkillProvenance | None:
+    """Read the reserved metadata written by the confirmed install flow."""
+    try:
+        payload = json.loads(
+            (path.parent / ".aodev-skill-install.json").read_text(encoding="utf-8")
+        )
+        source_url, commit = payload.get("source_url"), payload.get("commit")
+        if (
+            isinstance(source_url, str)
+            and source_url.startswith("https://github.com/")
+            and isinstance(commit, str)
+            and len(commit) == 40
+            and all(char in "0123456789abcdef" for char in commit)
+        ):
+            return SkillProvenance(source_url, commit)
+    except (OSError, UnicodeError, json.JSONDecodeError, AttributeError):
+        pass
+    return None
 
 
 def discover_skill_sources(
@@ -245,6 +265,11 @@ def discover_skill_sources(
                 read_errors = read_errors or read_error
                 if skill is None:
                     continue
+                provenance = (
+                    _installed_provenance(resolved) if relative.name == "SKILL.md" else None
+                )
+                if provenance is not None:
+                    skill = replace(skill, provenance=provenance)
                 candidate = SkillCandidate(
                     skill,
                     origin,
@@ -264,6 +289,7 @@ def discover_skill_sources(
                         scope_label=scope_label,
                         source_layout=layout,
                         file_path=relative.as_posix(),
+                        provenance=provenance,
                     )
                 )
                 logger.info(
@@ -373,6 +399,34 @@ def build_disk_skill_catalog(
                 )
             entries.append(item)
     return tuple(sorted(entries, key=lambda item: item.id))
+
+
+def publish_workspace_catalog_entry(
+    snapshot: tuple[DiskSkillMetadata, ...],
+    *,
+    workspace_root: Path,
+    workspace_id: str,
+    source: str,
+    package_path: Path,
+    replaced_id: str | None = None,
+) -> tuple[DiskSkillMetadata, ...]:
+    """Replace only the affected startup catalog row after an install commit."""
+    canonical = workspace_root.resolve(strict=True)
+    source_root = canonical / source
+    relative = (package_path / "SKILL.md").relative_to(source_root).as_posix()
+    identity = f"workspace\0{canonical}\0{source}\0{relative}"
+    skill_id = "disk-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+    discovered = discover_skill_sources(canonical, origin="workspace").catalog
+    installed = next((item for item in discovered if item.id == skill_id), None)
+    if installed is None:
+        raise ValueError("the committed workspace Skill was not discoverable")
+    installed = replace(
+        installed,
+        scope_id=workspace_id,
+        skill_ref=str(SkillRef(installed.name.strip(), workspace_id)),
+    )
+    preserved = tuple(item for item in snapshot if item.id not in {replaced_id, skill_id})
+    return tuple(sorted((*preserved, installed), key=lambda item: item.id))
 
 
 def resolve_effective_agent(agent: AgentConfig, context: SkillContext) -> AgentConfig:

@@ -36,7 +36,8 @@
           "backend-model-catalog",
           "skills",
           "disk-skills",
-          "skill-references"
+          "skill-references",
+          "skill-installation"
         ]
       },
       "uniqueItems": true

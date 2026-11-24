@@ -59,6 +59,55 @@ export const Popover = {
 
 export const TooltipProvider = RadixTooltip.Provider;
 
+export function ReviewDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  children,
+  actions,
+  className,
+  onCloseAutoFocus,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description: string;
+  children: ReactElement | ReactElement[];
+  actions: ReactElement | ReactElement[];
+  className?: string;
+  onCloseAutoFocus?: ComponentPropsWithRef<
+    typeof Dialog.Content
+  >["onCloseAutoFocus"];
+}) {
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="ui-dialog-overlay" />
+        <Dialog.Content
+          className={className ? `ui-dialog ${className}` : "ui-dialog"}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            const cancel = event.currentTarget.querySelector<HTMLElement>(
+              "[data-dialog-cancel]",
+            );
+            cancel?.focus();
+          }}
+          onCloseAutoFocus={onCloseAutoFocus}
+          onPointerDownOutside={(event) => event.preventDefault()}
+        >
+          <Dialog.Title className="ui-dialog-title">{title}</Dialog.Title>
+          <Dialog.Description className="ui-dialog-description">
+            {description}
+          </Dialog.Description>
+          {children}
+          <div className="ui-dialog-actions">{actions}</div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 export function Tooltip({
   children,
   text,

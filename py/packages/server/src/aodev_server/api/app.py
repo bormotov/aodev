@@ -27,6 +27,8 @@ from aodev_core.domain import (
     SessionSummary,
     Skill,
     SkillContext,
+    SkillFile,
+    SkillProvenance,
     TextPart,
     Turn,
     UserMessage,
@@ -88,6 +90,17 @@ from aodev_server.api.models.backend_model_catalog import (
 )
 from aodev_server.api.models.disk_skill import DiskSkill as DiskSkillDto
 from aodev_server.api.models.skill_create import SkillCreate
+from aodev_server.api.models.skill_install_confirm import SkillInstallConfirm
+from aodev_server.api.models.skill_install_preview import (
+    SkillInstallPreview as SkillInstallPreviewDto,
+)
+from aodev_server.api.models.skill_install_preview_create import SkillInstallPreviewCreate
+from aodev_server.api.models.skill_install_result import SkillInstallResult as SkillInstallResultDto
+from aodev_server.api.models.skill_install_targets import (
+    SkillInstallSystemOption,
+    SkillInstallTargets,
+    SkillInstallWorkspaceOption,
+)
 from aodev_server.api.models.skill_patch import SkillPatch
 from aodev_server.api.models.system_config import SystemConfig
 from aodev_server.api.models.system_config_sources import SystemConfigSources
@@ -106,7 +119,36 @@ from aodev_server.local_token import TokenError, read_token
 from aodev_server.managed_config import ManagedRevisionConflict
 from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.runtime.turn_runner import TurnRunner
-from aodev_server.skill_discovery import DiskSkillMetadata, resolve_skill_context
+from aodev_server.skill_discovery import (
+    DiskSkillMetadata,
+    publish_workspace_catalog_entry,
+    resolve_skill_context,
+)
+from aodev_server.skill_installation.bundle import load_skill_bundle
+from aodev_server.skill_installation.github import (
+    GitHubSkillSource,
+    InvalidSkillSource,
+    SkillSourceTimeout,
+    SkillSourceUnavailable,
+    UnsupportedSkillLink,
+)
+from aodev_server.skill_installation.previews import (
+    DestinationChanged,
+    DestinationReview,
+    InstallPreview,
+    InstallTarget,
+    NameMatch,
+    PreviewConflict,
+    PreviewGone,
+    PreviewLimitExceeded,
+    PreviewNotFound,
+    PreviewRegistry,
+)
+from aodev_server.skill_installation.workspace_destination import (
+    WorkspaceSkillDestination,
+    recover_workspace_publications,
+    workspace_install_eligible,
+)
 from aodev_server.system_config import project_config_changes, project_pending_config
 
 
@@ -570,6 +612,8 @@ def create_app(
     inventory_tools: ToolRegistry | None = None,
     workspace_root: Path | None = None,
     disk_skills_snapshot: tuple[DiskSkillMetadata, ...] | None = None,
+    skill_install_source: GitHubSkillSource | None = None,
+    skill_install_enabled: bool = True,
     skill_context: SkillContext | None = None,
     exec_enabled: bool = False,
     edit_enabled: bool = False,
@@ -617,6 +661,8 @@ def create_app(
     @asynccontextmanager
     async def _lifespan(app: Starlette) -> AsyncIterator[None]:
         """Reconcile orphaned turns on startup and shut down gracefully."""
+        if workspace_root is not None:
+            await run_in_threadpool(recover_workspace_publications, workspace_root)
         await runner.start()
         try:
             yield
@@ -628,10 +674,18 @@ def create_app(
     # ``agents`` capability are only wired when the feature is present.
     agents_supported = isinstance(store, AgentStore)
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
-    disk_skills_supported = skills_supported and disk_skills_snapshot is not None
+    skill_install_supported = skills_supported and skill_install_enabled
+    workspace_install_supported = skill_install_supported and workspace_install_eligible(
+        workspace_root, active_workspace_id
+    )
+    disk_skills_supported = skills_supported and (
+        disk_skills_snapshot is not None or workspace_install_supported
+    )
+    disk_skills_catalog = list(disk_skills_snapshot or ())
     disk_skill_paths = {
-        item.skill_ref for item in disk_skills_snapshot or () if item.skill_ref is not None
+        item.skill_ref for item in disk_skills_catalog if item.skill_ref is not None
     }
+    install_source = skill_install_source or GitHubSkillSource()
     effective_backend_configs: Mapping[str, BackendConfig] = (
         backend_configs
         if backend_configs is not None
@@ -663,6 +717,8 @@ def create_app(
             capabilities.extend(("skills", "skill-references"))
         if disk_skills_supported:
             capabilities.append("disk-skills")
+        if skill_install_supported:
+            capabilities.append("skill-installation")
         if catalog_backend_ids:
             capabilities.append("backend-model-catalog")
         if system_config is not None:
@@ -995,7 +1051,14 @@ def create_app(
         catalog = {skill.id: skill for skill in await store.list_skills()}
         catalog.update((skill.id, skill) for skill in skills)
         paths = managed_skill_paths(tuple(catalog.values()))
-        return [{**asdict(skill), "skill_ref": paths[skill.id]} for skill in skills]
+        results = []
+        for skill in skills:
+            mapped = {key: value for key, value in asdict(skill).items() if key != "files"}
+            if skill.provenance is None:
+                mapped.pop("provenance", None)
+            mapped["skill_ref"] = paths[skill.id]
+            results.append(mapped)
+        return results
 
     async def _agent_json(agents: tuple[Agent, ...]) -> list[dict[str, object]]:
         if not skills_supported:
@@ -1085,9 +1148,8 @@ def create_app(
             return _agent_validation_problem(request, "limit must be an integer", ["limit"])
         if not 1 <= limit <= 200:
             return _agent_validation_problem(request, "limit must be between 1 and 200", ["limit"])
-        assert disk_skills_snapshot is not None
         cursor = request.query_params.get("cursor")
-        ordered = sorted(disk_skills_snapshot, key=lambda item: item.id)
+        ordered = sorted(disk_skills_catalog, key=lambda item: item.id)
         remaining = [item for item in ordered if cursor is None or item.id > cursor]
         page = remaining[: limit + 1]
         items = [
@@ -1096,6 +1158,248 @@ def create_app(
         ]
         next_cursor = page[limit - 1].id if len(page) > limit else None
         return _json_response(request, {"items": items, "next_cursor": next_cursor})
+
+    def _install_problem(
+        request: Request, status: int, code: str, title: str, detail: str | None = None
+    ) -> JSONResponse:
+        return _problem_response(
+            request,
+            typ=f"https://aodev.dev/problems/{code.replace('_', '-')}",
+            title=title,
+            status=status,
+            code=code,
+            detail=detail,
+        )
+
+    async def _publish_install(preview: InstallPreview, action: str) -> dict[str, object]:
+        bundle = preview.bundle
+        target = preview.target
+        if target.workspace_id is None:
+            expected = preview.destination.expected_skill
+            skill = Skill(
+                id=expected.id if expected is not None else ids.new_id(),
+                name=bundle.name,
+                description=bundle.description,
+                body=bundle.body,
+                project_label=expected.project_label if expected is not None else None,
+                files=tuple(
+                    SkillFile(item.path, item.content.decode("utf-8"))
+                    for item in bundle.files
+                    if item.path != "SKILL.md"
+                ),
+                provenance=SkillProvenance(bundle.source_url, bundle.commit),
+            )
+            try:
+                saved = await store.install_managed_skill(skill, expected=expected)
+            except (SkillConflict, SkillNameConflict) as exc:
+                raise DestinationChanged(
+                    "The managed Skills changed. Review the installation again."
+                ) from exc
+            (mapped,) = await _managed_skill_json((saved,))
+            return {"kind": "system", "skill": mapped}
+
+        if (
+            target.workspace_id != active_workspace_id
+            or workspace_root is None
+            or not workspace_install_eligible(workspace_root, active_workspace_id)
+        ):
+            raise DestinationChanged("The active workspace is no longer eligible for installation.")
+        destination = WorkspaceSkillDestination(workspace_root, target.workspace_id)
+        try:
+            installed = await destination.publish(preview, action)
+            replaced_id = preview.destination.matches[0].id if preview.destination.matches else None
+            updated_catalog = publish_workspace_catalog_entry(
+                tuple(disk_skills_catalog),
+                workspace_root=workspace_root,
+                workspace_id=target.workspace_id,
+                source=installed.source,
+                package_path=installed.path,
+                replaced_id=replaced_id,
+            )
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, DestinationChanged):
+                raise
+            raise DestinationChanged("The workspace Skill could not be published safely.") from exc
+        disk_skills_catalog[:] = updated_catalog
+        disk_skill_paths.clear()
+        disk_skill_paths.update(
+            item.skill_ref for item in disk_skills_catalog if item.skill_ref is not None
+        )
+        metadata = next(item for item in updated_catalog if item.id == installed.skill.id)
+        return {
+            "kind": "workspace",
+            "skill": DiskSkillDto(**asdict(metadata)).model_dump(mode="json", exclude_none=True),
+        }
+
+    install_previews = PreviewRegistry(_publish_install)
+
+    async def list_skill_install_targets(request: Request) -> Response:
+        items: list[dict[str, object]] = [
+            SkillInstallSystemOption(kind="system", label="System Skills").model_dump(mode="json")
+        ]
+        if workspace_install_supported:
+            items.append(
+                SkillInstallWorkspaceOption(
+                    kind="workspace", workspace_id=active_workspace_id, label=workspace_root.name
+                ).model_dump(mode="json")
+            )
+        dto = SkillInstallTargets(items=items)
+        return _json_response(request, dto.model_dump(mode="json"))
+
+    async def create_skill_install_preview(request: Request) -> Response:
+        try:
+            body = await request.json()
+            payload = SkillInstallPreviewCreate.model_validate(body, strict=True)
+        except (ValueError, UnicodeDecodeError, ValidationError) as exc:
+            errors = []
+            if isinstance(exc, ValidationError):
+                errors = sorted(
+                    {".".join(str(part) for part in item["loc"]) for item in exc.errors()}
+                )
+            return _agent_validation_problem(
+                request, "invalid Skill installation preview", errors or ["body"]
+            )
+        selected = payload.target.root
+        workspace_id = selected.workspace_id if selected.kind == "workspace" else None
+        if selected.kind == "workspace" and (
+            workspace_id != active_workspace_id
+            or workspace_root is None
+            or not workspace_install_eligible(workspace_root, active_workspace_id)
+        ):
+            return _agent_validation_problem(
+                request, "workspace target is not available", ["target"]
+            )
+        try:
+            bundle = await load_skill_bundle(install_source, payload.source_url)
+        except UnsupportedSkillLink as exc:
+            return _install_problem(
+                request, 400, "skill_install_invalid_source", "Invalid Skill source", str(exc)
+            )
+        except InvalidSkillSource as exc:
+            return _install_problem(
+                request, 422, "skill_install_invalid_source", "Invalid Skill source", str(exc)
+            )
+        except SkillSourceTimeout as exc:
+            return _install_problem(
+                request, 504, "skill_install_source_timeout", "GitHub request timed out", str(exc)
+            )
+        except SkillSourceUnavailable as exc:
+            return _install_problem(
+                request,
+                502,
+                "skill_install_source_unavailable",
+                "GitHub source unavailable",
+                str(exc),
+            )
+        if workspace_id is None:
+            matches = tuple(
+                skill
+                for skill in await store.list_skills()
+                if skill.name.strip() == bundle.name.strip()
+            )
+            exact = matches[0] if len(matches) == 1 else None
+            review = DestinationReview(
+                revision="managed",
+                files_to_write=(
+                    "SKILL.md",
+                    *(item.path for item in bundle.files if item.path != "SKILL.md"),
+                ),
+                matches=tuple(NameMatch(skill.id, skill.name) for skill in matches),
+                replaceable=exact is not None,
+                expected_skill=exact,
+            )
+        else:
+            try:
+                review = await WorkspaceSkillDestination(workspace_root, workspace_id).review(
+                    bundle
+                )
+            except DestinationChanged as exc:
+                return _install_problem(
+                    request, 409, "skill_install_conflict", "Installation conflict", str(exc)
+                )
+        target = InstallTarget(workspace_id)
+        try:
+            preview = install_previews.create(_viewer_author(), target, bundle, review)
+        except PreviewLimitExceeded:
+            logger.warning("Skill installation preview capacity was reached")
+            return _install_problem(
+                request, 503, "skill_install_source_unavailable", "Skill installation is busy"
+            )
+        conflict = None
+        if review.matches:
+            conflict = {
+                "replaceable": review.replaceable,
+                "matches": [asdict(item) for item in review.matches],
+                "affected_paths": list(review.affected_paths),
+            }
+        target_data = (
+            {"kind": "workspace", "workspace_id": workspace_id}
+            if workspace_id
+            else {"kind": "system"}
+        )
+        dto = SkillInstallPreviewDto.model_validate(
+            {
+                "id": preview.id,
+                "expires_at": preview.expires_at,
+                "target": target_data,
+                "provenance": {"source_url": bundle.source_url, "commit": bundle.commit},
+                "name": bundle.name,
+                "description": bundle.description,
+                "body": bundle.body,
+                "files": list(review.files_to_write),
+                "warnings": [
+                    {"reference": item.reference, "reason": item.reason} for item in bundle.warnings
+                ],
+                "conflict": conflict,
+            }
+        )
+        return _json_response(request, dto.model_dump(mode="json", exclude_none=True), status=201)
+
+    async def confirm_skill_install_preview(request: Request) -> Response:
+        try:
+            body = await request.json()
+            payload = SkillInstallConfirm.model_validate(body, strict=True)
+        except (ValueError, UnicodeDecodeError, ValidationError):
+            return _agent_validation_problem(
+                request, "invalid Skill installation decision", ["body"]
+            )
+        try:
+            result = await install_previews.confirm(
+                _viewer_author(), request.path_params["preview_id"], payload.root.action
+            )
+        except PreviewNotFound:
+            return _install_problem(
+                request, 404, "skill_install_preview_not_found", "Preview not found"
+            )
+        except PreviewGone:
+            return _install_problem(
+                request, 410, "skill_install_preview_gone", "Preview expired or cancelled"
+            )
+        except (PreviewConflict, DestinationChanged) as exc:
+            return _install_problem(
+                request, 409, "skill_install_conflict", "Installation conflict", str(exc)
+            )
+        return _json_response(
+            request,
+            SkillInstallResultDto.model_validate(result).model_dump(mode="json", exclude_none=True),
+        )
+
+    async def cancel_skill_install_preview(request: Request) -> Response:
+        try:
+            install_previews.cancel(_viewer_author(), request.path_params["preview_id"])
+        except PreviewNotFound:
+            return _install_problem(
+                request, 404, "skill_install_preview_not_found", "Preview not found"
+            )
+        except PreviewGone:
+            return _install_problem(
+                request, 410, "skill_install_preview_gone", "Preview expired or cancelled"
+            )
+        except PreviewConflict as exc:
+            return _install_problem(
+                request, 409, "skill_install_conflict", "Installation conflict", str(exc)
+            )
+        return Response(status_code=204)
 
     async def get_skill(request: Request) -> Response:
         try:
@@ -1945,6 +2249,24 @@ def create_app(
                 Route("/v1/skills/{skill_id}", get_skill, methods=["GET"]),
                 Route("/v1/skills/{skill_id}", update_skill, methods=["PATCH"]),
                 Route("/v1/skills/{skill_id}", delete_skill, methods=["DELETE"]),
+            ]
+        )
+
+    if skill_install_supported:
+        routes.extend(
+            [
+                Route("/v1/skill-install-targets", list_skill_install_targets, methods=["GET"]),
+                Route("/v1/skill-install-previews", create_skill_install_preview, methods=["POST"]),
+                Route(
+                    "/v1/skill-install-previews/{preview_id}/confirm",
+                    confirm_skill_install_preview,
+                    methods=["POST"],
+                ),
+                Route(
+                    "/v1/skill-install-previews/{preview_id}",
+                    cancel_skill_install_preview,
+                    methods=["DELETE"],
+                ),
             ]
         )
 

@@ -13,7 +13,27 @@
     "scope_label": {"type": "string", "minLength": 1},
     "source_layout": {"type": "string", "enum": ["flat", "package"]},
     "skill_ref": {"type": "string", "minLength": 2, "pattern": "^/", "description": "Logical attachment path when the scope can be identified."},
-    "file_path": {"type": "string", "minLength": 1, "description": "Source-relative path; never an absolute server path."}
+    "file_path": {"type": "string", "minLength": 1, "description": "Source-relative path; never an absolute server path."},
+    "provenance": {
+      "type": "object",
+      "required": [
+        "source_url",
+        "commit"
+      ],
+      "properties": {
+        "source_url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "Public HTTPS GitHub repository, folder, or Markdown file link."
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      },
+      "additionalProperties": false
+    }
   },
   "additionalProperties": false
 }

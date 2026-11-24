@@ -3,9 +3,11 @@ from pathlib import Path
 from aodev_core.domain import Agent, AgentConfig, Skill, SkillContext
 from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_server.skill_discovery import (
+    DiskSkillMetadata,
     build_disk_skill_catalog,
     discover_skill_sources,
     discover_skills,
+    publish_workspace_catalog_entry,
     resolve_effective_agent,
 )
 from loguru import logger
@@ -116,6 +118,36 @@ def test_catalog_reports_rejected_source_that_escapes_root(tmp_path):
     result = discover_skill_sources(tmp_path, origin="project", summarize=True)
     assert result.catalog == ()
     assert result.summaries[1].outcome == "rejected"
+
+
+def test_installed_workspace_provenance_and_catalog_publication(tmp_path):
+    package = tmp_path / ".agents/skills/imported/SKILL.md"
+    _write(package, "---\nname: Imported\ndescription: Use\n---\nbody")
+    _write(
+        package.parent / ".aodev-skill-install.json",
+        '{"source_url":"https://github.com/example/skills","commit":"' + "a" * 40 + '"}',
+    )
+    discovered = discover_skill_sources(tmp_path, origin="workspace")
+    assert discovered.candidates[0].skill.provenance is not None
+    assert discovered.catalog[0].provenance == discovered.candidates[0].skill.provenance
+
+    stale = discovered.catalog[0]
+    unrelated = DiskSkillMetadata(
+        "disk-unrelated", "Other", "Use", "workspace", "scope", "root", "flat", "other.md"
+    )
+    published = publish_workspace_catalog_entry(
+        (stale, unrelated),
+        workspace_root=tmp_path,
+        workspace_id="workspace-1",
+        source=".agents/skills",
+        package_path=package.parent,
+        replaced_id=stale.id,
+    )
+    assert unrelated in published
+    assert len([item for item in published if item.name == "Imported"]) == 1
+    imported = next(item for item in published if item.name == "Imported")
+    assert imported.skill_ref == "/workspace-1/Imported"
+    assert imported.provenance is not None
 
 
 def test_catalog_reports_partial_traversal_and_counts_valid_candidates(tmp_path, monkeypatch):

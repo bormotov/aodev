@@ -39,6 +39,12 @@ class Code(Enum):
     skill_not_found = "skill_not_found"
     skill_name_conflict = "skill_name_conflict"
     skill_in_use = "skill_in_use"
+    skill_install_preview_not_found = "skill_install_preview_not_found"
+    skill_install_conflict = "skill_install_conflict"
+    skill_install_preview_gone = "skill_install_preview_gone"
+    skill_install_invalid_source = "skill_install_invalid_source"
+    skill_install_source_unavailable = "skill_install_source_unavailable"
+    skill_install_source_timeout = "skill_install_source_timeout"
 
 
 class Problem(BaseModel):

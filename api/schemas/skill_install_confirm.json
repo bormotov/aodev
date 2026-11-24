@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/skill_install_confirm.json",
+  "title": "SkillInstallConfirm",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/SkillInstallCreateAction"
+    },
+    {
+      "$ref": "#/$defs/SkillInstallReplaceAction"
+    }
+  ],
+  "$defs": {
+    "SkillInstallCreateAction": {
+      "title": "SkillInstallCreateAction",
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "const": "create"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SkillInstallReplaceAction": {
+      "title": "SkillInstallReplaceAction",
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "const": "replace"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

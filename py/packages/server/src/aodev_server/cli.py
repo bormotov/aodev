@@ -72,6 +72,7 @@ from aodev_server.managed_config import (
 )
 from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.skill_discovery import build_disk_skill_catalog, resolve_effective_agent
+from aodev_server.skill_installation.workspace_destination import recover_workspace_publications
 from aodev_server.system_config import (
     build_system_config,
     build_system_config_sources,
@@ -1162,6 +1163,8 @@ def serve(
 
     disk_skills_snapshot = None
     if not conformance:
+        if workspace_root is not None:
+            recover_workspace_publications(workspace_root)
         disk_skills = resolved.get("disk_skills", default={})
         disk_skills_snapshot = build_disk_skill_catalog(
             workspace_root,
@@ -1188,6 +1191,7 @@ def serve(
         inventory_tools=inventory_tools,
         workspace_root=runner_workspace_root,
         disk_skills_snapshot=disk_skills_snapshot,
+        skill_install_enabled=not conformance,
         exec_enabled=exec_enabled,
         edit_enabled=edit_enabled,
         write_enabled=write_enabled,

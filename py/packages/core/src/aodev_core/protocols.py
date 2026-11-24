@@ -96,6 +96,10 @@ class SkillStore(Protocol):
 
     async def update_skill(self, skill: Skill) -> Skill: ...
 
+    async def replace_imported_skill(self, skill: Skill) -> Skill:
+        """Persist imported text files and provenance with the Skill record."""
+        ...
+
     async def delete_skill(self, skill_id: str) -> None:
         """Delete a skill only when no durable agent references it."""
         ...
@@ -106,6 +110,10 @@ class ManagedSkillStore(SkillStore, Protocol):
     """Atomic managed writes and bounded listing for Skill resources."""
 
     async def create_managed_skill(self, skill: Skill) -> Skill: ...
+
+    async def install_managed_skill(self, skill: Skill, *, expected: Skill | None = None) -> Skill:
+        """Create or compare-and-replace an imported Skill atomically."""
+        ...
 
     async def patch_skill(self, skill_id: str, update: Callable[[Skill], Skill]) -> Skill:
         """Apply a merge patch to current values while enforcing managed name rules."""

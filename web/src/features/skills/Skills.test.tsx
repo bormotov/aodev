@@ -41,20 +41,20 @@ const row = {
   project_label: "internal",
 };
 function renderSkills() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  vi.spyOn(client, "invalidateQueries");
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({
-          defaultOptions: { queries: { retry: false, gcTime: 0 } },
-        })
-      }
-    >
+    <QueryClientProvider client={client}>
       <Skills connection={connection} onUnauthorized={() => {}} />
     </QueryClientProvider>,
   );
+  return client;
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  connection.capabilities = ["skills"];
   mocks.get.mockResolvedValue({ data: { items: [row], next_cursor: null } });
   mocks.post.mockResolvedValue({
     data: { ...row, id: "s2" },
@@ -300,6 +300,221 @@ it("shows an independent empty state for disk Skills", async () => {
       1,
     );
   }
+});
+
+it("previews a workspace replacement safely and invalidates Skills and agent choices", async () => {
+  connection.capabilities.push("skill-installation", "disk-skills");
+  const invalidateClient = renderSkills();
+  const preview = {
+    id: "preview-1",
+    expires_at: "2026-11-24T12:00:00Z",
+    target: { kind: "workspace", workspace_id: "workspace-1" },
+    provenance: {
+      source_url: "https://github.com/example/skills/tree/main/guide",
+      commit: "a".repeat(40),
+    },
+    name: "Imported guide",
+    description: "A reviewed guide",
+    body: '# Safe\n\n<img src="https://example.invalid/pixel">\n\n[link](javascript:alert(1))',
+    files: ["guide/SKILL.md", "guide/references.md"],
+    warnings: [{ reference: "run.sh", reason: "script" }],
+    conflict: {
+      replaceable: true,
+      matches: [
+        {
+          id: "disk-existing",
+          name: "Imported guide",
+          path: ".agents/skills/old/SKILL.md",
+        },
+      ],
+      affected_paths: [
+        ".agents/skills/old/SKILL.md",
+        ".agents/skills/old/old.md",
+      ],
+    },
+  };
+  mocks.get.mockImplementation((path: string) =>
+    path === "/skill-install-targets"
+      ? {
+          data: {
+            items: [
+              { kind: "system", label: "System Skills" },
+              {
+                kind: "workspace",
+                workspace_id: "workspace-1",
+                label: "Active workspace",
+              },
+            ],
+          },
+        }
+      : { data: { items: [row], next_cursor: null } },
+  );
+  mocks.post.mockImplementation((path: string) =>
+    path === "/skill-install-previews"
+      ? { data: preview, response: { status: 201 } }
+      : {
+          data: {
+            kind: "workspace",
+            skill: { ...preview, id: "disk-imported" },
+          },
+          response: { status: 200 },
+        },
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Install from link" }));
+  await screen.findByLabelText("GitHub link");
+  fireEvent.change(screen.getByLabelText("GitHub link"), {
+    target: { value: "https://github.com/example/skills/tree/main/guide" },
+  });
+  fireEvent.change(screen.getByLabelText("Install target"), {
+    target: { value: "workspace-1" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Review import" }));
+
+  expect(await screen.findByText("Imported guide")).toBeTruthy();
+  expect(screen.getByText("run.sh").parentElement?.textContent).toContain(
+    "script",
+  );
+  expect(screen.getByText(".agents/skills/old/old.md")).toBeTruthy();
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(document.querySelector('a[href^="javascript:"]')).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Replace Skill" }));
+  await screen.findByRole("status");
+  expect(mocks.post).toHaveBeenCalledWith(
+    "/skill-install-previews/{preview_id}/confirm",
+    expect.objectContaining({
+      params: { path: { preview_id: "preview-1" } },
+      body: { action: "replace" },
+    }),
+  );
+  await waitFor(() =>
+    expect(invalidateClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ["disk-skills", "server"],
+    }),
+  );
+  expect(invalidateClient.invalidateQueries).toHaveBeenCalledWith({
+    queryKey: ["agents", "server"],
+  });
+});
+
+it("cancels a reviewed preview with Escape without confirming it", async () => {
+  connection.capabilities.push("skill-installation");
+  mocks.get.mockImplementation((path: string) =>
+    path === "/skill-install-targets"
+      ? { data: { items: [{ kind: "system", label: "System Skills" }] } }
+      : { data: { items: [row], next_cursor: null } },
+  );
+  mocks.post.mockResolvedValue({
+    data: {
+      id: "preview-2",
+      expires_at: "2026-11-24T12:00:00Z",
+      target: { kind: "system" },
+      provenance: {
+        source_url: "https://github.com/example/skills",
+        commit: "b".repeat(40),
+      },
+      name: "Imported",
+      description: "Use this",
+      body: "Instructions",
+      files: ["SKILL.md"],
+      warnings: [],
+      conflict: null,
+    },
+    response: { status: 201 },
+  });
+  mocks.del.mockResolvedValue({ response: { status: 204 } });
+  renderSkills();
+  fireEvent.click(screen.getByRole("button", { name: "Install from link" }));
+  await screen.findByLabelText("GitHub link");
+  fireEvent.change(screen.getByLabelText("GitHub link"), {
+    target: { value: "https://github.com/example/skills" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Review import" }));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(mocks.del).toHaveBeenCalledWith(
+    "/skill-install-previews/{preview_id}",
+    { params: { path: { preview_id: "preview-2" } } },
+  );
+  expect(mocks.post).not.toHaveBeenCalledWith(
+    "/skill-install-previews/{preview_id}/confirm",
+    expect.anything(),
+  );
+});
+
+it("preserves the entered link and target after a retriable preview error", async () => {
+  connection.capabilities.push("skill-installation");
+  mocks.get.mockImplementation((path: string) =>
+    path === "/skill-install-targets"
+      ? {
+          data: {
+            items: [
+              { kind: "system", label: "System Skills" },
+              {
+                kind: "workspace",
+                workspace_id: "workspace-1",
+                label: "Active workspace",
+              },
+            ],
+          },
+        }
+      : { data: { items: [row], next_cursor: null } },
+  );
+  mocks.post.mockResolvedValueOnce({
+    data: undefined,
+    error: {
+      title: "Unavailable",
+      detail: "Try again",
+      code: "skill_install_source_unavailable",
+    },
+    response: { status: 502 },
+  });
+  renderSkills();
+  fireEvent.click(screen.getByRole("button", { name: "Install from link" }));
+  await screen.findByLabelText("GitHub link");
+  fireEvent.change(screen.getByLabelText("GitHub link"), {
+    target: { value: "https://github.com/example/skills" },
+  });
+  fireEvent.change(screen.getByLabelText("Install target"), {
+    target: { value: "workspace-1" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Review import" }));
+  expect(
+    (await within(screen.getByRole("dialog")).findByRole("alert")).textContent,
+  ).toBe("Try again");
+  expect(screen.getByLabelText("GitHub link")).toHaveProperty(
+    "value",
+    "https://github.com/example/skills",
+  );
+  expect(screen.getByLabelText("Install target")).toHaveProperty(
+    "value",
+    "workspace-1",
+  );
+});
+
+it("shows import provenance for managed Skills", async () => {
+  mocks.get.mockResolvedValue({
+    data: {
+      items: [
+        {
+          ...row,
+          provenance: {
+            source_url: "https://github.com/example/skills",
+            commit: "c".repeat(40),
+          },
+        },
+      ],
+      next_cursor: null,
+    },
+  });
+  renderSkills();
+  expect(
+    await screen.findByRole("link", {
+      name: "https://github.com/example/skills",
+    }),
+  ).toBeTruthy();
+  expect(screen.getByText("c".repeat(40))).toBeTruthy();
 });
 
 it("shows a loading state for the disk catalog independently", async () => {

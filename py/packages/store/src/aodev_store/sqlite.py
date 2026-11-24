@@ -28,6 +28,8 @@ from aodev_core.domain import (
     Session,
     SessionSummary,
     Skill,
+    SkillFile,
+    SkillProvenance,
     SystemMessage,
     ToolCall,
     Turn,
@@ -59,7 +61,7 @@ from aodev_store.message_codec import (
 )
 
 AGENT_SCHEMA_VERSION = 6
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # The schema version that added message authors. Databases below it are
 # backfilled with an author identity when they are upgraded.
@@ -238,7 +240,27 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         ALTER TABLE agents DROP COLUMN skill_names_json;
         """,
     ),
+    (
+        11,
+        """
+        ALTER TABLE skills ADD COLUMN provenance_json TEXT;
+        CREATE TABLE skill_files (
+            skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+            path TEXT NOT NULL,
+            content TEXT NOT NULL,
+            PRIMARY KEY (skill_id, path)
+        );
+        """,
+    ),
 )
+
+_SKILL_SELECT = """
+    SELECT s.id, s.name, s.description, s.body, s.project_label,
+        COALESCE((SELECT json_group_array(json_object('path', f.path, 'content', f.content))
+                  FROM skill_files AS f WHERE f.skill_id = s.id), '[]') AS files_json,
+        s.provenance_json
+    FROM skills AS s
+"""
 
 
 _AGENT_SELECT = """
@@ -622,26 +644,85 @@ class SqliteSessionStore:
 
     @staticmethod
     async def _require_skill(conn: aiosqlite.Connection, skill_id: str) -> Skill:
+        tables = {
+            row["name"]
+            for row in await (
+                await conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            ).fetchall()
+        }
+        query = (
+            _SKILL_SELECT + " WHERE s.id = ?"
+            if "skill_files" in tables
+            else "SELECT * FROM skills WHERE id = ?"
+        )
         cursor = await conn.execute(
-            "SELECT id, name, description, body, project_label FROM skills WHERE id = ?",
+            query,
             (skill_id,),
         )
         row = await cursor.fetchone()
         if row is None:
             raise SkillNotFound(skill_id)
-        return Skill(*row)
+        return SqliteSessionStore._skill_from_row(row)
+
+    @staticmethod
+    def _skill_from_row(row: aiosqlite.Row | tuple) -> Skill:
+        keys = row.keys() if hasattr(row, "keys") else ()
+        files = tuple(
+            SkillFile(**item)
+            for item in json.loads(row["files_json"] if "files_json" in keys else "[]")
+        )
+        provenance_json = row["provenance_json"] if "provenance_json" in keys else None
+        provenance_data = json.loads(provenance_json) if provenance_json else None
+        provenance = SkillProvenance(**provenance_data) if provenance_data else None
+        return Skill(
+            row["id"],
+            row["name"],
+            row["description"],
+            row["body"],
+            row["project_label"],
+            files=files,
+            provenance=provenance,
+        )
 
     @staticmethod
     async def _insert_skill(conn: aiosqlite.Connection, skill: Skill) -> None:
+        tables = {
+            row["name"]
+            for row in await (
+                await conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            ).fetchall()
+        }
+        if "skill_files" not in tables:
+            cursor = await conn.execute(
+                "INSERT INTO skills (id, name, description, body, project_label) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+                (skill.id, skill.name, skill.description, skill.body, skill.project_label),
+            )
+            if cursor.rowcount == 0:
+                raise SkillConflict(skill.id, "identity already exists")
+            return
         cursor = await conn.execute(
-            """
-            INSERT INTO skills (id, name, description, body, project_label)
-            VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
-            """,
-            (skill.id, skill.name, skill.description, skill.body, skill.project_label),
+            "INSERT INTO skills (id, name, description, body, project_label, provenance_json) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+            (
+                skill.id,
+                skill.name,
+                skill.description,
+                skill.body,
+                skill.project_label,
+                json.dumps(
+                    {"source_url": skill.provenance.source_url, "commit": skill.provenance.commit}
+                )
+                if skill.provenance
+                else None,
+            ),
         )
         if cursor.rowcount == 0:
             raise SkillConflict(skill.id, "identity already exists")
+        await conn.executemany(
+            "INSERT INTO skill_files (skill_id, path, content) VALUES (?, ?, ?)",
+            [(skill.id, item.path, item.content) for item in skill.files],
+        )
 
     async def create_skill(self, skill: Skill) -> Skill:
         async with self._agent_transaction() as conn:
@@ -660,6 +741,47 @@ class SqliteSessionStore:
             await self._require_available_skill_name(conn, skill)
             await self._insert_skill(conn, skill)
         return skill
+
+    async def install_managed_skill(self, skill: Skill, *, expected: Skill | None = None) -> Skill:
+        skill = replace(skill, name=skill.name.strip())
+        async with self._agent_transaction() as conn:
+            if expected is None:
+                await self._require_available_skill_name(conn, skill)
+                await self._insert_skill(conn, skill)
+            else:
+                current = await self._require_skill(conn, expected.id)
+                if skill.id != expected.id or current != expected:
+                    raise SkillConflict(expected.id, "changed since installation preview")
+                skill = replace(skill, project_label=current.project_label)
+                await self._require_available_skill_name(conn, skill)
+                await self._write_imported_skill(conn, skill)
+        return skill
+
+    @staticmethod
+    async def _write_imported_skill(conn: aiosqlite.Connection, skill: Skill) -> None:
+        cursor = await conn.execute(
+            "UPDATE skills SET name = ?, description = ?, body = ?, project_label = ?, "
+            "provenance_json = ? WHERE id = ?",
+            (
+                skill.name,
+                skill.description,
+                skill.body,
+                skill.project_label,
+                json.dumps(
+                    {"source_url": skill.provenance.source_url, "commit": skill.provenance.commit}
+                )
+                if skill.provenance
+                else None,
+                skill.id,
+            ),
+        )
+        if cursor.rowcount == 0:
+            raise SkillNotFound(skill.id)
+        await conn.execute("DELETE FROM skill_files WHERE skill_id = ?", (skill.id,))
+        await conn.executemany(
+            "INSERT INTO skill_files (skill_id, path, content) VALUES (?, ?, ?)",
+            [(skill.id, item.path, item.content) for item in skill.files],
+        )
 
     async def patch_skill(self, skill_id: str, update: Callable[[Skill], Skill]) -> Skill:
         async with self._agent_transaction() as conn:
@@ -683,11 +805,10 @@ class SqliteSessionStore:
         after = cursor if cursor is not None else ""
         async with self._connect() as conn:
             cursor_result = await conn.execute(
-                "SELECT id, name, description, body, project_label FROM skills "
-                "WHERE id > ? ORDER BY id LIMIT ?",
+                _SKILL_SELECT + " WHERE s.id > ? ORDER BY s.id LIMIT ?",
                 (after, limit + 1),
             )
-            skills = tuple(Skill(*row) for row in await cursor_result.fetchall())
+            skills = tuple(self._skill_from_row(row) for row in await cursor_result.fetchall())
         return Page(
             items=skills[:limit],
             cursor=skills[limit - 1].id if len(skills) > limit else None,
@@ -703,13 +824,17 @@ class SqliteSessionStore:
 
     @staticmethod
     async def _all_skills(conn: aiosqlite.Connection) -> tuple[Skill, ...]:
-        cursor = await conn.execute(
-            "SELECT id, name, description, body, project_label FROM skills ORDER BY id"
-        )
-        return tuple(Skill(*row) for row in await cursor.fetchall())
+        cursor = await conn.execute(_SKILL_SELECT + " ORDER BY s.id")
+        return tuple(SqliteSessionStore._skill_from_row(row) for row in await cursor.fetchall())
 
     async def update_skill(self, skill: Skill) -> Skill:
         async with self._agent_transaction() as conn:
+            current = await self._require_skill(conn, skill.id)
+            skill = replace(
+                skill,
+                files=skill.files or current.files,
+                provenance=skill.provenance or current.provenance,
+            )
             cursor = await conn.execute(
                 "UPDATE skills SET name = ?, description = ?, body = ?, project_label = ? "
                 "WHERE id = ?",
@@ -717,6 +842,14 @@ class SqliteSessionStore:
             )
             if cursor.rowcount == 0:
                 raise SkillNotFound(skill.id)
+        return skill
+
+    async def replace_imported_skill(self, skill: Skill) -> Skill:
+        async with self._agent_transaction() as conn:
+            current = await self._require_skill(conn, skill.id)
+            if skill.project_label is None:
+                skill = replace(skill, project_label=current.project_label)
+            await self._write_imported_skill(conn, skill)
         return skill
 
     async def delete_skill(self, skill_id: str) -> None:
@@ -1081,14 +1214,11 @@ class SqliteSessionStore:
         if metadata is not None and metadata["inline_predecessor"] == unresolved_marker:
             return None
         cursor = await conn.execute(
-            """
-            SELECT s.id, s.name, s.description, s.body, s.project_label
-            FROM agent_skill_attachments AS link JOIN skills AS s ON s.id = link.skill_id
-            WHERE link.agent_id = ? GROUP BY s.id ORDER BY MIN(link.position)
-            """,
+            _SKILL_SELECT + " JOIN agent_skill_attachments AS link ON link.skill_id = s.id "
+            "WHERE link.agent_id = ? GROUP BY s.id ORDER BY MIN(link.position)",
             (agent.id,),
         )
-        skills = tuple(Skill(*row) for row in await cursor.fetchall())
+        skills = tuple(SqliteSessionStore._skill_from_row(row) for row in await cursor.fetchall())
         return agent.snapshot(skills=skills)
 
     async def append(

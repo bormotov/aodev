@@ -158,6 +158,26 @@
             "null"
           ],
           "description": "Reserved metadata."
+        },
+        "provenance": {
+          "type": "object",
+          "required": [
+            "source_url",
+            "commit"
+          ],
+          "properties": {
+            "source_url": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Public HTTPS GitHub repository, folder, or Markdown file link."
+            },
+            "commit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

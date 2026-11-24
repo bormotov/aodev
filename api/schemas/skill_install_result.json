@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/skill_install_result.json",
+  "title": "SkillInstallResult",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "kind",
+        "skill"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "system"
+        },
+        "skill": {
+          "$ref": "#/$defs/Skill"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "kind",
+        "skill"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "workspace"
+        },
+        "skill": {
+          "$ref": "#/$defs/DiskSkill"
+        }
+      },
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "Skill": {
+      "title": "Skill",
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "description",
+        "body",
+        "project_label"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "body": {
+          "type": "string"
+        },
+        "project_label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Reserved metadata."
+        },
+        "skill_ref": {
+          "type": "string",
+          "minLength": 2,
+          "pattern": "^/",
+          "description": "Canonical managed attachment path when skill-references is advertised."
+        },
+        "provenance": {
+          "type": "object",
+          "required": [
+            "source_url",
+            "commit"
+          ],
+          "properties": {
+            "source_url": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Public HTTPS GitHub repository, folder, or Markdown file link."
+            },
+            "commit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "DiskSkill": {
+      "title": "DiskSkill",
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "description",
+        "origin",
+        "scope_id",
+        "scope_label",
+        "source_layout",
+        "file_path"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string",
+          "enum": [
+            "workspace",
+            "project"
+          ]
+        },
+        "scope_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "scope_label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_layout": {
+          "type": "string",
+          "enum": [
+            "flat",
+            "package"
+          ]
+        },
+        "skill_ref": {
+          "type": "string",
+          "minLength": 2,
+          "pattern": "^/",
+          "description": "Logical attachment path when the scope can be identified."
+        },
+        "file_path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Source-relative path; never an absolute server path."
+        },
+        "provenance": {
+          "type": "object",
+          "required": [
+            "source_url",
+            "commit"
+          ],
+          "properties": {
+            "source_url": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Public HTTPS GitHub repository, folder, or Markdown file link."
+            },
+            "commit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

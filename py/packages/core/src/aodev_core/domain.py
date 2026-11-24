@@ -340,6 +340,22 @@ class BackendConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class SkillFile:
+    """Imported UTF-8 reference material stored with a Skill."""
+
+    path: str
+    content: str
+
+
+@dataclass(frozen=True, slots=True)
+class SkillProvenance:
+    """Immutable source revision for the latest confirmed Skill import."""
+
+    source_url: str
+    commit: str
+
+
+@dataclass(frozen=True, slots=True)
 class Skill:
     """Reusable Markdown instructions with a stable, opaque identity."""
 
@@ -348,6 +364,8 @@ class Skill:
     description: str
     body: str
     project_label: str | None = None
+    files: tuple[SkillFile, ...] = ()
+    provenance: SkillProvenance | None = None
 
     def __post_init__(self) -> None:
         for field_name in ("id", "name"):
@@ -360,6 +378,8 @@ class Skill:
             raise ValueError("skill body must be text")
         if self.project_label is not None and not isinstance(self.project_label, str):
             raise ValueError("skill project label must be text")
+        if any(not isinstance(item, SkillFile) for item in self.files):
+            raise ValueError("skill files must contain SkillFile values")
 
 
 @dataclass(frozen=True, slots=True)

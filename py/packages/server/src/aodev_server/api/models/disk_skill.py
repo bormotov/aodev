@@ -18,6 +18,19 @@ class SourceLayout(Enum):
     package = "package"
 
 
+class Provenance(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source_url: str = Field(
+        ...,
+        description=("Public HTTPS GitHub repository, folder, or Markdown file link."),
+        max_length=2048,
+        min_length=1,
+    )
+    commit: str = Field(..., pattern="^[0-9a-f]{40}$")
+
+
 class DiskSkill(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -38,3 +51,4 @@ class DiskSkill(BaseModel):
     file_path: str = Field(
         ..., description=("Source-relative path; never an absolute server path."), min_length=1
     )
+    provenance: Provenance | None = None

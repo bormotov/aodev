@@ -91,12 +91,18 @@ def info_dto(
 
 
 def agent_config_to_dto(agent: AgentConfig) -> session_models.Agent:
+    skills = []
+    for skill in agent.skills:
+        data = {key: value for key, value in asdict(skill).items() if key != "files"}
+        if skill.provenance is None:
+            data.pop("provenance", None)
+        skills.append(data)
     return session_models.Agent(
         system_prompt=agent.system_prompt,
         backend_id=agent.backend_id,
         max_steps=agent.max_steps,
         model=agent.model,
-        skills=[asdict(skill) for skill in agent.skills],
+        skills=skills,
     )
 
 

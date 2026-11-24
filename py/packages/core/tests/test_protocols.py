@@ -199,6 +199,9 @@ def test_skill_store_is_structural() -> None:
         async def update_skill(self, skill: Skill) -> Skill:
             return skill
 
+        async def replace_imported_skill(self, skill: Skill) -> Skill:
+            return skill
+
         async def delete_skill(self, skill_id: str) -> None:
             pass
 

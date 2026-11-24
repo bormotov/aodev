@@ -154,6 +154,8 @@ def _build_app(
     disk_skills_snapshot=None,
     workspace_root=None,
     skill_context=None,
+    skill_install_source=None,
+    skill_install_enabled=True,
 ):
     store = store or InMemorySessionStore()
     return create_app(
@@ -165,6 +167,8 @@ def _build_app(
         tools=FakeTools(),
         workspace_root=workspace_root,
         disk_skills_snapshot=disk_skills_snapshot,
+        skill_install_source=skill_install_source,
+        skill_install_enabled=skill_install_enabled,
         skill_context=skill_context,
         memory_obj=memory_obj,
         clock=SystemClock(),
@@ -779,6 +783,7 @@ def test_get_info(client_and_store):
         "agent-scope",
         "skills",
         "skill-references",
+        "skill-installation",
     }
     assert body["active_workspace_id"] is None
 

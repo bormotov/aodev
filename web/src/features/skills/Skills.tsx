@@ -3,13 +3,19 @@ import { useMemo, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
-import { ConfirmDialog } from "../../components/overlays";
+import { MarkdownText } from "../../components/MarkdownText";
+import { ConfirmDialog, ReviewDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import type { Skill } from "./useSkills";
 import { useDiskSkills, useSkills } from "./useSkills";
+
+type SkillInstallTarget = components["schemas"]["SkillInstallTarget"];
+type SkillInstallPreview = components["schemas"]["SkillInstallPreview"];
+type SkillInstallOption =
+  components["schemas"]["SkillInstallTargets"]["items"][number];
 
 export function Skills({
   connection,
@@ -26,6 +32,8 @@ export function Skills({
   const catalogue = useSkills(api, connection.baseUrl);
   const diskSupported = connection.capabilities.includes("disk-skills");
   const diskCatalogue = useDiskSkills(api, connection.baseUrl, diskSupported);
+  const installSupported =
+    connection.capabilities.includes("skill-installation");
   const [editing, setEditing] = useState<Skill | null>(null);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<Skill | null>(null);
@@ -35,24 +43,177 @@ export function Skills({
   const [deleteSucceeded, setDeleteSucceeded] = useState(false);
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const createButton = useRef<HTMLButtonElement>(null);
+  const installButton = useRef<HTMLButtonElement>(null);
+  const installRequest = useRef(0);
+  const [installOpen, setInstallOpen] = useState(false);
+  const [installOptions, setInstallOptions] = useState<SkillInstallOption[]>(
+    [],
+  );
+  const [installTarget, setInstallTarget] = useState<SkillInstallTarget>({
+    kind: "system",
+  });
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [installPreview, setInstallPreview] =
+    useState<SkillInstallPreview | null>(null);
+  const [installPending, setInstallPending] = useState(false);
+  const [installMessage, setInstallMessage] = useState("");
+
+  function rememberProblem(value: Problem | undefined) {
+    setProblem(value);
+    setError(value?.detail || value?.title || ui.skillInstallError);
+  }
+
+  function invalidateSkillViews() {
+    void cache.invalidateQueries({ queryKey: ["skills", connection.baseUrl] });
+    void cache.invalidateQueries({
+      queryKey: ["disk-skills", connection.baseUrl],
+    });
+    void cache.invalidateQueries({ queryKey: ["agents", connection.baseUrl] });
+  }
+
+  async function openInstaller() {
+    setInstallOpen(true);
+    setInstallPreview(null);
+    setInstallMessage("");
+    setError("");
+    setProblem(undefined);
+    setInstallPending(true);
+    try {
+      const result = await api.GET("/skill-install-targets");
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      setInstallOptions(result.data.items);
+      const first = result.data.items[0];
+      if (first) {
+        setInstallTarget(
+          first.kind === "system"
+            ? { kind: "system" }
+            : { kind: "workspace", workspace_id: first.workspace_id },
+        );
+      }
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.problem)
+        rememberProblem(cause.problem);
+      else
+        setError(cause instanceof Error ? cause.message : ui.skillInstallError);
+    } finally {
+      setInstallPending(false);
+    }
+  }
+
+  async function requestReview(event: React.FormEvent) {
+    event.preventDefault();
+    if (installPending || !sourceUrl.trim()) return;
+    const requestId = ++installRequest.current;
+    setInstallPending(true);
+    setError("");
+    setProblem(undefined);
+    try {
+      const result = await api.POST("/skill-install-previews", {
+        body: { source_url: sourceUrl.trim(), target: installTarget },
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      if (requestId !== installRequest.current) {
+        void api.DELETE("/skill-install-previews/{preview_id}", {
+          params: { path: { preview_id: result.data.id } },
+        });
+        return;
+      }
+      setInstallPreview(result.data);
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.problem)
+        rememberProblem(cause.problem);
+      else
+        setError(cause instanceof Error ? cause.message : ui.skillInstallError);
+    } finally {
+      setInstallPending(false);
+    }
+  }
+
+  function dismissInstaller() {
+    if (installPending && installPreview) return;
+    installRequest.current += 1;
+    const preview = installPreview;
+    setInstallPreview(null);
+    setInstallOpen(false);
+    if (preview) {
+      void api.DELETE("/skill-install-previews/{preview_id}", {
+        params: { path: { preview_id: preview.id } },
+      });
+    }
+  }
+
+  function refreshInstallReview() {
+    if (installPending) return;
+    if (installPreview) {
+      void api.DELETE("/skill-install-previews/{preview_id}", {
+        params: { path: { preview_id: installPreview.id } },
+      });
+    }
+    setInstallPreview(null);
+    setProblem(undefined);
+    setError("");
+  }
+
+  async function confirmInstall(action: "create" | "replace") {
+    if (!installPreview || installPending) return;
+    setInstallPending(true);
+    setError("");
+    setProblem(undefined);
+    try {
+      const result = await api.POST(
+        "/skill-install-previews/{preview_id}/confirm",
+        {
+          params: { path: { preview_id: installPreview.id } },
+          body: { action },
+        },
+      );
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      setInstallMessage(ui.skillInstallSucceeded(result.data.skill.name));
+      setInstallOpen(false);
+      setInstallPreview(null);
+      invalidateSkillViews();
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.problem)
+        rememberProblem(cause.problem);
+      else
+        setError(cause instanceof Error ? cause.message : ui.skillInstallError);
+    } finally {
+      setInstallPending(false);
+    }
+  }
 
   return (
     <Page
       title={ui.skills}
       actions={
-        <Button
-          ref={createButton}
-          onClick={() => {
-            setEditing(null);
-            setCreating(true);
-          }}
-        >
-          {ui.createSkill}
-        </Button>
+        <>
+          {installSupported && (
+            <Button
+              ref={installButton}
+              onClick={() => void openInstaller()}
+              disabled={installPending}
+            >
+              {ui.installFromLink}
+            </Button>
+          )}{" "}
+          <Button
+            ref={createButton}
+            onClick={() => {
+              setEditing(null);
+              setCreating(true);
+            }}
+          >
+            {ui.createSkill}
+          </Button>
+        </>
       }
     >
       {error && <p role="alert">{error}</p>}
       {problem && <ProblemNotice problem={problem} />}
+      {installMessage && <output>{installMessage}</output>}
       <section aria-labelledby="managed-skills-heading">
         <h2 id="managed-skills-heading">{ui.managedSkills}</h2>
         {catalogue.query.isPending && <p>{ui.loadingSkills}</p>}
@@ -75,6 +236,19 @@ export function Skills({
               <div>
                 <strong>{skill.name}</strong>
                 <p>{skill.description}</p>
+                {skill.provenance && (
+                  <p className="muted">
+                    {ui.importedFrom}{" "}
+                    <a
+                      href={skill.provenance.source_url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {skill.provenance.source_url}
+                    </a>{" "}
+                    <code>{skill.provenance.commit}</code>
+                  </p>
+                )}
               </div>
               <div className="skill-actions">
                 <Button
@@ -148,6 +322,19 @@ export function Skills({
                       skill.scope_label,
                     )}
                   </p>
+                  {skill.provenance && (
+                    <p className="muted">
+                      {ui.importedFrom}{" "}
+                      <a
+                        href={skill.provenance.source_url}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {skill.provenance.source_url}
+                      </a>{" "}
+                      <code>{skill.provenance.commit}</code>
+                    </p>
+                  )}
                   <p className="muted">
                     {ui.diskSkillSource(
                       skill.source_layout === "flat"
@@ -198,6 +385,229 @@ export function Skills({
           }}
         />
       )}
+      <ReviewDialog
+        open={installOpen}
+        onOpenChange={(open) => {
+          if (!open) dismissInstaller();
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          installButton.current?.focus();
+        }}
+        className="skill-install-dialog"
+        title={installPreview ? ui.reviewSkillInstall : ui.installFromLink}
+        description={
+          installPreview
+            ? ui.reviewSkillInstallDescription
+            : ui.skillInstallDescription
+        }
+        actions={
+          installPreview ? (
+            <>
+              <Button
+                data-dialog-cancel
+                onClick={dismissInstaller}
+                disabled={installPending}
+              >
+                {ui.cancel}
+              </Button>
+              {(problem?.code === "skill_install_conflict" ||
+                problem?.code === "skill_install_preview_gone") && (
+                <Button
+                  onClick={refreshInstallReview}
+                  disabled={installPending}
+                >
+                  {ui.installRefreshReview}
+                </Button>
+              )}
+              {installPreview.conflict?.replaceable ? (
+                <Button
+                  variant="primary"
+                  onClick={() => void confirmInstall("replace")}
+                  disabled={installPending}
+                >
+                  {installPending ? ui.installing : ui.replaceSkill}
+                </Button>
+              ) : !installPreview.conflict ? (
+                <Button
+                  variant="primary"
+                  onClick={() => void confirmInstall("create")}
+                  disabled={installPending}
+                >
+                  {installPending ? ui.installing : ui.installSkill}
+                </Button>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <Button
+                data-dialog-cancel
+                onClick={dismissInstaller}
+                disabled={installPending}
+              >
+                {ui.cancel}
+              </Button>
+              <Button
+                variant="primary"
+                type="submit"
+                form="skill-install-form"
+                disabled={installPending || installOptions.length === 0}
+              >
+                {installPending ? ui.loadingReview : ui.reviewSkillInstall}
+              </Button>
+            </>
+          )
+        }
+      >
+        {installPreview ? (
+          <div className="skill-install-review">
+            {error && <p role="alert">{error}</p>}
+            <dl>
+              <div>
+                <dt>{ui.skillName}</dt>
+                <dd>{installPreview.name}</dd>
+              </div>
+              <div>
+                <dt>{ui.skillDescription}</dt>
+                <dd>{installPreview.description}</dd>
+              </div>
+              <div>
+                <dt>{ui.installSource}</dt>
+                <dd>
+                  <a
+                    href={installPreview.provenance.source_url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {installPreview.provenance.source_url}
+                  </a>
+                </dd>
+              </div>
+              <div>
+                <dt>{ui.installCommit}</dt>
+                <dd>
+                  <code>{installPreview.provenance.commit}</code>
+                </dd>
+              </div>
+              <div>
+                <dt>{ui.installDestination}</dt>
+                <dd>
+                  {installPreview.target.kind === "system"
+                    ? ui.systemSkillsTarget
+                    : ui.workspaceSkillsTarget}
+                </dd>
+              </div>
+            </dl>
+            <h3>{ui.installFiles}</h3>
+            <ul>
+              {installPreview.files.map((file) => (
+                <li key={file}>
+                  <code>{file}</code>
+                </li>
+              ))}
+            </ul>
+            {installPreview.warnings.length > 0 && (
+              <>
+                <h3>{ui.installWarnings}</h3>
+                <ul>
+                  {installPreview.warnings.map((warning) => (
+                    <li key={`${warning.reference}-${warning.reason}`}>
+                      <code>{warning.reference}</code>: {warning.reason}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {installPreview.conflict && (
+              <>
+                <h3>{ui.installConflict}</h3>
+                <ul>
+                  {installPreview.conflict.matches.map((match) => (
+                    <li key={match.id}>
+                      {match.name}
+                      {match.path ? ` · ${match.path}` : ""}
+                    </li>
+                  ))}
+                </ul>
+                {installPreview.conflict.affected_paths.length > 0 && (
+                  <ul>
+                    {installPreview.conflict.affected_paths.map((path) => (
+                      <li key={path}>
+                        <code>{path}</code>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {!installPreview.conflict.replaceable && (
+                  <p role="alert">{ui.installConflictCannotReplace}</p>
+                )}
+              </>
+            )}
+            <h3>{ui.skillBody}</h3>
+            <div className="skill-install-body">
+              <MarkdownText value={installPreview.body} />
+            </div>
+          </div>
+        ) : (
+          <form
+            id="skill-install-form"
+            onSubmit={(event) => void requestReview(event)}
+          >
+            {error && <p role="alert">{error}</p>}
+            <label>
+              {ui.installLink}
+              <input
+                type="url"
+                required
+                value={sourceUrl}
+                onChange={(event) => setSourceUrl(event.target.value)}
+                placeholder="https://github.com/owner/repository"
+              />
+            </label>
+            <label>
+              {ui.installTarget}
+              <select
+                value={
+                  installTarget.kind === "system"
+                    ? "system"
+                    : installTarget.workspace_id
+                }
+                onChange={(event) => {
+                  const selected = installOptions.find((item) =>
+                    item.kind === "system"
+                      ? event.target.value === "system"
+                      : item.workspace_id === event.target.value,
+                  );
+                  if (selected) {
+                    setInstallTarget(
+                      selected.kind === "system"
+                        ? { kind: "system" }
+                        : {
+                            kind: "workspace",
+                            workspace_id: selected.workspace_id,
+                          },
+                    );
+                  }
+                }}
+                disabled={installPending || installOptions.length === 0}
+              >
+                {installOptions.map((option) => (
+                  <option
+                    key={
+                      option.kind === "system" ? "system" : option.workspace_id
+                    }
+                    value={
+                      option.kind === "system" ? "system" : option.workspace_id
+                    }
+                  >
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </form>
+        )}
+      </ReviewDialog>
       <ConfirmDialog
         open={!!deleting}
         onOpenChange={(open) => {

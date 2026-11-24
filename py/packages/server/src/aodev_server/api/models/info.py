@@ -22,6 +22,7 @@ class Capability(Enum):
     skills = "skills"
     disk_skills = "disk-skills"
     skill_references = "skill-references"
+    skill_installation = "skill-installation"
 
 
 class Info(BaseModel):

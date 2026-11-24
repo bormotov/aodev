@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/skill_install_targets.json",
+  "title": "SkillInstallTargets",
+  "type": "object",
+  "required": [
+    "items"
+  ],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/SkillInstallSystemOption"
+          },
+          {
+            "$ref": "#/$defs/SkillInstallWorkspaceOption"
+          }
+        ]
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "SkillInstallSystemOption": {
+      "title": "SkillInstallSystemOption",
+      "type": "object",
+      "required": [
+        "kind",
+        "label"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "system"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "SkillInstallWorkspaceOption": {
+      "title": "SkillInstallWorkspaceOption",
+      "type": "object",
+      "required": [
+        "kind",
+        "workspace_id",
+        "label"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "workspace"
+        },
+        "workspace_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

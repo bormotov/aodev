@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/skill_install_preview_create.json",
+  "title": "SkillInstallPreviewCreate",
+  "type": "object",
+  "required": [
+    "source_url",
+    "target"
+  ],
+  "properties": {
+    "source_url": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "Public HTTPS GitHub repository, folder, or Markdown file link."
+    },
+    "target": {
+      "$ref": "#/$defs/SkillInstallTarget"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "SkillInstallSystemTarget": {
+      "title": "SkillInstallSystemTarget",
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "system"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SkillInstallWorkspaceTarget": {
+      "title": "SkillInstallWorkspaceTarget",
+      "type": "object",
+      "required": [
+        "kind",
+        "workspace_id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "workspace"
+        },
+        "workspace_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SkillInstallTarget": {
+      "title": "SkillInstallTarget",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SkillInstallSystemTarget"
+        },
+        {
+          "$ref": "#/$defs/SkillInstallWorkspaceTarget"
+        }
+      ]
+    }
+  }
+}

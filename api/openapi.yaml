@@ -41,6 +41,289 @@ tags:
     description: Turn lifecycle and event stream
 
 paths:
+  /skill-install-targets:
+    get:
+      tags:
+      - skills
+      operationId: listSkillInstallTargets
+      summary: List Skill installation targets
+      description: Available when skill-installation is advertised. Lists the system store and, when eligible,
+        the active workspace.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Available targets
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillInstallTargets'
+        '401':
+          description: unauthorized
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Authentication required
+                status: 401
+                code: unauthorized
+  /skill-install-previews:
+    post:
+      tags:
+      - skills
+      operationId: createSkillInstallPreview
+      summary: Preview a Skill installation
+      description: Available when skill-installation is advertised. Resolves and reviews one Skill without
+        writing to the selected target. The manifest includes every destination file to be written.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillInstallPreviewCreate'
+      responses:
+        '201':
+          description: Review ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillInstallPreview'
+        '400':
+          description: validation_error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Invalid request
+                status: 400
+                code: validation_error
+        '401':
+          description: unauthorized
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Authentication required
+                status: 401
+                code: unauthorized
+        '422':
+          description: skill_install_invalid_source
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: No installable Skill at this source
+                status: 422
+                code: skill_install_invalid_source
+        '429':
+          description: rate_limited
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Too many previews
+                status: 429
+                code: rate_limited
+        '502':
+          description: skill_install_source_unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: GitHub source unavailable
+                status: 502
+                code: skill_install_source_unavailable
+        '504':
+          description: skill_install_source_timeout
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: GitHub request timed out
+                status: 504
+                code: skill_install_source_timeout
+  /skill-install-previews/{preview_id}/confirm:
+    parameters:
+    - name: preview_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    post:
+      tags:
+      - skills
+      operationId: confirmSkillInstallPreview
+      summary: Confirm a Skill installation
+      description: Available when skill-installation is advertised. Creates or explicitly replaces the reviewed
+        Skill. Repeating the same successful confirmation within the preview lifetime returns the original
+        result. Other viewers' previews are treated as unknown.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillInstallConfirm'
+      responses:
+        '200':
+          description: Committed result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillInstallResult'
+        '400':
+          description: validation_error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Invalid request
+                status: 400
+                code: validation_error
+        '401':
+          description: unauthorized
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Authentication required
+                status: 401
+                code: unauthorized
+        '404':
+          description: skill_install_preview_not_found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Preview not found
+                status: 404
+                code: skill_install_preview_not_found
+        '409':
+          description: skill_install_conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Installation conflict
+                status: 409
+                code: skill_install_conflict
+        '410':
+          description: skill_install_preview_gone
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Preview expired or cancelled
+                status: 410
+                code: skill_install_preview_gone
+  /skill-install-previews/{preview_id}:
+    parameters:
+    - name: preview_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    delete:
+      tags:
+      - skills
+      operationId: cancelSkillInstallPreview
+      summary: Cancel a Skill installation preview
+      description: Available when skill-installation is advertised. Invalidates an outstanding preview.
+        Other viewers' previews are treated as unknown.
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Preview cancelled
+        '401':
+          description: unauthorized
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Authentication required
+                status: 401
+                code: unauthorized
+        '404':
+          description: skill_install_preview_not_found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Preview not found
+                status: 404
+                code: skill_install_preview_not_found
+        '409':
+          description: skill_install_conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Installation conflict
+                status: 409
+                code: skill_install_conflict
+        '410':
+          description: skill_install_preview_gone
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Preview expired or cancelled
+                status: 410
+                code: skill_install_preview_gone
   /disk-skills:
     get:
       tags: [disk-skills]
@@ -1280,6 +1563,256 @@ paths:
 
 components:
   schemas:
+    SkillInstallSystemTarget:
+      type: object
+      required:
+      - kind
+      properties:
+        kind:
+          type: string
+          const: system
+      additionalProperties: false
+    SkillInstallWorkspaceTarget:
+      type: object
+      required:
+      - kind
+      - workspace_id
+      properties:
+        kind:
+          type: string
+          const: workspace
+        workspace_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    SkillInstallSystemOption:
+      type: object
+      required:
+      - kind
+      - label
+      properties:
+        kind:
+          type: string
+          const: system
+        label:
+          type: string
+          minLength: 1
+      additionalProperties: false
+    SkillInstallWorkspaceOption:
+      type: object
+      required:
+      - kind
+      - workspace_id
+      - label
+      properties:
+        kind:
+          type: string
+          const: workspace
+        workspace_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        label:
+          type: string
+          minLength: 1
+      additionalProperties: false
+    SkillInstallTarget:
+      oneOf:
+      - $ref: '#/components/schemas/SkillInstallSystemTarget'
+      - $ref: '#/components/schemas/SkillInstallWorkspaceTarget'
+    SkillInstallTargets:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            oneOf:
+            - $ref: '#/components/schemas/SkillInstallSystemOption'
+            - $ref: '#/components/schemas/SkillInstallWorkspaceOption'
+      additionalProperties: false
+    SkillInstallProvenance:
+      type: object
+      required:
+      - source_url
+      - commit
+      properties:
+        source_url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: Public HTTPS GitHub repository, folder, or Markdown file link.
+        commit:
+          type: string
+          pattern: ^[0-9a-f]{40}$
+      additionalProperties: false
+    SkillInstallPreviewCreate:
+      type: object
+      required:
+      - source_url
+      - target
+      properties:
+        source_url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: Public HTTPS GitHub repository, folder, or Markdown file link.
+        target:
+          $ref: '#/components/schemas/SkillInstallTarget'
+      additionalProperties: false
+    SkillInstallCreateAction:
+      type: object
+      required:
+      - action
+      properties:
+        action:
+          type: string
+          const: create
+      additionalProperties: false
+    SkillInstallReplaceAction:
+      type: object
+      required:
+      - action
+      properties:
+        action:
+          type: string
+          const: replace
+      additionalProperties: false
+    SkillInstallConfirm:
+      oneOf:
+      - $ref: '#/components/schemas/SkillInstallCreateAction'
+      - $ref: '#/components/schemas/SkillInstallReplaceAction'
+    SkillInstallConflict:
+      type: object
+      required:
+      - replaceable
+      - matches
+      - affected_paths
+      properties:
+        replaceable:
+          type: boolean
+        matches:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - name
+            properties:
+              id:
+                type: string
+                pattern: ^[A-Za-z0-9_-]{1,128}$
+              name:
+                type: string
+                minLength: 1
+              path:
+                type: string
+                minLength: 1
+                description: Bundle-relative for the system store and workspace-relative for workspace previews.
+            additionalProperties: false
+          minItems: 1
+        affected_paths:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            description: Bundle-relative for the system store and workspace-relative for workspace previews.
+      additionalProperties: false
+    SkillInstallPreview:
+      type: object
+      required:
+      - id
+      - expires_at
+      - target
+      - provenance
+      - name
+      - description
+      - body
+      - files
+      - warnings
+      - conflict
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        expires_at:
+          type: string
+          format: date-time
+        target:
+          $ref: '#/components/schemas/SkillInstallTarget'
+        provenance:
+          $ref: '#/components/schemas/SkillInstallProvenance'
+        name:
+          type: string
+          minLength: 1
+          pattern: \S
+        description:
+          type: string
+          minLength: 1
+          pattern: \S
+        body:
+          type: string
+        files:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            description: Bundle-relative for the system store and workspace-relative for workspace previews.
+          minItems: 1
+        warnings:
+          type: array
+          items:
+            type: object
+            required:
+            - reference
+            - reason
+            properties:
+              reference:
+                type: string
+                minLength: 1
+              reason:
+                type: string
+                enum:
+                - script
+                - executable
+                - binary
+                - symlink
+                - submodule
+                - missing
+                - unsafe_path
+                - unsupported_type
+                - external
+            additionalProperties: false
+        conflict:
+          anyOf:
+          - $ref: '#/components/schemas/SkillInstallConflict'
+          - type: 'null'
+      additionalProperties: false
+    SkillInstallResult:
+      oneOf:
+      - type: object
+        required:
+        - kind
+        - skill
+        properties:
+          kind:
+            type: string
+            const: system
+          skill:
+            $ref: '#/components/schemas/Skill'
+        additionalProperties: false
+      - type: object
+        required:
+        - kind
+        - skill
+        properties:
+          kind:
+            type: string
+            const: workspace
+          skill:
+            $ref: '#/components/schemas/DiskSkill'
+        additionalProperties: false
+
     DiskSkill:
       type: object
       required: [id, name, description, origin, scope_id, scope_label, source_layout, file_path]
@@ -1313,6 +1846,8 @@ components:
           minLength: 2
           pattern: ^/
           description: Logical attachment path when the scope can be identified.
+        provenance:
+          $ref: '#/components/schemas/SkillInstallProvenance'
       additionalProperties: false
 
     DiskSkillPage:
@@ -1361,6 +1896,8 @@ components:
           minLength: 2
           pattern: ^/
           description: Canonical managed attachment path when skill-references is advertised.
+        provenance:
+          $ref: '#/components/schemas/SkillInstallProvenance'
       additionalProperties: false
     SkillCreate:
       type: object
@@ -1625,6 +2162,12 @@ components:
             - skill_not_found
             - skill_name_conflict
             - skill_in_use
+            - skill_install_preview_not_found
+            - skill_install_conflict
+            - skill_install_preview_gone
+            - skill_install_invalid_source
+            - skill_install_source_unavailable
+            - skill_install_source_timeout
             - validation_error
             - unauthorized
             - session_not_found
@@ -2270,7 +2813,7 @@ components:
           description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]

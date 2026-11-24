@@ -167,6 +167,7 @@ def test_argument_free_serve_uses_default_data_layout(tmp_path, monkeypatch):
         async def serve(self):
             self.started = True
 
+    monkeypatch.delenv("AODEV_DATA_DIR", raising=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli.uvicorn, "Server", Server)
     result = runner.invoke(cli.app, ["serve"])
@@ -1165,7 +1166,7 @@ def test_db_info(tmp_path):
     result = _run_cli(tmp_path, db, "db", "info")
     assert result.exit_code == 0
     assert str(db) in result.output
-    assert "schema version: 10" in result.output
+    assert "schema version: 11" in result.output
     assert "sessions: 1" in result.output
     assert "messages: 2" in result.output
 

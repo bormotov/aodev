@@ -4,6 +4,90 @@
  */
 
 export interface paths {
+    "/skill-install-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Skill installation targets
+         * @description Available when skill-installation is advertised. Lists the system store and, when eligible, the active workspace.
+         */
+        get: operations["listSkillInstallTargets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/skill-install-previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview a Skill installation
+         * @description Available when skill-installation is advertised. Resolves and reviews one Skill without writing to the selected target. The manifest includes every destination file to be written.
+         */
+        post: operations["createSkillInstallPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/skill-install-previews/{preview_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                preview_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm a Skill installation
+         * @description Available when skill-installation is advertised. Creates or explicitly replaces the reviewed Skill. Repeating the same successful confirmation within the preview lifetime returns the original result. Other viewers' previews are treated as unknown.
+         */
+        post: operations["confirmSkillInstallPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/skill-install-previews/{preview_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                preview_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Cancel a Skill installation preview
+         * @description Available when skill-installation is advertised. Invalidates an outstanding preview. Other viewers' previews are treated as unknown.
+         */
+        delete: operations["cancelSkillInstallPreview"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/disk-skills": {
         parameters: {
             query?: never;
@@ -545,6 +629,85 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        SkillInstallSystemTarget: {
+            /** @constant */
+            kind: "system";
+        };
+        SkillInstallWorkspaceTarget: {
+            /** @constant */
+            kind: "workspace";
+            workspace_id: string;
+        };
+        SkillInstallSystemOption: {
+            /** @constant */
+            kind: "system";
+            label: string;
+        };
+        SkillInstallWorkspaceOption: {
+            /** @constant */
+            kind: "workspace";
+            workspace_id: string;
+            label: string;
+        };
+        SkillInstallTarget: components["schemas"]["SkillInstallSystemTarget"] | components["schemas"]["SkillInstallWorkspaceTarget"];
+        SkillInstallTargets: {
+            items: (components["schemas"]["SkillInstallSystemOption"] | components["schemas"]["SkillInstallWorkspaceOption"])[];
+        };
+        SkillInstallProvenance: {
+            /** @description Public HTTPS GitHub repository, folder, or Markdown file link. */
+            source_url: string;
+            commit: string;
+        };
+        SkillInstallPreviewCreate: {
+            /** @description Public HTTPS GitHub repository, folder, or Markdown file link. */
+            source_url: string;
+            target: components["schemas"]["SkillInstallTarget"];
+        };
+        SkillInstallCreateAction: {
+            /** @constant */
+            action: "create";
+        };
+        SkillInstallReplaceAction: {
+            /** @constant */
+            action: "replace";
+        };
+        SkillInstallConfirm: components["schemas"]["SkillInstallCreateAction"] | components["schemas"]["SkillInstallReplaceAction"];
+        SkillInstallConflict: {
+            replaceable: boolean;
+            matches: {
+                id: string;
+                name: string;
+                /** @description Bundle-relative for the system store and workspace-relative for workspace previews. */
+                path?: string;
+            }[];
+            affected_paths: string[];
+        };
+        SkillInstallPreview: {
+            id: string;
+            /** Format: date-time */
+            expires_at: string;
+            target: components["schemas"]["SkillInstallTarget"];
+            provenance: components["schemas"]["SkillInstallProvenance"];
+            name: string;
+            description: string;
+            body: string;
+            files: string[];
+            warnings: {
+                reference: string;
+                /** @enum {string} */
+                reason: "script" | "executable" | "binary" | "symlink" | "submodule" | "missing" | "unsafe_path" | "unsupported_type" | "external";
+            }[];
+            conflict: components["schemas"]["SkillInstallConflict"] | null;
+        };
+        SkillInstallResult: {
+            /** @constant */
+            kind: "system";
+            skill: components["schemas"]["Skill"];
+        } | {
+            /** @constant */
+            kind: "workspace";
+            skill: components["schemas"]["DiskSkill"];
+        };
         DiskSkill: {
             id: string;
             name: string;
@@ -559,6 +722,7 @@ export interface components {
             file_path: string;
             /** @description Logical attachment path when the scope can be identified. */
             skill_ref?: string;
+            provenance?: components["schemas"]["SkillInstallProvenance"];
         };
         DiskSkillPage: {
             items: components["schemas"]["DiskSkill"][];
@@ -574,6 +738,7 @@ export interface components {
             project_label: string | null;
             /** @description Canonical managed attachment path when skill-references is advertised. */
             skill_ref?: string;
+            provenance?: components["schemas"]["SkillInstallProvenance"];
         };
         SkillCreate: {
             /** @description Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes. */
@@ -689,7 +854,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict";
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
         };
@@ -1004,7 +1169,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation")[];
             /** @description Opaque active workspace ID, or null without an active workspace. Present when agent-scope is advertised. */
             active_workspace_id?: string | null;
         };
@@ -1283,6 +1448,372 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listSkillInstallTargets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Available targets */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillInstallTargets"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Authentication required",
+                     *       "status": 401,
+                     *       "code": "unauthorized"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createSkillInstallPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillInstallPreviewCreate"];
+            };
+        };
+        responses: {
+            /** @description Review ready */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillInstallPreview"];
+                };
+            };
+            /** @description validation_error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Invalid request",
+                     *       "status": 400,
+                     *       "code": "validation_error"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Authentication required",
+                     *       "status": 401,
+                     *       "code": "unauthorized"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_install_invalid_source */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "No installable Skill at this source",
+                     *       "status": 422,
+                     *       "code": "skill_install_invalid_source"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description rate_limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Too many previews",
+                     *       "status": 429,
+                     *       "code": "rate_limited"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_install_source_unavailable */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "GitHub source unavailable",
+                     *       "status": 502,
+                     *       "code": "skill_install_source_unavailable"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_install_source_timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "GitHub request timed out",
+                     *       "status": 504,
+                     *       "code": "skill_install_source_timeout"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    confirmSkillInstallPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                preview_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillInstallConfirm"];
+            };
+        };
+        responses: {
+            /** @description Committed result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillInstallResult"];
+                };
+            };
+            /** @description validation_error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Invalid request",
+                     *       "status": 400,
+                     *       "code": "validation_error"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Authentication required",
+                     *       "status": 401,
+                     *       "code": "unauthorized"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_install_preview_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Preview not found",
+                     *       "status": 404,
+                     *       "code": "skill_install_preview_not_found"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_install_conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Installation conflict",
+                     *       "status": 409,
+                     *       "code": "skill_install_conflict"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_install_preview_gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Preview expired or cancelled",
+                     *       "status": 410,
+                     *       "code": "skill_install_preview_gone"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cancelSkillInstallPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                preview_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Preview cancelled */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Authentication required",
+                     *       "status": 401,
+                     *       "code": "unauthorized"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_install_preview_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Preview not found",
+                     *       "status": 404,
+                     *       "code": "skill_install_preview_not_found"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_install_conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Installation conflict",
+                     *       "status": 409,
+                     *       "code": "skill_install_conflict"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description skill_install_preview_gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Preview expired or cancelled",
+                     *       "status": 410,
+                     *       "code": "skill_install_preview_gone"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listDiskSkills: {
         parameters: {
             query?: {

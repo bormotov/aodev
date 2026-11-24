@@ -1,0 +1,215 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/skill_install_preview.json",
+  "title": "SkillInstallPreview",
+  "type": "object",
+  "required": [
+    "id",
+    "expires_at",
+    "target",
+    "provenance",
+    "name",
+    "description",
+    "body",
+    "files",
+    "warnings",
+    "conflict"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "target": {
+      "$ref": "#/$defs/SkillInstallTarget"
+    },
+    "provenance": {
+      "$ref": "#/$defs/SkillInstallProvenance"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "body": {
+      "type": "string"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Bundle-relative for the system store and workspace-relative for workspace previews."
+      },
+      "minItems": 1
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "reference",
+          "reason"
+        ],
+        "properties": {
+          "reference": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "script",
+              "executable",
+              "binary",
+              "symlink",
+              "submodule",
+              "missing",
+              "unsafe_path",
+              "unsupported_type",
+              "external"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "conflict": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SkillInstallConflict"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "SkillInstallSystemTarget": {
+      "title": "SkillInstallSystemTarget",
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "system"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SkillInstallWorkspaceTarget": {
+      "title": "SkillInstallWorkspaceTarget",
+      "type": "object",
+      "required": [
+        "kind",
+        "workspace_id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "workspace"
+        },
+        "workspace_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SkillInstallTarget": {
+      "title": "SkillInstallTarget",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SkillInstallSystemTarget"
+        },
+        {
+          "$ref": "#/$defs/SkillInstallWorkspaceTarget"
+        }
+      ]
+    },
+    "SkillInstallProvenance": {
+      "title": "SkillInstallProvenance",
+      "type": "object",
+      "required": [
+        "source_url",
+        "commit"
+      ],
+      "properties": {
+        "source_url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "Public HTTPS GitHub repository, folder, or Markdown file link."
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SkillInstallConflict": {
+      "title": "SkillInstallConflict",
+      "type": "object",
+      "required": [
+        "replaceable",
+        "matches",
+        "affected_paths"
+      ],
+      "properties": {
+        "replaceable": {
+          "type": "boolean"
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,128}$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Bundle-relative for the system store and workspace-relative for workspace previews."
+              }
+            },
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "affected_paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Bundle-relative for the system store and workspace-relative for workspace previews."
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

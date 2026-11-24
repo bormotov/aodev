@@ -368,6 +368,17 @@ Rules for changing the API contract:
   `<database>.bak-9` with matching version 9 code, or the original version's backup and code
   for an upgrade from an older schema. Restoring discards later writes.
 
+- Skill link installation: regular Python servers advertise `skill-installation` when the managed
+  Skill store is available. The authenticated target operation offers the system store and, when
+  the active configured workspace is writable, that workspace by opaque ID. Preview a public
+  GitHub repository, folder or Markdown Skill link before confirmation; imports are pinned to a
+  commit, contain at most 64 UTF-8 text files and 2 MiB total (256 KiB per file), and exclude
+  scripts, binaries, links and unsupported files with warnings. Workspace imports publish packages
+  below `.agents/skills`; project roots and catalog-only roots are never install targets. SQLite
+  schema version 11 adds imported Skill text and provenance. To roll back, stop the server and
+  restore the verified `<database>.bak-10` with matching version 10 code. Restoring discards later
+  database writes; confirmed workspace packages remain discoverable Skills.
+
 - Viewer identity: `GET /v1/me` (operation id `getMe`) returns the current viewer as a participant.
   It rides the existing bearer flow rather than the public path list, so it answers `401` with a
   bearer challenge when authentication is enabled and returns the viewer when it is disabled. The
