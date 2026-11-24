@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import builtins
 import dataclasses
+import errno
+import inspect
 import json
 import logging
 import os
+import socket
 import sys
 import webbrowser
 from pathlib import Path
@@ -96,9 +99,15 @@ def _login_url(settings: ServerSettings, port: int) -> str:
 
 
 async def _serve_with_login(
-    server: uvicorn.Server, settings: ServerSettings, open_browser: bool
+    server: uvicorn.Server,
+    settings: ServerSettings,
+    open_browser: bool,
+    sockets: list[socket.socket] | None = None,
 ) -> None:
-    task = asyncio.create_task(server.serve())
+    if sockets is None:
+        task = asyncio.create_task(server.serve())
+    else:
+        task = asyncio.create_task(server.serve(sockets=sockets))
     try:
         while not server.started and not task.done():
             await asyncio.wait({task}, timeout=0.05)
@@ -301,6 +310,38 @@ def _echo_error(message: str) -> None:
     """Write a red failure line to stderr."""
 
     typer.secho(message, fg=typer.colors.RED, err=True, color=_color_mode())
+
+
+def _bind_server_socket(settings: ServerSettings) -> socket.socket:
+    """Bind the API listener before Uvicorn starts its async task."""
+    family = socket.AF_INET6 if ":" in settings.host else socket.AF_INET
+    listener = socket.socket(family=family)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        listener.bind((settings.host, settings.port))
+    except OSError as exc:
+        listener.close()
+        address = f"{settings.host}:{settings.port}"
+        if exc.errno == errno.EADDRINUSE:
+            reason = "address already in use"
+            advice = "Stop the process using it or choose another port with --port."
+        elif exc.errno in (errno.EACCES, errno.EPERM):
+            reason = "permission denied"
+            advice = "Choose a permitted host and port."
+        else:
+            reason = exc.strerror or str(exc)
+            advice = "Check the host and port configuration."
+        message = f"Cannot start API server on {address}: {reason}. {advice}"
+        logger.error(
+            "API server bind failed host={} port={} reason={}",
+            settings.host,
+            settings.port,
+            reason,
+        )
+        _echo_error(message)
+        raise typer.Exit(code=1) from None
+    listener.set_inheritable(True)
+    return listener
 
 
 def _setup(log_file: Path | None, log_level: str | None, verbose: bool) -> None:
@@ -1212,10 +1253,6 @@ def serve(
 
     _route_uvicorn_logging_to_loguru()
 
-    _echo_service(f"serving on {settings.host}:{settings.port}")
-    if settings.auth_enabled:
-        _echo_service("bearer auth required on non-public paths")
-
     uvicorn_config = uvicorn.Config(
         app=app,
         host=settings.host,
@@ -1223,4 +1260,14 @@ def serve(
         log_config=None,
     )
     server = uvicorn.Server(uvicorn_config)
-    asyncio.run(_serve_with_login(server, settings, open_browser))
+    sockets = None
+    if "sockets" in inspect.signature(server.serve).parameters:
+        sockets = [_bind_server_socket(settings)]
+    _echo_service(f"serving on {settings.host}:{settings.port}")
+    if settings.auth_enabled:
+        _echo_service("bearer auth required on non-public paths")
+    try:
+        asyncio.run(_serve_with_login(server, settings, open_browser, sockets=sockets))
+    finally:
+        for listener in sockets or ():
+            listener.close()

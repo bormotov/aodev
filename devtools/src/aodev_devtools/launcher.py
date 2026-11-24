@@ -43,8 +43,35 @@ def _start(
         bufsize=1,
         start_new_session=True,
     )
-    threading.Thread(target=_output, args=(name, child.stdout, lines), daemon=True).start()
+    reader = threading.Thread(target=_output, args=(name, child.stdout, lines), daemon=True)
+    child._aodev_output_reader = reader  # type: ignore[attr-defined]
+    child._aodev_process_name = name  # type: ignore[attr-defined]
+    reader.start()
     return child
+
+
+def _print_output(name: str, line: str) -> None:
+    prefix = f"[{name}]"
+    if sys.stderr.isatty() and "NO_COLOR" not in os.environ:
+        prefix = f"\033[36m{prefix}\033[0m"
+    print(f"{prefix} {line}", file=sys.stderr, flush=True)
+
+
+def _flush_exited_output(children: list[subprocess.Popen], lines: queue.Queue) -> None:
+    for child in children:
+        if child.poll() is not None:
+            reader = getattr(child, "_aodev_output_reader", None)
+            if reader is not None:
+                reader.join(timeout=0.5)
+    while True:
+        try:
+            name, line = lines.get_nowait()
+        except queue.Empty:
+            return
+        # The launcher normally withholds login URLs until health checks pass.
+        # Never leak a bearer token while draining output after a failed start.
+        if not line.startswith(("http://", "https://")):
+            _print_output(name, line)
 
 
 def _stop(children: list[subprocess.Popen]) -> None:
@@ -117,20 +144,18 @@ def launch(args: object, root: Path, forwarded: list[str]) -> int:
         while not interrupted:
             for child in children:
                 if child.poll() is not None:
+                    _flush_exited_output(children, lines)
+                    name = getattr(child, "_aodev_process_name", "child")
                     raise RuntimeError(
-                        f"A child process exited unexpectedly ({child.returncode}). "
-                        "If a port is busy, change the API port with --port or the "
-                        "Vite port with AODEV_VITE_PORT."
+                        f"The {name} process exited unexpectedly ({child.returncode}); "
+                        f"see the preceding [{name}] output for details."
                     )
             try:
                 name, line = lines.get(timeout=0.1)
                 if name == "api" and line.startswith("http://"):
                     login_url = line
                 else:
-                    prefix = f"[{name}]"
-                    if sys.stderr.isatty() and "NO_COLOR" not in os.environ:
-                        prefix = f"\033[36m{prefix}\033[0m"
-                    print(f"{prefix} {line}", file=sys.stderr, flush=True)
+                    _print_output(name, line)
             except queue.Empty:
                 pass
             if login_url and not announced:
