@@ -162,6 +162,26 @@ export interface paths {
         patch: operations["updateSkill"];
         trace?: never;
     };
+    "/skill-catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List contextual Skill metadata
+         * @description Requires project-skill-catalog. Lists global definitions and eligible definitions in the active workspace and its stored projects. A project selector restricts the project layer. An agent selector applies its attachment eligibility. Both selectors intersect before pagination.
+         */
+        get: operations["listSkillCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/info": {
         parameters: {
             query?: never;
@@ -174,7 +194,8 @@ export interface paths {
          * @description Reports the API version, the implementation name and the set of
          *     capabilities it supports. Conformance suites gate tests on these
          *     capabilities; core capabilities are mandatory.
-         *     With agent-scope, active_workspace_id identifies the active workspace or is null.
+         *     With agent-scope or projects, active_workspace_id identifies the active workspace.
+         *     With projects, an active workspace is required.
          */
         get: operations["getInfo"];
         put?: never;
@@ -452,6 +473,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workspaces/{workspace_id}/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List projects
+         * @description Requires projects. Returns only projects in the selected workspace in ascending ID order.
+         */
+        get: operations["listProjects"];
+        put?: never;
+        /**
+         * Create a project
+         * @description Requires projects. Omit the directory or supply null to create a directoryless project.
+         */
+        post: operations["createProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a project
+         * @description Requires projects. The project must belong to the selected workspace.
+         */
+        get: operations["getProject"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a project
+         * @description Requires projects. Projects with sessions cannot be deleted.
+         */
+        delete: operations["deleteProject"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a project
+         * @description Requires projects. Omitted fields are preserved. Null clears the directory.
+         */
+        patch: operations["updateProject"];
+        trace?: never;
+    };
     "/sessions": {
         parameters: {
             query?: never;
@@ -462,7 +543,8 @@ export interface paths {
         /**
          * List sessions
          * @description Returns sessions newest-updated first, cursor-paginated. Optionally
-         *     filter by agent id.
+         *     filter by agent ID and, with projects, by project_id in the active workspace.
+         *     Both filters intersect before pagination.
          */
         get: operations["listSessions"];
         put?: never;
@@ -473,6 +555,8 @@ export interface paths {
          *     are persisted to a durable agent for compatibility. The session keeps
          *     an agent reference; its response resolves the agent's current
          *     configuration and attached Skills.
+         *     With projects, either creation mode accepts project_id in the active
+         *     workspace. Omission or null creates a projectless session.
          *     With agent-scope, an agent bound outside the active workspace is
          *     ineligible and returns 404 agent_not_found. Existing sessions retain
          *     their agent reference when the agent's scope changes.
@@ -508,7 +592,7 @@ export interface paths {
         head?: never;
         /**
          * Update a session
-         * @description JSON merge patch. Only title is mutable; all other fields are ignored.
+         * @description JSON merge patch. Only title is mutable. A project_id field returns validation_error.
          *     A `title` of `null` clears the title.
          */
         patch: operations["updateSession"];
@@ -708,6 +792,25 @@ export interface components {
             kind: "workspace";
             skill: components["schemas"]["DiskSkill"];
         };
+        SkillCatalogEntry: {
+            /** @description Opaque Skill identifier. */
+            id: string;
+            name: string;
+            description: string;
+            /** @enum {string} */
+            origin: "global" | "workspace" | "project";
+            /** @description Workspace or project identifier. Omitted for global entries. */
+            scope_id?: string;
+            /** @description Global, the workspace label, or the current project name. */
+            scope_label: string;
+            /** @description Canonical qualified attachment reference. */
+            skill_ref: string;
+        } & unknown;
+        SkillCatalogPage: {
+            items: components["schemas"]["SkillCatalogEntry"][];
+            /** @description Opaque continuation cursor, null on the final page. */
+            next_cursor: string | null;
+        };
         DiskSkill: {
             id: string;
             name: string;
@@ -854,7 +957,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_name_conflict" | "project_in_use" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict";
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
         };
@@ -907,12 +1010,41 @@ export interface components {
             /** @description Display label when known. */
             label?: string;
         };
+        Project: {
+            /** @description Opaque project identifier. */
+            id: string;
+            /** @description Opaque identifier of the owning workspace. */
+            workspace_id: string;
+            /** @description Display name. Writes trim surrounding whitespace and compare names case-sensitively within the workspace. */
+            name: string;
+            /** @description Relative to the owning workspace. Null means the project has no directory. */
+            directory: string | null;
+        };
+        ProjectPage: {
+            items: components["schemas"]["Project"][];
+            /** @description Opaque continuation cursor, null on the final page. */
+            next_cursor: string | null;
+        };
+        ProjectCreate: {
+            /** @description Display name. Writes trim surrounding whitespace and compare names case-sensitively within the workspace. */
+            name: string;
+            /** @description Relative to the owning workspace. Null means the project has no directory. */
+            directory?: string | null;
+        };
+        ProjectPatch: {
+            /** @description Display name. Writes trim surrounding whitespace and compare names case-sensitively within the workspace. */
+            name?: string;
+            /** @description Relative to the owning workspace. Null means the project has no directory. */
+            directory?: string | null;
+        };
         SessionCreate: components["schemas"]["SessionCreateByAgent"] | components["schemas"]["SessionCreateInline"];
         SessionCreateByAgent: {
             /** @description Opaque identifier of the active agent to select. */
             agent_id: string;
             /** @description Optional session title. Omission or null produces an empty title. */
             title?: string | null;
+            /** @description Requires projects. Omission or null creates a projectless session. */
+            project_id?: string | null;
         };
         /** @deprecated */
         SessionCreateInline: {
@@ -945,6 +1077,8 @@ export interface components {
             model?: string | null;
             /** @description Optional session title. Omission or null produces an empty title. */
             title?: string | null;
+            /** @description Requires projects. Omission or null creates a projectless session. */
+            project_id?: string | null;
         };
         Session: {
             /** @description Opaque session identifier. */
@@ -982,6 +1116,8 @@ export interface components {
             participants: components["schemas"]["Participant"][];
             /** @description Number of messages in the session history. */
             message_count: number;
+            /** @description Stored project membership, or null. Present when projects is advertised. */
+            project_id?: string | null;
         };
         TextPart: {
             /** @constant */
@@ -1168,11 +1304,11 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation")[];
-            /** @description Opaque active workspace ID, or null without an active workspace. Present when agent-scope is advertised. */
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog")[];
+            /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
-        };
+        } & unknown;
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {
             /** @description The running storage implementation. */
@@ -1407,6 +1543,16 @@ export interface components {
             };
         };
         /** @description Missing or invalid bearer token (unauthorized) */
+        UnauthorizedProjectRequest: {
+            headers: {
+                "WWW-Authenticate"?: string;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Missing or invalid bearer token (unauthorized) */
         UnauthorizedAgentRequest: {
             headers: {
                 "WWW-Authenticate"?: string;
@@ -1427,6 +1573,14 @@ export interface components {
         };
     };
     parameters: {
+        /** @description Opaque workspace identifier. */
+        workspaceIdPath: string;
+        /** @description Opaque project identifier. */
+        projectIdPath: string;
+        /** @description Requires projects. Selects a project in the active workspace. */
+        projectId: string;
+        /** @description Restricts results to scopes eligible for this agent. */
+        catalogAgentId: string;
         /** @description Opaque agent identifier. */
         agentIdPath: string;
         /** @description Opaque backend identifier. */
@@ -1441,6 +1595,8 @@ export interface components {
         cursor: string;
         /** @description Filter sessions by agent id. */
         agentId: string;
+        /** @description Opaque cursor returned by a previous session page. */
+        sessionCursor: string;
     };
     requestBodies: never;
     headers: never;
@@ -2152,6 +2308,54 @@ export interface operations {
             };
         };
     };
+    listSkillCatalog: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor for the next page. */
+                cursor?: components["parameters"]["cursor"];
+                /** @description Requires projects. Selects a project in the active workspace. */
+                project_id?: components["parameters"]["projectId"];
+                /** @description Restricts results to scopes eligible for this agent. */
+                agent_id?: components["parameters"]["catalogAgentId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of contextual Skill metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillCatalogPage"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Project or agent does not exist or is out of scope (project_not_found or agent_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getInfo: {
         parameters: {
             query?: never;
@@ -2752,15 +2956,272 @@ export interface operations {
             404: components["responses"]["AgentNotFound"];
         };
     };
-    listSessions: {
+    listProjects: {
         parameters: {
             query?: {
                 /** @description Maximum number of items to return (1-200, default 50). */
                 limit?: components["parameters"]["limit"];
                 /** @description Opaque cursor for the next page. */
                 cursor?: components["parameters"]["cursor"];
+            };
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of projects */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectPage"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Workspace does not exist or is unavailable (workspace_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectCreate"];
+            };
+        };
+        responses: {
+            /** @description Created project */
+            201: {
+                headers: {
+                    Location: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Workspace does not exist or is unavailable (workspace_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Project name already exists in this workspace (project_name_conflict) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Requested project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Workspace or project does not exist or is unavailable (workspace_not_found or project_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted project */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Workspace or project does not exist or is unavailable (workspace_not_found or project_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Project still has sessions (project_in_use) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/merge-patch+json": components["schemas"]["ProjectPatch"];
+            };
+        };
+        responses: {
+            /** @description Updated project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Workspace or project does not exist or is unavailable (workspace_not_found or project_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Project name already exists in this workspace (project_name_conflict) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listSessions: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor returned by a previous session page. */
+                cursor?: components["parameters"]["sessionCursor"];
                 /** @description Filter sessions by agent id. */
                 agent_id?: components["parameters"]["agentId"];
+                /** @description Requires projects. Selects a project in the active workspace. */
+                project_id?: components["parameters"]["projectId"];
             };
             header?: never;
             path?: never;
@@ -2779,6 +3240,24 @@ export interface operations {
                         /** @description Opaque cursor for the next page, null at the end. */
                         next_cursor: string | null;
                     };
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Project does not exist or is outside the active workspace (project_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };
@@ -2825,7 +3304,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            404: components["responses"]["AgentNotFound"];
+            /** @description Agent or project does not exist or is out of scope (agent_not_found or project_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description The selected agent is archived (agent_archived) */
             409: {
                 headers: {
@@ -2934,6 +3421,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description Invalid request, including attempted project reassignment (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Session not found */

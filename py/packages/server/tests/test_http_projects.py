@@ -1,0 +1,258 @@
+"""HTTP routing, workspace directory validation and project conflicts."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from aodev_core.domain import Agent, AgentConfig, Project, SkillContext
+from aodev_store import InMemorySessionStore, SqliteSessionStore
+from starlette.testclient import TestClient
+from test_api import _build_app, _settings
+from test_http_skills import checked
+
+MERGE = {"content-type": "application/merge-patch+json"}
+
+
+def test_project_routes_are_gated_and_protected(tmp_path: Path) -> None:
+    with TestClient(_build_app()) as client:
+        assert "projects" not in client.get("/v1/info").json()["capabilities"]
+        assert client.get("/v1/workspaces/unknown/projects").status_code == 404
+
+    with TestClient(
+        _build_app(workspace_root=tmp_path, settings=_settings(auth_enabled=True, token="secret"))
+    ) as client:
+        info = checked(client.get("/v1/info"), 200, "info")
+        assert "projects" in info["capabilities"]
+        assert "project-skill-catalog" in info["capabilities"]
+        collection = f"/v1/workspaces/{info['active_workspace_id']}/projects"
+        detail = f"{collection}/unknown"
+        for method, path in (
+            ("GET", collection),
+            ("POST", collection),
+            ("GET", detail),
+            ("PATCH", detail),
+            ("DELETE", detail),
+        ):
+            response = client.request(method, path)
+            assert checked(response, 401, "problem")["code"] == "unauthorized"
+            assert response.headers["www-authenticate"].lower().startswith("bearer")
+        assert checked(
+            client.get(collection, headers={"authorization": "Bearer secret"}), 200, "project_page"
+        ) == {"items": [], "next_cursor": None}
+
+
+def test_project_directory_writes_are_validated_and_atomic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "workspace"
+    directory = workspace / "repo"
+    directory.mkdir(parents=True)
+    inaccessible = workspace / "inaccessible"
+    inaccessible.mkdir()
+    (workspace / "file").touch()
+    (workspace / "escape").symlink_to(tmp_path, target_is_directory=True)
+    (workspace / "alias").symlink_to(directory, target_is_directory=True)
+    from aodev_server import projects
+
+    check_access = projects.os.access
+    with monkeypatch.context() as denied:
+        denied.setattr(
+            projects.os,
+            "access",
+            lambda candidate, mode: (
+                candidate != inaccessible.resolve() and check_access(candidate, mode)
+            ),
+        )
+        with TestClient(_build_app(workspace_root=workspace)) as client:
+            info = client.get("/v1/info").json()
+            collection = f"/v1/workspaces/{info['active_workspace_id']}/projects"
+            response = client.post(collection, json={"name": "  Project  ", "directory": "alias"})
+            before = checked(response, 201, "project")
+            assert before["directory"] == "repo"
+            assert before["name"] == "Project"
+            detail = response.headers["location"]
+            assert detail == f"{collection}/{before['id']}"
+
+            for directory_value in (
+                str(directory),
+                "missing",
+                "inaccessible",
+                "file",
+                "escape",
+                "..",
+                "\x00",
+            ):
+                response = client.patch(
+                    detail, headers=MERGE, json={"directory": directory_value, "name": "Changed"}
+                )
+                problem = checked(response, 400, "problem")
+                assert (problem["code"], problem["errors"]) == ("validation_error", ["directory"])
+                assert str(tmp_path) not in response.text
+            for payload, field in (
+                ({"unknown": "invalid"}, "unknown"),
+                ({"name": None}, "name"),
+                ({"name": "\t\x1c"}, "name"),
+                ({"workspace_id": "remote"}, "workspace_id"),
+                ({"id": "id"}, "id"),
+            ):
+                error = checked(client.patch(detail, headers=MERGE, json=payload), 400, "problem")
+                assert (error["code"], error["errors"]) == ("validation_error", [field])
+            for content in ("{", "null", "[]"):
+                assert (
+                    checked(
+                        client.post(
+                            collection,
+                            content=content,
+                            headers={"content-type": "application/json"},
+                        ),
+                        400,
+                        "problem",
+                    )["code"]
+                    == "validation_error"
+                )
+            assert checked(client.get(detail), 200, "project") == before
+            directory.rmdir()
+            assert checked(client.get(detail), 200, "project") == before
+            cleared = checked(
+                client.patch(detail, headers=MERGE, json={"directory": None}), 200, "project"
+            )
+            assert cleared == {**before, "directory": None}
+
+
+def test_project_scope_name_and_session_conflicts(tmp_path: Path) -> None:
+    store = InMemorySessionStore()
+
+    async def seed() -> None:
+        await store.create_project(Project("other", "remote", "Other"))
+        await store.create_project(Project("busy", "local", "Busy", str(tmp_path)))
+        await store.create(AgentConfig("agent", "Agent"), project_id="busy", workspace_id="local")
+
+    asyncio.run(seed())
+    with TestClient(
+        _build_app(
+            store=store, workspace_root=tmp_path, skill_context=SkillContext("local", str(tmp_path))
+        )
+    ) as client:
+        collection = "/v1/workspaces/local/projects"
+        assert (
+            checked(client.get(f"{collection}/other"), 404, "problem")["code"]
+            == "project_not_found"
+        )
+        assert (
+            checked(client.get("/v1/workspaces/remote/projects"), 404, "problem")["code"]
+            == "workspace_not_found"
+        )
+        assert (
+            checked(client.post(collection, json={"name": " Busy "}), 409, "problem")["code"]
+            == "project_name_conflict"
+        )
+        assert (
+            checked(client.delete(f"{collection}/busy"), 409, "problem")["code"] == "project_in_use"
+        )
+        assert checked(client.get(f"{collection}/busy"), 200, "project")["directory"] == "."
+        for params, field in (
+            ({"limit": 0}, "limit"),
+            ({"limit": "invalid"}, "limit"),
+            ({"cursor": "?"}, "cursor"),
+        ):
+            response = client.get(collection, params=params)
+            assert checked(response, 400, "problem")["errors"] == [field]
+        page = checked(client.get(collection), 200, "project_page")
+        assert [project["id"] for project in page["items"]] == ["busy"]
+
+
+def test_session_project_selectors_do_not_silently_create_projectless_sessions() -> None:
+    with TestClient(_build_app()) as client:
+        legacy = checked(client.post("/v1/sessions", json={"backend_id": "stub"}), 201, "session")
+        assert "project_id" not in legacy
+        response = client.post("/v1/sessions", json={"backend_id": "stub", "project_id": "project"})
+        assert checked(response, 400, "problem")["errors"] == ["project_id"]
+        response = client.get("/v1/sessions", params={"project_id": "project"})
+        assert checked(response, 400, "problem")["errors"] == ["project_id"]
+
+
+@pytest.mark.parametrize("sqlite", [False, True])
+def test_session_project_membership_and_rejected_creates(tmp_path: Path, sqlite: bool) -> None:
+    store = (
+        SqliteSessionStore(tmp_path / "db" / "sessions.db") if sqlite else InMemorySessionStore()
+    )
+    workspace = tmp_path / "workspace"
+    (workspace / "repo").mkdir(parents=True)
+
+    async def seed() -> str:
+        await store.create_project(Project("local-project", "local", "Local"))
+        await store.create_project(Project("remote-project", "remote", "Remote"))
+        await store.create_agent(Agent("remote-agent", "Remote Agent", workspace_id="remote"))
+        await store.create_agent(Agent("archived", "Archived", archived=True))
+        return (await store.create(AgentConfig("custom", "Custom"))).id
+
+    existing = asyncio.run(seed())
+    with TestClient(
+        _build_app(
+            store=store,
+            workspace_root=workspace,
+            skill_context=SkillContext("local", str(workspace)),
+        )
+    ) as client:
+        agents_before = client.get("/v1/agents").json()
+        sessions_before = client.get("/v1/sessions").json()
+        for mode in ({"backend_id": "stub"}, {"agent_id": "custom"}):
+            for project_id in ("unknown", "remote-project"):
+                response = client.post("/v1/sessions", json={**mode, "project_id": project_id})
+                assert checked(response, 404, "problem")["code"] == "project_not_found"
+            for project_id in ("", "bad id", 7):
+                response = client.post("/v1/sessions", json={**mode, "project_id": project_id})
+                assert checked(response, 400, "problem")["errors"] == ["project_id"]
+        for agent_id, status, code in (
+            ("unknown", 404, "agent_not_found"),
+            ("remote-agent", 404, "agent_not_found"),
+            ("archived", 409, "agent_archived"),
+        ):
+            response = client.post(
+                "/v1/sessions", json={"agent_id": agent_id, "project_id": "local-project"}
+            )
+            assert checked(response, status, "problem")["code"] == code
+        assert client.get("/v1/agents").json() == agents_before
+        assert client.get("/v1/sessions").json() == sessions_before
+        for project_id in ("unknown", "remote-project"):
+            response = client.get("/v1/sessions", params={"project_id": project_id})
+            assert checked(response, 404, "problem")["code"] == "project_not_found"
+        for project_id in ("", "bad id"):
+            response = client.get("/v1/sessions", params={"project_id": project_id})
+            assert checked(response, 400, "problem")["errors"] == ["project_id"]
+        assert checked(client.get(f"/v1/sessions/{existing}"), 200, "session")["project_id"] is None
+
+        for payload in ({"backend_id": "stub"}, {"agent_id": "custom", "project_id": None}):
+            assert (
+                checked(client.post("/v1/sessions", json=payload), 201, "session")["project_id"]
+                is None
+            )
+        created = [
+            checked(
+                client.post("/v1/sessions", json={**mode, "project_id": "local-project"}),
+                201,
+                "session",
+            )
+            for mode in ({"backend_id": "stub"}, {"agent_id": "custom"})
+        ]
+        project_path = "/v1/workspaces/local/projects/local-project"
+        checked(
+            client.patch(
+                project_path, headers=MERGE, json={"name": "New name", "directory": "repo"}
+            ),
+            200,
+            "project",
+        )
+        assert checked(client.delete(project_path), 409, "problem")["code"] == "project_in_use"
+        listing = {item["id"]: item for item in client.get("/v1/sessions").json()["items"]}
+        for session in created:
+            path = f"/v1/sessions/{session['id']}"
+            assert listing[session["id"]]["project_id"] == session["project_id"] == "local-project"
+            assert checked(client.get(path), 200, "session")["project_id"] == "local-project"
+            updated = checked(
+                client.patch(path, json={"title": "Renamed"}, headers=MERGE), 200, "session"
+            )
+            assert updated["project_id"] == "local-project"
+            assert updated["agent_id"] == session["agent_id"]

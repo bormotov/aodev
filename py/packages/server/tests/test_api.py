@@ -1342,12 +1342,12 @@ def test_project_turns_resolve_live_skills(tmp_path: Path, qualified: bool) -> N
     store = InMemorySessionStore()
     backend = RecordingBackend()
 
-    async def prepare_sessions() -> tuple[str, str, str]:
+    async def prepare_projects_and_agent() -> None:
         roots = {workspace_id: workspace}
         project = await register_project(
             store, Project("project", workspace_id, "Project", str(project_dir)), roots
         )
-        sibling = await register_project(
+        await register_project(
             store, Project("sibling", workspace_id, "Sibling", str(sibling_dir)), roots
         )
         managed = await store.create_skill(Skill("managed", "guide", "global", "Managed guide"))
@@ -1361,18 +1361,22 @@ def test_project_turns_resolve_live_skills(tmp_path: Path, qualified: bool) -> N
                 )
             )
         await store.create_agent(agent)
-        first = await store.create_for_agent(
-            agent.id, workspace_id=workspace_id, project_id=project.id
-        )
-        second = await store.create_for_agent(
-            agent.id, workspace_id=workspace_id, project_id=sibling.id
-        )
-        projectless = await store.create_for_agent(agent.id)
-        return first.id, second.id, projectless.id
 
-    first_id, sibling_id, projectless_id = asyncio.run(prepare_sessions())
+    asyncio.run(prepare_projects_and_agent())
     app = _build_app(backends={"stub": backend}, store=store, workspace_root=workspace)
     with TestClient(app) as client:
+
+        def create_project_session(project_id: str | None) -> str:
+            response = client.post(
+                "/v1/sessions", json={"agent_id": "agent", "project_id": project_id}
+            )
+            assert response.status_code == 201, response.text
+            assert response.json()["project_id"] == project_id
+            return response.json()["id"]
+
+        first_id = create_project_session("project")
+        sibling_id = create_project_session("sibling")
+        projectless_id = create_project_session(None)
 
         def selected_skill(session_id: str) -> tuple[str, str]:
             path = f"/v1/sessions/{session_id}/turns"
@@ -1400,6 +1404,14 @@ def test_project_turns_resolve_live_skills(tmp_path: Path, qualified: bool) -> N
         project_dir.rename(workspace / "old-project")
         project_dir.symlink_to(outside, target_is_directory=True)
         assert selected_skill(first_id) == ("global", "global")
+
+        response = client.patch(
+            f"/v1/workspaces/{workspace_id}/projects/project",
+            headers={"content-type": "application/merge-patch+json"},
+            json={"name": "Moved", "directory": "old-project"},
+        )
+        assert response.status_code == 200, response.text
+        assert selected_skill(first_id) == ("project", "restored")
 
 
 @pytest.mark.parametrize("max_events,reason", [(100, "backend_error"), (1, "event_limit_exceeded")])

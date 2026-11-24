@@ -24,6 +24,7 @@ from aodev_core.domain import (
     Agent,
     Author,
     BackendConfig,
+    Project,
     SessionSummary,
     Skill,
     SkillContext,
@@ -39,6 +40,10 @@ from aodev_core.errors import (
     AgentNotFound,
     BackendError,
     BackendErrorKind,
+    ProjectInUse,
+    ProjectNameConflict,
+    ProjectNotFound,
+    ProjectWorkspaceMismatch,
     SessionConflict,
     SessionNotFound,
     SkillConflict,
@@ -49,6 +54,7 @@ from aodev_core.protocols import (
     AgentStore,
     BackendModelCatalog,
     ManagedSkillStore,
+    ProjectManagementStore,
     ResolveSkillAttachments,
     SessionStore,
     ToolRegistry,
@@ -77,6 +83,7 @@ from aodev_server.api.mappers import (
     info_dto,
     message_to_dto,
     problem_dto,
+    project_to_dto,
     session_to_json,
     turn_to_dto,
 )
@@ -89,6 +96,8 @@ from aodev_server.api.models.backend_model_catalog import (
     BackendModelCatalog as BackendModelCatalogDto,
 )
 from aodev_server.api.models.disk_skill import DiskSkill as DiskSkillDto
+from aodev_server.api.models.project_create import ProjectCreate
+from aodev_server.api.models.project_patch import ProjectPatch
 from aodev_server.api.models.skill_create import SkillCreate
 from aodev_server.api.models.skill_install_confirm import SkillInstallConfirm
 from aodev_server.api.models.skill_install_preview import (
@@ -110,6 +119,7 @@ from aodev_server.api.skill_attachments import (
     replace_managed_attachments,
     resolve_skill_attachments,
 )
+from aodev_server.api.skill_catalog import catalog_page, discover_catalog_skills
 from aodev_server.composition import backend_model_bindings, inline_agent_config
 from aodev_server.config import ServerSettings, _is_loopback
 from aodev_server.config_snapshot import ConfigSnapshot
@@ -118,6 +128,7 @@ from aodev_server.errors import ConfigError
 from aodev_server.local_token import TokenError, read_token
 from aodev_server.managed_config import ManagedRevisionConflict
 from aodev_server.managed_store import ManagedConfigurationStore
+from aodev_server.projects import project_workspace_roots, resolve_project_directory
 from aodev_server.runtime.turn_runner import TurnRunner
 from aodev_server.skill_discovery import (
     DiskSkillMetadata,
@@ -150,6 +161,8 @@ from aodev_server.skill_installation.workspace_destination import (
     workspace_install_eligible,
 )
 from aodev_server.system_config import project_config_changes, project_pending_config
+
+_OPAQUE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 def _request_id(request: Request) -> str:
@@ -643,6 +656,14 @@ def create_app(
 
     resolved_skill_context = resolve_skill_context(workspace_root, skill_context)
     active_workspace_id = resolved_skill_context.workspace_id
+    project_workspace_root = (
+        project_workspace_roots(resolved_skill_context).get(active_workspace_id)
+        if active_workspace_id is not None
+        else None
+    )
+    projects_supported = project_workspace_root is not None and isinstance(
+        store, ProjectManagementStore
+    )
     runner = TurnRunner(
         store=store,
         turn_store=turn_store,
@@ -676,6 +697,7 @@ def create_app(
     # ``agents`` capability are only wired when the feature is present.
     agents_supported = isinstance(store, AgentStore)
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
+    skill_catalog_supported = projects_supported and skills_supported
     skill_install_supported = skills_supported and skill_install_enabled
     workspace_install_supported = skill_install_supported and workspace_install_eligible(
         workspace_root, active_workspace_id
@@ -715,8 +737,12 @@ def create_app(
         ]
         if agents_supported:
             capabilities.extend(("agents", "agent-scope"))
+        if projects_supported:
+            capabilities.append("projects")
         if skills_supported:
             capabilities.extend(("skills", "skill-references"))
+        if skill_catalog_supported:
+            capabilities.append("project-skill-catalog")
         if disk_skills_supported:
             capabilities.append("disk-skills")
         if skill_install_supported:
@@ -735,7 +761,8 @@ def create_app(
                 capabilities=capabilities,
                 active_workspace_id=active_workspace_id,
             ).model_dump(
-                mode="json", exclude=None if agents_supported else {"active_workspace_id"}
+                mode="json",
+                exclude=None if agents_supported or projects_supported else {"active_workspace_id"},
             ),
         )
 
@@ -1161,6 +1188,51 @@ def create_app(
         next_cursor = page[limit - 1].id if len(page) > limit else None
         return _json_response(request, {"items": items, "next_cursor": next_cursor})
 
+    async def list_skill_catalog(request: Request) -> Response:
+        assert active_workspace_id is not None and project_workspace_root is not None
+        try:
+            limit = int(request.query_params.get("limit", "50"))
+        except ValueError:
+            return _agent_validation_problem(request, "limit must be an integer", ["limit"])
+        if not 1 <= limit <= 200:
+            return _agent_validation_problem(request, "limit must be between 1 and 200", ["limit"])
+        project_id = request.query_params.get("project_id")
+        agent_id = request.query_params.get("agent_id")
+        cursor = request.query_params.get("cursor")
+        for field, value in (
+            ("project_id", project_id),
+            ("agent_id", agent_id),
+            ("cursor", cursor),
+        ):
+            if value is not None and not _OPAQUE_ID.fullmatch(value):
+                return _agent_validation_problem(request, f"invalid {field}", [field])
+
+        if agent_id is not None:
+            try:
+                agent = await store.get_agent(agent_id)
+            except AgentNotFound:
+                return _agent_not_found_problem(request, agent_id)
+            if not agent.is_eligible_in_workspace(active_workspace_id):
+                return _agent_not_found_problem(request, agent_id)
+
+        if project_id is None:
+            projects = tuple(
+                project
+                for project in await store.list_projects()
+                if project.workspace_id == active_workspace_id
+            )
+        else:
+            try:
+                projects = (await store.get_project(project_id, workspace_id=active_workspace_id),)
+            except ProjectNotFound:
+                return _project_problem(request, 404, "project_not_found", "Project not found")
+
+        disk = await run_in_threadpool(
+            discover_catalog_skills, active_workspace_id, project_workspace_root, projects
+        )
+        page = catalog_page(await store.list_skills(), disk, limit=limit, cursor=cursor)
+        return _json_response(request, page.model_dump(mode="json", exclude_unset=True))
+
     def _install_problem(
         request: Request, status: int, code: str, title: str, detail: str | None = None
     ) -> JSONResponse:
@@ -1439,7 +1511,9 @@ def create_app(
             )
         return None
 
-    def _attachment_resolver(payload: AgentCreate | AgentPatch) -> ResolveSkillAttachments | None:
+    async def _attachment_resolver(
+        payload: AgentCreate | AgentPatch,
+    ) -> ResolveSkillAttachments | None:
         if "skill_refs" not in payload.model_fields_set:
             return None
         if not skills_supported:
@@ -1455,13 +1529,43 @@ def create_app(
         if len(refs) != len(set(refs)):
             raise InvalidSkillAttachment("skill_refs must be unique")
 
+        live_paths: set[str] = set()
+        if skill_catalog_supported:
+            assert active_workspace_id is not None and project_workspace_root is not None
+            scopes = {
+                ref.project_id
+                for ref in refs
+                if ref.workspace_id == active_workspace_id and str(ref) not in disk_skill_paths
+            }
+            projects = []
+            for project_id in scopes - {None}:
+                assert project_id is not None
+                try:
+                    projects.append(
+                        await store.get_project(project_id, workspace_id=active_workspace_id)
+                    )
+                except ProjectNotFound:
+                    # A missing source remains retainable through the agent's stored references.
+                    continue
+            if projects or None in scopes:
+                entries = await run_in_threadpool(
+                    discover_catalog_skills,
+                    active_workspace_id,
+                    project_workspace_root,
+                    tuple(projects),
+                    include_workspace=None in scopes,
+                )
+                live_paths = {entry.skill_ref for entry in entries}
+
         def resolve(agent: Agent, skills: tuple[Skill, ...]) -> Agent:
             workspace = (
                 payload.workspace_id
                 if "workspace_id" in payload.model_fields_set
                 else agent.workspace_id
             )
-            return resolve_skill_attachments(agent, skills, refs, disk_skill_paths, workspace)
+            return resolve_skill_attachments(
+                agent, skills, refs, disk_skill_paths | live_paths, workspace
+            )
 
         return resolve
 
@@ -1491,7 +1595,7 @@ def create_app(
         ):
             return _agent_validation_problem(request, "skill_ids must be unique", ["skill_ids"])
         try:
-            resolve_attachments = _attachment_resolver(payload)
+            resolve_attachments = await _attachment_resolver(payload)
         except InvalidSkillAttachment as exc:
             return _agent_validation_problem(request, str(exc), ["skill_refs"])
         if payload.backend_id not in effective_backend_configs:
@@ -1599,7 +1703,7 @@ def create_app(
         ):
             return _agent_validation_problem(request, "skill_ids must be unique", ["skill_ids"])
         try:
-            resolve_attachments = _attachment_resolver(patch)
+            resolve_attachments = await _attachment_resolver(patch)
         except InvalidSkillAttachment as exc:
             return _agent_validation_problem(request, str(exc), ["skill_refs"])
 
@@ -1752,6 +1856,143 @@ def create_app(
         (result,) = await _agent_json((archived,))
         return _json_response(request, result)
 
+    def _project_problem(request: Request, status: int, code: str, title: str) -> JSONResponse:
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/" + code.replace("_", "-"),
+            title=title,
+            status=status,
+            code=code,
+        )
+
+    def _validate_project_path(request: Request) -> JSONResponse | None:
+        for field, value in request.path_params.items():
+            if _OPAQUE_ID.fullmatch(value) is None:
+                return _agent_validation_problem(request, f"invalid {field}", [field])
+        if request.path_params["workspace_id"] != active_workspace_id:
+            return _project_problem(request, 404, "workspace_not_found", "Workspace not found")
+        return None
+
+    async def _project_payload[T: (ProjectCreate, ProjectPatch)](
+        request: Request, model: type[T]
+    ) -> T | JSONResponse:
+        try:
+            body = await request.json()
+        except ValueError:
+            return _agent_validation_problem(request, "invalid JSON body", ["body"])
+        try:
+            payload = model.model_validate(body, strict=True)
+        except ValidationError as exc:
+            errors = sorted(
+                {".".join(str(part) for part in error["loc"]) or "body" for error in exc.errors()}
+            )
+            return _agent_validation_problem(request, "invalid project request", errors)
+        if "name" in payload.model_fields_set and (
+            payload.name is None or not payload.name.strip()
+        ):
+            return _agent_validation_problem(request, "name must be nonblank text", ["name"])
+        if payload.directory is not None:
+            assert project_workspace_root is not None
+            try:
+                directory = await run_in_threadpool(
+                    resolve_project_directory,
+                    payload.directory,
+                    project_workspace_root,
+                    relative_only=True,
+                )
+            except ValueError as exc:
+                return _agent_validation_problem(request, str(exc), ["directory"])
+            payload.directory = str(directory)
+        return payload
+
+    def _project_json(project: Project) -> dict[str, Any]:
+        assert project_workspace_root is not None
+        return project_to_dto(project, project_workspace_root).model_dump(mode="json")
+
+    async def list_projects_route(request: Request) -> Response:
+        if (error := _validate_project_path(request)) is not None:
+            return error
+        try:
+            limit = int(request.query_params.get("limit", "50"))
+        except ValueError:
+            return _agent_validation_problem(request, "limit must be an integer", ["limit"])
+        if not 1 <= limit <= 200:
+            return _agent_validation_problem(request, "limit must be between 1 and 200", ["limit"])
+        cursor = request.query_params.get("cursor")
+        if cursor is not None and _OPAQUE_ID.fullmatch(cursor) is None:
+            return _agent_validation_problem(request, "invalid cursor", ["cursor"])
+        page = await store.list_projects_page(request.path_params["workspace_id"], limit, cursor)
+        return _json_response(
+            request,
+            {
+                "items": [_project_json(project) for project in page.items],
+                "next_cursor": page.cursor,
+            },
+        )
+
+    async def create_project_route(request: Request) -> Response:
+        if (error := _validate_project_path(request)) is not None:
+            return error
+        payload = await _project_payload(request, ProjectCreate)
+        if isinstance(payload, JSONResponse):
+            return payload
+        workspace_id = request.path_params["workspace_id"]
+        try:
+            project = await store.create_project(
+                Project(ids.new_id(), workspace_id, payload.name, payload.directory)
+            )
+        except ProjectNameConflict:
+            return _project_problem(request, 409, "project_name_conflict", "Project name conflict")
+        return _json_response(
+            request,
+            _project_json(project),
+            status=201,
+            headers={"Location": f"/v1/workspaces/{workspace_id}/projects/{project.id}"},
+        )
+
+    async def get_project_route(request: Request) -> Response:
+        if (error := _validate_project_path(request)) is not None:
+            return error
+        try:
+            project = await store.get_project(
+                request.path_params["project_id"], workspace_id=request.path_params["workspace_id"]
+            )
+        except ProjectNotFound:
+            return _project_problem(request, 404, "project_not_found", "Project not found")
+        return _json_response(request, _project_json(project))
+
+    async def update_project_route(request: Request) -> Response:
+        if (error := _validate_project_path(request)) is not None:
+            return error
+        payload = await _project_payload(request, ProjectPatch)
+        if isinstance(payload, JSONResponse):
+            return payload
+        changes = payload.model_dump(exclude_unset=True)
+        try:
+            project = await store.patch_project(
+                request.path_params["workspace_id"],
+                request.path_params["project_id"],
+                lambda current: replace(current, **changes),
+            )
+        except ProjectNotFound:
+            return _project_problem(request, 404, "project_not_found", "Project not found")
+        except ProjectNameConflict:
+            return _project_problem(request, 409, "project_name_conflict", "Project name conflict")
+        return _json_response(request, _project_json(project))
+
+    async def delete_project_route(request: Request) -> Response:
+        if (error := _validate_project_path(request)) is not None:
+            return error
+        try:
+            await store.delete_project(
+                request.path_params["workspace_id"], request.path_params["project_id"]
+            )
+        except ProjectNotFound:
+            return _project_problem(request, 404, "project_not_found", "Project not found")
+        except ProjectInUse:
+            return _project_problem(request, 409, "project_in_use", "Project still has sessions")
+        return Response(status_code=204)
+
     async def create_session(request: Request) -> Response:
         try:
             body = await request.json()
@@ -1764,6 +2005,18 @@ def create_app(
                 code="validation_error",
                 detail="invalid JSON body",
             )
+        if isinstance(body, dict) and "project_id" in body:
+            if not projects_supported:
+                return _agent_validation_problem(
+                    request,
+                    "session project selection requires the projects capability",
+                    ["project_id"],
+                )
+            supplied_project = body["project_id"]
+            if supplied_project is not None and (
+                not isinstance(supplied_project, str) or not _OPAQUE_ID.fullmatch(supplied_project)
+            ):
+                return _agent_validation_problem(request, "invalid project_id", ["project_id"])
         try:
             parsed = session_create_models.SessionCreate.model_validate(body, strict=True)
         except ValidationError as exc:
@@ -1784,60 +2037,71 @@ def create_app(
                 errors=errors,
             )
         root = parsed.root
-        if isinstance(root, session_create_models.SessionCreateByAgent):
-            if not agents_supported:
-                return _problem_response(
-                    request,
-                    typ="https://aodev.dev/problems/validation-error",
-                    title="Validation error",
-                    status=400,
-                    code="validation_error",
-                    detail="creation by agent reference requires the agents capability",
-                    errors=["agent_id"],
-                )
-            try:
+        project_id = root.project_id
+        try:
+            if isinstance(root, session_create_models.SessionCreateByAgent):
+                if not agents_supported:
+                    return _problem_response(
+                        request,
+                        typ="https://aodev.dev/problems/validation-error",
+                        title="Validation error",
+                        status=400,
+                        code="validation_error",
+                        detail="creation by agent reference requires the agents capability",
+                        errors=["agent_id"],
+                    )
                 session = await store.create_for_agent(
                     root.agent_id,
                     title=root.title,
                     backend_models=backend_bindings,
                     workspace_id=active_workspace_id,
+                    project_id=project_id,
                 )
-            except AgentNotFound:
-                return _agent_not_found_problem(request, root.agent_id)
-            except AgentArchived:
-                return _problem_response(
-                    request,
-                    typ="https://aodev.dev/problems/agent-archived",
-                    title="Agent archived",
-                    status=409,
-                    code="agent_archived",
-                    detail=f"Agent {root.agent_id!r} is archived.",
+            else:
+                # Read the deprecated inline fields from the raw body rather than
+                # the DTO so accessing them does not emit deprecation warnings.
+                for field in ("system_prompt", "max_steps"):
+                    if field in body and body[field] is None:
+                        return _agent_validation_problem(
+                            request, f"{field} must not be null", [field]
+                        )
+                backend_id = body["backend_id"]
+                system_prompt = body.get("system_prompt", "")
+                max_steps = body.get("max_steps", 100)
+                model = body.get("model")
+                if model is not None:
+                    binding = backend_bindings.get(backend_id)
+                    if binding is None or model != binding:
+                        return _agent_validation_problem(
+                            request,
+                            "model does not match the backend's configured binding",
+                            ["model"],
+                        )
+                agent = inline_agent_config(
+                    backend_id,
+                    system_prompt=system_prompt,
+                    max_steps=max_steps,
+                    backend_models=backend_bindings,
                 )
-        else:
-            # Read the deprecated inline fields from the raw body rather than
-            # the DTO so accessing them does not emit deprecation warnings.
-            for field in ("system_prompt", "max_steps"):
-                if field in body and body[field] is None:
-                    return _agent_validation_problem(request, f"{field} must not be null", [field])
-            backend_id = body["backend_id"]
-            system_prompt = body.get("system_prompt", "")
-            max_steps = body.get("max_steps", 100)
-            model = body.get("model")
-            if model is not None:
-                binding = backend_bindings.get(backend_id)
-                if binding is None or model != binding:
-                    return _agent_validation_problem(
-                        request,
-                        "model does not match the backend's configured binding",
-                        ["model"],
-                    )
-            agent = inline_agent_config(
-                backend_id,
-                system_prompt=system_prompt,
-                max_steps=max_steps,
-                backend_models=backend_bindings,
+                session = await store.create(
+                    agent,
+                    title=root.title,
+                    workspace_id=active_workspace_id,
+                    project_id=project_id,
+                )
+        except (ProjectNotFound, ProjectWorkspaceMismatch):
+            return _project_problem(request, 404, "project_not_found", "Project not found")
+        except AgentNotFound as exc:
+            return _agent_not_found_problem(request, exc.agent_id)
+        except AgentArchived as exc:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/agent-archived",
+                title="Agent archived",
+                status=409,
+                code="agent_archived",
+                detail=f"Agent {exc.agent_id!r} is archived.",
             )
-            session = await store.create(agent, title=body.get("title"))
         summary = SessionSummary(
             id=session.id,
             agent_id=session.agent_id or "",
@@ -1846,21 +2110,42 @@ def create_app(
             updated_at=session.updated_at or "",
             message_count=len(session.messages),
         )
-        payload = session_to_json(session, summary)
+        payload = session_to_json(session, summary, include_project_id=projects_supported)
         headers = {"location": f"/v1/sessions/{session.id}"}
         return _json_response(request, payload, status=201, headers=headers)
 
     async def list_sessions(request: Request) -> Response:
+        project_id = request.query_params.get("project_id")
+        project_filter: dict[str, str] = {}
+        if project_id is not None:
+            if not projects_supported:
+                return _agent_validation_problem(
+                    request,
+                    "session project filtering requires the projects capability",
+                    ["project_id"],
+                )
+            if not _OPAQUE_ID.fullmatch(project_id):
+                return _agent_validation_problem(request, "invalid project_id", ["project_id"])
+            try:
+                await store.get_project(project_id, workspace_id=active_workspace_id)
+            except ProjectNotFound:
+                return _project_problem(request, 404, "project_not_found", "Project not found")
+            project_filter["project_id"] = project_id
         limit = min(int(request.query_params.get("limit", 50)), 200)
         agent_id = request.query_params.get("agent_id")
         cursor = request.query_params.get("cursor")
-        page = await store.list(limit=limit, cursor=cursor, agent_id=agent_id)
+        page = await store.list(limit=limit, cursor=cursor, agent_id=agent_id, **project_filter)
         items = []
         for summary in page.items:
             session = await store.get(summary.id)
             active = await runner.active_turn_for_session(session.id)
             items.append(
-                session_to_json(session, summary, active_turn_id=active.id if active else None)
+                session_to_json(
+                    session,
+                    summary,
+                    active_turn_id=active.id if active else None,
+                    include_project_id=projects_supported,
+                )
             )
         return _json_response(request, {"items": items, "next_cursor": page.cursor})
 
@@ -1888,7 +2173,12 @@ def create_app(
         active = await runner.active_turn_for_session(session_id)
         return _json_response(
             request,
-            session_to_json(session, summary, active_turn_id=active.id if active else None),
+            session_to_json(
+                session,
+                summary,
+                active_turn_id=active.id if active else None,
+                include_project_id=projects_supported,
+            ),
         )
 
     async def update_session(request: Request) -> Response:
@@ -1903,6 +2193,10 @@ def create_app(
                 status=400,
                 code="validation_error",
                 detail="invalid JSON body",
+            )
+        if isinstance(body, dict) and "project_id" in body:
+            return _agent_validation_problem(
+                request, "project membership is immutable", ["project_id"]
             )
         title = body.get("title")
         if title is None:
@@ -1930,7 +2224,12 @@ def create_app(
         active = await runner.active_turn_for_session(session_id)
         return _json_response(
             request,
-            session_to_json(session, summary, active_turn_id=active.id if active else None),
+            session_to_json(
+                session,
+                summary,
+                active_turn_id=active.id if active else None,
+                include_project_id=projects_supported,
+            ),
         )
 
     async def delete_session(request: Request) -> Response:
@@ -2243,6 +2542,19 @@ def create_app(
             ]
         )
 
+    if projects_supported:
+        collection = "/v1/workspaces/{workspace_id}/projects"
+        detail = collection + "/{project_id}"
+        routes.extend(
+            [
+                Route(collection, list_projects_route, methods=["GET"]),
+                Route(collection, create_project_route, methods=["POST"]),
+                Route(detail, get_project_route, methods=["GET"]),
+                Route(detail, update_project_route, methods=["PATCH"]),
+                Route(detail, delete_project_route, methods=["DELETE"]),
+            ]
+        )
+
     if skills_supported:
         routes.extend(
             [
@@ -2274,6 +2586,9 @@ def create_app(
 
     if disk_skills_supported:
         routes.append(Route("/v1/disk-skills", list_disk_skills, methods=["GET"]))
+
+    if skill_catalog_supported:
+        routes.append(Route("/v1/skill-catalog", list_skill_catalog, methods=["GET"]))
 
     if settings.web_dir:
         routes.append(Route("/web-config.js", web_config, methods=["GET", "HEAD"]))

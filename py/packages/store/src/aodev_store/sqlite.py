@@ -42,6 +42,8 @@ from aodev_core.errors import (
     AgentNotFound,
     AmbiguousSessionId,
     ProjectConflict,
+    ProjectInUse,
+    ProjectNameConflict,
     ProjectNotFound,
     SessionConflict,
     SessionNotFound,
@@ -65,6 +67,7 @@ from aodev_store.message_codec import (
 
 AGENT_SCHEMA_VERSION = 6
 SCHEMA_VERSION = 13
+_PROJECT_SELECT = "SELECT id, workspace_id, name, directory, legacy_scope_id FROM projects "
 
 # The schema version that added message authors. Databases below it are
 # backfilled with an author identity when they are upgraded.
@@ -1105,7 +1108,9 @@ class SqliteSessionStore:
                 raise AgentNotFound(agent_id)
 
     async def create_project(self, project: Project) -> Project:
-        async with self._connect() as conn:
+        project = replace(project, name=project.name.strip())
+        async with self._agent_transaction() as conn:
+            await self._require_available_project_name(conn, project)
             cursor = await conn.execute(
                 """
                 INSERT INTO projects (id, workspace_id, name, directory, legacy_scope_id)
@@ -1121,30 +1126,80 @@ class SqliteSessionStore:
             )
             if cursor.rowcount == 0:
                 raise ProjectConflict(project.id)
-            await conn.commit()
         return project
 
-    async def _require_project(self, conn: aiosqlite.Connection, project_id: str) -> Project:
-        cursor = await conn.execute(
-            "SELECT id, workspace_id, name, directory, legacy_scope_id FROM projects WHERE id = ?",
-            (project_id,),
-        )
+    @staticmethod
+    async def _require_available_project_name(conn: aiosqlite.Connection, project: Project) -> None:
+        async with conn.execute(
+            "SELECT name FROM projects WHERE workspace_id = ? AND id <> ?",
+            (project.workspace_id, project.id),
+        ) as rows:
+            async for (name,) in rows:
+                if name.strip() == project.name:
+                    raise ProjectNameConflict(project.id)
+
+    async def _require_project(
+        self, conn: aiosqlite.Connection, project_id: str, workspace_id: str | None = None
+    ) -> Project:
+        cursor = await conn.execute(_PROJECT_SELECT + "WHERE id = ?", (project_id,))
         row = await cursor.fetchone()
-        if row is None:
+        if row is None or (workspace_id is not None and row["workspace_id"] != workspace_id):
             raise ProjectNotFound(project_id)
         return Project(**dict(row))
 
-    async def get_project(self, project_id: str) -> Project:
+    async def get_project(self, project_id: str, *, workspace_id: str | None = None) -> Project:
         async with self._connect() as conn:
-            return await self._require_project(conn, project_id)
+            return await self._require_project(conn, project_id, workspace_id)
 
     async def list_projects(self) -> tuple[Project, ...]:
         async with self._connect() as conn:
-            cursor = await conn.execute(
-                "SELECT id, workspace_id, name, directory, legacy_scope_id "
-                "FROM projects ORDER BY id"
-            )
+            cursor = await conn.execute(_PROJECT_SELECT + "ORDER BY id")
             return tuple(Project(**dict(row)) for row in await cursor.fetchall())
+
+    async def list_projects_page(
+        self, workspace_id: str, limit: int = 50, cursor: str | None = None
+    ) -> Page[Project]:
+        if not 1 <= limit <= 200:
+            raise ValueError("project page limit must be between 1 and 200")
+        after = cursor if cursor is not None else ""
+        async with self._connect() as conn:
+            result = await conn.execute(
+                _PROJECT_SELECT + "WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?",
+                (workspace_id, after, limit + 1),
+            )
+            rows = await result.fetchall()
+        return Page(
+            items=tuple(Project(**dict(row)) for row in rows[:limit]),
+            cursor=rows[limit - 1]["id"] if len(rows) > limit else None,
+        )
+
+    async def patch_project(
+        self, workspace_id: str, project_id: str, update: Callable[[Project], Project]
+    ) -> Project:
+        async with self._agent_transaction() as conn:
+            current = await self._require_project(conn, project_id, workspace_id)
+            updated = update(current)
+            if updated != replace(current, name=updated.name, directory=updated.directory):
+                raise ValueError("a project edit can change only its name and directory")
+            if updated.name != current.name:
+                updated = replace(updated, name=updated.name.strip())
+                if updated.name != current.name.strip():
+                    await self._require_available_project_name(conn, updated)
+            await conn.execute(
+                "UPDATE projects SET name = ?, directory = ? WHERE id = ?",
+                (updated.name, updated.directory, project_id),
+            )
+            return updated
+
+    async def delete_project(self, workspace_id: str, project_id: str) -> None:
+        async with self._agent_transaction() as conn:
+            await self._require_project(conn, project_id, workspace_id)
+            references = await conn.execute(
+                "SELECT 1 FROM sessions WHERE project_id = ? LIMIT 1", (project_id,)
+            )
+            if await references.fetchone() is not None:
+                raise ProjectInUse(project_id)
+            await conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
 
     async def bind_project_legacy_scope(self, project_id: str, scope_id: str) -> Project:
         async with self._agent_transaction() as conn:
@@ -1565,6 +1620,8 @@ class SqliteSessionStore:
         limit: int,
         cursor: str | None = None,
         agent_id: str | None = None,
+        *,
+        project_id: str | None = None,
     ) -> Page[SessionSummary]:
         async with self._connect() as conn:
             conditions: list[str] = []
@@ -1574,6 +1631,9 @@ class SqliteSessionStore:
                 # durable reference, which can differ on historical rows.
                 conditions.append("(s.agent_ref = ? OR s.agent_id = ?)")
                 params.extend([agent_id, agent_id])
+            if project_id is not None:
+                conditions.append("s.project_id = ?")
+                params.append(project_id)
             if cursor is not None:
                 cursor_updated, cursor_id = _parse_cursor(cursor)
                 conditions.append("(updated_at < ? OR (updated_at = ? AND id < ?))")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -44,15 +45,26 @@ def _available_workspace(root: Path) -> bool:
         return False
 
 
-def _project_root(directory: str, workspace_root: Path) -> Path:
+def resolve_project_directory(
+    directory: str, workspace_root: Path, *, relative_only: bool = False
+) -> Path:
     # Relative registrations are resolved from the workspace, independent of cwd.
+    path = Path(directory)
+    if relative_only and path.is_absolute():
+        raise ValueError("project directory must be relative to its workspace")
     try:
-        canonical = (workspace_root / directory).resolve(strict=True)
-        if canonical.is_relative_to(workspace_root) and canonical.is_dir():
+        canonical = (workspace_root / path).resolve(strict=True)
+        if (
+            canonical.is_relative_to(workspace_root)
+            and canonical.is_dir()
+            and os.access(canonical, os.R_OK | os.X_OK)
+        ):
             return canonical
     except (OSError, RuntimeError, ValueError):
         pass
-    raise ValueError("project directory must be an existing directory inside its workspace")
+    raise ValueError(
+        "project directory must be an existing, accessible directory inside its workspace"
+    )
 
 
 async def register_project(
@@ -63,7 +75,9 @@ async def register_project(
     if root is None or not _available_workspace(root):
         raise ValueError("project workspace is unknown or unavailable")
     if project.directory is not None:
-        project = replace(project, directory=str(_project_root(project.directory, root)))
+        project = replace(
+            project, directory=str(resolve_project_directory(project.directory, root))
+        )
     return await store.create_project(project)
 
 
@@ -129,7 +143,7 @@ async def session_skill_context(
     project_root = None
     if project.directory is not None:
         try:
-            project_root = str(_project_root(project.directory, workspace_root))
+            project_root = str(resolve_project_directory(project.directory, workspace_root))
         except ValueError:
             # The association survives a missing or ineligible disk directory.
             pass

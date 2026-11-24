@@ -18,6 +18,11 @@ class SessionCreateByAgent(BaseModel):
     title: str | None = Field(
         None, description=("Optional session title. Omission or null produces an empty title.")
     )
+    project_id: str | None = Field(
+        None,
+        description=("Requires projects. Omission or null creates a projectless session."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class SessionCreateInline(BaseModel):
@@ -63,6 +68,11 @@ class SessionCreateInline(BaseModel):
     )
     title: str | None = Field(
         None, description=("Optional session title. Omission or null produces an empty title.")
+    )
+    project_id: str | None = Field(
+        None,
+        description=("Requires projects. Omission or null creates a projectless session."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
     )
 
 

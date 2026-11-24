@@ -87,12 +87,30 @@ class ProjectNotFound(LookupError):
         super().__init__(f"project not found: {project_id!r}")
 
 
+class ProjectWorkspaceMismatch(ValueError):
+    """Raised when a project cannot be used in the selected session workspace."""
+
+
 class ProjectConflict(RuntimeError):
     """Raised when a project mutation conflicts with persisted state."""
 
-    def __init__(self, project_id: str) -> None:
+    def __init__(self, project_id: str, detail: str = "identity already exists") -> None:
         self.project_id = project_id
-        super().__init__(f"project already exists: {project_id!r}")
+        super().__init__(f"project conflict for {project_id!r}: {detail}")
+
+
+class ProjectNameConflict(ProjectConflict):
+    """Raised when a project name is already used in its workspace."""
+
+    def __init__(self, project_id: str) -> None:
+        super().__init__(project_id, "name is already used in this workspace")
+
+
+class ProjectInUse(ProjectConflict):
+    """Raised when a project still has sessions."""
+
+    def __init__(self, project_id: str) -> None:
+        super().__init__(project_id, "still has sessions")
 
 
 class SkillNotFound(LookupError):

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import UTC, datetime
+from pathlib import Path
 
 from aodev_core.authors import (
     TOOL_KIND,
@@ -28,6 +29,7 @@ from aodev_core.domain import (
     BackendConfig,
     GenerationInfo,
     Message,
+    Project,
     ReasoningPart,
     Session,
     SessionSummary,
@@ -57,6 +59,9 @@ from aodev_server.api.models import (
 )
 from aodev_server.api.models import (
     problem as problem_models,
+)
+from aodev_server.api.models import (
+    project as project_models,
 )
 from aodev_server.api.models import (
     session as session_models,
@@ -120,6 +125,20 @@ def agent_to_dto(agent: Agent) -> agent_models.Agent:
     )
 
 
+def project_to_dto(project: Project, workspace_root: Path) -> project_models.Project:
+    directory = None
+    if project.directory is not None:
+        stored = Path(project.directory)
+        if stored.is_relative_to(workspace_root) and ".." not in stored.parts:
+            directory = stored.relative_to(workspace_root).as_posix()
+    return project_models.Project(
+        id=project.id,
+        workspace_id=project.workspace_id,
+        name=project.name,
+        directory=directory,
+    )
+
+
 def message_author(message: Message, *, agent: AgentConfig | None = None) -> Author:
     """The author of a message, derived when its producer supplied none.
 
@@ -176,6 +195,7 @@ def session_to_dto(
 ) -> session_models.Session:
     return session_models.Session(
         id=session.id,
+        project_id=session.project_id,
         agent_id=session.agent_id,
         agent=agent_config_to_dto(session.agent) if session.agent is not None else None,
         title=session.title,
@@ -191,6 +211,8 @@ def session_to_json(
     session: Session,
     summary: SessionSummary,
     active_turn_id: str | None = None,
+    *,
+    include_project_id: bool = False,
 ) -> dict:
     """Serialize a session for the wire, leaving absent labels out entirely.
 
@@ -200,7 +222,7 @@ def session_to_json(
     """
 
     data = session_to_dto(session, summary, active_turn_id=active_turn_id).model_dump(
-        mode="json", exclude_unset=True
+        mode="json", exclude_unset=True, exclude=None if include_project_id else {"project_id"}
     )
     data["participants"] = [
         {key: value for key, value in participant.items() if value is not None}

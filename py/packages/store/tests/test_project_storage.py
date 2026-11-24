@@ -1,11 +1,19 @@
+import asyncio
 import shutil
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from aodev_core.domain import Agent, AgentConfig, Author, Project, TextPart, Turn, UserMessage
-from aodev_core.errors import AgentNotFound, ProjectConflict, ProjectNotFound
+from aodev_core.errors import (
+    AgentNotFound,
+    ProjectConflict,
+    ProjectInUse,
+    ProjectNameConflict,
+    ProjectNotFound,
+)
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from aodev_store import sqlite as sqlite_store
 
@@ -23,7 +31,7 @@ async def test_project_records_round_trip(
     store: InMemorySessionStore | SqliteSessionStore, tmp_path: Path
 ) -> None:
     first = Project("project-a", "workspace", "Shared name")
-    second = Project("project-b", "workspace", "Shared name", str(tmp_path))
+    second = Project("project-b", "workspace", "Other name", str(tmp_path))
     assert await store.create_project(second) == second
     assert await store.create_project(first) == first
     with pytest.raises(ProjectConflict):
@@ -32,6 +40,137 @@ async def test_project_records_round_trip(
         await store.get_project("missing")
     assert await store.get_project(first.id) == first
     assert await store.list_projects() == (first, second)
+    await store.aclose()
+
+
+async def test_project_updates_and_pages_are_scoped(
+    store: InMemorySessionStore | SqliteSessionStore, tmp_path: Path
+) -> None:
+    first = await store.create_project(Project("a", "local", "\t Name\u00a0"))
+    remote = await store.create_project(Project("b", "remote", "Name"))
+    second = await store.create_project(Project("c", "local", "name"))
+    assert first.name == remote.name == "Name"
+
+    page = await store.list_projects_page("local", limit=1)
+    assert page.items == (first,)
+    assert page.cursor is not None
+    page = await store.list_projects_page("local", limit=1, cursor=page.cursor)
+    assert page.items == (second,)
+    assert page.cursor is None
+    assert (await store.list_projects_page("unknown")).items == ()
+
+    with pytest.raises(ProjectNotFound):
+        await store.get_project(remote.id, workspace_id="local")
+    with pytest.raises(ProjectNotFound):
+        await store.patch_project("local", remote.id, lambda p: replace(p, name="Updated"))
+    with pytest.raises(ProjectNotFound):
+        await store.delete_project("local", remote.id)
+    with pytest.raises(ProjectNameConflict):
+        await store.create_project(Project("d", "local", "Name"))
+    with pytest.raises(ProjectNameConflict):
+        await store.patch_project(
+            "local", second.id, lambda p: replace(p, name=" Name ", directory=str(tmp_path))
+        )
+    assert await store.get_project(second.id) == second
+
+    current = await store.bind_project_legacy_scope(first.id, "legacy")
+    edit = await store.patch_project(
+        "local", first.id, lambda p: replace(p, name=" Updated ", directory=str(tmp_path))
+    )
+    assert edit == replace(current, name="Updated", directory=str(tmp_path))
+    if isinstance(store, SqliteSessionStore):
+        await store.aclose()
+        store = SqliteSessionStore(store.db_path)
+    assert await store.get_project(first.id) == edit
+    await store.delete_project("local", first.id)
+    with pytest.raises(ProjectNotFound):
+        await store.get_project(first.id)
+    assert await store.get_project(remote.id) == remote
+    await store.aclose()
+
+
+async def test_preexisting_duplicate_names_remain_editable(
+    store: InMemorySessionStore | SqliteSessionStore, tmp_path: Path
+) -> None:
+    existing = Project("existing", "local", "Same")
+    duplicate = Project("duplicate", "local", "\u00a0Same ")
+    await store.create_project(existing)
+    if isinstance(store, SqliteSessionStore):
+        async with store._connect() as conn:
+            await conn.execute(
+                "INSERT INTO projects (id, workspace_id, name) VALUES (?, ?, ?)",
+                (duplicate.id, duplicate.workspace_id, duplicate.name),
+            )
+            await conn.commit()
+    else:
+        store._projects[duplicate.id] = duplicate
+
+    edit = await store.patch_project(
+        "local", duplicate.id, lambda p: replace(p, name="Same", directory=str(tmp_path))
+    )
+    assert edit == replace(duplicate, name="Same", directory=str(tmp_path))
+    assert await store.get_project(existing.id) == existing
+    with pytest.raises(ProjectNameConflict):
+        await store.create_project(Project("new", "local", "Same"))
+    await store.aclose()
+
+
+async def test_concurrent_project_name_claims_are_serialized(
+    store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    first = await store.create_project(Project("a", "local", "Before"))
+    peer = SqliteSessionStore(store.db_path) if isinstance(store, SqliteSessionStore) else store
+    rename, create = await asyncio.gather(
+        store.patch_project("local", first.id, lambda p: replace(p, name="Claimed")),
+        peer.create_project(Project("b", "local", "Claimed")),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(result, ProjectNameConflict) for result in (rename, create)) == 1
+    assert sum(isinstance(result, Project) for result in (rename, create)) == 1
+    assert [p.name for p in await store.list_projects()].count("Claimed") == 1
+    await peer.aclose()
+    if peer is not store:
+        await store.aclose()
+
+
+@pytest.mark.parametrize("delete_first", [True, False])
+@pytest.mark.parametrize("inline", [True, False])
+async def test_project_delete_and_session_create_preserve_membership(
+    store: InMemorySessionStore | SqliteSessionStore, delete_first: bool, inline: bool
+) -> None:
+    project = await store.create_project(Project("a", "local", "Project"))
+    if not inline:
+        await store.create_agent(Agent("agent", "Agent"))
+
+    async def create():
+        if inline:
+            return await store.create(
+                AgentConfig("agent", "Agent"), workspace_id="local", project_id=project.id
+            )
+        return await store.create_for_agent(
+            "agent", workspace_id=project.workspace_id, project_id=project.id
+        )
+
+    async def delete() -> None:
+        await store.delete_project(project.workspace_id, project.id)
+
+    operations = (delete(), create()) if delete_first else (create(), delete())
+    results = await asyncio.gather(*operations, return_exceptions=True)
+    deleted, session = results if delete_first else reversed(results)
+    if deleted is None:
+        assert isinstance(session, ProjectNotFound)
+        assert (await store.list(limit=1)).items == ()
+        if inline:
+            with pytest.raises(AgentNotFound):
+                await store.get_agent("agent")
+    else:
+        assert isinstance(deleted, ProjectInUse)
+        assert not isinstance(session, BaseException) and session is not None
+        assert (await store.get(session.id)).project_id == project.id
+        await store.delete(session.id)
+        await delete()
+    with pytest.raises(ProjectNotFound):
+        await store.get_project(project.id)
     await store.aclose()
 
 
@@ -148,6 +287,46 @@ async def test_session_membership_survives_updates(
         saved = await store.get(session.id)
         assert (saved.project_id, saved.agent_id, saved.title) == (project.id, config.id, "Renamed")
         assert saved.messages[0].text == "Continued"
+    await store.aclose()
+
+
+async def test_project_and_agent_filters_apply_before_session_pagination(
+    store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    await store.create_project(Project("one", "local", "One"))
+    await store.create_project(Project("two", "local", "Two"))
+    first = await store.create_agent(Agent("first", "First"))
+    second = await store.create_agent(Agent("second", "Second"))
+    created = [
+        await store.create_for_agent(agent.id, workspace_id="local", project_id=project_id)
+        for agent, project_id in (
+            (first, "one"),
+            (first, "two"),
+            (first, "one"),
+            (second, "one"),
+            (first, None),
+            (first, "one"),
+            (second, "two"),
+        )
+    ]
+    for agent_id in (None, first.id):
+        expected = sorted(
+            (
+                session
+                for session in created
+                if session.project_id == "one"
+                and (agent_id is None or session.agent_id == agent_id)
+            ),
+            key=lambda session: (session.updated_at, session.id),
+            reverse=True,
+        )
+        cursor = None
+        for index, session in enumerate(expected):
+            page = await store.list(limit=1, cursor=cursor, project_id="one", agent_id=agent_id)
+            assert [item.id for item in page.items] == [session.id]
+            cursor = page.cursor
+            assert (cursor is None) == (index == len(expected) - 1)
+    assert (await store.list(limit=1, project_id="missing")).items == ()
     await store.aclose()
 
 

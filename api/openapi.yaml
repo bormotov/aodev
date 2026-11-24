@@ -35,6 +35,8 @@ tags:
     description: Read-only startup snapshot of disk Skill definitions
   - name: agents
     description: Persistent agent lifecycle
+  - name: projects
+    description: Workspace project lifecycle
   - name: sessions
     description: Session lifecycle and history
   - name: turns
@@ -597,6 +599,69 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /skill-catalog:
+    get:
+      tags:
+        - skills
+      operationId: listSkillCatalog
+      summary: List contextual Skill metadata
+      description: Requires project-skill-catalog. Lists global definitions and eligible definitions in
+        the active workspace and its stored projects. A project selector restricts the project layer. An
+        agent selector applies its attachment eligibility. Both selectors intersect before pagination.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/catalogAgentId'
+      responses:
+        '200':
+          description: Page of contextual Skill metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillCatalogPage'
+              examples:
+                allOrigins:
+                  value:
+                    items:
+                      - id: skill-global
+                        name: Review
+                        description: General review.
+                        origin: global
+                        scope_label: Global
+                        skill_ref: /Review
+                      - id: skill-workspace
+                        name: Review
+                        description: Workspace conventions.
+                        origin: workspace
+                        scope_id: workspace-7
+                        scope_label: Engineering
+                        skill_ref: /workspace-7/Review
+                      - id: skill-project
+                        name: Review
+                        description: Review research changes.
+                        origin: project
+                        scope_id: project-42
+                        scope_label: Research
+                        skill_ref: /workspace-7/project-42/Review
+                    next_cursor: null
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProjectRequest'
+        '404':
+          description: Project or agent does not exist or is out of scope (project_not_found or agent_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
   /info:
     get:
       tags: [info]
@@ -606,7 +671,8 @@ paths:
         Reports the API version, the implementation name and the set of
         capabilities it supports. Conformance suites gate tests on these
         capabilities; core capabilities are mandatory.
-        With agent-scope, active_workspace_id identifies the active workspace or is null.
+        With agent-scope or projects, active_workspace_id identifies the active workspace.
+        With projects, an active workspace is required.
       security: []
       responses:
         '200':
@@ -1150,6 +1216,222 @@ paths:
         '404':
           $ref: '#/components/responses/AgentNotFound'
 
+  /workspaces/{workspace_id}/projects:
+    parameters:
+      - $ref: '#/components/parameters/workspaceIdPath'
+    get:
+      tags:
+        - projects
+      operationId: listProjects
+      summary: List projects
+      description: Requires projects. Returns only projects in the selected workspace in ascending ID order.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: Page of projects
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectPage'
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProjectRequest'
+        '404':
+          description: Workspace does not exist or is unavailable (workspace_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+        - projects
+      operationId: createProject
+      summary: Create a project
+      description: Requires projects. Omit the directory or supply null to create a directoryless project.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectCreate'
+            examples:
+              directoryless:
+                value:
+                  name: Research
+      responses:
+        '201':
+          description: Created project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProjectRequest'
+        '404':
+          description: Workspace does not exist or is unavailable (workspace_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Project name already exists in this workspace (project_name_conflict)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              examples:
+                duplicateName:
+                  value:
+                    type: https://aodev.dev/problems/project-name-conflict
+                    title: Project name conflict
+                    status: 409
+                    code: project_name_conflict
+  /workspaces/{workspace_id}/projects/{project_id}:
+    parameters:
+      - $ref: '#/components/parameters/workspaceIdPath'
+      - $ref: '#/components/parameters/projectIdPath'
+    get:
+      tags:
+        - projects
+      operationId: getProject
+      summary: Get a project
+      description: Requires projects. The project must belong to the selected workspace.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Requested project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProjectRequest'
+        '404':
+          description: Workspace or project does not exist or is unavailable (workspace_not_found or project_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+        - projects
+      operationId: updateProject
+      summary: Update a project
+      description: Requires projects. Omitted fields are preserved. Null clears the directory.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/ProjectPatch'
+            examples:
+              clearDirectory:
+                value:
+                  directory: null
+      responses:
+        '200':
+          description: Updated project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProjectRequest'
+        '404':
+          description: Workspace or project does not exist or is unavailable (workspace_not_found or project_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Project name already exists in this workspace (project_name_conflict)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              examples:
+                duplicateName:
+                  value:
+                    type: https://aodev.dev/problems/project-name-conflict
+                    title: Project name conflict
+                    status: 409
+                    code: project_name_conflict
+    delete:
+      tags:
+        - projects
+      operationId: deleteProject
+      summary: Delete a project
+      description: Requires projects. Projects with sessions cannot be deleted.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Deleted project
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProjectRequest'
+        '404':
+          description: Workspace or project does not exist or is unavailable (workspace_not_found or project_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Project still has sessions (project_in_use)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              examples:
+                existingSessions:
+                  value:
+                    type: https://aodev.dev/problems/project-in-use
+                    title: Project in use
+                    status: 409
+                    code: project_in_use
+
   /sessions:
     get:
       tags: [sessions]
@@ -1157,13 +1439,15 @@ paths:
       summary: List sessions
       description: |
         Returns sessions newest-updated first, cursor-paginated. Optionally
-        filter by agent id.
+        filter by agent ID and, with projects, by project_id in the active workspace.
+        Both filters intersect before pagination.
       security:
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/limit'
-        - $ref: '#/components/parameters/cursor'
+        - $ref: '#/components/parameters/sessionCursor'
         - $ref: '#/components/parameters/agentId'
+        - $ref: '#/components/parameters/projectId'
       responses:
         '200':
           description: Page of sessions
@@ -1181,6 +1465,18 @@ paths:
                     type: ["string", "null"]
                     description: Opaque cursor for the next page, null at the end.
                 additionalProperties: false
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Project does not exist or is outside the active workspace (project_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 
     post:
       tags: [sessions]
@@ -1192,6 +1488,8 @@ paths:
         are persisted to a durable agent for compatibility. The session keeps
         an agent reference; its response resolves the agent's current
         configuration and attached Skills.
+        With projects, either creation mode accepts project_id in the active
+        workspace. Omission or null creates a projectless session.
         With agent-scope, an agent bound outside the active workspace is
         ineligible and returns 404 agent_not_found. Existing sessions retain
         their agent reference when the agent's scope changes.
@@ -1206,6 +1504,8 @@ paths:
             examples:
               reference:
                 value: {agent_id: agent-42, title: My conversation}
+              project:
+                value: {agent_id: agent-42, project_id: project-42}
               inline:
                 value: {backend_id: stub, system_prompt: Answer concisely.}
       responses:
@@ -1234,7 +1534,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '404':
-          $ref: '#/components/responses/AgentNotFound'
+          description: Agent or project does not exist or is out of scope (agent_not_found or project_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '409':
           description: The selected agent is archived (agent_archived)
           content:
@@ -1271,7 +1575,7 @@ paths:
       operationId: updateSession
       summary: Update a session
       description: |
-        JSON merge patch. Only title is mutable; all other fields are ignored.
+        JSON merge patch. Only title is mutable. A project_id field returns validation_error.
         A `title` of `null` clears the title.
       security:
         - bearerAuth: []
@@ -1296,6 +1600,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Session'
+        '400':
+          description: Invalid request, including attempted project reassignment (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '404':
           description: Session not found
           content:
@@ -1813,6 +2123,79 @@ components:
             $ref: '#/components/schemas/DiskSkill'
         additionalProperties: false
 
+    SkillCatalogEntry:
+      type: object
+      required:
+        - id
+        - name
+        - description
+        - origin
+        - scope_label
+        - skill_ref
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque Skill identifier.
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+        origin:
+          type: string
+          enum:
+            - global
+            - workspace
+            - project
+        scope_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Workspace or project identifier. Omitted for global entries.
+        scope_label:
+          type: string
+          minLength: 1
+          description: Global, the workspace label, or the current project name.
+        skill_ref:
+          type: string
+          minLength: 2
+          pattern: ^/
+          description: Canonical qualified attachment reference.
+      additionalProperties: false
+      allOf:
+        - if:
+            properties:
+              origin:
+                const: global
+            required:
+              - origin
+          then:
+            not:
+              required:
+                - scope_id
+            properties:
+              scope_label:
+                const: Global
+          else:
+            required:
+              - scope_id
+    SkillCatalogPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillCatalogEntry'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: Opaque continuation cursor, null on the final page.
+      additionalProperties: false
+
     DiskSkill:
       type: object
       required: [id, name, description, origin, scope_id, scope_label, source_layout, file_path]
@@ -2176,6 +2559,10 @@ components:
             - agent_not_found
             - agent_name_conflict
             - agent_archived
+            - workspace_not_found
+            - project_not_found
+            - project_name_conflict
+            - project_in_use
             - session_busy
             - session_conflict
             - events_expired
@@ -2293,6 +2680,89 @@ components:
           description: Display label when known.
       additionalProperties: false
 
+    Project:
+      type: object
+      required:
+        - id
+        - workspace_id
+        - name
+        - directory
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque project identifier.
+        workspace_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque identifier of the owning workspace.
+        name:
+          type: string
+          minLength: 1
+          pattern: \S
+          description: Display name. Writes trim surrounding whitespace and compare names case-sensitively
+            within the workspace.
+        directory:
+          type:
+            - string
+            - 'null'
+          minLength: 1
+          pattern: \S
+          description: Relative to the owning workspace. Null means the project has no directory.
+      additionalProperties: false
+    ProjectPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Project'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: Opaque continuation cursor, null on the final page.
+      additionalProperties: false
+    ProjectCreate:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: \S
+          description: Display name. Writes trim surrounding whitespace and compare names case-sensitively
+            within the workspace.
+        directory:
+          type:
+            - string
+            - 'null'
+          minLength: 1
+          pattern: \S
+          description: Relative to the owning workspace. Null means the project has no directory.
+      additionalProperties: false
+    ProjectPatch:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: \S
+          description: Display name. Writes trim surrounding whitespace and compare names case-sensitively
+            within the workspace.
+        directory:
+          type:
+            - string
+            - 'null'
+          minLength: 1
+          pattern: \S
+          description: Relative to the owning workspace. Null means the project has no directory.
+      additionalProperties: false
+
     SessionCreate:
       oneOf:
         - $ref: '#/components/schemas/SessionCreateByAgent'
@@ -2309,6 +2779,12 @@ components:
         title:
           type: ["string", "null"]
           description: Optional session title. Omission or null produces an empty title.
+        project_id:
+          type:
+            - string
+            - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Requires projects. Omission or null creates a projectless session.
       additionalProperties: false
 
     SessionCreateInline:
@@ -2347,6 +2823,12 @@ components:
         title:
           type: ["string", "null"]
           description: Optional session title. Omission or null produces an empty title.
+        project_id:
+          type:
+            - string
+            - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Requires projects. Omission or null creates a projectless session.
       additionalProperties: false
 
     Session:
@@ -2411,6 +2893,12 @@ components:
           type: integer
           minimum: 0
           description: Number of messages in the session history.
+        project_id:
+          type:
+            - string
+            - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Stored project membership, or null. Present when projects is advertised.
       additionalProperties: false
 
     TextPart:
@@ -2810,17 +3298,31 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported.
+          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation, projects, project-skill-catalog]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
           pattern: ^[A-Za-z0-9_-]{1,128}$
-          description: Opaque active workspace ID, or null without an active workspace. Present when agent-scope is advertised.
+          description: Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull.
       additionalProperties: false
 
+      allOf:
+        - if:
+            properties:
+              capabilities:
+                contains:
+                  const: projects
+            required:
+              - capabilities
+          then:
+            required:
+              - active_workspace_id
+            properties:
+              active_workspace_id:
+                type: string
     Inventory:
       type: object
       required: [storage, memory, backends, tools, config]
@@ -3218,6 +3720,17 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    UnauthorizedProjectRequest:
+      description: Missing or invalid bearer token (unauthorized)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+
     UnauthorizedAgentRequest:
       description: Missing or invalid bearer token (unauthorized)
       headers:
@@ -3236,6 +3749,40 @@ components:
             $ref: '#/components/schemas/Problem'
 
   parameters:
+    workspaceIdPath:
+      name: workspace_id
+      in: path
+      required: true
+      description: Opaque workspace identifier.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    projectIdPath:
+      name: project_id
+      in: path
+      required: true
+      description: Opaque project identifier.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+
+    projectId:
+      name: project_id
+      in: query
+      required: false
+      description: Requires projects. Selects a project in the active workspace.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    catalogAgentId:
+      name: agent_id
+      in: query
+      required: false
+      description: Restricts results to scopes eligible for this agent.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+
     agentIdPath:
       name: agent_id
       in: path
@@ -3300,6 +3847,14 @@ components:
       schema:
         type: string
         pattern: ^[A-Za-z0-9_-]{1,128}$
+
+    sessionCursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque cursor returned by a previous session page.
+      schema:
+        type: string
 
   securitySchemes:
     bearerAuth:

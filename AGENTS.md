@@ -390,6 +390,11 @@ Rules for changing the API contract:
   project. To roll back, stop the server and restore the verified `<database>.bak-11` with version
   11 code, or the backup and code for the original version when upgrading from an older schema.
   Restoring discards writes made since the upgrade.
+- Project HTTP API: regular servers with an active workspace and a project management store
+  advertise `projects` and its workspace ID in `GET /v1/info`. Authenticated operations at
+  `/v1/workspaces/{workspace_id}/projects` manage records in the active workspace. Project
+  directories are nullable and workspace-relative on the wire. Names are trimmed and compared
+  case-sensitively within the workspace. Projects with sessions cannot be deleted.
 
 - Project Skill compatibility: SQLite schema version 13 adds one optional unique legacy catalog
   scope alias to each project. Existing projects have no alias until a matching configured project

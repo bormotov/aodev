@@ -100,3 +100,8 @@ class Session(BaseModel):
     updated_at: AwareDatetime = Field(..., description="Last update time, RFC 3339 UTC.")
     message_count: int = Field(..., description="Number of messages in the session history.", ge=0)
     participants: list[Participant]
+    project_id: str | None = Field(
+        None,
+        description=("Stored project membership, or null. Present when projects is advertised."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )

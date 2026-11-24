@@ -23,6 +23,8 @@ class Capability(Enum):
     disk_skills = "disk-skills"
     skill_references = "skill-references"
     skill_installation = "skill-installation"
+    projects = "projects"
+    project_skill_catalog = "project-skill-catalog"
 
 
 class Info(BaseModel):
@@ -39,16 +41,19 @@ class Info(BaseModel):
             "Includes backend-model-catalog w"
             "hen model discovery is supported"
             " and agent-scope when workspace-"
-            "bound agents are supported."
+            "bound agents are supported. Proj"
+            "ects enables project management "
+            "and project sessions. Project-sk"
+            "ill-catalog enables contextual S"
+            "kill discovery."
         ),
     )
     active_workspace_id: str | None = Field(
         None,
         description=(
-            "Opaque active workspace ID, or n"
-            "ull without an active workspace."
-            " Present when agent-scope is adv"
-            "ertised."
+            "Opaque active workspace ID. Pres"
+            "ent with agent-scope or projects"
+            ". With projects it is nonnull."
         ),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )

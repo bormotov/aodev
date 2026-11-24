@@ -205,6 +205,23 @@ class ProjectStore(Protocol):
 
 
 @runtime_checkable
+class ProjectManagementStore(ProjectStore, Protocol):
+    """Manages projects within an explicitly selected workspace."""
+
+    async def get_project(self, project_id: str, *, workspace_id: str | None = None) -> Project: ...
+
+    async def list_projects_page(
+        self, workspace_id: str, limit: int = 50, cursor: str | None = None
+    ) -> Page[Project]: ...
+
+    async def patch_project(
+        self, workspace_id: str, project_id: str, update: Callable[[Project], Project]
+    ) -> Project: ...
+
+    async def delete_project(self, workspace_id: str, project_id: str) -> None: ...
+
+
+@runtime_checkable
 class SessionStore(Protocol):
     """Persists sessions and their ordered message history.
 
@@ -249,6 +266,8 @@ class SessionStore(Protocol):
         limit: int,
         cursor: str | None = None,
         agent_id: str | None = None,
+        *,
+        project_id: str | None = None,
     ) -> Page[SessionSummary]: ...
 
     async def set_title(self, session_id: str, title: str) -> None: ...

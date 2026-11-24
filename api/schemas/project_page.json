@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_page.json",
+  "title": "ProjectPage",
+  "type": "object",
+  "required": [
+    "items",
+    "next_cursor"
+  ],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Project"
+      }
+    },
+    "next_cursor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Opaque continuation cursor, null on the final page."
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Project": {
+      "type": "object",
+      "required": [
+        "id",
+        "workspace_id",
+        "name",
+        "directory"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Opaque project identifier."
+        },
+        "workspace_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Opaque identifier of the owning workspace."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Display name. Writes trim surrounding whitespace and compare names case-sensitively within the workspace."
+        },
+        "directory": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Relative to the owning workspace. Null means the project has no directory."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -13,6 +13,7 @@ from dataclasses import InitVar, dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
+from aodev_core.errors import ProjectWorkspaceMismatch
 from aodev_core.skill_refs import SkillAttachment, legacy_attachments
 
 if TYPE_CHECKING:
@@ -591,7 +592,7 @@ class Project:
 
     def require_workspace(self, workspace_id: str | None) -> None:
         if self.workspace_id != workspace_id:
-            raise ValueError("project does not belong to the session workspace")
+            raise ProjectWorkspaceMismatch("project does not belong to the session workspace")
 
 
 @dataclass(frozen=True, slots=True)

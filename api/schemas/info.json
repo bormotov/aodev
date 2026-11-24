@@ -20,7 +20,7 @@
     },
     "capabilities": {
       "type": "array",
-      "description": "Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported.",
+      "description": "Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery.",
       "items": {
         "type": "string",
         "enum": [
@@ -37,7 +37,9 @@
           "skills",
           "disk-skills",
           "skill-references",
-          "skill-installation"
+          "skill-installation",
+          "projects",
+          "project-skill-catalog"
         ]
       },
       "uniqueItems": true
@@ -48,8 +50,34 @@
         "null"
       ],
       "pattern": "^[A-Za-z0-9_-]{1,128}$",
-      "description": "Opaque active workspace ID, or null without an active workspace. Present when agent-scope is advertised."
+      "description": "Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull."
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "capabilities": {
+            "contains": {
+              "const": "projects"
+            }
+          }
+        },
+        "required": [
+          "capabilities"
+        ]
+      },
+      "then": {
+        "required": [
+          "active_workspace_id"
+        ],
+        "properties": {
+          "active_workspace_id": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
 }

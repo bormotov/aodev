@@ -45,6 +45,10 @@ class Code(Enum):
     skill_install_invalid_source = "skill_install_invalid_source"
     skill_install_source_unavailable = "skill_install_source_unavailable"
     skill_install_source_timeout = "skill_install_source_timeout"
+    workspace_not_found = "workspace_not_found"
+    project_not_found = "project_not_found"
+    project_name_conflict = "project_name_conflict"
+    project_in_use = "project_in_use"
 
 
 class Problem(BaseModel):

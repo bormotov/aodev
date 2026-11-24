@@ -25,6 +25,8 @@ from aodev_core.errors import (
     AgentNotFound,
     AmbiguousSessionId,
     ProjectConflict,
+    ProjectInUse,
+    ProjectNameConflict,
     ProjectNotFound,
     SessionConflict,
     SessionNotFound,
@@ -78,22 +80,72 @@ class InMemorySessionStore:
         self._ensure_open()
         if project.id in self._projects:
             raise ProjectConflict(project.id)
+        project = replace(project, name=project.name.strip())
+        self._require_available_project_name(project)
         self._projects[project.id] = project
         return project
 
-    def _require_project(self, project_id: str) -> Project:
-        try:
-            return self._projects[project_id]
-        except KeyError:
-            raise ProjectNotFound(project_id) from None
+    def _require_available_project_name(self, project: Project) -> None:
+        if any(
+            other.id != project.id
+            and other.workspace_id == project.workspace_id
+            and other.name.strip() == project.name
+            for other in self._projects.values()
+        ):
+            raise ProjectNameConflict(project.id)
 
-    async def get_project(self, project_id: str) -> Project:
+    def _require_project(self, project_id: str, workspace_id: str | None = None) -> Project:
+        project = self._projects.get(project_id)
+        if project is None or (workspace_id is not None and project.workspace_id != workspace_id):
+            raise ProjectNotFound(project_id)
+        return project
+
+    async def get_project(self, project_id: str, *, workspace_id: str | None = None) -> Project:
         self._ensure_open()
-        return self._require_project(project_id)
+        return self._require_project(project_id, workspace_id)
 
     async def list_projects(self) -> tuple[Project, ...]:
         self._ensure_open()
         return tuple(sorted(self._projects.values(), key=lambda project: project.id))
+
+    async def list_projects_page(
+        self, workspace_id: str, limit: int = 50, cursor: str | None = None
+    ) -> Page[Project]:
+        self._ensure_open()
+        if not 1 <= limit <= 200:
+            raise ValueError("project page limit must be between 1 and 200")
+        after = cursor if cursor is not None else ""
+        ids = sorted(
+            project.id
+            for project in self._projects.values()
+            if project.workspace_id == workspace_id and project.id > after
+        )
+        return Page(
+            items=tuple(self._projects[project_id] for project_id in ids[:limit]),
+            cursor=ids[limit - 1] if len(ids) > limit else None,
+        )
+
+    async def patch_project(
+        self, workspace_id: str, project_id: str, update: Callable[[Project], Project]
+    ) -> Project:
+        self._ensure_open()
+        current = self._require_project(project_id, workspace_id)
+        updated = update(current)
+        if updated != replace(current, name=updated.name, directory=updated.directory):
+            raise ValueError("a project edit can change only its name and directory")
+        if updated.name != current.name:
+            updated = replace(updated, name=updated.name.strip())
+            if updated.name != current.name.strip():
+                self._require_available_project_name(updated)
+        self._projects[project_id] = updated
+        return updated
+
+    async def delete_project(self, workspace_id: str, project_id: str) -> None:
+        self._ensure_open()
+        self._require_project(project_id, workspace_id)
+        if any(record.project_id == project_id for record in self._sessions.values()):
+            raise ProjectInUse(project_id)
+        del self._projects[project_id]
 
     async def bind_project_legacy_scope(self, project_id: str, scope_id: str) -> Project:
         self._ensure_open()
@@ -552,11 +604,14 @@ class InMemorySessionStore:
         limit: int,
         cursor: str | None = None,
         agent_id: str | None = None,
+        *,
+        project_id: str | None = None,
     ) -> Page[SessionSummary]:
         records = [
             record
             for record in self._sessions.values()
-            if agent_id is None or record.agent_id == agent_id
+            if (agent_id is None or record.agent_id == agent_id)
+            and (project_id is None or record.project_id == project_id)
         ]
         records.sort(key=lambda record: (record.updated_at, record.id), reverse=True)
 

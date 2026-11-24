@@ -1,0 +1,9 @@
+{
+  "id": "skill-project",
+  "name": "Review",
+  "description": "Review research changes.",
+  "origin": "project",
+  "scope_id": "project-42",
+  "scope_label": "Research",
+  "skill_ref": "/workspace-7/project-42/Review"
+}
