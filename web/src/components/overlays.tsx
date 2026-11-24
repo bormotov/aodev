@@ -80,15 +80,17 @@ export function ReviewDialog({
     typeof Dialog.Content
   >["onCloseAutoFocus"];
 }) {
+  const contentRef = useRef<HTMLDivElement>(null);
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="ui-dialog-overlay" />
         <Dialog.Content
+          ref={contentRef}
           className={className ? `ui-dialog ${className}` : "ui-dialog"}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            const cancel = event.currentTarget.querySelector<HTMLElement>(
+            const cancel = contentRef.current?.querySelector<HTMLElement>(
               "[data-dialog-cancel]",
             );
             cancel?.focus();
