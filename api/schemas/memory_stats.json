@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/memory_stats.json",
+  "title": "MemoryStats",
+  "type": "object",
+  "required": [
+    "total_entries",
+    "deleted_entries",
+    "by_scope",
+    "by_project",
+    "last_write_at",
+    "storage_location",
+    "storage_size_bytes"
+  ],
+  "properties": {
+    "total_entries": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Number of stored entries, including deleted entries."
+    },
+    "deleted_entries": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Number of entries marked as deleted."
+    },
+    "by_scope": {
+      "$ref": "#/$defs/MemoryScopeCounts"
+    },
+    "by_project": {
+      "type": "object",
+      "description": "Counts of stored project-scoped entries, keyed by opaque project ID.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "last_write_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "description": "Latest creation, update or first deletion timestamp, null for an empty store."
+    },
+    "storage_location": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "description": "Backend-reported storage location, null when unavailable or inapplicable."
+    },
+    "storage_size_bytes": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "Backend-reported storage size in bytes, null when unavailable or inapplicable."
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "MemoryScopeCounts": {
+      "type": "object",
+      "required": [
+        "system",
+        "workspace",
+        "project",
+        "agent",
+        "user"
+      ],
+      "description": "Stored entry counts including deleted entries, with zero for unused scopes.",
+      "properties": {
+        "system": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "workspace": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "project": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "agent": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "user": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

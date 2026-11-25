@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/memory_entry.json",
+  "title": "MemoryEntry",
+  "type": "object",
+  "required": [
+    "id",
+    "text",
+    "scope",
+    "source",
+    "metadata",
+    "created_at",
+    "updated_at",
+    "deleted_at"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Opaque memory entry identifier."
+    },
+    "text": {
+      "type": "string",
+      "description": "Plain text indexed for search."
+    },
+    "scope": {
+      "$ref": "#/$defs/MemoryScope"
+    },
+    "source": {
+      "$ref": "#/$defs/MemorySource"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Client-defined JSON metadata."
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "deleted_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "description": "First deletion timestamp, null for a live entry."
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "SystemMemoryScope": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "system"
+        },
+        "binding_id": {
+          "type": "null"
+        }
+      },
+      "additionalProperties": false
+    },
+    "BoundMemoryScope": {
+      "type": "object",
+      "required": [
+        "kind",
+        "binding_id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "workspace",
+            "project",
+            "agent",
+            "user"
+          ]
+        },
+        "binding_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "MemoryScope": {
+      "description": "A memory scope and, for a non-system scope, its opaque binding ID.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SystemMemoryScope"
+        },
+        {
+          "$ref": "#/$defs/BoundMemoryScope"
+        }
+      ]
+    },
+    "MemorySource": {
+      "type": "object",
+      "required": [
+        "agent_id",
+        "session_id"
+      ],
+      "description": "Provenance independent of scope. Direct HTTP writes set both IDs to null.",
+      "properties": {
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

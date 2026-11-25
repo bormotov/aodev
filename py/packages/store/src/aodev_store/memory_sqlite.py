@@ -355,3 +355,53 @@ class SqliteMemoryStore:
             last = rows[limit - 1]
             next_cursor = json.dumps([last["priority"], last["updated_at"], last["id"]])
         return Page(tuple(_record(row) for row in rows[:limit]), next_cursor)
+
+    async def statistics(self) -> dict[str, object]:
+        """Return entry aggregates from one SQLite read snapshot."""
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            async with conn.execute(
+                """
+                SELECT scope_kind,
+                       COUNT(*) AS scope_count,
+                       COALESCE(SUM(deleted_at IS NOT NULL), 0) AS deleted_count,
+                       binding_id,
+                       MAX(
+                           MAX(created_at, updated_at, COALESCE(deleted_at, created_at))
+                       ) AS last_write_at
+                FROM memory_entries
+                GROUP BY scope_kind, binding_id
+                """
+            ) as cursor:
+                rows = await cursor.fetchall()
+            await conn.commit()
+
+        by_scope = {kind.value: 0 for kind in MemoryScopeKind}
+        by_project: dict[str, int] = {}
+        total_entries = deleted_entries = 0
+        last_write_at = None
+        for row in rows:
+            by_scope[row["scope_kind"]] += row["scope_count"]
+            total_entries += row["scope_count"]
+            deleted_entries += row["deleted_count"]
+            if row["last_write_at"] is not None and (
+                last_write_at is None or row["last_write_at"] > last_write_at
+            ):
+                last_write_at = row["last_write_at"]
+            if row["scope_kind"] == MemoryScopeKind.project and row["binding_id"] is not None:
+                by_project[row["binding_id"]] = row["scope_count"]
+        try:
+            location = str(self._path.resolve())
+            size = self._path.stat().st_size
+        except OSError:
+            location = None
+            size = None
+        return {
+            "total_entries": total_entries,
+            "deleted_entries": deleted_entries,
+            "by_scope": by_scope,
+            "by_project": by_project,
+            "last_write_at": last_write_at,
+            "storage_location": location,
+            "storage_size_bytes": size,
+        }

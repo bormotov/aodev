@@ -1,0 +1,18 @@
+{
+  "id": "memory-7",
+  "text": "Review the release checklist before deployment.",
+  "scope": {
+    "kind": "project",
+    "binding_id": "project-42"
+  },
+  "source": {
+    "agent_id": null,
+    "session_id": null
+  },
+  "metadata": {
+    "topic": "release"
+  },
+  "created_at": "2026-11-25T14:10:00Z",
+  "updated_at": "2026-11-25T14:10:00Z",
+  "deleted_at": null
+}

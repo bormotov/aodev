@@ -76,7 +76,8 @@
         "workspace_not_found",
         "project_not_found",
         "project_name_conflict",
-        "project_in_use"
+        "project_in_use",
+        "memory_not_found"
       ]
     },
     "errors": {

@@ -538,6 +538,8 @@ just py-lint       # uv run ruff check . && uv run ruff format --check .
 just rs-test       # cargo test --workspace
 just rs-lint       # cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 just conformance   # CONFORMANCE_BASE_URL=http://127.0.0.1:8000 just conformance
+CONFORMANCE_TOKEN=test-token AODEV_CONFORMANCE_MEMORY=1 uv run python scripts/conformance_py.py  # authenticated isolated Memory conformance
+CONFORMANCE_TOKEN=test-token AODEV_CONFORMANCE_RESTART_CHECK=1 uv run python scripts/conformance_py.py  # Memory conformance plus HTTP persistence check across restart
 uv run aodev run "hello"           # one turn against the default stub backend
 uv run aodev chat                  # one turn per stdin line
 uv run aodev backends list         # list configured backends (id<TAB>kind) to stderr
@@ -549,6 +551,15 @@ uv run pytest -m integration -m ollama    # ollama integration test (defaults to
 ```
 
 `just up` and `just dev` accept `--no-open`, `--port`, repeatable `--config`, `--db` and server arguments after `--`; `up` also accepts `--rebuild`. Set `AODEV_VITE_PORT` to change the Vite port.
+
+The `memory` capability provides authenticated entry lifecycle operations, contextual list and search
+queries, and live SQLite entry statistics at `/v1/memory/stats`. Select context with optional
+`workspace_id`, `project_id`, `agent_id` and `user_id` query parameters; `mode=relevant` is the
+default, while `mode=all` widens results. Statistics include all retained entries, including soft
+deletions, and report storage location and size when available. Run the command above to exercise
+Memory conformance against an isolated authenticated Python API composition with a persistent
+temporary SQLite Memory store; the deterministic `just conformance-py` profile continues to omit
+the capability.
 
 ## 10. Working agreements for agents
 

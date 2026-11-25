@@ -1,0 +1,17 @@
+{
+  "total_entries": 2,
+  "deleted_entries": 1,
+  "by_scope": {
+    "system": 1,
+    "workspace": 0,
+    "project": 1,
+    "agent": 0,
+    "user": 0
+  },
+  "by_project": {
+    "project-42": 1
+  },
+  "last_write_at": "2026-11-25T14:15:00Z",
+  "storage_location": "/var/lib/aodev/memory.db",
+  "storage_size_bytes": 32768
+}

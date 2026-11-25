@@ -41,6 +41,8 @@ tags:
     description: Session lifecycle and history
   - name: turns
     description: Turn lifecycle and event stream
+  - name: memory
+    description: Memory entry management, contextual queries and storage statistics
 
 paths:
   /skill-install-targets:
@@ -673,6 +675,7 @@ paths:
         capabilities; core capabilities are mandatory.
         With agent-scope or projects, active_workspace_id identifies the active workspace.
         With projects, an active workspace is required.
+        With memory, the Memory API is available independently of the active workspace.
       security: []
       responses:
         '200':
@@ -706,6 +709,222 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+
+  /memory/entries:
+    post:
+      tags: [memory]
+      operationId: createMemoryEntry
+      summary: Create a memory entry
+      description: |
+        Available when the memory capability is advertised.
+        Creates a memory entry. Scope defaults to system and metadata to an empty
+        object. Direct HTTP writes have no source agent or session.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryEntryCreate'
+      responses:
+        '201':
+          description: Entry created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryEntry'
+        '400':
+          $ref: '#/components/responses/InvalidMemoryRequest'
+        '401':
+          $ref: '#/components/responses/UnauthorizedMemoryRequest'
+        '500':
+          $ref: '#/components/responses/MemoryInternalError'
+    get:
+      tags: [memory]
+      operationId: listMemoryEntries
+      summary: List memory entries
+      description: |
+        Available when the memory capability is advertised.
+        Applies context and deletion filtering before pagination. Within each
+        priority group (or across eligible entries in relevant mode), results are
+        ordered by descending update time with a stable ID tie-break. Reuse the
+        same context, mode and include_deleted setting when following a cursor.
+        Pagination covers the eligible entries in order while the store is unchanged.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/memoryWorkspaceId'
+        - $ref: '#/components/parameters/memoryProjectId'
+        - $ref: '#/components/parameters/memoryAgentId'
+        - $ref: '#/components/parameters/memoryUserId'
+        - $ref: '#/components/parameters/memoryMode'
+        - $ref: '#/components/parameters/memoryIncludeDeleted'
+        - $ref: '#/components/parameters/memoryLimit'
+        - $ref: '#/components/parameters/memoryCursor'
+      responses:
+        '200':
+          description: Page of memory entries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryEntryPage'
+        '400':
+          $ref: '#/components/responses/InvalidMemoryRequest'
+        '401':
+          $ref: '#/components/responses/UnauthorizedMemoryRequest'
+        '500':
+          $ref: '#/components/responses/MemoryInternalError'
+  /memory/entries/{entry_id}:
+    parameters:
+      - $ref: '#/components/parameters/memoryEntryId'
+    get:
+      tags: [memory]
+      operationId: getMemoryEntry
+      summary: Read a memory entry
+      description: |
+        Available when the memory capability is advertised.
+        Uses the same scope and deletion filters as list and search. An entry
+        outside the selected context or hidden by deletion returns memory_not_found.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/memoryWorkspaceId'
+        - $ref: '#/components/parameters/memoryProjectId'
+        - $ref: '#/components/parameters/memoryAgentId'
+        - $ref: '#/components/parameters/memoryUserId'
+        - $ref: '#/components/parameters/memoryMode'
+        - $ref: '#/components/parameters/memoryIncludeDeleted'
+      responses:
+        '200':
+          description: Memory entry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryEntry'
+        '400':
+          $ref: '#/components/responses/InvalidMemoryRequest'
+        '401':
+          $ref: '#/components/responses/UnauthorizedMemoryRequest'
+        '404':
+          $ref: '#/components/responses/MemoryEntryNotFound'
+        '500':
+          $ref: '#/components/responses/MemoryInternalError'
+    patch:
+      tags: [memory]
+      operationId: updateMemoryEntry
+      summary: Update a memory entry
+      description: |
+        Available when the memory capability is advertised.
+        Addresses a live entry by ID. Supplied text, scope or metadata each
+        replace the entire corresponding value. Omitted fields are preserved,
+        and explicit null is invalid for these fields. ID, creation timestamp
+        and source are preserved. Deleted entries return memory_not_found.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryEntryPatch'
+      responses:
+        '200':
+          description: Updated memory entry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryEntry'
+        '400':
+          $ref: '#/components/responses/InvalidMemoryRequest'
+        '401':
+          $ref: '#/components/responses/UnauthorizedMemoryRequest'
+        '404':
+          $ref: '#/components/responses/MemoryEntryNotFound'
+        '500':
+          $ref: '#/components/responses/MemoryInternalError'
+    delete:
+      tags: [memory]
+      operationId: deleteMemoryEntry
+      summary: Soft-delete a memory entry
+      description: |
+        Available when the memory capability is advertised.
+        Addresses an entry by ID and retains the record with its deletion
+        timestamp. Repeating the delete returns 204 and preserves the first
+        deletion timestamp. An unknown ID returns memory_not_found.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Entry marked as deleted
+        '400':
+          $ref: '#/components/responses/InvalidMemoryRequest'
+        '401':
+          $ref: '#/components/responses/UnauthorizedMemoryRequest'
+        '404':
+          $ref: '#/components/responses/MemoryEntryNotFound'
+        '500':
+          $ref: '#/components/responses/MemoryInternalError'
+  /memory/search:
+    get:
+      tags: [memory]
+      operationId: searchMemoryEntries
+      summary: Search memory by plain text
+      description: |
+        Available when the memory capability is advertised.
+        Returns bounded full-text results. An empty, punctuation-only or
+        unmatched query returns an empty list. Search interprets input as
+        plain text. Within each priority group (or across eligible entries in
+        relevant mode), results follow full-text relevance with a stable ID
+        tie-break. The limit applies after filtering and ranking.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/memoryWorkspaceId'
+        - $ref: '#/components/parameters/memoryProjectId'
+        - $ref: '#/components/parameters/memoryAgentId'
+        - $ref: '#/components/parameters/memoryUserId'
+        - $ref: '#/components/parameters/memoryMode'
+        - $ref: '#/components/parameters/memoryIncludeDeleted'
+        - $ref: '#/components/parameters/memoryLimit'
+        - $ref: '#/components/parameters/memorySearchQuery'
+      responses:
+        '200':
+          description: Ranked memory matches
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemorySearchResults'
+        '400':
+          $ref: '#/components/responses/InvalidMemoryRequest'
+        '401':
+          $ref: '#/components/responses/UnauthorizedMemoryRequest'
+        '500':
+          $ref: '#/components/responses/MemoryInternalError'
+  /memory/stats:
+    get:
+      tags: [memory]
+      operationId: getMemoryStats
+      summary: Inspect memory storage and entry counts
+      description: |
+        Available when the memory capability is advertised.
+        Returns live statistics for the caller's permitted memory store.
+        Total and breakdown counts include deleted entries. Entry counts and
+        the last write time reflect one consistent snapshot. Use system inventory
+        for the memory implementation type.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Memory statistics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryStats'
+        '401':
+          $ref: '#/components/responses/UnauthorizedMemoryRequest'
+        '500':
+          $ref: '#/components/responses/MemoryInternalError'
 
   /inventory:
     get:
@@ -1873,6 +2092,170 @@ paths:
 
 components:
   schemas:
+    MemoryScope:
+      description: A memory scope and, for a non-system scope, its opaque binding ID.
+      oneOf:
+        - $ref: '#/components/schemas/SystemMemoryScope'
+        - $ref: '#/components/schemas/BoundMemoryScope'
+    SystemMemoryScope:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          const: system
+        binding_id:
+          type: 'null'
+      additionalProperties: false
+    BoundMemoryScope:
+      type: object
+      required: [kind, binding_id]
+      properties:
+        kind:
+          type: string
+          enum: [workspace, project, agent, user]
+        binding_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    MemorySource:
+      type: object
+      required: [agent_id, session_id]
+      description: Provenance independent of scope. Direct HTTP writes set both IDs to null.
+      properties:
+        agent_id:
+          type: [string, 'null']
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        session_id:
+          type: [string, 'null']
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    MemoryEntry:
+      type: object
+      required: [id, text, scope, source, metadata, created_at, updated_at, deleted_at]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque memory entry identifier.
+        text:
+          type: string
+          description: Plain text indexed for search.
+        scope:
+          $ref: '#/components/schemas/MemoryScope'
+        source:
+          $ref: '#/components/schemas/MemorySource'
+        metadata:
+          type: object
+          additionalProperties: true
+          description: Client-defined JSON metadata.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        deleted_at:
+          type: [string, 'null']
+          format: date-time
+          description: First deletion timestamp, null for a live entry.
+      additionalProperties: false
+    MemoryEntryCreate:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+        scope:
+          $ref: '#/components/schemas/MemoryScope'
+          default: {kind: system}
+        metadata:
+          type: object
+          additionalProperties: true
+          default: {}
+      additionalProperties: false
+    MemoryEntryPatch:
+      type: object
+      minProperties: 1
+      properties:
+        text:
+          type: string
+        scope:
+          $ref: '#/components/schemas/MemoryScope'
+        metadata:
+          type: object
+          additionalProperties: true
+          description: Replaces the entire metadata object. An empty object clears it.
+      additionalProperties: false
+    MemoryEntryPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MemoryEntry'
+        cursor:
+          type: [string, 'null']
+          minLength: 1
+          description: Opaque continuation token. Omitted or null on the final page.
+      additionalProperties: false
+    MemorySearchResults:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MemoryEntry'
+      additionalProperties: false
+    MemoryStats:
+      type: object
+      required: [total_entries, deleted_entries, by_scope, by_project, last_write_at, storage_location, storage_size_bytes]
+      properties:
+        total_entries:
+          type: integer
+          minimum: 0
+          description: Number of stored entries, including deleted entries.
+        deleted_entries:
+          type: integer
+          minimum: 0
+          description: Number of entries marked as deleted.
+        by_scope:
+          $ref: '#/components/schemas/MemoryScopeCounts'
+        by_project:
+          type: object
+          description: Counts of stored project-scoped entries, keyed by opaque project ID.
+          propertyNames:
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          additionalProperties:
+            type: integer
+            minimum: 1
+        last_write_at:
+          type: [string, 'null']
+          format: date-time
+          description: Latest creation, update or first deletion timestamp, null for an empty store.
+        storage_location:
+          type: [string, 'null']
+          minLength: 1
+          description: Backend-reported storage location, null when unavailable or inapplicable.
+        storage_size_bytes:
+          type: [integer, 'null']
+          minimum: 0
+          description: Backend-reported storage size in bytes, null when unavailable or inapplicable.
+      additionalProperties: false
+    MemoryScopeCounts:
+      type: object
+      required: [system, workspace, project, agent, user]
+      description: Stored entry counts including deleted entries, with zero for unused scopes.
+      properties:
+        system: {type: integer, minimum: 0}
+        workspace: {type: integer, minimum: 0}
+        project: {type: integer, minimum: 0}
+        agent: {type: integer, minimum: 0}
+        user: {type: integer, minimum: 0}
+      additionalProperties: false
+
     SkillInstallSystemTarget:
       type: object
       required:
@@ -2563,6 +2946,7 @@ components:
             - project_not_found
             - project_name_conflict
             - project_in_use
+            - memory_not_found
             - session_busy
             - session_conflict
             - events_expired
@@ -3298,10 +3682,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery.
+          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation, projects, project-skill-catalog]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation, projects, project-skill-catalog, memory]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -3708,6 +4092,40 @@ components:
       additionalProperties: false
 
   responses:
+    InvalidMemoryRequest:
+      description: Invalid request (validation_error)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UnauthorizedMemoryRequest:
+      description: Missing or invalid bearer token (unauthorized)
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    MemoryEntryNotFound:
+      description: Entry unavailable for the requested operation (memory_not_found)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Memory entry not found
+            status: 404
+            code: memory_not_found
+    MemoryInternalError:
+      description: Memory operation failed (internal_error)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     BackendModelCatalogBadResponse:
       description: The provider returned an unsuccessful response or a malformed catalog (backend_model_catalog_bad_response)
       content:
@@ -3749,6 +4167,85 @@ components:
             $ref: '#/components/schemas/Problem'
 
   parameters:
+    memoryEntryId:
+      name: entry_id
+      in: path
+      required: true
+      description: Opaque memory entry identifier.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    memoryWorkspaceId:
+      name: workspace_id
+      in: query
+      description: Optional workspace scope match. Omission selects no workspace binding.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    memoryProjectId:
+      name: project_id
+      in: query
+      description: Optional project scope match. Omission selects no project binding.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    memoryAgentId:
+      name: agent_id
+      in: query
+      description: Optional agent scope match, independent of other selectors. Omission selects no agent binding.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    memoryUserId:
+      name: user_id
+      in: query
+      description: Optional user scope match, independent of other selectors. Omission selects no user binding.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    memoryMode:
+      name: mode
+      in: query
+      description: |
+        Relevant mode includes system entries and entries matching their own scope selector.
+        With no selectors it includes only system entries. All mode considers the entire
+        permitted store. For list and search, matching project entries come first, matching
+        workspace, agent or user entries second, and remaining entries third, including system entries.
+        These selectors apply within the caller's permitted store.
+      schema:
+        type: string
+        enum: [relevant, all]
+        default: relevant
+    memoryIncludeDeleted:
+      name: include_deleted
+      in: query
+      description: Include eligible deleted entries alongside eligible live entries.
+      schema:
+        type: boolean
+        default: false
+    memoryLimit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    memoryCursor:
+      name: cursor
+      in: query
+      description: Opaque continuation supplied by a previous list response.
+      schema:
+        type: string
+        minLength: 1
+    memorySearchQuery:
+      name: q
+      in: query
+      required: true
+      allowEmptyValue: true
+      description: Plain-text search query. An empty value returns no matches.
+      schema:
+        type: string
     workspaceIdPath:
       name: workspace_id
       in: path

@@ -1,0 +1,10 @@
+{
+  "text": "Review the release checklist before deployment.",
+  "scope": {
+    "kind": "project",
+    "binding_id": "project-42"
+  },
+  "metadata": {
+    "topic": "release"
+  }
+}

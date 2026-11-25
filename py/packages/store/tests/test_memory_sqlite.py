@@ -160,3 +160,54 @@ async def test_scope_and_stable_pagination(tmp_path: Path) -> None:
             record.id for name, record in records.items() if name == "global" or "other" in name
         ),
     ]
+
+
+async def test_statistics_include_deleted_entries_and_scope_changes(tmp_path: Path) -> None:
+    path = tmp_path / "memory.db"
+    store = SqliteMemoryStore(path)
+    assert await store.statistics() == {
+        "total_entries": 0,
+        "deleted_entries": 0,
+        "by_scope": {kind.value: 0 for kind in MemoryScopeKind},
+        "by_project": {},
+        "last_write_at": None,
+        "storage_location": str(path.resolve()),
+        "storage_size_bytes": path.stat().st_size,
+    }
+    project = MemoryScope(MemoryScopeKind.project, "p")
+    first = await store.add(MemoryInput("one", project))
+    second = await store.add(MemoryInput("two", project))
+    await store.update(first.id, MemoryPatch(scope=MemoryScope()))
+    await store.delete(second.id)
+    deleted = await store.get(
+        second.id,
+        query=MemoryQuery(MemoryContext(project_id="p"), include_deleted=True),
+    )
+    before_repeat = await store.statistics()
+    await store.delete(second.id)
+    reopened = SqliteMemoryStore(path)
+    stats = await reopened.statistics()
+    assert stats["total_entries"] == 2
+    assert stats["deleted_entries"] == 1
+    assert stats["by_scope"] == {"system": 1, "workspace": 0, "project": 1, "agent": 0, "user": 0}
+    assert stats["by_project"] == {"p": 1}
+    assert stats["last_write_at"] == before_repeat["last_write_at"]
+    assert stats["last_write_at"] == deleted.deleted_at
+
+
+async def test_statistics_return_null_when_storage_diagnostics_are_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SqliteMemoryStore(tmp_path / "memory.db")
+    await store.initialize()
+    original_stat = Path.stat
+
+    def unavailable_stat(path: Path, *args, **kwargs):
+        if path == store._path:
+            raise OSError("diagnostic unavailable")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", unavailable_stat)
+    stats = await store.statistics()
+    assert stats["storage_location"] is None
+    assert stats["storage_size_bytes"] is None

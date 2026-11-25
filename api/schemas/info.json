@@ -20,7 +20,7 @@
     },
     "capabilities": {
       "type": "array",
-      "description": "Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery.",
+      "description": "Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics.",
       "items": {
         "type": "string",
         "enum": [
@@ -39,7 +39,8 @@
           "skill-references",
           "skill-installation",
           "projects",
-          "project-skill-catalog"
+          "project-skill-catalog",
+          "memory"
         ]
       },
       "uniqueItems": true

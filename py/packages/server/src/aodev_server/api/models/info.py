@@ -25,6 +25,7 @@ class Capability(Enum):
     skill_installation = "skill-installation"
     projects = "projects"
     project_skill_catalog = "project-skill-catalog"
+    memory = "memory"
 
 
 class Info(BaseModel):
@@ -45,7 +46,9 @@ class Info(BaseModel):
             "ects enables project management "
             "and project sessions. Project-sk"
             "ill-catalog enables contextual S"
-            "kill discovery."
+            "kill discovery. Memory enables e"
+            "ntry management, contextual quer"
+            "ies and live memory statistics."
         ),
     )
     active_workspace_id: str | None = Field(

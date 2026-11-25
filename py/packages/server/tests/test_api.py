@@ -12,6 +12,7 @@ import os
 import tomllib
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -47,7 +48,7 @@ from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.projects import register_project
 from aodev_server.skill_discovery import build_disk_skill_catalog, resolve_skill_context
 from aodev_server.system_config import build_system_config, build_system_config_sources
-from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
+from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from loguru import logger
 from starlette.testclient import TestClient
 
@@ -191,6 +192,69 @@ def _create_session(client, backend_id="stub", title=None):
     )
     assert response.status_code == 201, response.text
     return response.json()["id"]
+
+
+def test_memory_http_lifecycle_and_shared_recall_store(tmp_path: Path) -> None:
+    memory = SqliteMemoryStore(tmp_path / "memory.db")
+    client = TestClient(_build_app(memory_obj=memory))
+    assert "memory" in client.get("/v1/info").json()["capabilities"]
+    secret_text, secret_query = "HTTP memory unique fact", "private-search-term"
+    sink = StringIO()
+    sink_id = logger.add(sink, level="INFO")
+    created = client.post("/v1/memory/entries", json={"text": secret_text})
+    assert created.status_code == 201, created.text
+    entry = created.json()
+    assert entry["scope"]["kind"] == "system"
+    assert entry["scope"].get("binding_id") is None
+    assert entry["source"] == {"agent_id": None, "session_id": None}
+    assert (
+        client.get("/v1/memory/search", params={"q": "unique fact"}).json()["items"][0]["id"]
+        == entry["id"]
+    )
+    assert (
+        client.patch(
+            f"/v1/memory/entries/{entry['id']}", json={"text": "updated memory"}
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get("/v1/memory/search", params={"q": "updated memory"}).json()["items"][0]["id"]
+        == entry["id"]
+    )
+    assert client.get("/v1/memory/stats").json()["total_entries"] == 1
+    client.get("/v1/memory/search", params={"q": secret_query})
+    logger.remove(sink_id)
+    assert secret_text not in sink.getvalue()
+    assert secret_query not in sink.getvalue()
+
+
+def test_memory_capability_is_gated_and_auth_protected(tmp_path: Path) -> None:
+    assert (
+        "memory"
+        not in TestClient(_build_app(memory_obj=StubMemory()))
+        .get("/v1/info")
+        .json()["capabilities"]
+    )
+    memory = SqliteMemoryStore(tmp_path / "memory.db")
+    client = TestClient(
+        _build_app(
+            memory_obj=memory,
+            settings=_settings(auth_enabled=True, token="secret"),
+        )
+    )
+    unauthenticated = client.get("/v1/memory/stats")
+    assert unauthenticated.status_code == 401
+    assert unauthenticated.headers["www-authenticate"] == "Bearer"
+    response = client.post(
+        "/v1/memory/entries",
+        json={"text": "must not log this"},
+        headers={"Authorization": "Bearer secret"},
+    )
+    assert response.status_code == 201, response.text
+    assert (
+        client.get("/v1/memory/stats", headers={"Authorization": "Bearer secret"}).status_code
+        == 200
+    )
 
 
 def test_static_hosting_is_public_confined_and_keeps_api_auth(tmp_path, monkeypatch):

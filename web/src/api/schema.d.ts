@@ -196,6 +196,7 @@ export interface paths {
          *     capabilities; core capabilities are mandatory.
          *     With agent-scope or projects, active_workspace_id identifies the active workspace.
          *     With projects, an active workspace is required.
+         *     With memory, the Memory API is available independently of the active workspace.
          */
         get: operations["getInfo"];
         put?: never;
@@ -215,6 +216,126 @@ export interface paths {
         };
         /** Get the current viewer */
         get: operations["getMe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List memory entries
+         * @description Available when the memory capability is advertised.
+         *     Applies context and deletion filtering before pagination. Within each
+         *     priority group (or across eligible entries in relevant mode), results are
+         *     ordered by descending update time with a stable ID tie-break. Reuse the
+         *     same context, mode and include_deleted setting when following a cursor.
+         *     Pagination covers the eligible entries in order while the store is unchanged.
+         */
+        get: operations["listMemoryEntries"];
+        put?: never;
+        /**
+         * Create a memory entry
+         * @description Available when the memory capability is advertised.
+         *     Creates a memory entry. Scope defaults to system and metadata to an empty
+         *     object. Direct HTTP writes have no source agent or session.
+         */
+        post: operations["createMemoryEntry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory/entries/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque memory entry identifier. */
+                entry_id: components["parameters"]["memoryEntryId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read a memory entry
+         * @description Available when the memory capability is advertised.
+         *     Uses the same scope and deletion filters as list and search. An entry
+         *     outside the selected context or hidden by deletion returns memory_not_found.
+         */
+        get: operations["getMemoryEntry"];
+        put?: never;
+        post?: never;
+        /**
+         * Soft-delete a memory entry
+         * @description Available when the memory capability is advertised.
+         *     Addresses an entry by ID and retains the record with its deletion
+         *     timestamp. Repeating the delete returns 204 and preserves the first
+         *     deletion timestamp. An unknown ID returns memory_not_found.
+         */
+        delete: operations["deleteMemoryEntry"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a memory entry
+         * @description Available when the memory capability is advertised.
+         *     Addresses a live entry by ID. Supplied text, scope or metadata each
+         *     replace the entire corresponding value. Omitted fields are preserved,
+         *     and explicit null is invalid for these fields. ID, creation timestamp
+         *     and source are preserved. Deleted entries return memory_not_found.
+         */
+        patch: operations["updateMemoryEntry"];
+        trace?: never;
+    };
+    "/memory/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search memory by plain text
+         * @description Available when the memory capability is advertised.
+         *     Returns bounded full-text results. An empty, punctuation-only or
+         *     unmatched query returns an empty list. Search interprets input as
+         *     plain text. Within each priority group (or across eligible entries in
+         *     relevant mode), results follow full-text relevance with a stable ID
+         *     tie-break. The limit applies after filtering and ranking.
+         */
+        get: operations["searchMemoryEntries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect memory storage and entry counts
+         * @description Available when the memory capability is advertised.
+         *     Returns live statistics for the caller's permitted memory store.
+         *     Total and breakdown counts include deleted entries. Entry counts and
+         *     the last write time reflect one consistent snapshot. Use system inventory
+         *     for the memory implementation type.
+         */
+        get: operations["getMemoryStats"];
         put?: never;
         post?: never;
         delete?: never;
@@ -713,6 +834,101 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description A memory scope and, for a non-system scope, its opaque binding ID. */
+        MemoryScope: components["schemas"]["SystemMemoryScope"] | components["schemas"]["BoundMemoryScope"];
+        SystemMemoryScope: {
+            /** @constant */
+            kind: "system";
+            binding_id?: null;
+        };
+        BoundMemoryScope: {
+            /** @enum {string} */
+            kind: "workspace" | "project" | "agent" | "user";
+            binding_id: string;
+        };
+        /** @description Provenance independent of scope. Direct HTTP writes set both IDs to null. */
+        MemorySource: {
+            agent_id: string | null;
+            session_id: string | null;
+        };
+        MemoryEntry: {
+            /** @description Opaque memory entry identifier. */
+            id: string;
+            /** @description Plain text indexed for search. */
+            text: string;
+            scope: components["schemas"]["MemoryScope"];
+            source: components["schemas"]["MemorySource"];
+            /** @description Client-defined JSON metadata. */
+            metadata: {
+                [key: string]: unknown;
+            };
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+            /**
+             * Format: date-time
+             * @description First deletion timestamp, null for a live entry.
+             */
+            deleted_at: string | null;
+        };
+        MemoryEntryCreate: {
+            text: string;
+            /**
+             * @default {
+             *       "kind": "system"
+             *     }
+             */
+            scope: components["schemas"]["MemoryScope"];
+            /** @default {} */
+            metadata: {
+                [key: string]: unknown;
+            };
+        };
+        MemoryEntryPatch: {
+            text?: string;
+            scope?: components["schemas"]["MemoryScope"];
+            /** @description Replaces the entire metadata object. An empty object clears it. */
+            metadata?: {
+                [key: string]: unknown;
+            };
+        };
+        MemoryEntryPage: {
+            items: components["schemas"]["MemoryEntry"][];
+            /** @description Opaque continuation token. Omitted or null on the final page. */
+            cursor?: string | null;
+        };
+        MemorySearchResults: {
+            items: components["schemas"]["MemoryEntry"][];
+        };
+        MemoryStats: {
+            /** @description Number of stored entries, including deleted entries. */
+            total_entries: number;
+            /** @description Number of entries marked as deleted. */
+            deleted_entries: number;
+            by_scope: components["schemas"]["MemoryScopeCounts"];
+            /** @description Counts of stored project-scoped entries, keyed by opaque project ID. */
+            by_project: {
+                [key: string]: number;
+            };
+            /**
+             * Format: date-time
+             * @description Latest creation, update or first deletion timestamp, null for an empty store.
+             */
+            last_write_at: string | null;
+            /** @description Backend-reported storage location, null when unavailable or inapplicable. */
+            storage_location: string | null;
+            /** @description Backend-reported storage size in bytes, null when unavailable or inapplicable. */
+            storage_size_bytes: number | null;
+        };
+        /** @description Stored entry counts including deleted entries, with zero for unused scopes. */
+        MemoryScopeCounts: {
+            system: number;
+            workspace: number;
+            project: number;
+            agent: number;
+            user: number;
+        };
         SkillInstallSystemTarget: {
             /** @constant */
             kind: "system";
@@ -957,7 +1173,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_name_conflict" | "project_in_use" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict";
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
         };
@@ -1304,8 +1520,8 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog")[];
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -1524,6 +1740,51 @@ export interface components {
         };
     };
     responses: {
+        /** @description Invalid request (validation_error) */
+        InvalidMemoryRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Missing or invalid bearer token (unauthorized) */
+        UnauthorizedMemoryRequest: {
+            headers: {
+                "WWW-Authenticate": string;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Entry unavailable for the requested operation (memory_not_found) */
+        MemoryEntryNotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Memory entry not found",
+                 *       "status": 404,
+                 *       "code": "memory_not_found"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Memory operation failed (internal_error) */
+        MemoryInternalError: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description The provider returned an unsuccessful response or a malformed catalog (backend_model_catalog_bad_response) */
         BackendModelCatalogBadResponse: {
             headers: {
@@ -1573,6 +1834,31 @@ export interface components {
         };
     };
     parameters: {
+        /** @description Opaque memory entry identifier. */
+        memoryEntryId: string;
+        /** @description Optional workspace scope match. Omission selects no workspace binding. */
+        memoryWorkspaceId: string;
+        /** @description Optional project scope match. Omission selects no project binding. */
+        memoryProjectId: string;
+        /** @description Optional agent scope match, independent of other selectors. Omission selects no agent binding. */
+        memoryAgentId: string;
+        /** @description Optional user scope match, independent of other selectors. Omission selects no user binding. */
+        memoryUserId: string;
+        /**
+         * @description Relevant mode includes system entries and entries matching their own scope selector.
+         *     With no selectors it includes only system entries. All mode considers the entire
+         *     permitted store. For list and search, matching project entries come first, matching
+         *     workspace, agent or user entries second, and remaining entries third, including system entries.
+         *     These selectors apply within the caller's permitted store.
+         */
+        memoryMode: "relevant" | "all";
+        /** @description Include eligible deleted entries alongside eligible live entries. */
+        memoryIncludeDeleted: boolean;
+        memoryLimit: number;
+        /** @description Opaque continuation supplied by a previous list response. */
+        memoryCursor: string;
+        /** @description Plain-text search query. An empty value returns no matches. */
+        memorySearchQuery: string;
         /** @description Opaque workspace identifier. */
         workspaceIdPath: string;
         /** @description Opaque project identifier. */
@@ -2404,6 +2690,247 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+        };
+    };
+    listMemoryEntries: {
+        parameters: {
+            query?: {
+                /** @description Optional workspace scope match. Omission selects no workspace binding. */
+                workspace_id?: components["parameters"]["memoryWorkspaceId"];
+                /** @description Optional project scope match. Omission selects no project binding. */
+                project_id?: components["parameters"]["memoryProjectId"];
+                /** @description Optional agent scope match, independent of other selectors. Omission selects no agent binding. */
+                agent_id?: components["parameters"]["memoryAgentId"];
+                /** @description Optional user scope match, independent of other selectors. Omission selects no user binding. */
+                user_id?: components["parameters"]["memoryUserId"];
+                /**
+                 * @description Relevant mode includes system entries and entries matching their own scope selector.
+                 *     With no selectors it includes only system entries. All mode considers the entire
+                 *     permitted store. For list and search, matching project entries come first, matching
+                 *     workspace, agent or user entries second, and remaining entries third, including system entries.
+                 *     These selectors apply within the caller's permitted store.
+                 */
+                mode?: components["parameters"]["memoryMode"];
+                /** @description Include eligible deleted entries alongside eligible live entries. */
+                include_deleted?: components["parameters"]["memoryIncludeDeleted"];
+                limit?: components["parameters"]["memoryLimit"];
+                /** @description Opaque continuation supplied by a previous list response. */
+                cursor?: components["parameters"]["memoryCursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of memory entries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntryPage"];
+                };
+            };
+            400: components["responses"]["InvalidMemoryRequest"];
+            401: components["responses"]["UnauthorizedMemoryRequest"];
+            500: components["responses"]["MemoryInternalError"];
+        };
+    };
+    createMemoryEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryEntryCreate"];
+            };
+        };
+        responses: {
+            /** @description Entry created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntry"];
+                };
+            };
+            400: components["responses"]["InvalidMemoryRequest"];
+            401: components["responses"]["UnauthorizedMemoryRequest"];
+            500: components["responses"]["MemoryInternalError"];
+        };
+    };
+    getMemoryEntry: {
+        parameters: {
+            query?: {
+                /** @description Optional workspace scope match. Omission selects no workspace binding. */
+                workspace_id?: components["parameters"]["memoryWorkspaceId"];
+                /** @description Optional project scope match. Omission selects no project binding. */
+                project_id?: components["parameters"]["memoryProjectId"];
+                /** @description Optional agent scope match, independent of other selectors. Omission selects no agent binding. */
+                agent_id?: components["parameters"]["memoryAgentId"];
+                /** @description Optional user scope match, independent of other selectors. Omission selects no user binding. */
+                user_id?: components["parameters"]["memoryUserId"];
+                /**
+                 * @description Relevant mode includes system entries and entries matching their own scope selector.
+                 *     With no selectors it includes only system entries. All mode considers the entire
+                 *     permitted store. For list and search, matching project entries come first, matching
+                 *     workspace, agent or user entries second, and remaining entries third, including system entries.
+                 *     These selectors apply within the caller's permitted store.
+                 */
+                mode?: components["parameters"]["memoryMode"];
+                /** @description Include eligible deleted entries alongside eligible live entries. */
+                include_deleted?: components["parameters"]["memoryIncludeDeleted"];
+            };
+            header?: never;
+            path: {
+                /** @description Opaque memory entry identifier. */
+                entry_id: components["parameters"]["memoryEntryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Memory entry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntry"];
+                };
+            };
+            400: components["responses"]["InvalidMemoryRequest"];
+            401: components["responses"]["UnauthorizedMemoryRequest"];
+            404: components["responses"]["MemoryEntryNotFound"];
+            500: components["responses"]["MemoryInternalError"];
+        };
+    };
+    deleteMemoryEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque memory entry identifier. */
+                entry_id: components["parameters"]["memoryEntryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Entry marked as deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["InvalidMemoryRequest"];
+            401: components["responses"]["UnauthorizedMemoryRequest"];
+            404: components["responses"]["MemoryEntryNotFound"];
+            500: components["responses"]["MemoryInternalError"];
+        };
+    };
+    updateMemoryEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque memory entry identifier. */
+                entry_id: components["parameters"]["memoryEntryId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryEntryPatch"];
+            };
+        };
+        responses: {
+            /** @description Updated memory entry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntry"];
+                };
+            };
+            400: components["responses"]["InvalidMemoryRequest"];
+            401: components["responses"]["UnauthorizedMemoryRequest"];
+            404: components["responses"]["MemoryEntryNotFound"];
+            500: components["responses"]["MemoryInternalError"];
+        };
+    };
+    searchMemoryEntries: {
+        parameters: {
+            query: {
+                /** @description Optional workspace scope match. Omission selects no workspace binding. */
+                workspace_id?: components["parameters"]["memoryWorkspaceId"];
+                /** @description Optional project scope match. Omission selects no project binding. */
+                project_id?: components["parameters"]["memoryProjectId"];
+                /** @description Optional agent scope match, independent of other selectors. Omission selects no agent binding. */
+                agent_id?: components["parameters"]["memoryAgentId"];
+                /** @description Optional user scope match, independent of other selectors. Omission selects no user binding. */
+                user_id?: components["parameters"]["memoryUserId"];
+                /**
+                 * @description Relevant mode includes system entries and entries matching their own scope selector.
+                 *     With no selectors it includes only system entries. All mode considers the entire
+                 *     permitted store. For list and search, matching project entries come first, matching
+                 *     workspace, agent or user entries second, and remaining entries third, including system entries.
+                 *     These selectors apply within the caller's permitted store.
+                 */
+                mode?: components["parameters"]["memoryMode"];
+                /** @description Include eligible deleted entries alongside eligible live entries. */
+                include_deleted?: components["parameters"]["memoryIncludeDeleted"];
+                limit?: components["parameters"]["memoryLimit"];
+                /** @description Plain-text search query. An empty value returns no matches. */
+                q: components["parameters"]["memorySearchQuery"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ranked memory matches */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemorySearchResults"];
+                };
+            };
+            400: components["responses"]["InvalidMemoryRequest"];
+            401: components["responses"]["UnauthorizedMemoryRequest"];
+            500: components["responses"]["MemoryInternalError"];
+        };
+    };
+    getMemoryStats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Memory statistics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryStats"];
+                };
+            };
+            401: components["responses"]["UnauthorizedMemoryRequest"];
+            500: components["responses"]["MemoryInternalError"];
         };
     };
     getInventory: {

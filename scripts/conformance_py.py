@@ -17,6 +17,7 @@ Exits with the conformance suite's exit code.
 
 from __future__ import annotations
 
+import asyncio
 import atexit
 import json
 import os
@@ -29,10 +30,11 @@ import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Thread
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -144,21 +146,40 @@ def _wait_for_server(base_url: str, timeout: float = 30.0) -> None:
 def _serve_authenticated() -> None:
     """Compose the test backend with normal bearer authentication."""
     import uvicorn
-    from aodev_core.domain import BackendConfig
+    from aodev_core.domain import BackendConfig, MemoryInput
     from aodev_core.protocols import InferenceBackend
     from aodev_core.runtime import SystemClock, Uuid4IdGenerator
     from aodev_server.api.app import create_app
     from aodev_server.config import load_server_settings
     from aodev_server.conformance_backend import ConformanceBackend, PermissiveToolRegistry
-    from aodev_store import SqliteSessionStore
+    from aodev_store import SqliteMemoryStore, SqliteSessionStore
 
     port = int(sys.argv[2])
     settings = load_server_settings(
         None, host="127.0.0.1", port=port, token_env="CONFORMANCE_TOKEN"
     )
-    temporary_data = tempfile.TemporaryDirectory(prefix="aodev-conformance-")
-    atexit.register(temporary_data.cleanup)
-    store = SqliteSessionStore(os.path.join(temporary_data.name, "conformance.db"))
+    data_dir = os.environ.get("AODEV_CONFORMANCE_DATA_DIR")
+    temporary_data = None
+    if data_dir is None:
+        temporary_data = tempfile.TemporaryDirectory(prefix="aodev-conformance-")
+        atexit.register(temporary_data.cleanup)
+        data_dir = temporary_data.name
+    else:
+        Path(data_dir).mkdir(parents=True, exist_ok=True)
+    store = SqliteSessionStore(Path(data_dir) / "conformance.db")
+    memory = (
+        SqliteMemoryStore(Path(data_dir) / "memory.db")
+        if os.environ.get("AODEV_CONFORMANCE_MEMORY") == "1"
+        else None
+    )
+    if memory is not None and os.environ.get("AODEV_CONFORMANCE_MEMORY_SEED") == "1":
+        seed_marker = Path(data_dir) / "memory-seed-id"
+        if seed_marker.exists():
+            seed_id = seed_marker.read_text().strip()
+        else:
+            seed = asyncio.run(memory.add(MemoryInput("memory restart persistence marker")))
+            seed_id = seed.id
+            seed_marker.write_text(seed_id)
     backends: dict[str, InferenceBackend] = {"conformance": ConformanceBackend()}
     backend_configs = {"conformance": BackendConfig(id="conformance", kind="stub")}
     if ollama_url := os.environ.get("CONFORMANCE_OLLAMA_FIXTURE_URL"):
@@ -178,6 +199,7 @@ def _serve_authenticated() -> None:
         store=store,
         turn_store=store,
         tools=PermissiveToolRegistry(),
+        memory_obj=memory,
         clock=SystemClock(),
         ids=Uuid4IdGenerator(),
     )
@@ -196,13 +218,25 @@ def main() -> int:
     env["AODEV_LOG_FILE"] = env.get("AODEV_LOG_FILE", "logs/aodev-conformance.log")
     env["AODEV_LOG_LEVEL"] = env.get("AODEV_LOG_LEVEL", "INFO")
 
+    restart_data = None
+    if env.get("AODEV_CONFORMANCE_RESTART_CHECK") == "1":
+        env["AODEV_CONFORMANCE_MEMORY"] = "1"
+        env["AODEV_CONFORMANCE_MEMORY_SEED"] = "1"
+        if "AODEV_CONFORMANCE_DATA_DIR" not in env:
+            restart_data = tempfile.TemporaryDirectory(prefix="aodev-memory-restart-")
+            env["AODEV_CONFORMANCE_DATA_DIR"] = restart_data.name
+
     with ExitStack() as stack:
         env.pop("CONFORMANCE_OLLAMA_FIXTURE_URL", None)
         if env.get("AODEV_CONFORMANCE_OLLAMA") == "1":
             env["CONFORMANCE_OLLAMA_FIXTURE_URL"] = stack.enter_context(_ollama_fixture())
             if not env.get("CONFORMANCE_TOKEN"):
                 env["CONFORMANCE_TOKEN"] = secrets.token_urlsafe()
-        return _run_suite(base_url, port, env)
+        try:
+            return _run_suite(base_url, port, env)
+        finally:
+            if restart_data is not None:
+                restart_data.cleanup()
 
 
 def _run_suite(base_url: str, port: str, env: dict[str, str]) -> int:
@@ -222,8 +256,9 @@ def _run_suite(base_url: str, port: str, env: dict[str, str]) -> int:
             "--log-level",
             env["AODEV_LOG_LEVEL"],
         ]
+    server_command = ["uv", "run", *command]
     server = subprocess.Popen(
-        ["uv", "run", *command],
+        server_command,
         cwd=ROOT,
         env=env,
     )
@@ -232,27 +267,51 @@ def _run_suite(base_url: str, port: str, env: dict[str, str]) -> int:
         _wait_for_server(base_url)
         print(f"conformance-py: server ready at {base_url}", flush=True)
 
+        tests = ["api/conformance"]
+        if env.get("AODEV_CONFORMANCE_MEMORY") == "1":
+            tests = ["api/conformance/tests/test_memory.py"]
         result = subprocess.run(
-            [
-                "uv",
-                "run",
-                "--package",
-                "aodev-conformance",
-                "pytest",
-                "api/conformance",
-            ],
+            ["uv", "run", "--package", "aodev-conformance", "pytest", *tests],
             cwd=ROOT,
             env={**env, "CONFORMANCE_BASE_URL": base_url},
         )
+        if result.returncode != 0 or env.get("AODEV_CONFORMANCE_RESTART_CHECK") != "1":
+            return result.returncode
+
+        _stop_server(server)
+        server = subprocess.Popen(server_command, cwd=ROOT, env=env)
+        _wait_for_server(base_url)
+        data_dir = env["AODEV_CONFORMANCE_DATA_DIR"]
+        seed_id = (Path(data_dir) / "memory-seed-id").read_text().strip()
+        token = env["CONFORMANCE_TOKEN"]
+        entry_url = f"{base_url.rstrip('/')}/memory/entries/{seed_id}?mode=all"
+        request = Request(entry_url, headers={"Authorization": f"Bearer {token}"})
+        with urlopen(request, timeout=5) as response:
+            entry = json.load(response)
+        stats_request = Request(
+            f"{base_url.rstrip('/')}/memory/stats",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        with urlopen(stats_request, timeout=5) as response:
+            stats = json.load(response)
+        if entry["text"] != "memory restart persistence marker" or stats["total_entries"] < 1:
+            raise AssertionError("Memory entry or statistics did not survive server restart")
+        print("conformance-py: Memory entry and statistics survived restart", flush=True)
         return result.returncode
     finally:
         print("conformance-py: shutting down server", flush=True)
-        server.send_signal(signal.SIGTERM)
-        try:
-            server.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            server.kill()
-            server.wait(timeout=5)
+        _stop_server(server)
+
+
+def _stop_server(server: subprocess.Popen) -> None:
+    if server.poll() is not None:
+        return
+    server.send_signal(signal.SIGTERM)
+    try:
+        server.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait(timeout=5)
 
 
 if __name__ == "__main__":

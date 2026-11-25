@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/memory_entry_patch.json",
+  "title": "MemoryEntryPatch",
+  "type": "object",
+  "minProperties": 1,
+  "properties": {
+    "text": {
+      "type": "string"
+    },
+    "scope": {
+      "$ref": "#/$defs/MemoryScope"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Replaces the entire metadata object. An empty object clears it."
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "SystemMemoryScope": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "system"
+        },
+        "binding_id": {
+          "type": "null"
+        }
+      },
+      "additionalProperties": false
+    },
+    "BoundMemoryScope": {
+      "type": "object",
+      "required": [
+        "kind",
+        "binding_id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "workspace",
+            "project",
+            "agent",
+            "user"
+          ]
+        },
+        "binding_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "MemoryScope": {
+      "description": "A memory scope and, for a non-system scope, its opaque binding ID.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SystemMemoryScope"
+        },
+        {
+          "$ref": "#/$defs/BoundMemoryScope"
+        }
+      ]
+    }
+  }
+}
