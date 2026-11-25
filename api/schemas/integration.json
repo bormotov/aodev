@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/integration.json",
+  "title": "Integration",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "endpoint",
+    "skill_id",
+    "skill_body",
+    "has_api_key",
+    "status"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "endpoint": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "HTTPS base endpoint without credentials, query, or fragment."
+    },
+    "skill_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "skill_body": { "type": ["string", "null"], "description": "Current body of the linked managed Skill, or null when detached." },
+    "has_api_key": {
+      "type": "boolean"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "needs_api_key",
+        "ready",
+        "credential_unavailable"
+      ]
+    }
+  },
+  "additionalProperties": false
+}

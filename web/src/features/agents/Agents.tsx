@@ -229,6 +229,26 @@ function AgentForm({
     agent?.workspace_id ? "workspace" : "global",
   );
   const skillsSupported = connection.capabilities.includes("skills");
+  const integrationsSupported =
+    connection.capabilities.includes("integrations");
+  const integrationCatalogue = useQuery({
+    queryKey: ["integrations", connection.baseUrl],
+    enabled: integrationsSupported,
+    queryFn: async () => {
+      const result = await api.GET("/integrations");
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+  });
+  const originalIntegrations = agent?.integration_ids ?? [];
+  const [integrationSelection, setIntegrationSelection] =
+    useState<string[]>(originalIntegrations);
+  const integrationsChanged =
+    integrationSelection.length !== originalIntegrations.length ||
+    integrationSelection.some(
+      (id, index) => id !== originalIntegrations[index],
+    );
   const skillRefsSupported =
     connection.capabilities.includes("skill-references");
   const diskSkillsSupported =
@@ -375,6 +395,9 @@ function AgentForm({
             ? { workspace_id: workspaceId }
             : {}),
           ...(skillsSupported ? skillFields : {}),
+          ...(integrationsSupported
+            ? { integration_ids: integrationSelection }
+            : {}),
         };
         const result = await api.POST("/agents", {
           body,
@@ -395,6 +418,8 @@ function AgentForm({
         )
           body.workspace_id = scope === "workspace" ? workspaceId : null;
         if (skillsSupported && skillsChanged) Object.assign(body, skillFields);
+        if (integrationsSupported && integrationsChanged)
+          body.integration_ids = integrationSelection;
         if (Object.keys(body).length) {
           const result = await api.PATCH("/agents/{agent_id}", {
             params: { path: { agent_id: agent.id } },
@@ -613,6 +638,59 @@ function AgentForm({
                 {ui.loadMoreDiskSkills}
               </Button>
             )}
+          </fieldset>
+        )}
+        {integrationsSupported && (
+          <fieldset className="skill-selector">
+            <legend>{ui.agentIntegrations}</legend>
+            {integrationCatalogue.isPending && <p>{ui.loadingIntegrations}</p>}
+            {integrationCatalogue.isError && (
+              <p role="alert">
+                {ui.integrationsLoadError}{" "}
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void integrationCatalogue.refetch()}
+                >
+                  {ui.refresh}
+                </Button>
+              </p>
+            )}
+            {integrationCatalogue.data?.map((integration) => (
+              <label key={integration.id} className="skill-option">
+                <input
+                  type="checkbox"
+                  checked={integrationSelection.includes(integration.id)}
+                  onChange={(event) =>
+                    setIntegrationSelection((current) =>
+                      event.target.checked
+                        ? [...current, integration.id]
+                        : current.filter((id) => id !== integration.id),
+                    )
+                  }
+                />
+                <span>
+                  <strong>{integration.name}</strong>
+                  <span className="session-meta">{integration.status}</span>
+                </span>
+              </label>
+            ))}
+            {integrationSelection
+              .filter(
+                (id) =>
+                  !integrationCatalogue.data?.some((item) => item.id === id),
+              )
+              .map((id) => (
+                <label key={id} className="skill-option">
+                  <input type="checkbox" checked disabled />
+                  <span>
+                    <strong>{id}</strong>
+                    <span className="session-meta">
+                      {ui.integrationUnavailable}
+                    </span>
+                  </span>
+                </label>
+              ))}
           </fieldset>
         )}
         {catalogSupported && (

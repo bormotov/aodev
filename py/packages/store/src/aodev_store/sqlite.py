@@ -52,6 +52,7 @@ from aodev_core.errors import (
     SkillNotFound,
     StorageError,
 )
+from aodev_core.integrations import IntegrationSettings
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.skill_refs import SkillAttachment, SkillRef
@@ -66,7 +67,7 @@ from aodev_store.message_codec import (
 )
 
 AGENT_SCHEMA_VERSION = 6
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 _PROJECT_SELECT = "SELECT id, workspace_id, name, directory, legacy_scope_id FROM projects "
 
 # The schema version that added message authors. Databases below it are
@@ -276,6 +277,18 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         "CREATE UNIQUE INDEX projects_legacy_scope_id ON projects(legacy_scope_id) "
         "WHERE legacy_scope_id IS NOT NULL;",
     ),
+    (
+        14,
+        """
+        CREATE TABLE integration_settings (
+            id TEXT PRIMARY KEY NOT NULL,
+            endpoint TEXT NOT NULL,
+            skill_id TEXT REFERENCES skills(id) ON DELETE RESTRICT,
+            credential BLOB
+        );
+        CREATE INDEX integration_settings_skill_id ON integration_settings(skill_id);
+        """,
+    ),
 )
 
 _SKILL_SELECT = """
@@ -307,6 +320,8 @@ def _agent_to_json(agent: Agent | AgentConfig) -> str:
         "model": agent.model,
         "workspace_id": getattr(agent, "workspace_id", None),
     }
+    if agent.integration_ids:
+        data["integration_ids"] = list(agent.integration_ids)
     if isinstance(agent, AgentConfig):
         data["skill_names"] = list(agent.skill_names)
         if agent.skills:
@@ -337,6 +352,7 @@ def _agent_from_json(text: str | None) -> AgentConfig | None:
         skills=tuple(Skill(**skill) for skill in data.get("skills", ())),
         workspace_id=data.get("workspace_id"),
         skill_names=tuple(data.get("skill_names", ())),
+        integration_ids=tuple(data.get("integration_ids", ())),
     )
 
 
@@ -876,6 +892,83 @@ class SqliteSessionStore:
             await self._write_imported_skill(conn, skill)
         return skill
 
+    async def get_integrations(
+        self, ids: tuple[str, ...], *, include_skills: bool = False
+    ) -> dict[str, tuple[IntegrationSettings, Skill | None]]:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            captured = {}
+            for integration_id in ids:
+                settings = await self._get_integration(conn, integration_id)
+                if settings is None:
+                    continue
+                skill = (
+                    await self._require_skill(conn, settings.skill_id)
+                    if include_skills and settings.skill_id is not None
+                    else None
+                )
+                captured[integration_id] = (settings, skill)
+            return captured
+
+    @staticmethod
+    async def _get_integration(
+        conn: aiosqlite.Connection, integration_id: str
+    ) -> IntegrationSettings | None:
+        async with conn.execute(
+            "SELECT endpoint, skill_id, credential FROM integration_settings WHERE id = ?",
+            (integration_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return IntegrationSettings(**dict(row)) if row is not None else None
+
+    async def patch_integration(
+        self,
+        integration_id: str,
+        update: Callable[[IntegrationSettings | None], IntegrationSettings],
+    ) -> IntegrationSettings:
+        async with self._agent_transaction() as conn:
+            current = await self._get_integration(conn, integration_id)
+            settings = await asyncio.to_thread(update, current)
+            if settings.skill_id is not None:
+                await self._require_skill(conn, settings.skill_id)
+            await conn.execute(
+                """
+                INSERT INTO integration_settings (id, endpoint, skill_id, credential)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET endpoint = excluded.endpoint,
+                    skill_id = excluded.skill_id, credential = excluded.credential
+                """,
+                (integration_id, settings.endpoint, settings.skill_id, settings.credential),
+            )
+            return settings
+
+    async def patch_integration_body(
+        self, integration_id: str, update: Callable, body: str | None, skill_name: str
+    ) -> tuple[IntegrationSettings, Skill | None]:
+        async with self._agent_transaction() as conn:
+            current = await self._get_integration(conn, integration_id)
+            settings = await asyncio.to_thread(update, current)
+            skill = None
+            if body is None or not body.strip():
+                settings = replace(settings, skill_id=None)
+            elif settings.skill_id is not None:
+                skill = await self._require_skill(conn, settings.skill_id)
+                skill = replace(skill, body=body)
+                await conn.execute("UPDATE skills SET body = ? WHERE id = ?", (body, skill.id))
+            else:
+                skill = Skill(self._ids.new_id(), skill_name, skill_name, body)
+                await self._require_available_skill_name(conn, skill)
+                await self._insert_skill(conn, skill)
+                settings = replace(settings, skill_id=skill.id)
+            await conn.execute(
+                "INSERT INTO integration_settings (id, endpoint, skill_id, credential) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "endpoint=excluded.endpoint, skill_id=excluded.skill_id, "
+                "credential=excluded.credential",
+                (integration_id, settings.endpoint, settings.skill_id, settings.credential),
+            )
+            return settings, skill
+
     async def delete_skill(self, skill_id: str) -> None:
         async with self._agent_transaction() as conn:
             cursor = await conn.execute(
@@ -883,6 +976,11 @@ class SqliteSessionStore:
             )
             if await cursor.fetchone() is not None:
                 raise SkillConflict(skill_id, "still attached to an agent")
+            cursor = await conn.execute(
+                "SELECT 1 FROM integration_settings WHERE skill_id = ? LIMIT 1", (skill_id,)
+            )
+            if await cursor.fetchone() is not None:
+                raise SkillConflict(skill_id, "still attached to an integration")
             cursor = await conn.execute("DELETE FROM skills WHERE id = ?", (skill_id,))
             if cursor.rowcount == 0:
                 raise SkillNotFound(skill_id)

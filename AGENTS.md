@@ -410,6 +410,15 @@ Rules for changing the API contract:
   root is linked during regular server startup. To roll back, stop the server and restore the
   verified `<database>.bak-12` with matching version 12 code. Restoring discards later writes.
 
+- Integrations: SQLite schema version 14 adds integration settings with managed Skill references.
+  Agent configurations preserve an ordered integration selection. Upgraded agents start with no
+  integration selections. To roll back, stop the server and restore the verified
+  `<database>.bak-13` with matching version 13 code, or use the original version's backup and code
+  for an upgrade from an older schema. Restoring discards later writes. Integration API keys are
+  write-only and encrypted using the private `<database>.integration-key` file. Keep this file
+  protected and back it up separately. If it becomes unreadable, restore the matching file or
+  clear affected credentials and re-enter them through the integration API.
+
 - Viewer identity: `GET /v1/me` (operation id `getMe`) returns the current viewer as a participant.
   It rides the existing bearer flow rather than the public path list, so it answers `401` with a
   bearer challenge when authentication is enabled and returns the viewer when it is disabled. The

@@ -14,6 +14,10 @@ class SkillRef(RootModel[str]):
     root: str = Field(..., min_length=2, pattern="^/")
 
 
+class IntegrationId(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
 class AgentCreate(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -68,4 +72,7 @@ class AgentCreate(BaseModel):
             "e one attachment field per reque"
             "st."
         ),
+    )
+    integration_ids: list[IntegrationId] | None = Field(
+        None, description=("Requires integrations. Omission defaults to an empty array.")
     )

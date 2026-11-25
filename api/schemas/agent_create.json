@@ -65,6 +65,15 @@
         "pattern": "^/"
       },
       "description": "Requires skill-references. Ordered logical Skill attachments. Use one attachment field per request."
+    },
+    "integration_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "description": "Requires integrations. Omission defaults to an empty array."
     }
   },
   "additionalProperties": false,

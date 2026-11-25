@@ -72,6 +72,15 @@
         "pattern": "^/"
       },
       "description": "Ordered logical Skill attachments. Present when skill-references is advertised."
+    },
+    "integration_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "description": "Ordered selected integration IDs. Present when integrations is advertised."
     }
   },
   "additionalProperties": false,

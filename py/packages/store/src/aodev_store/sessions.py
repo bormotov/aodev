@@ -35,6 +35,7 @@ from aodev_core.errors import (
     SkillNotFound,
     StorageError,
 )
+from aodev_core.integrations import IntegrationSettings
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 
@@ -66,6 +67,7 @@ class InMemorySessionStore:
         self._ids = ids or Uuid4IdGenerator()
         self._skills: dict[str, Skill] = {}
         self._agents: dict[str, Agent] = {}
+        self._integrations: dict[str, IntegrationSettings] = {}
         self._projects: dict[str, Project] = {}
         self._inline_successors: dict[str, str] = {}
         self._sessions: dict[str, _Record] = {}
@@ -252,11 +254,61 @@ class InMemorySessionStore:
         self._skills[skill.id] = skill
         return skill
 
+    async def get_integrations(
+        self, ids: tuple[str, ...], *, include_skills: bool = False
+    ) -> dict[str, tuple[IntegrationSettings, Skill | None]]:
+        self._ensure_open()
+        captured = {}
+        for integration_id in ids:
+            settings = self._integrations.get(integration_id)
+            if settings is not None:
+                skill = (
+                    self._require_skill(settings.skill_id)
+                    if include_skills and settings.skill_id
+                    else None
+                )
+                captured[integration_id] = (settings, skill)
+        return captured
+
+    async def patch_integration(
+        self,
+        integration_id: str,
+        update: Callable[[IntegrationSettings | None], IntegrationSettings],
+    ) -> IntegrationSettings:
+        self._ensure_open()
+        settings = update(self._integrations.get(integration_id))
+        if settings.skill_id is not None:
+            self._require_skill(settings.skill_id)
+        self._integrations[integration_id] = settings
+        return settings
+
+    async def patch_integration_body(
+        self, integration_id: str, update: Callable, body: str | None, skill_name: str
+    ) -> tuple[IntegrationSettings, Skill | None]:
+        current = self._integrations.get(integration_id)
+        settings = update(current)
+        skill = None
+        if body is None or not body.strip():
+            settings = replace(settings, skill_id=None)
+        elif settings.skill_id is not None:
+            skill = replace(self._require_skill(settings.skill_id), body=body)
+            self._skills[skill.id] = skill
+        else:
+            skill = Skill(self._ids.new_id(), skill_name, skill_name, body)
+            if any(item.name.strip() == skill.name for item in self._skills.values()):
+                raise SkillNameConflict(skill.id)
+            self._skills[skill.id] = skill
+            settings = replace(settings, skill_id=skill.id)
+        self._integrations[integration_id] = settings
+        return settings, skill
+
     async def delete_skill(self, skill_id: str) -> None:
         self._ensure_open()
         self._require_skill(skill_id)
         if any(skill_id in agent.skill_ids for agent in self._agents.values()):
             raise SkillConflict(skill_id, "still attached to an agent")
+        if any(settings.skill_id == skill_id for settings in self._integrations.values()):
+            raise SkillConflict(skill_id, "still attached to an integration")
         del self._skills[skill_id]
 
     def _require_agent(self, agent_id: str) -> Agent:
@@ -416,6 +468,7 @@ class InMemorySessionStore:
                 workspace_id=current.workspace_id,
                 skill_names=current.skill_names,
                 skill_attachments=current.skill_attachments,
+                integration_ids=current.integration_ids,
             )
         return record
 

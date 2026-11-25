@@ -63,7 +63,9 @@ from aodev_server.config_validation import validate_configuration_relationships
 from aodev_server.conformance_backend import (
     ConformanceBackend,
     PermissiveToolRegistry,
+    conformance_integrations,
 )
+from aodev_server.integrations import configured_integrations
 from aodev_server.local_token import TokenError, rotate_token
 from aodev_server.managed_config import (
     ResolvedConfiguration,
@@ -530,7 +532,11 @@ async def _run_turn(
     """Consume one turn, stream the reply to stdout, and return it (or None on failure)."""
 
     reply_written = False
-    agent = resolve_effective_agent(graph.agent, getattr(graph, "skill_context", SkillContext()))
+    agent = getattr(graph, "turn_agent", None)
+    if agent is None:
+        agent = resolve_effective_agent(
+            graph.agent, getattr(graph, "skill_context", SkillContext())
+        )
     async for event in graph.loop.run(agent, graph.session_id, user_input=user_input):
         if show_events:
             _echo_service(_format_event(event))
@@ -676,8 +682,10 @@ def chat(
 
     session_id = graph.session_id
     skill_workspace_roots = _skill_workspace_roots(resolved)
-    refresh_graph = workspace_root is not None or (
-        bool(skill_workspace_roots) and graph.project_id is not None
+    refresh_graph = (
+        workspace_root is not None
+        or (bool(skill_workspace_roots) and graph.project_id is not None)
+        or getattr(graph, "turn_agent", None) is not None
     )
     exec_enabled = load_workspace_exec_enabled(resolved.values)
     edit_enabled = load_workspace_edit_enabled(resolved.values)
@@ -690,7 +698,7 @@ def chat(
                 break
             turn_graph = graph
             if refresh_graph:
-                # Reset workspace tools and recheck the stored project's directory each turn.
+                # Refresh workspace state and the persisted agent before the next turn.
                 turn_graph = await build_graph(
                     loaded,
                     store,
@@ -1287,6 +1295,9 @@ def serve(
         turn_store=turn_store,
         tools=tools,
         inventory_tools=inventory_tools,
+        integrations=conformance_integrations(store)
+        if conformance
+        else configured_integrations(store),
         workspace_root=runner_workspace_root,
         skill_workspace_roots=skill_workspace_roots,
         disk_skills_snapshot=disk_skills_snapshot,

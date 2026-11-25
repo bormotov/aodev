@@ -40,7 +40,8 @@
           "skill-installation",
           "projects",
           "project-skill-catalog",
-          "memory"
+          "memory",
+          "integrations"
         ]
       },
       "uniqueItems": true

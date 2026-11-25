@@ -53,6 +53,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "skill-installation",
         "projects",
         "project-skill-catalog",
+        "integrations",
     }
     for cap in body["capabilities"]:
         assert cap in known, f"unknown capability {cap!r}"

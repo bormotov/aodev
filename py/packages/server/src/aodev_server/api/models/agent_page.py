@@ -14,6 +14,10 @@ class SkillRef(RootModel[str]):
     root: str = Field(..., min_length=2, pattern="^/")
 
 
+class IntegrationId(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
 class Agent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -46,6 +50,10 @@ class Agent(BaseModel):
         description=(
             "Ordered logical Skill attachments. Present when skill-references is advertised."
         ),
+    )
+    integration_ids: list[IntegrationId] | None = Field(
+        None,
+        description=("Ordered selected integration IDs. Present when integrations is advertised."),
     )
 
 

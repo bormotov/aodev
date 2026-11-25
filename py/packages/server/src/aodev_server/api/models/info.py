@@ -26,6 +26,7 @@ class Capability(Enum):
     projects = "projects"
     project_skill_catalog = "project-skill-catalog"
     memory = "memory"
+    integrations = "integrations"
 
 
 class Info(BaseModel):

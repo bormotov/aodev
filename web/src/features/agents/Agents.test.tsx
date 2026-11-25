@@ -722,6 +722,132 @@ it("creates an Agent with Skill selections kept in selection order across pages"
   );
 });
 
+it("creates an Agent with ordered integrations and shows configuration status", async () => {
+  connection.capabilities = ["agents", "integrations"];
+  mocks.post.mockResolvedValue({
+    data: { id: "new" },
+    response: { status: 201 },
+  });
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === "/backends"
+        ? { data: { backends: [{ id: "stub" }] } }
+        : path === "/integrations"
+          ? {
+              data: [
+                {
+                  id: "exa",
+                  name: "Exa",
+                  endpoint: "https://api.exa.ai",
+                  skill_id: null,
+                  has_api_key: true,
+                  status: "ready",
+                },
+                {
+                  id: "other",
+                  name: "Other",
+                  endpoint: "https://other.example",
+                  skill_id: null,
+                  has_api_key: false,
+                  status: "needs_api_key",
+                },
+              ],
+            }
+          : { data: { items: [], next_cursor: null } },
+    ),
+  );
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Researcher" },
+  });
+  fireEvent.click(await screen.findByLabelText(/Exa/));
+  fireEvent.click(await screen.findByLabelText(/Other/));
+  expect(screen.getByText("needs_api_key")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: expect.objectContaining({ integration_ids: ["exa", "other"] }),
+    }),
+  );
+});
+
+it("edits an existing unavailable integration selection without losing status", async () => {
+  connection.capabilities = ["agents", "integrations"];
+  mocks.patch.mockResolvedValue({
+    data: { id: "agent" },
+    response: { status: 200 },
+  });
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === "/backends"
+        ? { data: { backends: [{ id: "stub" }] } }
+        : path === "/integrations"
+          ? {
+              data: [
+                {
+                  id: "exa",
+                  name: "Exa",
+                  endpoint: "https://api.exa.ai",
+                  skill_id: null,
+                  has_api_key: true,
+                  status: "credential_unavailable",
+                },
+                {
+                  id: "other",
+                  name: "Other",
+                  endpoint: "https://other.example",
+                  skill_id: null,
+                  has_api_key: true,
+                  status: "ready",
+                },
+              ],
+            }
+          : {
+              data: {
+                items: [
+                  {
+                    id: "agent",
+                    name: "Researcher",
+                    backend_id: "stub",
+                    model: null,
+                    system_prompt: "",
+                    max_steps: 10,
+                    archived: false,
+                    integration_ids: ["exa"],
+                  },
+                ],
+                next_cursor: null,
+              },
+            },
+    ),
+  );
+  renderAgents();
+  await screen.findByText("Researcher");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  const unavailable = await screen.findByLabelText<HTMLInputElement>(/Exa/);
+  expect(unavailable.checked).toBe(true);
+  expect(screen.getByText("credential_unavailable")).toBeTruthy();
+  fireEvent.click(await screen.findByLabelText(/Other/));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/agents/{agent_id}",
+      expect.objectContaining({ body: { integration_ids: ["exa", "other"] } }),
+    ),
+  );
+});
+
+it("omits integration controls and requests on servers without the capability", async () => {
+  connection.capabilities = ["agents"];
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  expect(screen.queryByText("Integrations", { selector: "legend" })).toBeNull();
+  expect(mocks.get.mock.calls.some(([path]) => path === "/integrations")).toBe(
+    false,
+  );
+});
+
 it("resolves a saved Skill outside loaded pages and sends an explicit empty array when detached", async () => {
   connection.capabilities = ["agents", "skills"];
   mocks.patch.mockResolvedValue({

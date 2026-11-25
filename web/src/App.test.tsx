@@ -80,6 +80,9 @@ vi.mock("./features/agents/Agents", () => ({
 vi.mock("./features/skills/Skills", () => ({
   Skills: () => <h1>Skills page</h1>,
 }));
+vi.mock("./features/integrations/Integrations", () => ({
+  Integrations: () => <h1>Integrations page</h1>,
+}));
 vi.mock("./features/chat/Chat", () => ({
   Chat: ({
     onMissing,
@@ -271,6 +274,36 @@ it("opens a direct Skills route inside the shell when the capability is present"
       .getByRole("main")
       .contains(screen.getByRole("heading", { name: "Skills page" })),
   ).toBe(true);
+});
+
+it("gates the Integrations route and navigation on its capability", async () => {
+  window.history.replaceState(null, "", "/#/integrations");
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(
+    await screen.findByText(
+      "Integration management is unavailable on this server.",
+    ),
+  ).toBeTruthy();
+  expect(
+    screen
+      .getByRole("navigation", { name: "Primary navigation" })
+      .querySelector('a[href="#/integrations"]'),
+  ).toBeNull();
+
+  cleanup();
+  mocks.capabilities = ["integrations"];
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(
+    await screen.findByRole("heading", { name: "Integrations page" }),
+  ).toBeTruthy();
+  expect(
+    screen
+      .getByRole("navigation", { name: "Primary navigation" })
+      .querySelector('a[href="#/integrations"]')
+      ?.getAttribute("aria-current"),
+  ).toBe("page");
 });
 
 it("keeps new chat usable with a retry banner when the lookup fails", async () => {

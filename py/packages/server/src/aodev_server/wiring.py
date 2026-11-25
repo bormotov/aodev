@@ -16,7 +16,9 @@ from aodev_server.composition import (
     build_services,
     build_tools,
     inline_agent_config,
+    resolve_turn_capabilities,
 )
+from aodev_server.integrations import configured_integrations
 from aodev_server.projects import project_workspace_roots, session_skill_context
 from aodev_server.skill_discovery import resolve_skill_context
 
@@ -35,6 +37,7 @@ class Graph:
     session_id: str
     skill_context: SkillContext = SkillContext()
     project_id: str | None = None
+    turn_agent: AgentConfig | None = None
 
 
 async def build_graph(
@@ -69,15 +72,6 @@ async def build_graph(
     backend = backends.select(backend_id)
     tools = build_tools(backend, workspace_root, exec_enabled, edit_enabled, write_enabled)
     default = resolve_skill_context(workspace_root, skill_context)
-    loop = build_loop(
-        services,
-        backend_id,
-        tools=tools,
-        system_prompt=system_prompt,
-        max_steps=max_steps,
-        default_memory_mode=default_memory_mode,
-        workspace_id=default.workspace_id,
-    )
     backend_models = backend_model_bindings({config.id: config for config in backends.configs})
     if session_id is not None:
         session = await store.get(session_id)
@@ -103,10 +97,26 @@ async def build_graph(
     context = await session_skill_context(
         store, session, default, project_workspace_roots(default, skill_workspace_roots)
     )
+    integrations = configured_integrations(store)
+    turn_agent = None
+    if integrations is not None:
+        turn_agent, tools = await resolve_turn_capabilities(
+            agent, context, backend, tools, integrations
+        )
+    loop = build_loop(
+        services,
+        backend_id,
+        tools=tools,
+        system_prompt=system_prompt,
+        max_steps=max_steps,
+        default_memory_mode=default_memory_mode,
+        workspace_id=default.workspace_id,
+    )
     return Graph(
         loop=loop,
         agent=agent,
         session_id=session.id,
         skill_context=context,
         project_id=session.project_id,
+        turn_agent=turn_agent,
     )

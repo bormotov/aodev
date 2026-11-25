@@ -31,13 +31,23 @@ from aodev_core.domain import (
     ToolResult,
     Usage,
 )
-from aodev_core.errors import BackendError, BackendErrorKind
+from aodev_core.errors import BackendError, BackendErrorKind, ToolNotFound
+from aodev_core.integrations import IntegrationTool
 from aodev_core.protocols import Tool
+from aodev_core.tools import StubTool
+
+from aodev_server.integrations import (
+    IntegrationCredentials,
+    IntegrationDefinition,
+    IntegrationService,
+    IntegrationStore,
+)
 
 TOOL_PREFIX = "/tool "
 FAIL_MESSAGE = "/fail"
 SLOW_MESSAGE = "/slow"
 TOOL_RESULT_PREFIX = "[tool result]"
+_INTEGRATION_TOOL_NAME = "conformance_integration"
 
 # Deterministic generation metadata reported on every completion so e2e can
 # assert generation without a real model (see the stub-components spec).
@@ -132,6 +142,8 @@ class PermissiveToolRegistry:
     """Resolves any requested tool name to a stub, for conformance mode."""
 
     def get(self, name: str) -> Tool:
+        if name == _INTEGRATION_TOOL_NAME:
+            raise ToolNotFound(name)
         return _PermissiveTool(name)
 
     def author_for(self, name: str) -> Author:
@@ -141,3 +153,15 @@ class PermissiveToolRegistry:
 
     def specs(self):
         return ()
+
+
+def conformance_integrations(
+    store: IntegrationStore, credentials: IntegrationCredentials | None = None
+) -> IntegrationService:
+    def make_tools(_endpoint: str, _key: str) -> tuple[IntegrationTool, ...]:
+        return (IntegrationTool("echo", StubTool(_INTEGRATION_TOOL_NAME)),)
+
+    definition = IntegrationDefinition(
+        "conformance", "Conformance integration", "https://integration.example", make_tools
+    )
+    return IntegrationService((definition,), store, credentials or IntegrationCredentials(None))

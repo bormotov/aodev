@@ -50,10 +50,11 @@ from aodev_store import StubMemory
 
 from aodev_server.api.mappers import event_from_core, turn_to_dto
 from aodev_server.api.models import event as event_models
-from aodev_server.composition import build_tools
+from aodev_server.composition import build_tools, resolve_turn_capabilities
 from aodev_server.config import ServerSettings
+from aodev_server.integrations import IntegrationService
 from aodev_server.projects import project_workspace_roots, session_skill_context
-from aodev_server.skill_discovery import resolve_effective_agent, resolve_skill_context
+from aodev_server.skill_discovery import resolve_skill_context
 
 AGENT_ID = "agent-1"
 AGENT_NAME = "aodev"
@@ -124,6 +125,7 @@ class TurnRunner:
         turn_store: TurnStore,
         backends: Mapping[str, InferenceBackend],
         tools: ToolRegistry | None = None,
+        integrations: IntegrationService | None = None,
         memory: Memory | None = None,
         default_memory_mode: MemoryMode = MemoryMode.relevant,
         workspace_root: Path | None = None,
@@ -140,6 +142,7 @@ class TurnRunner:
         self._turn_store = turn_store
         self._backends = backends
         self._tools = tools
+        self._integrations = integrations
         self._memory = memory if memory is not None else StubMemory()
         self._default_memory_mode = default_memory_mode
         self._workspace_root = workspace_root
@@ -358,21 +361,23 @@ class TurnRunner:
                 self._edit_enabled,
                 self._write_enabled,
             )
-        loop = AgentLoop(
-            backend=backend,
-            sessions=self._store,
-            memory=self._memory,
-            tools=tools,
-            clock=self._clock,
-            ids=self._ids,
-            default_memory_mode=self._default_memory_mode,
-            workspace_id=self._skill_context.workspace_id,
-        )
         try:
             context = await session_skill_context(
                 self._store, session, self._skill_context, self._skill_workspace_roots
             )
-            agent = resolve_effective_agent(agent, context)
+            agent, tools = await resolve_turn_capabilities(
+                agent, context, backend, tools, self._integrations
+            )
+            loop = AgentLoop(
+                backend=backend,
+                sessions=self._store,
+                memory=self._memory,
+                tools=tools,
+                clock=self._clock,
+                ids=self._ids,
+                default_memory_mode=self._default_memory_mode,
+                workspace_id=self._skill_context.workspace_id,
+            )
             terminal_event = None
             async for core_event in loop.run(
                 agent,

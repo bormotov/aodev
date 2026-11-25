@@ -19,6 +19,7 @@ import {
   consumeLoginFragment,
   useRequestStatus,
 } from "./features/connection/Connection";
+import { Integrations } from "./features/integrations/Integrations";
 import { Projects } from "./features/projects/Projects";
 import { projectWorkspaceId } from "./features/projects/useProjects";
 import { NewChat } from "./features/sessions/NewChat";
@@ -212,6 +213,15 @@ export function App() {
       );
       break;
     }
+    case "integrations":
+      content = connection.capabilities.includes("integrations") ? (
+        <Integrations connection={connection} onUnauthorized={unauthorized} />
+      ) : (
+        <Page title={ui.integrations}>
+          <p>{ui.integrationsUnavailable}</p>
+        </Page>
+      );
+      break;
     case "system":
       content = <System connection={connection} section={route.section} />;
       break;
@@ -245,6 +255,7 @@ export function App() {
       agentsAvailable={connection.capabilities.includes("agents")}
       skillsAvailable={connection.capabilities.includes("skills")}
       projectsAvailable={projectWorkspaceId(connection) !== null}
+      integrationsAvailable={connection.capabilities.includes("integrations")}
       sidebar={(closeNavigation) => (
         <Sessions
           connection={connection}

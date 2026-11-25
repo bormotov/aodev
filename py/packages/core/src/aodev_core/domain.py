@@ -416,6 +416,15 @@ class EffectiveSkill:
             raise ValueError("invalid Skill origin")
 
 
+def _validate_integration_ids(ids: tuple[str, ...]) -> None:
+    if not isinstance(ids, tuple) or not all(
+        isinstance(item, str) and item.strip() for item in ids
+    ):
+        raise ValueError("integration IDs must be a tuple of nonempty strings")
+    if len(set(ids)) != len(ids):
+        raise ValueError("integration IDs must be unique")
+
+
 @dataclass(frozen=True, slots=True)
 class AgentConfig:
     """Resolved agent settings, with optional turn-local overrides."""
@@ -431,8 +440,10 @@ class AgentConfig:
     skill_names: tuple[str, ...] = ()
     skill_origins: tuple[str, ...] = ()
     skill_attachments: tuple[SkillAttachment, ...] = ()
+    integration_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        _validate_integration_ids(self.integration_ids)
         if not isinstance(self.skills, tuple) or not all(
             isinstance(skill, Skill) for skill in self.skills
         ):
@@ -474,11 +485,13 @@ class Agent:
     workspace_id: str | None = None
     skill_names: tuple[str, ...] = ()
     skill_attachments: tuple[SkillAttachment, ...] = ()
+    integration_ids: tuple[str, ...] = ()
 
     def is_eligible_in_workspace(self, workspace_id: str | None) -> bool:
         return self.workspace_id is None or self.workspace_id == workspace_id
 
     def __post_init__(self) -> None:
+        _validate_integration_ids(self.integration_ids)
         if not self.id:
             raise ValueError("agent ID cannot be empty")
         if not isinstance(self.skill_ids, tuple) or not all(
@@ -546,6 +559,7 @@ class Agent:
                 )
             ),
             skill_attachments=snapshot.skill_attachments,
+            integration_ids=snapshot.integration_ids,
         )
 
     def snapshot(
@@ -565,6 +579,7 @@ class Agent:
             workspace_id=self.workspace_id,
             skill_names=self.skill_names,
             skill_attachments=self.skill_attachments,
+            integration_ids=self.integration_ids,
         )
 
 

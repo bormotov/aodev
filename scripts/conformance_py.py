@@ -151,7 +151,12 @@ def _serve_authenticated() -> None:
     from aodev_core.runtime import SystemClock, Uuid4IdGenerator
     from aodev_server.api.app import create_app
     from aodev_server.config import load_server_settings
-    from aodev_server.conformance_backend import ConformanceBackend, PermissiveToolRegistry
+    from aodev_server.conformance_backend import (
+        ConformanceBackend,
+        PermissiveToolRegistry,
+        conformance_integrations,
+    )
+    from aodev_server.integrations import IntegrationCredentials
     from aodev_store import SqliteMemoryStore, SqliteSessionStore
 
     port = int(sys.argv[2])
@@ -199,6 +204,9 @@ def _serve_authenticated() -> None:
         store=store,
         turn_store=store,
         tools=PermissiveToolRegistry(),
+        integrations=conformance_integrations(
+            store, IntegrationCredentials(Path(data_dir) / "conformance.db.integration-key")
+        ),
         memory_obj=memory,
         clock=SystemClock(),
         ids=Uuid4IdGenerator(),

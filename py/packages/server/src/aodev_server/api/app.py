@@ -109,6 +109,8 @@ from aodev_server.api.models.backend_model_catalog import (
     BackendModelCatalog as BackendModelCatalogDto,
 )
 from aodev_server.api.models.disk_skill import DiskSkill as DiskSkillDto
+from aodev_server.api.models.integration import Integration as IntegrationDto
+from aodev_server.api.models.integration_patch import IntegrationPatch
 from aodev_server.api.models.memory_entry import MemoryEntry
 from aodev_server.api.models.memory_entry_create import MemoryEntryCreate
 from aodev_server.api.models.memory_entry_page import MemoryEntryPage
@@ -144,6 +146,13 @@ from aodev_server.config import ServerSettings, _is_loopback
 from aodev_server.config_snapshot import ConfigSnapshot
 from aodev_server.config_validation import ConfigOptionError
 from aodev_server.errors import ConfigError
+from aodev_server.integrations import (
+    CredentialUnavailable,
+    IntegrationNotFound,
+    IntegrationService,
+    IntegrationValidationError,
+    IntegrationView,
+)
 from aodev_server.local_token import TokenError, read_token
 from aodev_server.managed_config import ManagedRevisionConflict
 from aodev_server.managed_store import ManagedConfigurationStore
@@ -644,6 +653,7 @@ def create_app(
     turn_store: TurnStore,
     tools: ToolRegistry | None = None,
     inventory_tools: ToolRegistry | None = None,
+    integrations: IntegrationService | None = None,
     workspace_root: Path | None = None,
     disk_skills_snapshot: tuple[DiskSkillMetadata, ...] | None = None,
     skill_install_source: GitHubSkillSource | None = None,
@@ -686,6 +696,9 @@ def create_app(
     projects_supported = project_workspace_root is not None and isinstance(
         store, ProjectManagementStore
     )
+    agents_supported = isinstance(store, AgentStore)
+    skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
+    integrations = integrations if skills_supported and integrations and integrations.ids else None
     runner = TurnRunner(
         store=store,
         turn_store=turn_store,
@@ -693,6 +706,7 @@ def create_app(
         memory=memory_obj,
         default_memory_mode=default_memory_mode,
         tools=tools,
+        integrations=integrations,
         workspace_root=workspace_root,
         skill_context=resolved_skill_context,
         skill_workspace_roots=skill_workspace_roots,
@@ -718,8 +732,6 @@ def create_app(
     # The shared store doubles as the agent store when it implements the agent
     # operations; both the in-memory and SQLite stores do. Agent routes and the
     # ``agents`` capability are only wired when the feature is present.
-    agents_supported = isinstance(store, AgentStore)
-    skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
     skill_catalog_supported = projects_supported and skills_supported
     skill_install_supported = skills_supported and skill_install_enabled
     memory_supported = isinstance(memory_obj, Memory) and callable(
@@ -763,6 +775,8 @@ def create_app(
         ]
         if agents_supported:
             capabilities.extend(("agents", "agent-scope"))
+        if integrations is not None:
+            capabilities.append("integrations")
         if projects_supported:
             capabilities.append("projects")
         if skills_supported:
@@ -1266,7 +1280,7 @@ def create_app(
         elif isinstance(error, SkillNameConflict):
             status, code, title = 409, "skill_name_conflict", "Skill name conflict"
         else:
-            status, code, title = 409, "skill_in_use", "Skill is attached to an agent"
+            status, code, title = 409, "skill_in_use", "Skill is in use"
         return _problem_response(
             request,
             status=status,
@@ -1291,11 +1305,108 @@ def create_app(
             results.append(mapped)
         return results
 
+    def integration_json(entry: IntegrationView) -> dict[str, object]:
+        return IntegrationDto(**asdict(entry)).model_dump(mode="json")
+
+    async def list_integrations(request: Request) -> Response:
+        assert integrations is not None
+        return _json_response(
+            request,
+            [integration_json(entry) for entry in await integrations.list()],
+            headers={"cache-control": "no-store"},
+        )
+
+    def integration_not_found(request: Request) -> JSONResponse:
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/integration-not-found",
+            title="Integration not found",
+            status=404,
+            code="integration_not_found",
+            detail="No integration is available with that ID.",
+        )
+
+    async def get_integration(request: Request) -> Response:
+        assert integrations is not None
+        try:
+            entry = await integrations.get(request.path_params["integration_id"])
+        except IntegrationNotFound:
+            return integration_not_found(request)
+        return _json_response(
+            request, integration_json(entry), headers={"cache-control": "no-store"}
+        )
+
+    async def update_integration(request: Request) -> Response:
+        assert integrations is not None
+        integration_id = request.path_params["integration_id"]
+        if integration_id not in integrations.ids:
+            return integration_not_found(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            return _agent_validation_problem(request, "invalid JSON body", [])
+        try:
+            patch = IntegrationPatch.model_validate(body, strict=True)
+        except ValidationError as error:
+            # Report fixed field names only. Unknown keys and validation inputs
+            # can contain the credential supplied by the client.
+            fields = sorted(
+                {
+                    str(item["loc"][0])
+                    if item["loc"] and item["loc"][0] in IntegrationPatch.model_fields
+                    else "body"
+                    for item in error.errors(include_input=False)
+                }
+            )
+            return _agent_validation_problem(request, "invalid integration patch", fields)
+        if "skill_body" in patch.model_fields_set and "skill_id" in patch.model_fields_set:
+            return _agent_validation_problem(
+                request, "skill_body cannot be combined with skill_id", ["skill_body", "skill_id"]
+            )
+        try:
+            entry = await integrations.patch(integration_id, patch.model_dump(exclude_unset=True))
+        except IntegrationValidationError as error:
+            return _agent_validation_problem(request, str(error), [error.field])
+        except SkillNotFound:
+            return _agent_validation_problem(request, "Skill reference is unknown", ["skill_id"])
+        except CredentialUnavailable as error:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/integration-credential-unavailable",
+                title="Integration credential unavailable",
+                status=503,
+                code="integration_credential_unavailable",
+                detail=str(error),
+            )
+        return _json_response(
+            request, integration_json(entry), headers={"cache-control": "no-store"}
+        )
+
+    def validate_integration_selection(
+        request: Request, payload: AgentCreate | AgentPatch
+    ) -> JSONResponse | None:
+        if "integration_ids" not in payload.model_fields_set:
+            return None
+        if integrations is None or payload.integration_ids is None:
+            return _agent_validation_problem(
+                request, "integration_ids requires integrations and an array", ["integration_ids"]
+            )
+        selected = [item.root for item in payload.integration_ids]
+        if len(set(selected)) != len(selected) or any(
+            item not in integrations.ids for item in selected
+        ):
+            return _agent_validation_problem(
+                request, "integration_ids must contain unique known IDs", ["integration_ids"]
+            )
+        return None
+
     async def _agent_json(agents: tuple[Agent, ...]) -> list[dict[str, object]]:
+        exclude = {"skill_refs"}
+        if integrations is None:
+            exclude.add("integration_ids")
         if not skills_supported:
             return [
-                agent_to_dto(agent).model_dump(mode="json", exclude={"skill_refs"})
-                for agent in agents
+                agent_to_dto(agent).model_dump(mode="json", exclude=exclude) for agent in agents
             ]
         managed = (
             {skill.id: skill for skill in await store.list_skills()}
@@ -1305,7 +1416,7 @@ def create_app(
         paths = managed_skill_paths(tuple(managed.values()))
         return [
             {
-                **agent_to_dto(agent).model_dump(mode="json", exclude={"skill_refs"}),
+                **agent_to_dto(agent).model_dump(mode="json", exclude=exclude),
                 "skill_refs": [
                     attachment_path(item, managed, paths)
                     for item in agent.ordered_skill_attachments
@@ -1789,6 +1900,8 @@ def create_app(
             return _agent_validation_problem(request, "invalid agent request", errors)
         if (error := validate_agent_workspace(request, payload.workspace_id)) is not None:
             return error
+        if (error := validate_integration_selection(request, payload)) is not None:
+            return error
         for field in ("system_prompt", "max_steps", "skill_ids"):
             if field in payload.model_fields_set and getattr(payload, field) is None:
                 return _agent_validation_problem(request, f"{field} must not be null", [field])
@@ -1829,6 +1942,7 @@ def create_app(
             max_steps=payload.max_steps if payload.max_steps is not None else 100,
             skill_ids=tuple(item.root for item in (payload.skill_ids or ())),
             workspace_id=payload.workspace_id,
+            integration_ids=tuple(item.root for item in (payload.integration_ids or ())),
         )
         try:
             if resolve_attachments is None:
@@ -1895,6 +2009,8 @@ def create_app(
             )
             return _agent_validation_problem(request, "invalid agent patch", errors)
         if (error := validate_agent_workspace(request, patch.workspace_id)) is not None:
+            return error
+        if (error := validate_integration_selection(request, patch)) is not None:
             return error
         for field in ("name", "backend_id", "system_prompt", "max_steps", "skill_ids"):
             if field in patch.model_fields_set and getattr(patch, field) is None:
@@ -1988,6 +2104,8 @@ def create_app(
                 updates["system_prompt"] = patch.system_prompt
             if "max_steps" in patch.model_fields_set:
                 updates["max_steps"] = patch.max_steps
+            if patch.integration_ids is not None:
+                updates["integration_ids"] = tuple(item.root for item in patch.integration_ids)
             if patch.skill_ids is not None:
                 current = replace_managed_attachments(
                     current, tuple(item.root for item in patch.skill_ids)
@@ -2743,6 +2861,15 @@ def create_app(
                 Route("/v1/memory/entries/{entry_id}", delete_memory_entry, methods=["DELETE"]),
                 Route("/v1/memory/search", search_memory_entries, methods=["GET"]),
                 Route("/v1/memory/stats", get_memory_stats, methods=["GET"]),
+            ]
+        )
+
+    if integrations is not None:
+        routes.extend(
+            [
+                Route("/v1/integrations", list_integrations, methods=["GET"]),
+                Route("/v1/integrations/{integration_id}", get_integration, methods=["GET"]),
+                Route("/v1/integrations/{integration_id}", update_integration, methods=["PATCH"]),
             ]
         )
 

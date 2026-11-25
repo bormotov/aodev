@@ -16,6 +16,7 @@ from io import StringIO
 from pathlib import Path
 
 import pytest
+from aodev_core.authors import tool_author_id
 from aodev_core.domain import (
     Agent,
     Author,
@@ -31,18 +32,27 @@ from aodev_core.domain import (
     SkillContext,
     TextDelta,
     TextPart,
+    ToolCall,
+    ToolCallChunk,
     ToolMessage,
     ToolMode,
     ToolSpec,
     UserMessage,
 )
 from aodev_core.errors import BackendError, BackendErrorKind
+from aodev_core.integrations import IntegrationTool
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.skill_refs import SkillAttachment, SkillRef
-from aodev_core.tools import ToolRegistry
+from aodev_core.tools import StubTool, ToolRegistry
 from aodev_server.api.app import create_app
 from aodev_server.config import ServerSettings, load_backends_from_data
 from aodev_server.config_snapshot import capture_config_snapshot
+from aodev_server.integrations import (
+    BUILTIN_INTEGRATIONS,
+    IntegrationCredentials,
+    IntegrationDefinition,
+    IntegrationService,
+)
 from aodev_server.managed_config import resolve_and_save_configuration
 from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.projects import register_project
@@ -2228,3 +2238,235 @@ def test_system_config_patch_masks_credentials_in_audit_and_responses(config_cli
     assert "private-second" in managed.read_text()
     pending_url = next(row for row in read.json()["options"] if row["key"] == ["base_url"])
     assert pending_url["pending_value"] == "http://****@host?[redacted]"
+
+
+@pytest.mark.parametrize("mode", [ToolMode.client, ToolMode.native, ToolMode.none])
+def test_existing_sessions_resolve_integration_tools_and_skills_per_turn(mode, tmp_path):
+    class IntegrationBackend(FakeBackend):
+        capabilities = Capabilities(tool_mode=mode, stateful=False, reports_usage=False)
+
+        def __init__(self):
+            super().__init__()
+            self.requests = []
+
+        async def stream(self, request):
+            self.requests.append(request)
+            names = {tool.name for tool in request.tools}
+            if request.messages[-1].role == "user" and "integration_echo" in names:
+                yield ToolCallChunk(ToolCall("echo-call", "integration_echo", {}))
+                yield ToolCallChunk(ToolCall("skill-call", "load_skill", {"skill_id": skill_id}))
+                if mode is ToolMode.client:
+                    yield Done()
+                    return
+            yield TextDelta("done")
+            yield Done()
+
+    backend = IntegrationBackend()
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    integration = IntegrationService(
+        (
+            IntegrationDefinition(
+                "fake",
+                "Fake",
+                "https://provider.example",
+                lambda _endpoint, _key: (IntegrationTool("stable", StubTool("integration_echo")),),
+            ),
+        ),
+        store,
+        IntegrationCredentials(tmp_path / ".integration-key"),
+    )
+    startup = resolve_and_save_configuration(data_dir=tmp_path, config_paths=[], environ={})
+    app = create_app(
+        settings=_settings(),
+        backends={"stub": backend},
+        store=store,
+        turn_store=store,
+        integrations=integration,
+        system_config=build_system_config(startup),
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+
+    with TestClient(app) as client:
+        assert "integrations" in client.get("/v1/info").json()["capabilities"]
+        agent = client.post(
+            "/v1/agents", json={"name": "Tester", "backend_id": "stub", "integration_ids": ["fake"]}
+        ).json()
+        agent_path = f"/v1/agents/{agent['id']}"
+        session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()
+        skill = client.post(
+            "/v1/skills",
+            json={
+                "name": "Research",
+                "description": "Use the provider",
+                "body": "Tool instructions",
+            },
+        ).json()
+        skill_id = skill["id"]
+        integration_path = "/v1/integrations/fake"
+
+        def assert_unavailable():
+            backend.requests.clear()
+            _run_turn_to_completion(client, session["id"], "check availability")
+            assert {tool.name for tool in backend.requests[0].tools}.isdisjoint(
+                {"integration_echo", "load_skill"}
+            )
+            assert "Use the provider" not in str(backend.requests[0].messages[0].text)
+
+        assert_unavailable()
+
+        secret = "private-test-credential"
+        patch = client.patch(integration_path, json={"api_key": secret, "skill_id": skill_id})
+        assert patch.status_code == 200, patch.text
+        for path in ("/v1/integrations", integration_path, "/v1/inventory", "/v1/system/config"):
+            response = client.get(path)
+            assert response.status_code == 200 and secret not in response.text
+
+        if mode is ToolMode.none:
+            assert_unavailable()
+        else:
+            backend.requests.clear()
+            events = _run_turn_to_completion(client, session["id"], "use the integration")
+            first = backend.requests[0]
+            assert {"integration_echo", "load_skill"} <= {tool.name for tool in first.tools}
+            assert any("Use the provider" in message.text for message in first.messages)
+            assert all(secret not in message.text for message in first.messages)
+            assert secret not in json.dumps(events)
+            messages = _read_all_messages(client, session["id"])
+            returns = [message for message in messages if message["role"] == "tool"]
+            assert len(returns) == 2
+            assert returns[0]["author"]["id"] == tool_author_id("integration", "fake", "stable")
+            assert "Tool instructions" in json.dumps(returns[1])
+
+        assert client.patch(integration_path, json={"api_key": None}).status_code == 200
+        assert_unavailable()
+        assert client.get(agent_path).json()["integration_ids"] == ["fake"]
+        assert client.patch(integration_path, json={"api_key": secret}).status_code == 200
+        assert client.patch(agent_path, json={"integration_ids": []}).status_code == 200
+        assert_unavailable()
+
+
+def test_exa_end_to_end_search_skill_and_detach(tmp_path, monkeypatch):
+    import httpx
+    from aodev_server import exa
+
+    requests = []
+
+    def exa_response(request):
+        requests.append(request)
+        assert request.url == "https://api.exa.ai/search"
+        assert request.headers["x-api-key"] == "fake-exa-key"
+        assert json.loads(request.content)["query"] == "current research"
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "title": "Research",
+                        "url": "https://source.example",
+                        "highlights": ["Useful result"],
+                    }
+                ]
+            },
+        )
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        exa.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(exa_response), **kwargs),
+    )
+
+    class SearchBackend(FakeBackend):
+        def __init__(self):
+            super().__init__()
+            self.requests = []
+            self.search_called = False
+            self.skill_called = False
+
+        async def stream(self, request):
+            self.requests.append(request)
+            names = {tool.name for tool in request.tools}
+            if "exa_search" in names and not self.search_called:
+                self.search_called = True
+                yield ToolCallChunk(
+                    ToolCall("search-call", "exa_search", {"query": "current research"})
+                )
+            elif "load_skill" in names and not self.skill_called:
+                self.skill_called = True
+                yield ToolCallChunk(ToolCall("skill-call", "load_skill", {"skill_id": skill_id}))
+            else:
+                yield TextDelta("done")
+            yield Done()
+
+    backend = SearchBackend()
+    store = SqliteSessionStore(tmp_path / "exa-sessions.db")
+    service = IntegrationService(
+        BUILTIN_INTEGRATIONS,
+        store,
+        IntegrationCredentials(None),
+    )
+    startup = resolve_and_save_configuration(data_dir=tmp_path, config_paths=[], environ={})
+    app = create_app(
+        settings=_settings(),
+        backends={"stub": backend},
+        store=store,
+        turn_store=store,
+        integrations=service,
+        system_config=build_system_config(startup),
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+    with TestClient(app) as client:
+        sample_skill = (
+            Path(__file__).resolve().parents[4] / "docs/skills/exa-research.md"
+        ).read_text()
+        saved_integration = client.patch(
+            "/v1/integrations/exa", json={"api_key": "fake-exa-key", "skill_body": sample_skill}
+        ).json()
+        skill_id = saved_integration["skill_id"]
+        assert saved_integration["skill_body"] == sample_skill
+        agent = client.post(
+            "/v1/agents",
+            json={"name": "Researcher", "backend_id": "stub", "integration_ids": ["exa"]},
+        ).json()
+        session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()
+        _run_turn_to_completion(client, session["id"], "Research this topic")
+        assert len(requests) == 1
+        assert any("exa_search" in {tool.name for tool in item.tools} for item in backend.requests)
+        assert any(
+            "Use `exa_search` to find relevant web sources" in message.text
+            for message in backend.requests[-1].messages
+        )
+        history = _read_all_messages(client, session["id"])
+        tool_messages = [message for message in history if message["role"] == "tool"]
+        assert "source.example" in json.dumps(tool_messages)
+        assert sample_skill.splitlines()[0] in json.dumps(tool_messages)
+
+        changed_sample = "Use Exa only for targeted research and cite each source URL."
+        changed = client.patch(
+            f"/v1/skills/{skill_id}", json={"body": changed_sample}, headers=MERGE_PATCH
+        )
+        assert changed.status_code == 200, changed.text
+        backend.requests.clear()
+        backend.skill_called = False
+        _run_turn_to_completion(client, session["id"], "Continue research")
+        assert any(changed_sample in message.text for message in backend.requests[-1].messages)
+
+        detached = client.patch("/v1/integrations/exa", json={"skill_body": None})
+        assert detached.status_code == 200 and detached.json()["skill_id"] is None
+        backend.requests.clear()
+        backend.skill_called = False
+        _run_turn_to_completion(client, session["id"], "Continue without the instructions")
+        assert all(
+            changed_sample not in message.text
+            for item in backend.requests
+            for message in item.messages
+        )
+
+        assert client.patch("/v1/integrations/exa", json={"api_key": None}).status_code == 200
+        backend.requests.clear()
+        _run_turn_to_completion(client, session["id"], "Continue research")
+        assert all(
+            "exa_search" not in {tool.name for tool in item.tools} for item in backend.requests
+        )

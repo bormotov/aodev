@@ -55,6 +55,7 @@ export function Shell({
   agentsAvailable = true,
   skillsAvailable = true,
   projectsAvailable = true,
+  integrationsAvailable = false,
   connectionState = "unknown",
   children,
 }: {
@@ -64,6 +65,7 @@ export function Shell({
   agentsAvailable?: boolean;
   skillsAvailable?: boolean;
   projectsAvailable?: boolean;
+  integrationsAvailable?: boolean;
   connectionState?: Status;
   children: ReactNode;
 }) {
@@ -145,6 +147,14 @@ export function Shell({
               aria-current={route?.name === "projects" ? "page" : undefined}
             >
               {ui.projects}
+            </a>
+          )}
+          {integrationsAvailable && (
+            <a
+              href={routeHref({ name: "integrations" })}
+              aria-current={route?.name === "integrations" ? "page" : undefined}
+            >
+              {ui.integrations}
             </a>
           )}
         </nav>

@@ -16,8 +16,10 @@ from aodev_core.domain import (
     AgentConfig,
     BackendConfig,
     MemoryMode,
+    SkillContext,
     ToolMode,
 )
+from aodev_core.integrations import compose_integrations
 from aodev_core.loop import AgentLoop
 from aodev_core.protocols import (
     Clock,
@@ -26,12 +28,15 @@ from aodev_core.protocols import (
     Memory,
     SessionStore,
     Tool,
+    ToolRegistry,
     TurnStore,
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.tools import ToolRegistry as CoreToolRegistry
 
 from aodev_server.config import LoadedBackends
+from aodev_server.integrations import IntegrationService
+from aodev_server.skill_discovery import resolve_effective_agent
 from aodev_server.tools import EchoTool
 from aodev_server.workspace import (
     CdTool,
@@ -159,13 +164,28 @@ def build_tools(
     return CoreToolRegistry(tools)
 
 
+async def resolve_turn_capabilities(
+    agent: AgentConfig,
+    context: SkillContext,
+    backend: InferenceBackend,
+    tools: ToolRegistry,
+    integrations: IntegrationService | None,
+) -> tuple[AgentConfig, ToolRegistry]:
+    agent = resolve_effective_agent(agent, context)
+    if integrations is None or backend.capabilities.tool_mode is ToolMode.none:
+        return agent, tools
+    return compose_integrations(
+        agent, tools, await integrations.contributions(agent.integration_ids)
+    )
+
+
 def build_loop(
     services: Services,
     backend_id: str = DEFAULT_BACKEND_ID,
     *,
     system_prompt: str = "",
     max_steps: int = 100,
-    tools: CoreToolRegistry | None = None,
+    tools: ToolRegistry | None = None,
     workspace_root: Path | None = None,
     edit_enabled: bool = False,
     default_memory_mode: MemoryMode = MemoryMode.relevant,

@@ -1254,13 +1254,49 @@ def test_sessions_export_unknown_format_exits_two(tmp_path):
     assert "unknown format" in result.stderr
 
 
+def test_cli_continues_session_with_configured_integration(tmp_path, monkeypatch):
+    from aodev_core.domain import Agent
+    from aodev_core.integrations import IntegrationTool
+    from aodev_core.tools import StubTool
+    from aodev_server import integrations as integration_module
+    from aodev_server.integrations import IntegrationDefinition
+    from aodev_store import SqliteSessionStore
+
+    definition = IntegrationDefinition(
+        "fake",
+        "Fake",
+        "https://provider.example",
+        lambda _endpoint, _key: (IntegrationTool("echo", StubTool("external_echo")),),
+    )
+    monkeypatch.setattr(integration_module, "BUILTIN_INTEGRATIONS", (definition,))
+    database = tmp_path / "session.db"
+
+    async def setup():
+        store = SqliteSessionStore(database)
+        service = integration_module.configured_integrations(store)
+        assert service is not None
+        await service.patch("fake", {"api_key": "private-fixture-key"})
+        agent = await store.create_agent(Agent("agent", "Agent", integration_ids=("fake",)))
+        session = await store.create_for_agent(agent.id)
+        await store.aclose()
+        return session.id
+
+    session_id = asyncio.run(setup())
+    result = _run_cli(
+        tmp_path, database, "run", "/tool external_echo test", "--session", session_id
+    )
+    assert result.exit_code == 0, result.output
+    assert "[stub-tool name=external_echo]" in result.output
+    assert "private-fixture-key" not in result.output
+
+
 def test_db_info(tmp_path):
     db = tmp_path / "sessions.db"
     _create_cli_session(tmp_path, db, "hello")
     result = _run_cli(tmp_path, db, "db", "info")
     assert result.exit_code == 0
     assert str(db) in result.output
-    assert "schema version: 13" in result.output
+    assert "schema version: 14" in result.output
     assert "sessions: 1" in result.output
     assert "messages: 2" in result.output
 

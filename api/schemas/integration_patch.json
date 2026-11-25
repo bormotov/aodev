@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/integration_patch.json",
+  "title": "IntegrationPatch",
+  "type": "object",
+  "properties": {
+    "endpoint": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "HTTPS base endpoint without credentials, query, or fragment."
+    },
+    "skill_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "skill_body": {
+      "type": ["string", "null"],
+      "maxLength": 1048576,
+      "description": "Omit to preserve. Null or blank detaches; cannot be combined with skill_id."
+    },
+    "api_key": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^[!-~]+$",
+      "writeOnly": true,
+      "description": "Omit to preserve the key at the same origin. Null clears it."
+    }
+  },
+  "additionalProperties": false
+}

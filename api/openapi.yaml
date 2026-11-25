@@ -33,6 +33,8 @@ tags:
     description: Reusable instruction resources and agent attachments
   - name: disk-skills
     description: Read-only startup snapshot of disk Skill definitions
+  - name: integrations
+    description: External API connection management
   - name: agents
     description: Persistent agent lifecycle
   - name: projects
@@ -1263,6 +1265,101 @@ paths:
         '503':
           $ref: '#/components/responses/BackendModelCatalogUnavailable'
 
+  /integrations:
+    get:
+      tags: [integrations]
+      operationId: listIntegrations
+      summary: List integrations
+      description: Available when integrations is advertised.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Available integrations
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Integration'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          description: Capability unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /integrations/{integration_id}:
+    parameters:
+      - name: integration_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+    get:
+      tags: [integrations]
+      operationId: getIntegration
+      summary: Get an integration
+      description: Available when integrations is advertised. Returns credential presence and local status.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Integration settings and local configuration status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Integration'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          description: Unknown integration (integration_not_found) or capability unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags: [integrations]
+      operationId: updateIntegration
+      summary: Update an integration
+      description: Available when integrations is advertised. Omitted fields are preserved. Null clears the Skill or key. Changing the endpoint origin clears the key unless a new one is supplied.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/IntegrationPatch'
+      responses:
+        '200':
+          description: Integration settings and local configuration status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Integration'
+        '400':
+          description: Invalid fields, endpoint, or Skill reference (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          description: Unknown integration (integration_not_found) or capability unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Credential storage unavailable (integration_credential_unavailable)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /agents:
     get:
       tags:
@@ -2727,6 +2824,56 @@ components:
           - string
           - 'null'
       additionalProperties: false
+    Integration:
+      type: object
+      required: [id, name, endpoint, skill_id, skill_body, has_api_key, status]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        name:
+          type: string
+          minLength: 1
+        endpoint:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: HTTPS base endpoint without credentials, query, or fragment.
+        skill_id:
+          type: ["string", "null"]
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        skill_body:
+          type: [string, 'null']
+          description: Current body of the linked managed Skill, or null when detached.
+        has_api_key:
+          type: boolean
+        status:
+          type: string
+          enum: [needs_api_key, ready, credential_unavailable]
+      additionalProperties: false
+    IntegrationPatch:
+      type: object
+      properties:
+        endpoint:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: HTTPS base endpoint without credentials, query, or fragment.
+        skill_id:
+          type: ["string", "null"]
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        skill_body:
+          type: [string, 'null']
+          maxLength: 1048576
+          description: Omit to preserve. Null or blank detaches; cannot be combined with skill_id.
+        api_key:
+          type: ["string", "null"]
+          minLength: 1
+          maxLength: 4096
+          pattern: '^[!-~]+$'
+          writeOnly: true
+          description: Omit to preserve the key at the same origin. Null clears it.
+      additionalProperties: false
     Agent:
       type: object
       required:
@@ -2782,6 +2929,13 @@ components:
             minLength: 2
             pattern: ^/
           description: Ordered logical Skill attachments. Present when skill-references is advertised.
+        integration_ids:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Ordered selected integration IDs. Present when integrations is advertised.
       additionalProperties: false
     AgentCreate:
       type: object
@@ -2833,6 +2987,13 @@ components:
             minLength: 2
             pattern: ^/
           description: Requires skill-references. Ordered logical Skill attachments. Use one attachment field per request.
+        integration_ids:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Requires integrations. Omission defaults to an empty array.
       not:
         required: [skill_ids, skill_refs]
       additionalProperties: false
@@ -2880,6 +3041,13 @@ components:
             minLength: 2
             pattern: ^/
           description: Requires skill-references. Replaces the full ordered attachment list. Use one attachment field per request.
+        integration_ids:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Requires integrations. Omission preserves the selection. An empty array clears it.
       not:
         required: [skill_ids, skill_refs]
       additionalProperties: false
@@ -3685,7 +3853,7 @@ components:
           description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation, projects, project-skill-catalog, memory]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, integrations]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]

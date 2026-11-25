@@ -510,6 +510,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/integrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List integrations
+         * @description Available when integrations is advertised.
+         */
+        get: operations["listIntegrations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/{integration_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Get an integration
+         * @description Available when integrations is advertised. Returns credential presence and local status.
+         */
+        get: operations["getIntegration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update an integration
+         * @description Available when integrations is advertised. Omitted fields are preserved. Null clears the Skill or key. Changing the endpoint origin clears the key unless a new one is supplied.
+         */
+        patch: operations["updateIntegration"];
+        trace?: never;
+    };
     "/agents": {
         parameters: {
             query?: never;
@@ -1082,6 +1128,27 @@ export interface components {
             items: components["schemas"]["Skill"][];
             next_cursor: string | null;
         };
+        Integration: {
+            id: string;
+            name: string;
+            /** @description HTTPS base endpoint without credentials, query, or fragment. */
+            endpoint: string;
+            skill_id: string | null;
+            /** @description Current body of the linked managed Skill, or null when detached. */
+            skill_body: string | null;
+            has_api_key: boolean;
+            /** @enum {string} */
+            status: "needs_api_key" | "ready" | "credential_unavailable";
+        };
+        IntegrationPatch: {
+            /** @description HTTPS base endpoint without credentials, query, or fragment. */
+            endpoint?: string;
+            skill_id?: string | null;
+            /** @description Omit to preserve. Null or blank detaches; cannot be combined with skill_id. */
+            skill_body?: string | null;
+            /** @description Omit to preserve the key at the same origin. Null clears it. */
+            api_key?: string | null;
+        };
         Agent: {
             id: string;
             /** @description Display name. */
@@ -1101,6 +1168,8 @@ export interface components {
             skill_ids?: string[];
             /** @description Ordered logical Skill attachments. Present when skill-references is advertised. */
             skill_refs?: string[];
+            /** @description Ordered selected integration IDs. Present when integrations is advertised. */
+            integration_ids?: string[];
         };
         AgentCreate: {
             /** @description Display name. Surrounding whitespace is trimmed on writes. */
@@ -1128,6 +1197,8 @@ export interface components {
             skill_ids?: string[];
             /** @description Requires skill-references. Ordered logical Skill attachments. Use one attachment field per request. */
             skill_refs?: string[];
+            /** @description Requires integrations. Omission defaults to an empty array. */
+            integration_ids?: string[];
         };
         AgentPatch: {
             /** @description Display name. Surrounding whitespace is trimmed on writes. */
@@ -1146,6 +1217,8 @@ export interface components {
             skill_ids?: string[];
             /** @description Requires skill-references. Replaces the full ordered attachment list. Use one attachment field per request. */
             skill_refs?: string[];
+            /** @description Requires integrations. Omission preserves the selection. An empty array clears it. */
+            integration_ids?: string[];
         };
         AgentPage: {
             items: components["schemas"]["Agent"][];
@@ -1521,7 +1594,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "integrations")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -3298,6 +3371,122 @@ export interface operations {
             };
             502: components["responses"]["BackendModelCatalogBadResponse"];
             503: components["responses"]["BackendModelCatalogUnavailable"];
+        };
+    };
+    listIntegrations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Available integrations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Integration"][];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Capability unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getIntegration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Integration settings and local configuration status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Integration"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Unknown integration (integration_not_found) or capability unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateIntegration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/merge-patch+json": components["schemas"]["IntegrationPatch"];
+            };
+        };
+        responses: {
+            /** @description Integration settings and local configuration status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Integration"];
+                };
+            };
+            /** @description Invalid fields, endpoint, or Skill reference (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Unknown integration (integration_not_found) or capability unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential storage unavailable (integration_credential_unavailable) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     listAgents: {
