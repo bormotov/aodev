@@ -80,6 +80,13 @@ that file explicitly. Configuration layers apply in this order: built-in
 defaults, the managed file, repeated --config files from left to right,
 environment variables, then command-line options. Backend entries merge by id.
 
+Regular `run`, `chat`, and `serve` use `memory.db` in that data directory
+for persistent memory, including when `--db` moves the session database.
+Turns only read memory and search within the current workspace, project, agent,
+and user context, including system-wide entries. `run --ephemeral`,
+`chat --ephemeral`, and `serve --conformance` use deterministic stub memory
+and leave the memory database untouched.
+
 Regular aodev serve validates and writes file settings to the managed file.
 Changed files are published atomically and the previous ten versions are kept
 as numbered backups. Use --config-no-save for one-off inputs. Current-directory

@@ -2,9 +2,8 @@ import re
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, timedelta
 
-from aodev_core.authors import builtin_tool_author, memory_author
+from aodev_core.authors import builtin_tool_author
 from aodev_core.domain import (
-    DEFAULT_MEMORY_SCOPE,
     AgentConfig,
     Author,
     BackendStatus,
@@ -12,8 +11,6 @@ from aodev_core.domain import (
     CompletionChunk,
     CompletionRequest,
     Done,
-    MemoryRecord,
-    MemoryScope,
     Message,
     Page,
     Session,
@@ -44,6 +41,7 @@ from aodev_core.protocols import (
     ToolRegistry,
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+from helpers import FakeMemory
 
 
 class FakeBackend:
@@ -102,23 +100,6 @@ class FakeStore:
         return prefix
 
     async def aclose(self) -> None:
-        return None
-
-
-class FakeMemory:
-    author = memory_author("fake-memory")
-
-    async def recall(
-        self,
-        query: str,
-        limit: int,
-        *,
-        project_id: str | None = None,
-        scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
-    ) -> Sequence[MemoryRecord]:
-        return ()
-
-    async def remember(self, record: MemoryRecord) -> None:
         return None
 
 

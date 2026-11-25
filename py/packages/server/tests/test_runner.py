@@ -18,14 +18,13 @@ import httpx
 import pytest
 from aodev_core.authors import agent_author, local_human_author, runtime_author
 from aodev_core.domain import (
-    DEFAULT_MEMORY_SCOPE,
     Agent,
     AgentConfig,
     Author,
     Capabilities,
     Completion,
     Done,
-    MemoryScope,
+    MemoryMode,
     Project,
     Skill,
     TextDelta,
@@ -213,7 +212,7 @@ def _build_runner(
     settings=None,
     tools=None,
     workspace_root=None,
-    default_memory_scope=DEFAULT_MEMORY_SCOPE,
+    default_memory_mode=MemoryMode.relevant,
 ) -> TurnRunner:
     return TurnRunner(
         store=store,
@@ -221,7 +220,7 @@ def _build_runner(
         backends=backends or {},
         tools=tools if tools is not None else FakeTools(),
         workspace_root=workspace_root,
-        default_memory_scope=default_memory_scope,
+        default_memory_mode=default_memory_mode,
         clock=clock or _utc_clock(),
         ids=Uuid4IdGenerator(),
         settings=settings or _settings(),
@@ -949,7 +948,7 @@ async def test_disk_skill_is_turn_scoped_and_reloaded_on_next_turn(tmp_path, mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("default_scope", [MemoryScope.project, MemoryScope.all])
+@pytest.mark.parametrize("default_scope", [MemoryMode.relevant, MemoryMode.all])
 async def test_reopened_project_and_projectless_sessions_use_server_context(
     tmp_path, monkeypatch, default_scope
 ):
@@ -994,21 +993,30 @@ async def test_reopened_project_and_projectless_sessions_use_server_context(
     reopened = SqliteSessionStore(path)
     backend = CapturingBackend()
     recalls = []
-    stub_recall = StubMemory.recall
+    stub_search = StubMemory.search
 
-    async def record_recall(self, query, limit, *, project_id, scope):
-        recalls.append((project_id, scope))
-        return await stub_recall(self, query, limit, project_id=project_id, scope=scope)
+    async def record_search(self, text, limit, *, query):
+        recalls.append(
+            (
+                query.context.workspace_id,
+                query.context.project_id,
+                query.context.agent_id,
+                query.context.user_id,
+                query.mode,
+            )
+        )
+        return await stub_search(self, text, limit, query=query)
 
-    monkeypatch.setattr(StubMemory, "recall", record_recall)
+    monkeypatch.setattr(StubMemory, "search", record_search)
     runner = _build_runner(
         store=reopened,
         backends={"stub": backend},
         workspace_root=workspace,
-        default_memory_scope=default_scope,
+        default_memory_mode=default_scope,
     )
     project_turn = await runner.start_turn(
-        project_session.id, _user_message("project", "u-project")
+        project_session.id,
+        replace(_user_message("project", "u-project"), author=Author("human", "viewer")),
     )
     assert (await _wait_for_terminal(runner, project_turn.id)).status == "finished"
     projectless_turn = await runner.start_turn(
@@ -1019,7 +1027,18 @@ async def test_reopened_project_and_projectless_sessions_use_server_context(
     projectless_prompt = "\n".join(message.text for message in backend.requests[1].messages)
     assert "Project instructions" in project_prompt
     assert "Project instructions" not in projectless_prompt
-    assert recalls == [(project.id, default_scope), (None, MemoryScope.all)]
+    project_root.rename(workspace / "renamed-project")
+    directoryless_turn = await runner.start_turn(
+        project_session.id, _user_message("project", "u-missing-directory")
+    )
+    assert (await _wait_for_terminal(runner, directoryless_turn.id)).status == "finished"
+    directoryless_prompt = "\n".join(message.text for message in backend.requests[2].messages)
+    assert "Project instructions" not in directoryless_prompt
+    assert recalls == [
+        (context.workspace_id, project.id, agent.id, "viewer", default_scope),
+        (context.workspace_id, None, agent.id, None, default_scope),
+        (context.workspace_id, project.id, agent.id, None, default_scope),
+    ]
     await runner.shutdown(grace_seconds=0)
     await reopened.aclose()
     await store.aclose()

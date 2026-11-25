@@ -1496,14 +1496,11 @@ def test_config_disabled_default_stays_visible_and_existing_session_fails_unavai
 
 
 def test_memory_recall_failure_source_is_persisted():
-    class FailingMemory:
+    class FailingMemory(StubMemory):
         author = Author(kind="memory", id="test-memory")
 
-        async def recall(self, query, limit, *, project_id, scope):
+        async def search(self, text, limit, *, query):
             raise RuntimeError("recall unavailable")
-
-        async def remember(self, record):
-            return None
 
     backend = FakeBackend(completions=[Completion(content="must not run")])
     client = TestClient(_build_app(backends={"stub": backend}, memory_obj=FailingMemory()))

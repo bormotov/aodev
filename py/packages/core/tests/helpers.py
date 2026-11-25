@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from aodev_core.authors import builtin_tool_author, memory_author
 from aodev_core.domain import (
-    DEFAULT_MEMORY_SCOPE,
+    DEFAULT_MEMORY_QUERY,
     AgentConfig,
     Author,
     Capabilities,
@@ -15,8 +15,10 @@ from aodev_core.domain import (
     CompletionChunk,
     CompletionRequest,
     Done,
+    MemoryInput,
+    MemoryPatch,
+    MemoryQuery,
     MemoryRecord,
-    MemoryScope,
     Message,
     Page,
     ReasoningDelta,
@@ -37,7 +39,6 @@ from aodev_core.errors import (
     SessionNotFound,
     ToolNotFound,
 )
-from aodev_core.memory import scope_memory_matches
 
 
 class FakeClock:
@@ -176,9 +177,9 @@ class FakeStore:
 
 
 class FakeMemory:
-    author = memory_author("fake-memory")
-
     """A memory that records calls and returns fixed records."""
+
+    author = memory_author("fake-memory")
 
     def __init__(
         self,
@@ -187,24 +188,45 @@ class FakeMemory:
     ) -> None:
         self.records = tuple(records)
         self.error = error
-        self.recalls: list[tuple[str, int, str | None, MemoryScope]] = []
-        self.remembered: list[MemoryRecord] = []
+        self.recalls: list[tuple[str, int, MemoryQuery]] = []
+        self.remembered: list[MemoryInput] = []
 
-    async def recall(
-        self,
-        query: str,
-        limit: int,
-        *,
-        project_id: str | None = None,
-        scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
+    async def add(self, entry: MemoryInput) -> MemoryRecord:
+        self.remembered.append(entry)
+        timestamp = FakeClock().now().isoformat()
+        return MemoryRecord(
+            str(len(self.remembered)),
+            entry.text,
+            timestamp,
+            timestamp,
+            scope=entry.scope,
+            source=entry.source,
+            metadata=entry.metadata,
+        )
+
+    async def get(
+        self, memory_id: str, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
+    ) -> MemoryRecord:
+        raise AssertionError("unexpected memory get")
+
+    async def search(
+        self, text: str, limit: int, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
     ) -> Sequence[MemoryRecord]:
-        self.recalls.append((query, limit, project_id, scope))
+        self.recalls.append((text, limit, query))
         if self.error is not None:
             raise self.error
-        return scope_memory_matches(self.records, limit, project_id=project_id, scope=scope)
+        return self.records[:limit]
 
-    async def remember(self, record: MemoryRecord) -> None:
-        self.remembered.append(record)
+    async def update(self, memory_id: str, patch: MemoryPatch) -> MemoryRecord:
+        raise AssertionError("unexpected memory update")
+
+    async def delete(self, memory_id: str) -> None:
+        raise AssertionError("unexpected memory delete")
+
+    async def list(
+        self, limit: int, cursor: str | None = None, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
+    ) -> Page[MemoryRecord]:
+        raise AssertionError("unexpected memory list")
 
 
 class RecordingTool:

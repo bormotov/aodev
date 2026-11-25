@@ -5,8 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from aodev_core.domain import DEFAULT_MEMORY_SCOPE, AgentConfig, MemoryScope, SkillContext
+from aodev_core.domain import AgentConfig, MemoryMode, SkillContext
 from aodev_core.loop import AgentLoop
+from aodev_core.protocols import Memory
+from aodev_store import StubMemory
 
 from aodev_server.composition import (
     backend_model_bindings,
@@ -50,7 +52,8 @@ async def build_graph(
     write_enabled: bool = False,
     skill_context: SkillContext | None = None,
     skill_workspace_roots: tuple[Path, ...] = (),
-    default_memory_scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
+    memory: Memory | None = None,
+    default_memory_mode: MemoryMode = MemoryMode.relevant,
 ) -> Graph:
     """Build the agent graph from a resolved backend configuration.
 
@@ -62,16 +65,18 @@ async def build_graph(
     workspace root drive which tools are advertised.
     """
 
-    services = build_services(backends, store)
+    services = build_services(backends, store, memory if memory is not None else StubMemory())
     backend = backends.select(backend_id)
     tools = build_tools(backend, workspace_root, exec_enabled, edit_enabled, write_enabled)
+    default = resolve_skill_context(workspace_root, skill_context)
     loop = build_loop(
         services,
         backend_id,
         tools=tools,
         system_prompt=system_prompt,
         max_steps=max_steps,
-        default_memory_scope=default_memory_scope,
+        default_memory_mode=default_memory_mode,
+        workspace_id=default.workspace_id,
     )
     backend_models = backend_model_bindings({config.id: config for config in backends.configs})
     if session_id is not None:
@@ -95,7 +100,6 @@ async def build_graph(
             backend_models=backend_models,
         )
         session = await store.create(agent, title=title)
-    default = resolve_skill_context(workspace_root, skill_context)
     context = await session_skill_context(
         store, session, default, project_workspace_roots(default, skill_workspace_roots)
     )

@@ -21,11 +21,10 @@ from typing import Any
 
 from aodev_core.authors import local_human_author
 from aodev_core.domain import (
-    DEFAULT_MEMORY_SCOPE,
     Agent,
     Author,
     BackendConfig,
-    MemoryScope,
+    MemoryMode,
     Project,
     SessionSummary,
     Skill,
@@ -63,7 +62,7 @@ from aodev_core.protocols import (
     TurnStore,
 )
 from aodev_core.skill_refs import SkillRef, managed_skill_paths
-from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
+from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from loguru import logger
 from pydantic import ValidationError
 from starlette.applications import Starlette
@@ -572,6 +571,8 @@ def _storage_inventory(store: SessionStore) -> dict[str, Any]:
 def _memory_inventory(memory: Any) -> dict[str, Any]:
     """Report the running memory implementation from the composed memory object."""
 
+    if isinstance(memory, SqliteMemoryStore):
+        return {"implementation": "sqlite", "details": {}}
     if isinstance(memory, StubMemory):
         return {"implementation": "in-memory", "details": {}}
     return {"implementation": "unknown", "details": {}}
@@ -635,7 +636,7 @@ def create_app(
     edit_enabled: bool = False,
     write_enabled: bool = False,
     memory_obj: Any = None,
-    default_memory_scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
+    default_memory_mode: MemoryMode = MemoryMode.relevant,
     config_snapshot: ConfigSnapshot | None = None,
     system_config: SystemConfig | None = None,
     system_config_sources: SystemConfigSources | None = None,
@@ -672,7 +673,7 @@ def create_app(
         turn_store=turn_store,
         backends=backends,
         memory=memory_obj,
-        default_memory_scope=default_memory_scope,
+        default_memory_mode=default_memory_mode,
         tools=tools,
         workspace_root=workspace_root,
         skill_context=resolved_skill_context,

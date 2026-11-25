@@ -41,7 +41,12 @@ DOMAIN_OBJECTS = [
     BackendConfig(id="stub", kind="stub"),
     AgentConfig(id="agent-1", name="default"),
     Session(id="session-1"),
-    MemoryRecord(id="memory-1", text="a fact"),
+    MemoryRecord(
+        id="memory-1",
+        text="a fact",
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    ),
 ]
 
 

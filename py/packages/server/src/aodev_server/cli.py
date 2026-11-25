@@ -22,7 +22,7 @@ import typer
 import uvicorn
 from aodev_core.authors import AGENT_KIND
 from aodev_core.domain import BackendConfig, ReasoningPart, SkillContext, TextPart
-from aodev_core.errors import AmbiguousSessionId, SessionNotFound
+from aodev_core.errors import AmbiguousSessionId, SessionNotFound, StorageError
 from aodev_core.events import (
     AgentEvent,
     ModelDelta,
@@ -35,7 +35,7 @@ from aodev_core.logging import (
     setup_logging,
 )
 from aodev_core.protocols import BackendHealth, InferenceBackend, ProjectStore
-from aodev_store import InMemorySessionStore, SqliteSessionStore
+from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from loguru import logger
 
 from aodev_server import hf_cache
@@ -46,14 +46,12 @@ from aodev_server.config import (
     DEFAULT_BACKEND_ID,
     ConfigError,
     ServerSettings,
-    load_backends,
     load_backends_from_data,
     load_server_settings_from_toml,
     load_workspace_edit_enabled,
     load_workspace_exec_enabled,
     load_workspace_root,
     load_workspace_write_enabled,
-    resolve_db_path,
     resolve_db_path_from_data,
     validate_bind_address,
 )
@@ -431,26 +429,37 @@ def _route_uvicorn_logging_to_loguru() -> None:
 def _build_store(
     db: Path | None,
     ephemeral: bool,
-    config_path: ResolvedConfiguration | str | Path | None,
-):
+    config: ResolvedConfiguration,
+) -> InMemorySessionStore | SqliteSessionStore:
     """Build the session store: in-memory under --ephemeral, SQLite otherwise."""
 
     if ephemeral:
         return InMemorySessionStore()
-    if isinstance(config_path, ResolvedConfiguration):
-        db_path = resolve_db_path_from_data(db, config_path.values, config_path.default_db_path)
-    else:
-        db_path = resolve_db_path(db, config_path)
-    return SqliteSessionStore(db_path)
+    return SqliteSessionStore(resolve_db_path_from_data(db, config.values, config.default_db_path))
 
 
 def _skill_workspace_roots(config: ResolvedConfiguration) -> tuple[Path, ...]:
     return tuple(Path(path) for path in config.get("disk_skills", "workspace_roots", default=()))
 
 
+def _memory_path(data_dir: Path, session_path: Path) -> Path:
+    memory_path = data_dir / "memory.db"
+    try:
+        alias = memory_path.resolve() == session_path.resolve()
+        if not alias:
+            alias = memory_path.samefile(session_path)
+    except FileNotFoundError:
+        alias = False
+    except (OSError, RuntimeError) as exc:
+        raise ConfigError(f"cannot resolve session and memory database paths: {exc}") from exc
+    if alias:
+        raise ConfigError("session database path must differ from the memory database path")
+    return memory_path
+
+
 async def _load_graph(
     backend_id: str,
-    config_path: ResolvedConfiguration | str | None,
+    config: ResolvedConfiguration,
     system_prompt: str,
     max_steps: int | None,
     db: Path | None,
@@ -463,17 +472,13 @@ async def _load_graph(
 
     Raises ConfigError (exit 2) for unknown or ambiguous session references.
 
-    Returns ``(graph, loaded, store, workspace_root)`` so callers that rebuild
-    the loop per input (notably ``chat``) can rebuild it with a fresh registry.
+    Return the graph and its dependencies so chat can rebuild the tool
+    registry while retaining the same memory adapter.
     """
 
-    if isinstance(config_path, ResolvedConfiguration):
-        loaded = load_backends_from_data(config_path.values)
-        config_data = config_path.values
-    else:
-        loaded = load_backends(config_path)
-        config_data = config_path
-    store = _build_store(db, ephemeral, config_path)
+    config_data = config.values
+    loaded = load_backends_from_data(config_data)
+    store = _build_store(db, ephemeral, config)
     workspace_root = load_workspace_root(config_data)
     exec_enabled = load_workspace_exec_enabled(config_data)
     edit_enabled = load_workspace_edit_enabled(config_data)
@@ -482,6 +487,11 @@ async def _load_graph(
     session_id: str | None = None
     if session is not None and last:
         raise ConfigError("--session and --last are mutually exclusive")
+    if isinstance(store, SqliteSessionStore):
+        memory = SqliteMemoryStore(_memory_path(config.data_dir, store.db_path))
+        await memory.initialize()
+    else:
+        memory = StubMemory()
     if session is not None:
         try:
             session_id = await store.resolve_id(session)
@@ -502,16 +512,13 @@ async def _load_graph(
         session_id=session_id,
         title=title,
         workspace_root=workspace_root,
-        skill_workspace_roots=(
-            _skill_workspace_roots(config_path)
-            if isinstance(config_path, ResolvedConfiguration)
-            else ()
-        ),
+        skill_workspace_roots=_skill_workspace_roots(config),
+        memory=memory,
         exec_enabled=exec_enabled,
         edit_enabled=edit_enabled,
         write_enabled=write_enabled,
     )
-    return graph, loaded, store, workspace_root
+    return graph, loaded, store, memory, workspace_root
 
 
 async def _run_turn(
@@ -585,7 +592,7 @@ def run(
 
     is_new = session is None and not last
     try:
-        graph, _loaded, _store, _root = asyncio.run(
+        graph, _loaded, _store, _memory, _root = asyncio.run(
             _load_graph(
                 backend,
                 resolved,
@@ -601,6 +608,9 @@ def run(
     except ConfigError as exc:
         _echo_error(f"configuration error: {exc}")
         raise typer.Exit(2) from None
+    except StorageError as exc:
+        _echo_error(str(exc))
+        raise typer.Exit(1) from None
 
     if is_new:
         _echo_service(f"session {graph.session_id}")
@@ -644,7 +654,7 @@ def chat(
         raise typer.Exit(2)
 
     try:
-        graph, loaded, store, workspace_root = asyncio.run(
+        graph, loaded, store, memory, workspace_root = asyncio.run(
             _load_graph(
                 backend,
                 resolved,
@@ -660,6 +670,9 @@ def chat(
     except ConfigError as exc:
         _echo_error(f"configuration error: {exc}")
         raise typer.Exit(2) from None
+    except StorageError as exc:
+        _echo_error(str(exc))
+        raise typer.Exit(1) from None
 
     session_id = graph.session_id
     skill_workspace_roots = _skill_workspace_roots(resolved)
@@ -688,6 +701,7 @@ def chat(
                     title=None,
                     workspace_root=workspace_root,
                     skill_workspace_roots=skill_workspace_roots,
+                    memory=memory,
                     exec_enabled=exec_enabled,
                     edit_enabled=edit_enabled,
                     write_enabled=write_enabled,
@@ -1132,6 +1146,13 @@ def serve(
         validate_configuration_relationships(
             configuration.values, auth_enabled=not (no_auth or conformance)
         )
+        db_path = resolve_db_path_from_data(db, configuration.values, configuration.default_db_path)
+        startup["db_path"] = db_path
+        startup["memory"] = (
+            StubMemory()
+            if conformance
+            else SqliteMemoryStore(_memory_path(configuration.data_dir, db_path))
+        )
         startup["loaded"] = load_backends_from_data(configuration.values)
         startup["settings"] = load_server_settings_from_toml(
             configuration.values,
@@ -1139,9 +1160,7 @@ def serve(
             port=port,
             token_env=token_env,
             no_auth=no_auth or conformance,
-            db_path=resolve_db_path_from_data(
-                db, configuration.values, configuration.default_db_path
-            ),
+            db_path=db_path,
             web_dir=web_dir,
         )
         validate_bind_address(
@@ -1175,14 +1194,15 @@ def serve(
 
     loaded = startup["loaded"]
 
-    store = (
-        InMemorySessionStore()
-        if conformance
-        else SqliteSessionStore(
-            resolve_db_path_from_data(db, resolved.values, resolved.default_db_path)
-        )
-    )
-    services = build_services(loaded, store)
+    memory = startup["memory"]
+    if isinstance(memory, SqliteMemoryStore):
+        try:
+            asyncio.run(memory.initialize())
+        except StorageError as exc:
+            _echo_error(str(exc))
+            raise typer.Exit(1) from None
+    store = InMemorySessionStore() if conformance else SqliteSessionStore(startup["db_path"])
+    services = build_services(loaded, store, memory)
     turn_store = store
     workspace_root = load_workspace_root(resolved.values)
     exec_enabled = load_workspace_exec_enabled(resolved.values)

@@ -613,14 +613,73 @@ class Session:
     project_id: str | None = None
 
 
-class MemoryScope(StrEnum):
+class MemoryMode(StrEnum):
     """Selects the set of memory entries eligible for recall."""
 
-    project = "project"
+    relevant = "relevant"
     all = "all"
 
 
-DEFAULT_MEMORY_SCOPE = MemoryScope.project
+class MemoryScopeKind(StrEnum):
+    system = "system"
+    workspace = "workspace"
+    project = "project"
+    agent = "agent"
+    user = "user"
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryScope:
+    kind: MemoryScopeKind = MemoryScopeKind.system
+    binding_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind == MemoryScopeKind.system:
+            if self.binding_id is not None:
+                raise ValueError("system memory has no binding ID")
+        elif not self.binding_id:
+            raise ValueError("scoped memory requires a binding ID")
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryContext:
+    workspace_id: str | None = None
+    project_id: str | None = None
+    agent_id: str | None = None
+    user_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryQuery:
+    context: MemoryContext = MemoryContext()
+    mode: MemoryMode = MemoryMode.relevant
+    include_deleted: bool = False
+
+
+DEFAULT_MEMORY_QUERY = MemoryQuery()
+
+
+@dataclass(frozen=True, slots=True)
+class MemorySource:
+    agent_id: str | None = None
+    session_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryInput:
+    text: str
+    scope: MemoryScope = MemoryScope()
+    source: MemorySource = MemorySource()
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryPatch:
+    """Supplied fields replace the current values."""
+
+    text: str | None = None
+    scope: MemoryScope | None = None
+    metadata: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -629,7 +688,12 @@ class MemoryRecord:
 
     id: str
     text: str
-    project_id: str | None = None
+    created_at: str
+    updated_at: str
+    scope: MemoryScope = MemoryScope()
+    source: MemorySource = MemorySource()
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+    deleted_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

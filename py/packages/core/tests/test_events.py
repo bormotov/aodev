@@ -30,7 +30,17 @@ AUTHOR = agent_author("agent-1")
 
 EVENTS = [
     TurnStarted(turn_id="turn-1", session_id="session-1", agent_id="agent-1"),
-    MemoryRecalled(records=(MemoryRecord(id="memory-1", text="fact"),), author=AUTHOR),
+    MemoryRecalled(
+        records=(
+            MemoryRecord(
+                id="memory-1",
+                text="fact",
+                created_at="2026-01-01T00:00:00+00:00",
+                updated_at="2026-01-01T00:00:00+00:00",
+            ),
+        ),
+        author=AUTHOR,
+    ),
     ModelRequested(step=1, message_count=2, author=AUTHOR),
     ModelDelta(step=1, text="hel", author=AUTHOR),
     ModelResponded(

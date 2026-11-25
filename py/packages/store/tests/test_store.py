@@ -5,8 +5,10 @@ from aodev_core.domain import (
     Agent,
     AgentConfig,
     AssistantMessage,
-    MemoryRecord,
-    MemoryScope,
+    MemoryContext,
+    MemoryInput,
+    MemoryMode,
+    MemoryQuery,
     Skill,
     TextPart,
     UserMessage,
@@ -112,19 +114,21 @@ async def test_append_to_unknown_session_raises_session_not_found(agent: AgentCo
 async def test_recall_echoes_query_and_limit() -> None:
     memory = StubMemory()
 
-    records = await memory.recall("hello", 3)
+    records = await memory.search("hello", 3)
 
     assert len(records) == 1
     assert "hello" in records[0].text
     assert "3" in records[0].text
-    assert records == await memory.recall("hello", 3)
-    assert records == await memory.recall("hello", 3, project_id="project", scope=MemoryScope.all)
+    assert records == await memory.search("hello", 3)
+    assert records == await memory.search(
+        "hello", 3, query=MemoryQuery(MemoryContext(project_id="project"), MemoryMode.all)
+    )
 
 
 async def test_remember_writes_nothing() -> None:
     memory = StubMemory()
-    before = await memory.recall("hello", 3)
+    before = await memory.search("hello", 3)
 
-    await memory.remember(MemoryRecord(id="memory-1", text="a fact"))
+    await memory.add(MemoryInput("a fact"))
 
-    assert await memory.recall("hello", 3) == before
+    assert await memory.search("hello", 3) == before

@@ -19,7 +19,6 @@ from aodev_core.authors import (
     runtime_author,
 )
 from aodev_core.domain import (
-    DEFAULT_MEMORY_SCOPE,
     AgentConfig,
     AssistantMessage,
     Author,
@@ -27,8 +26,10 @@ from aodev_core.domain import (
     CompletionRequest,
     Done,
     GenerationInfo,
+    MemoryContext,
+    MemoryMode,
+    MemoryQuery,
     MemoryRecord,
-    MemoryScope,
     Message,
     ReasoningDelta,
     ReasoningPart,
@@ -46,6 +47,7 @@ from aodev_core.domain import (
 from aodev_core.errors import (
     BackendError,
     BackendErrorKind,
+    ProjectNotFound,
     SessionConflict,
     SessionNotFound,
     StorageError,
@@ -70,6 +72,7 @@ from aodev_core.protocols import (
     IdGenerator,
     InferenceBackend,
     Memory,
+    ProjectStore,
     SessionStore,
     Tool,
     ToolRegistry,
@@ -98,12 +101,14 @@ class AgentLoop:
         clock: Clock | None = None,
         ids: IdGenerator | None = None,
         *,
-        default_memory_scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
+        default_memory_mode: MemoryMode = MemoryMode.relevant,
+        workspace_id: str | None = None,
     ) -> None:
         self._backend = backend
         self._sessions = sessions
         self._memory = memory
-        self._default_memory_scope = default_memory_scope
+        self._default_memory_mode = default_memory_mode
+        self._workspace_id = workspace_id
         self._tools = tools
         self._clock = clock or SystemClock()
         self._ids = ids or Uuid4IdGenerator()
@@ -202,15 +207,34 @@ class AgentLoop:
             messages.append(user_message)
             expected_count += 1
 
+        workspace_id = self._workspace_id if session.project_id is None else None
+        if session.project_id is not None and isinstance(self._sessions, ProjectStore):
+            try:
+                project = await self._sessions.get_project(session.project_id)
+                workspace_id = project.workspace_id
+            except ProjectNotFound:
+                pass
+            except StorageError as exc:
+                yield self._failure(
+                    log,
+                    TurnFailureReason.STORAGE_ERROR,
+                    _failure_detail(exc),
+                    source=runtime_author("session-store"),
+                )
+                return
+
         recall_author = self._memory.author
-        scope = self._default_memory_scope if session.project_id is not None else MemoryScope.all
+        user_id = user_message.author.id if user_message.author is not None else None
+        query = MemoryQuery(
+            context=MemoryContext(workspace_id, session.project_id, agent.id, user_id),
+            mode=self._default_memory_mode,
+        )
         try:
             records = tuple(
-                await self._memory.recall(
+                await self._memory.search(
                     user_message.text,
                     MEMORY_RECALL_LIMIT,
-                    project_id=session.project_id,
-                    scope=scope,
+                    query=query,
                 )
             )
         except asyncio.CancelledError:

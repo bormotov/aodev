@@ -27,7 +27,7 @@ event.
 
 ### Requirement: The prompt is built from the agent, recalled memory and session history
 
-A turn SHALL load the session and resolve its referenced agent's current configuration and effective attached Skills in the session context once at turn start. It SHALL append the user message to history, recall memory exactly once with the user input as the query and a default limit of three records, passing the stored session project and effective memory scope, and build the backend prompt from the resolved agent system prompt, effective attached Skills' names, descriptions, and origins, one system message when memory records are returned, and session history in order. The effective agent system prompt and Skill summaries SHALL be assembled in one place from that turn's resolved configuration. Skill bodies MUST NOT be included in the initial prompt; the model SHALL be able to load an attached Skill's current body on demand through an implementation-defined mechanism that uses the same effective Skill set as the catalog. The successful recall event SHALL carry the configured memory implementation's stable author identity of kind `memory`. Recalled records SHALL remain transient.
+A turn SHALL load the session and resolve its referenced agent's current configuration and effective attached Skills in the session context once at turn start. It SHALL append the user message to history, recall memory exactly once with the user input as the query and a default limit of three records, passing the resolved turn context and effective memory mode, and build the backend prompt from the resolved agent system prompt, effective attached Skills' names, descriptions, and origins, one system message when memory records are returned, and session history in order. The effective agent system prompt and Skill summaries SHALL be assembled in one place from that turn's resolved configuration. Skill bodies MUST NOT be included in the initial prompt; the model SHALL be able to load an attached Skill's current body on demand through an implementation-defined mechanism that uses the same effective Skill set as the catalog. The successful recall event SHALL carry the configured memory implementation's stable author identity of kind `memory`. Recalled records SHALL remain transient.
 
 #### Scenario: Prompt composition
 
@@ -76,22 +76,32 @@ A turn SHALL load the session and resolve its referenced agent's current configu
 
 ### Requirement: Turn recall uses one shared default memory scope
 
-Turn recall SHALL use a single runtime default scope setting, initially project scope. Project sessions SHALL use that configured value for automatic recall. Projectless sessions SHALL use all-memory scope without project ranking.
+Turn recall SHALL use a single runtime default mode, initially relevant, for every session. Its context SHALL use the stored session project ID and that project's owning workspace, or the active configured workspace for projectless sessions, along with the resolved turn agent ID and the persisted user message author ID. Missing IDs SHALL remain absent. Project membership SHALL survive missing or unavailable project directories.
 
 #### Scenario: Default recall for a project session
 
 - **WHEN** a turn starts in a project session with the initial default
-- **THEN** it queries memory once with the session's stored project ID and project scope
+- **THEN** it queries memory once with the session's stored project ID, its owning workspace ID, the turn agent and user IDs, and relevant mode
 
 #### Scenario: The configured default is all-memory
 
-- **WHEN** the shared default is set to all-memory and a turn starts in a project session
-- **THEN** it queries memory once with all-memory scope and the session's project ID for ranking
+- **WHEN** the shared default is set to all-memory and a turn starts
+- **THEN** it queries memory once in all-memory mode with the available context IDs for ranking
 
 #### Scenario: Projectless turn with project scope configured
 
-- **WHEN** a projectless session starts a turn with the default set to project scope
-- **THEN** it queries memory once with all-memory scope and no project ID
+- **WHEN** a projectless session starts a turn with a configured workspace and relevant mode
+- **THEN** it queries memory once in relevant mode with the active workspace, agent, and user IDs and no project ID
+
+#### Scenario: A project's directory is unavailable
+
+- **WHEN** a turn starts for a session whose project still exists but has no usable directory
+- **THEN** memory still receives the stored project ID and owning workspace ID
+
+#### Scenario: The user differs from the implicit local human
+
+- **WHEN** a server turn persists a user message for the current viewer
+- **THEN** memory uses that message's actual author ID for the user binding
 
 ### Requirement: Generation honors the captured backend and model binding
 

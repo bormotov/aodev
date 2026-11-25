@@ -136,12 +136,14 @@ Rules for changing the API contract:
 - The agent loop lives in `core` and talks to the outside world only through small interfaces
   (protocols/ABCs) for inference, tools, memory and storage. This keeps the MVP testable without a
   model and makes a later Rust port mechanical.
-- Memory uses the stored session's optional project ID to label internal writes and scope recall.
-  Unlabeled records are global. The internal `default_memory_scope` setting defaults to `project`
-  for both CLI and server composition. Project scope includes the session's project and global
-  matches in their usual order. The `all` scope ranks the session's project first, preserving
-  match order within each group. Projectless sessions query all memory in the usual order.
-  Turns only read memory. The shipped stub returns a deterministic echo and discards writes.
+- Memory uses an asynchronous add, get, search, update, delete and list interface in core. Regular
+  CLI and server turns share SQLite FTS5 memory in `<data-dir>/memory.db`, independently of session
+  database overrides. Records carry scope, source agent and session IDs when known, and metadata.
+  Internal session writes default to the stored project or to system scope for projectless sessions.
+  The runtime defaults to relevant recall for every session, including system, matching workspace
+  and project, and independently matching agent or user entries. Explicit all-memory mode ranks the
+  current project first, then matching workspace, agent and user entries. Deleted entries are hidden
+  by default. Turns only read memory. Ephemeral CLI and conformance turns use deterministic stub memory.
 - Async by default for anything that does I/O. Type hints everywhere.
 - Logging: all Python components log through **loguru**. `aodev_core.logging.setup_logging(log_file,
   level, console, colorize)` is the only place that configures sinks; each entry point calls it once
@@ -171,7 +173,8 @@ Rules for changing the API contract:
   option. `AODEV_LOG_FILE` and `AODEV_LOG_LEVEL` are the environment fallbacks.
 - Configuration layers apply in order: code defaults, <data-dir>/aodev.toml, each repeatable
   --config PATH file from left to right, AODEV_* environment overrides, then CLI options. The data
-  directory comes from --data-dir, AODEV_DATA_DIR, or ./data; its default database is aodev.db.
+  directory comes from --data-dir, AODEV_DATA_DIR, or ./data. The default session database is
+  aodev.db, and the memory database is memory.db.
   Regular aodev serve validates and saves file-layer settings to the managed TOML with numbered
   prior-version backups (ten retained). Use --config-no-save for one-off inputs. Conformance mode
   never saves. Current-directory aodev.toml discovery and AODEV_CONFIG are retired.
@@ -424,7 +427,8 @@ Rules for changing the API contract:
   the fallback, and a tool result keeps its `(reply to <call id>)` reference alongside its label.
   JSON views and exports carry each message's full `author`. JSON exports preserve typed parts and
   Markdown exports include quoted reasoning. `aodev db info`
-  reports database details. `--ephemeral` selects the in-memory store and leaves no file behind.
+  reports session database details. `--ephemeral` selects the in-memory session store and stub
+  memory and leaves the persistent databases untouched.
 
 ## 6. Rust (`cargo`)
 

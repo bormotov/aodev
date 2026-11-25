@@ -48,6 +48,14 @@ class SessionNotFound(LookupError):
         super().__init__(f"session not found: {session_id}")
 
 
+class MemoryNotFound(LookupError):
+    """Raised when the requested memory entry is missing or ineligible."""
+
+    def __init__(self, memory_id: str) -> None:
+        self.memory_id = memory_id
+        super().__init__(f"memory entry not found: {memory_id}")
+
+
 class AgentNotFound(LookupError):
     """Raised when the requested agent does not exist."""
 

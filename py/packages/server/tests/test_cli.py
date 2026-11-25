@@ -1,17 +1,26 @@
 """Tests for the `aodev` CLI."""
 
+import asyncio
 import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from aodev_core.authors import agent_author
-from aodev_core.domain import AgentConfig, AssistantMessage, BackendConfig, TextPart
+from aodev_core.domain import (
+    AgentConfig,
+    AssistantMessage,
+    BackendConfig,
+    MemoryInput,
+    MemoryScope,
+    MemoryScopeKind,
+    TextPart,
+)
 from aodev_core.events import ModelDelta, TurnFailed, TurnFailureReason, TurnFinished, TurnStarted
 from aodev_inference import StubInferenceBackend
 from aodev_server import cli
 from aodev_server.config import ConfigError, LoadedBackends
-from aodev_store import InMemorySessionStore
+from aodev_store import InMemorySessionStore, SqliteMemoryStore
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -33,8 +42,7 @@ def test_token_command_persists_and_rotates(tmp_path, monkeypatch):
     assert f"#token={rotated.stdout.strip()}" in link.stdout
 
 
-def test_serve_rejects_missing_web_directory(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "load_backends", lambda _config: None)
+def test_serve_rejects_missing_web_directory(tmp_path):
     result = runner.invoke(
         cli.app,
         [
@@ -287,7 +295,7 @@ async def load_graph_stub(
         session_id="s",
         project_id=None,
     )
-    return graph, make_loaded_backends(), InMemorySessionStore(), None
+    return graph, make_loaded_backends(), InMemorySessionStore(), None, None
 
 
 async def load_graph_failing(*args, **kwargs):
@@ -297,7 +305,7 @@ async def load_graph_failing(*args, **kwargs):
         session_id="s",
         project_id=None,
     )
-    return graph, make_loaded_backends(), InMemorySessionStore(), None
+    return graph, make_loaded_backends(), InMemorySessionStore(), None, None
 
 
 def make_loaded_backends():
@@ -734,7 +742,7 @@ def test_backends_check_stub_load_is_noop(tmp_path, monkeypatch):
     def fake_load(config=None):
         return loaded
 
-    monkeypatch.setattr(cli, "load_backends", fake_load)
+    monkeypatch.setattr(cli, "load_backends_from_data", fake_load)
 
     result = runner.invoke(
         app=cli.app,
@@ -973,13 +981,95 @@ def test_ephemeral_leaves_no_database_file(tmp_path):
             "--db",
             str(db),
             "--ephemeral",
+            "--data-dir",
+            str(tmp_path),
             "--log-file",
             str(tmp_path / "aodev.log"),
         ],
     )
     assert result.exit_code == 0
     assert result.stdout.strip()
+    assert "[stub-memory]" in result.stdout
     assert not os.path.exists(db)
+    assert not (tmp_path / "memory.db").exists()
+
+
+@pytest.mark.parametrize("command", [("run", "tea"), ("chat",), ("serve", "--no-auth")])
+def test_memory_path_cannot_alias_session_database(tmp_path, command):
+    result = runner.invoke(
+        cli.app,
+        [
+            *command,
+            "--data-dir",
+            str(tmp_path),
+            "--db",
+            str(tmp_path / "memory.db"),
+            "--log-file",
+            str(tmp_path / "aodev.log"),
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert "session database path must differ" in result.stderr
+    assert not (tmp_path / "memory.db").exists()
+
+
+def test_chat_uses_shared_memory_across_workspace_tool_rebuilds(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    path = data_dir / "memory.db"
+    config = tmp_path / "extra.toml"
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    config.write_text(f'[workspace]\nroot = "{workspace}"\n', encoding="utf-8")
+    workspace_id = cli.resolve_skill_context(workspace).workspace_id
+    assert workspace_id is not None
+    store = SqliteMemoryStore(path)
+
+    async def seed() -> None:
+        await store.add(
+            MemoryInput(
+                "sencha gyokuro are green teas",
+                MemoryScope(MemoryScopeKind.workspace, workspace_id),
+            )
+        )
+        await store.add(
+            MemoryInput("sencha unrelatedproject", MemoryScope(MemoryScopeKind.project, "other"))
+        )
+
+    asyncio.run(seed())
+    searches = []
+    search = SqliteMemoryStore.search
+
+    async def capture(self, text, limit, *, query):
+        matches = await search(self, text, limit, query=query)
+        searches.append((self, [record.text for record in matches]))
+        return matches
+
+    monkeypatch.setattr(SqliteMemoryStore, "search", capture)
+    db = tmp_path / "override" / "sessions.db"
+    args = [
+        "--data-dir",
+        str(data_dir),
+        "--db",
+        str(db),
+        "--config",
+        str(config),
+        "--log-file",
+        str(tmp_path / "aodev.log"),
+    ]
+    result = runner.invoke(cli.app, ["chat", *args], input="sencha\ngyokuro\n")
+    assert result.exit_code == 0, result.output
+    assert "system: sencha gyokuro are green teas" in result.stdout
+    assert "unrelatedproject" not in result.stdout
+    assert len(searches) == 2 and searches[0][0] is searches[1][0]
+    assert [texts for _, texts in searches] == [["sencha gyokuro are green teas"]] * 2
+    assert db.exists()
+    assert not (db.parent / "memory.db").exists()
+
+    snapshot = path.read_bytes()
+    ephemeral = runner.invoke(cli.app, ["run", "sencha", *args, "--ephemeral"])
+    assert ephemeral.exit_code == 0, ephemeral.output
+    assert "[stub-memory]" in ephemeral.stdout
+    assert path.read_bytes() == snapshot
 
 
 def test_chat_continues_existing_session(tmp_path):
@@ -1398,6 +1488,7 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
     assert result.exit_code == 0, result.output
     managed = tmp_path / "aodev.toml"
     assert managed.exists() == (profile == "regular")
+    assert (tmp_path / "memory.db").exists() == (profile != "conformance")
     url = "/v1/system/config"
     with TestClient(applications[0], base_url="http://127.0.0.1") as client:
         capabilities = client.get("/v1/info").json()["capabilities"]
@@ -1405,6 +1496,7 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
         assert "agents" in capabilities
         assert ("system-configuration-write" in capabilities) == (profile != "conformance")
         if profile == "conformance":
+            assert client.get("/v1/inventory").json()["memory"]["implementation"] == "in-memory"
             assert "ETag" not in client.get(url).headers
             assert client.patch(url, json={}).status_code == 405
             return
@@ -1412,6 +1504,9 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
         assert unauthorized.status_code == 401
         assert unauthorized.headers["WWW-Authenticate"] == "Bearer"
         auth = {"Authorization": "Bearer configuration-test-bearer"}
+        assert (
+            client.get("/v1/inventory", headers=auth).json()["memory"]["implementation"] == "sqlite"
+        )
         tag = client.get(url, headers=auth).headers["ETag"]
         response = client.patch(
             url,

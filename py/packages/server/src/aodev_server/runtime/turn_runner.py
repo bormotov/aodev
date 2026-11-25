@@ -18,10 +18,9 @@ from pathlib import Path
 
 from aodev_core.authors import agent_author, runtime_author
 from aodev_core.domain import (
-    DEFAULT_MEMORY_SCOPE,
     AgentConfig,
     Author,
-    MemoryScope,
+    MemoryMode,
     Message,
     Session,
     SkillContext,
@@ -126,7 +125,7 @@ class TurnRunner:
         backends: Mapping[str, InferenceBackend],
         tools: ToolRegistry | None = None,
         memory: Memory | None = None,
-        default_memory_scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
+        default_memory_mode: MemoryMode = MemoryMode.relevant,
         workspace_root: Path | None = None,
         skill_context: SkillContext | None = None,
         skill_workspace_roots: tuple[Path, ...] = (),
@@ -142,7 +141,7 @@ class TurnRunner:
         self._backends = backends
         self._tools = tools
         self._memory = memory if memory is not None else StubMemory()
-        self._default_memory_scope = default_memory_scope
+        self._default_memory_mode = default_memory_mode
         self._workspace_root = workspace_root
         self._skill_context = resolve_skill_context(workspace_root, skill_context)
         self._skill_workspace_roots = project_workspace_roots(
@@ -366,7 +365,8 @@ class TurnRunner:
             tools=tools,
             clock=self._clock,
             ids=self._ids,
-            default_memory_scope=self._default_memory_scope,
+            default_memory_mode=self._default_memory_mode,
+            workspace_id=self._skill_context.workspace_id,
         )
         try:
             context = await session_skill_context(

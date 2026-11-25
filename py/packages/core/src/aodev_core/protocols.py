@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Protocol, runtime_checkable
 
 from aodev_core.domain import (
-    DEFAULT_MEMORY_SCOPE,
+    DEFAULT_MEMORY_QUERY,
     Agent,
     AgentConfig,
     Author,
@@ -19,8 +19,10 @@ from aodev_core.domain import (
     Capabilities,
     CompletionChunk,
     CompletionRequest,
+    MemoryInput,
+    MemoryPatch,
+    MemoryQuery,
     MemoryRecord,
-    MemoryScope,
     Message,
     Page,
     Project,
@@ -287,18 +289,23 @@ class Memory(Protocol):
 
     author: Author
 
-    async def recall(
-        self,
-        query: str,
-        limit: int,
-        *,
-        project_id: str | None = None,
-        scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
+    async def add(self, entry: MemoryInput) -> MemoryRecord: ...
+
+    async def get(
+        self, memory_id: str, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
+    ) -> MemoryRecord: ...
+
+    async def search(
+        self, text: str, limit: int, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
     ) -> Sequence[MemoryRecord]: ...
 
-    async def remember(self, record: MemoryRecord) -> None:
-        """Store a record whose project label has already been resolved."""
-        ...
+    async def update(self, memory_id: str, patch: MemoryPatch) -> MemoryRecord: ...
+
+    async def delete(self, memory_id: str) -> None: ...
+
+    async def list(
+        self, limit: int, cursor: str | None = None, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
+    ) -> Page[MemoryRecord]: ...
 
 
 @runtime_checkable

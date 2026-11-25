@@ -13,10 +13,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aodev_core.domain import (
-    DEFAULT_MEMORY_SCOPE,
     AgentConfig,
     BackendConfig,
-    MemoryScope,
+    MemoryMode,
     ToolMode,
 )
 from aodev_core.loop import AgentLoop
@@ -31,7 +30,6 @@ from aodev_core.protocols import (
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.tools import ToolRegistry as CoreToolRegistry
-from aodev_store import StubMemory
 
 from aodev_server.config import LoadedBackends
 from aodev_server.tools import EchoTool
@@ -104,6 +102,7 @@ class Services:
 def build_services(
     backends: LoadedBackends,
     store: SessionStore,
+    memory: Memory,
     *,
     clock: Clock | None = None,
     ids: IdGenerator | None = None,
@@ -111,16 +110,14 @@ def build_services(
 ) -> Services:
     """Build the shared service set from resolved backends and a session store.
 
-    Memory, the clock and the id generator default to the stub, system and
-    UUID4 implementations. The turn store defaults to an in-memory
-    implementation when the session store is in-memory, otherwise a fresh
-    in-memory turn store (the SQLite turn store is wired separately by the
-    server/runtime layer). Tools are built per turn by :func:`build_tools`.
+    Entry points select the memory adapter. The clock and ID generator
+    default to the system clock and UUID4. Tools are built per turn by
+    :func:`build_tools`.
     """
     return Services(
         backends=backends,
         store=store,
-        memory=StubMemory(),
+        memory=memory,
         clock=clock or SystemClock(),
         ids=ids or Uuid4IdGenerator(),
         turn_store=turn_store,
@@ -171,7 +168,8 @@ def build_loop(
     tools: CoreToolRegistry | None = None,
     workspace_root: Path | None = None,
     edit_enabled: bool = False,
-    default_memory_scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
+    default_memory_mode: MemoryMode = MemoryMode.relevant,
+    workspace_id: str | None = None,
 ) -> AgentLoop:
     """Build an :class:`aodev_core.loop.AgentLoop` over the shared services.
 
@@ -189,5 +187,6 @@ def build_loop(
         tools=tools,
         clock=services.clock,
         ids=services.ids,
-        default_memory_scope=default_memory_scope,
+        default_memory_mode=default_memory_mode,
+        workspace_id=workspace_id,
     )

@@ -1,7 +1,8 @@
-"""Process-level acceptance for managed backend enablement across restarts."""
+"""Process-level acceptance for state shared across runtime restarts."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import signal
@@ -12,6 +13,8 @@ import time
 from pathlib import Path
 
 import httpx
+from aodev_core.domain import MemoryInput, MemoryScope, MemoryScopeKind
+from aodev_store import SqliteMemoryStore
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -153,3 +156,59 @@ def test_backend_enabled_takes_effect_on_restart(tmp_path: Path) -> None:
             assert finished["type"] == "turn.finished"
         finally:
             _stop_server(process)
+
+
+def test_cli_and_restarted_server_recall_the_same_memory(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    store = SqliteMemoryStore(data_dir / "memory.db")
+    fact = "The azurite specimen is on shelf six."
+    asyncio.run(store.add(MemoryInput(fact, MemoryScope(MemoryScopeKind.user, "local-human"))))
+    asyncio.run(
+        store.add(
+            MemoryInput(
+                "The azurite entry for the other user.",
+                MemoryScope(MemoryScopeKind.user, "other-user"),
+            )
+        )
+    )
+    executable = Path(sys.executable).with_name("aodev")
+    cli = subprocess.run(
+        [
+            str(executable),
+            "run",
+            "azurite",
+            "--data-dir",
+            str(data_dir),
+            "--log-file",
+            str(tmp_path / "cli.log"),
+        ],
+        cwd=REPO_ROOT,
+        env={key: value for key, value in os.environ.items() if not key.startswith("AODEV_")},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert cli.returncode == 0, cli.stderr
+    assert f"system: {fact}" in cli.stdout
+    assert "entry for the other user" not in cli.stdout
+
+    port = _free_port()
+    with httpx.Client(base_url=f"http://127.0.0.1:{port}/v1", timeout=10) as client:
+        for _ in range(2):
+            process = _start_server(data_dir, port)
+            try:
+                _wait_for_server(client, process)
+                session = client.post("/sessions", json={"backend_id": "stub"})
+                assert session.status_code == 201, session.text
+                events = _turn_events(client, session.json()["id"], "azurite")
+                assert events[-1]["type"] == "turn.finished"
+                recall = next(event for event in events if event["type"] == "memory.recalled")
+                assert recall["author"] == {"kind": "memory", "id": "sqlite-memory"}
+                response = next(event for event in events if event["type"] == "model.responded")
+                parts = response["message"]["content"]
+                text = "".join(part["text"] for part in parts if part["type"] == "text")
+                assert f"system: {fact}" in text
+                assert "entry for the other user" not in text
+            finally:
+                _stop_server(process)
