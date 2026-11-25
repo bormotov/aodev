@@ -92,7 +92,10 @@ def _visibility(query: MemoryQuery) -> tuple[str, tuple[str | None, ...]]:
     params = ()
     if not query.include_deleted:
         conditions.append("m.deleted_at IS NULL")
-    if query.mode == MemoryMode.relevant:
+    if query.exact_scope is not None:
+        conditions.append("m.scope_kind = ? AND m.binding_id = ?")
+        params = (query.exact_scope.kind.value, query.exact_scope.binding_id)
+    elif query.mode == MemoryMode.relevant:
         conditions.append(f"(m.scope_kind = 'system' OR ({_CONTEXT_GROUP}) < 2)")
         params = _context_ids(query.context)
     return " AND ".join(conditions), params
@@ -132,6 +135,7 @@ class SqliteMemoryStore:
     """Keep records and their index in one database, with per-operation connections."""
 
     author = memory_author("sqlite-memory")
+    supports_exact_scope_filter = True
 
     def __init__(
         self,

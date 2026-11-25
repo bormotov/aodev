@@ -669,6 +669,15 @@ class MemoryQuery:
     context: MemoryContext = MemoryContext()
     mode: MemoryMode = MemoryMode.relevant
     include_deleted: bool = False
+    exact_scope: MemoryScope | None = None
+
+    def __post_init__(self) -> None:
+        if self.exact_scope is None:
+            return
+        if self.exact_scope.kind == MemoryScopeKind.system:
+            raise ValueError("exact scope filtering requires a bound scope")
+        if self.mode != MemoryMode.all or self.context != MemoryContext():
+            raise ValueError("exact scope filtering requires all mode without context selectors")
 
 
 DEFAULT_MEMORY_QUERY = MemoryQuery()

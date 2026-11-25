@@ -26,6 +26,7 @@ class Capability(Enum):
     projects = "projects"
     project_skill_catalog = "project-skill-catalog"
     memory = "memory"
+    memory_scope_filter = "memory-scope-filter"
     integrations = "integrations"
 
 
@@ -49,7 +50,10 @@ class Info(BaseModel):
             "ill-catalog enables contextual S"
             "kill discovery. Memory enables e"
             "ntry management, contextual quer"
-            "ies and live memory statistics."
+            "ies and live memory statistics. "
+            "Memory-scope-filter builds on me"
+            "mory and enables exact scope bin"
+            "ding filters in list and search."
         ),
     )
     active_workspace_id: str | None = Field(

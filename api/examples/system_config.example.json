@@ -2,6 +2,12 @@
   "managed_path": "/data/aodev.toml",
   "options": [
     {
+      "key": ["memory", "path"],
+      "value": "/data/memory.db",
+      "source": "default",
+      "pending_value": "/var/lib/aodev/memory.db"
+    },
+    {
       "key": ["server", "port"],
       "value": 8000,
       "source": "cli"

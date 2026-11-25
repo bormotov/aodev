@@ -1,0 +1,372 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Info } from "../../api/client";
+import type { components } from "../../api/schema";
+import { Button } from "../../components/ui";
+import { text as ui } from "../../strings";
+
+type Api = ReturnType<typeof import("../../api/client").createApi>;
+type Entry = components["schemas"]["MemoryEntry"];
+type Stats = components["schemas"]["MemoryStats"];
+type ScopeKind = "workspace" | "project" | "agent" | "user";
+
+const KINDS: ScopeKind[] = ["workspace", "project", "agent", "user"];
+const SEARCH_LIMIT = 50;
+
+export function MemoryPanel({
+  api,
+  info,
+  refreshKey,
+}: {
+  api: Api;
+  info: Info;
+  refreshKey: number;
+}) {
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [statsError, setStatsError] = useState("");
+  const [items, setItems] = useState<Entry[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [scopeKind, setScopeKind] = useState<ScopeKind>("workspace");
+  const [scopeId, setScopeId] = useState("");
+  const [includeDeleted, setIncludeDeleted] = useState(false);
+  const [query, setQuery] = useState("");
+  const [submittedQuery, setSubmittedQuery] = useState("");
+  const [listError, setListError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [selected, setSelected] = useState<Entry | null>(null);
+  const [detailError, setDetailError] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const requestId = useRef(0);
+  const detailRequestId = useRef(0);
+  const canFilter = info.capabilities?.includes("memory-scope-filter") ?? false;
+  const filtered = canFilter && scopeId.trim().length > 0;
+
+  const loadStats = useCallback(async () => {
+    setStatsError("");
+    try {
+      const result = await api.GET("/memory/stats");
+      if (!result.data) throw new Error("No statistics returned");
+      setStats(result.data);
+    } catch {
+      setStatsError("Could not load memory statistics.");
+    }
+  }, [api]);
+
+  const loadEntries = useCallback(async () => {
+    const id = ++requestId.current;
+    setLoading(true);
+    setListError("");
+    const filter: {
+      scope_kind?: components["parameters"]["memoryScopeKind"];
+      scope_id?: components["parameters"]["memoryScopeId"];
+    } =
+      canFilter && scopeId.trim()
+        ? { scope_kind: scopeKind, scope_id: scopeId.trim() }
+        : {};
+    try {
+      if (submittedQuery.trim()) {
+        const result = await api.GET("/memory/search", {
+          params: {
+            query: {
+              q: submittedQuery.trim(),
+              mode: "all",
+              include_deleted: includeDeleted,
+              limit: SEARCH_LIMIT,
+              ...filter,
+            },
+          },
+        });
+        if (id === requestId.current) {
+          if (!result.data) throw new Error("No search results returned");
+          setItems(result.data.items);
+          setNextCursor(null);
+        }
+      } else {
+        const result = await api.GET("/memory/entries", {
+          params: {
+            query: {
+              mode: "all",
+              include_deleted: includeDeleted,
+              limit: 50,
+              cursor: cursor ?? undefined,
+              ...filter,
+            },
+          },
+        });
+        if (id === requestId.current) {
+          if (!result.data) throw new Error("No memory entries returned");
+          setItems(result.data.items);
+          setNextCursor(result.data.cursor ?? null);
+        }
+      }
+    } catch {
+      if (id === requestId.current)
+        setListError("Could not load memory entries.");
+    } finally {
+      if (id === requestId.current) setLoading(false);
+    }
+  }, [
+    api,
+    canFilter,
+    cursor,
+    includeDeleted,
+    scopeId,
+    scopeKind,
+    submittedQuery,
+  ]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: System Refresh is an explicit reload trigger.
+  useEffect(() => {
+    void loadStats();
+  }, [loadStats, refreshKey]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: System Refresh is an explicit reload trigger.
+  useEffect(() => {
+    void loadEntries();
+  }, [loadEntries, refreshKey]);
+
+  async function openEntry(entry: Entry) {
+    const id = ++detailRequestId.current;
+    setSelected(entry);
+    setDetailError("");
+    try {
+      const result = await api.GET("/memory/entries/{entry_id}", {
+        params: {
+          path: { entry_id: entry.id },
+          query: { mode: "all", include_deleted: true },
+        },
+      });
+      if (result.data && id === detailRequestId.current)
+        setSelected(result.data);
+    } catch {
+      if (id === detailRequestId.current)
+        setDetailError("Could not load this memory entry.");
+    }
+  }
+
+  async function deleteEntry() {
+    if (
+      !selected ||
+      selected.deleted_at ||
+      !window.confirm("Mark this memory entry as deleted?")
+    )
+      return;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      const result = await api.DELETE("/memory/entries/{entry_id}", {
+        params: { path: { entry_id: selected.id } },
+      });
+      if (result.response.status >= 300) throw new Error("Delete failed");
+      setSelected({ ...selected, deleted_at: new Date().toISOString() });
+      await Promise.all([loadStats(), loadEntries()]);
+    } catch {
+      setDeleteError("Could not delete this entry. It remains unchanged.");
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  const time = (value: string | null | undefined) =>
+    value ? new Date(value).toLocaleString() : "Never";
+  return (
+    <section className="system-section" aria-label="Memory">
+      <h2>Running memory store</h2>
+      {statsError ? (
+        <p role="alert">
+          {statsError} <Button onClick={() => void loadStats()}>Retry</Button>
+        </p>
+      ) : stats ? (
+        <dl className="key-value-list">
+          <dt>Location</dt>
+          <dd>{stats.storage_location ?? ui.notAvailable}</dd>
+          <dt>Size</dt>
+          <dd>
+            {stats.storage_size_bytes == null
+              ? ui.notAvailable
+              : `${stats.storage_size_bytes.toLocaleString()} bytes`}
+          </dd>
+          <dt>Total entries</dt>
+          <dd>{stats.total_entries}</dd>
+          <dt>Deleted entries</dt>
+          <dd>{stats.deleted_entries}</dd>
+          <dt>Entries by scope</dt>
+          <dd>
+            {Object.entries(stats.by_scope)
+              .map(([k, v]) => `${k}: ${v}`)
+              .join(", ")}
+          </dd>
+          <dt>Entries by project</dt>
+          <dd>
+            {Object.keys(stats.by_project).length
+              ? Object.entries(stats.by_project)
+                  .map(([k, v]) => `${k}: ${v}`)
+                  .join(", ")
+              : "None"}
+          </dd>
+          <dt>Last write</dt>
+          <dd>{time(stats.last_write_at)}</dd>
+        </dl>
+      ) : (
+        <p aria-live="polite">Loading memory statistics…</p>
+      )}
+
+      <h2>Browse entries</h2>
+      {!canFilter && <p>Exact scope filters are unavailable on this server.</p>}
+      {canFilter && (
+        <div>
+          <label>
+            Scope kind{" "}
+            <select
+              value={scopeKind}
+              onChange={(e) => {
+                setScopeKind(e.target.value as ScopeKind);
+                setCursor(null);
+              }}
+            >
+              {KINDS.map((kind) => (
+                <option key={kind}>{kind}</option>
+              ))}
+            </select>
+          </label>{" "}
+          <label>
+            Binding ID{" "}
+            <input
+              value={scopeId}
+              onChange={(e) => {
+                setScopeId(e.target.value);
+                setCursor(null);
+              }}
+            />
+          </label>
+          {filtered && (
+            <Button
+              onClick={() => {
+                setScopeId("");
+                setCursor(null);
+              }}
+            >
+              Clear scope filter
+            </Button>
+          )}
+        </div>
+      )}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          setCursor(null);
+          setSubmittedQuery(query.trim());
+        }}
+      >
+        <label>
+          Search memory{" "}
+          <input value={query} onChange={(e) => setQuery(e.target.value)} />
+        </label>{" "}
+        <Button type="submit">Search</Button>{" "}
+        {submittedQuery && (
+          <Button
+            onClick={() => {
+              setQuery("");
+              setSubmittedQuery("");
+              setCursor(null);
+            }}
+          >
+            Clear search
+          </Button>
+        )}
+      </form>
+      <label>
+        <input
+          type="checkbox"
+          checked={includeDeleted}
+          onChange={(e) => {
+            setCursor(null);
+            setIncludeDeleted(e.target.checked);
+          }}
+        />{" "}
+        Include deleted
+      </label>
+      {listError && (
+        <p role="alert">
+          {listError} <Button onClick={() => void loadEntries()}>Retry</Button>
+        </p>
+      )}
+      {loading ? (
+        <p aria-live="polite">Loading entries…</p>
+      ) : items.length === 0 ? (
+        <p>No memory entries found.</p>
+      ) : (
+        <ul>
+          {items.map((entry) => (
+            <li key={entry.id}>
+              <Button onClick={() => void openEntry(entry)}>
+                {entry.text.slice(0, 120) || "(empty entry)"}
+              </Button>
+              {" — "}
+              {entry.scope.kind}
+              {entry.scope.binding_id ? `: ${entry.scope.binding_id}` : ""}
+              {entry.deleted_at ? " — deleted" : ""}
+              {" — "}
+              {time(entry.created_at)} / {time(entry.updated_at)}
+              {entry.deleted_at ? ` / ${time(entry.deleted_at)}` : ""}
+            </li>
+          ))}
+        </ul>
+      )}
+      {!submittedQuery && nextCursor && (
+        <Button onClick={() => setCursor(nextCursor)} disabled={loading}>
+          Load more
+        </Button>
+      )}
+
+      {selected && (
+        <section className="system-section" aria-label="Memory entry details">
+          <h2>Entry details</h2>
+          {detailError && (
+            <p role="alert">
+              {detailError}{" "}
+              <Button onClick={() => void openEntry(selected)}>Retry</Button>
+            </p>
+          )}
+          <p>
+            <strong>Scope:</strong> {selected.scope.kind}
+            {selected.scope.binding_id ? ` (${selected.scope.binding_id})` : ""}
+          </p>
+          <p>
+            <strong>Source agent:</strong>{" "}
+            {selected.source.agent_id ?? ui.notAvailable};{" "}
+            <strong>session:</strong>{" "}
+            {selected.source.session_id ?? ui.notAvailable}
+          </p>
+          <p>
+            <strong>Created:</strong> {time(selected.created_at)};{" "}
+            <strong>Updated:</strong> {time(selected.updated_at)};{" "}
+            <strong>Deleted:</strong> {time(selected.deleted_at)}
+          </p>
+          <h3>Text</h3>
+          <pre>{selected.text}</pre>
+          <h3>Metadata</h3>
+          <pre>{JSON.stringify(selected.metadata, null, 2)}</pre>
+          {deleteError && <p role="alert">{deleteError}</p>}
+          {!selected.deleted_at && (
+            <Button
+              variant="danger"
+              onClick={() => void deleteEntry()}
+              disabled={deleting}
+            >
+              Mark as deleted
+            </Button>
+          )}{" "}
+          <Button
+            onClick={() => {
+              detailRequestId.current += 1;
+              setSelected(null);
+            }}
+          >
+            Close
+          </Button>
+        </section>
+      )}
+    </section>
+  );
+}

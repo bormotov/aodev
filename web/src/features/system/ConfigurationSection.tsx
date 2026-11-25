@@ -30,6 +30,10 @@ const EMPTY_OPTIONS: Option[] = [];
 const EMPTY_COMPONENTS: components["schemas"]["ConfigComponentRuntime"][] = [];
 
 const EDITORS: Record<string, EditorSpec> = {
+  "memory.path": {
+    kind: "text",
+    help: "Absolute path to the running memory database; changes apply after restart.",
+  },
   "storage.path": { kind: "text" },
   "logging.file": { kind: "text" },
   "logging.level": { kind: "text" },

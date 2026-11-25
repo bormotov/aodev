@@ -16,6 +16,17 @@
       },
       "additionalProperties": false
     },
+    "memory": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "Absolute memory database path. Null removes the managed setting."
+        }
+      },
+      "additionalProperties": false
+    },
     "logging": {
       "type": "object",
       "properties": {

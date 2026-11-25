@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
   patch: vi.fn(),
+  delete: vi.fn(),
 }));
 vi.mock("../../api/client", async (original) => ({
   ...(await original()),
@@ -21,6 +22,7 @@ vi.mock("../../api/client", async (original) => ({
     GET: mocks.get,
     POST: mocks.post,
     PATCH: mocks.patch,
+    DELETE: mocks.delete,
   }),
 }));
 
@@ -43,6 +45,7 @@ afterEach(() => {
   mocks.get.mockClear();
   mocks.post.mockClear();
   mocks.patch.mockClear();
+  mocks.delete.mockClear();
 });
 
 it("shows a System snapshot, backends and connection information", async () => {
@@ -344,6 +347,256 @@ it("loads effective configuration only when its capability is advertised", async
   ).toBeNull();
   expect(mocks.get).not.toHaveBeenCalledWith("/system/config");
   expect(mocks.get).not.toHaveBeenCalledWith("/system/config/sources");
+});
+
+it("shows Memory statistics, exact filtering, search and entry details", async () => {
+  const entry = {
+    id: "entry-1",
+    text: "remember this result",
+    scope: { kind: "project", binding_id: "p-1" },
+    source: { agent_id: "a-1", session_id: "s-1" },
+    metadata: { source: "test" },
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+    deleted_at: null,
+  };
+  mocks.get.mockImplementation(
+    async (
+      path: string,
+      _options?: {
+        params?: {
+          query?: Record<string, unknown>;
+          path?: Record<string, string>;
+        };
+      },
+    ) => {
+      if (path === "/info")
+        return {
+          data: {
+            implementation: "test",
+            version: "1.0",
+            capabilities: ["sessions", "memory", "memory-scope-filter"],
+          },
+        };
+      if (path === "/backends") return { data: { backends: [] } };
+      if (path === "/memory/stats")
+        return {
+          data: {
+            total_entries: 1,
+            deleted_entries: 0,
+            by_scope: {
+              system: 0,
+              workspace: 0,
+              project: 1,
+              agent: 0,
+              user: 0,
+            },
+            by_project: { "p-1": 1 },
+            last_write_at: null,
+            storage_location: "/tmp/memory.db",
+            storage_size_bytes: 12,
+          },
+        };
+      if (path === "/memory/entries/{entry_id}") return { data: entry };
+      if (path === "/memory/search") return { data: { items: [entry] } };
+      if (path === "/memory/entries")
+        return { data: { items: [entry], cursor: null } };
+      return { data: undefined };
+    },
+  );
+  renderSystem("memory");
+  await screen.findByText("/tmp/memory.db");
+  expect(await screen.findByText("remember this result")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await vi.waitFor(() =>
+    expect(
+      mocks.get.mock.calls.filter(([path]) => path === "/memory/stats"),
+    ).toHaveLength(2),
+  );
+  fireEvent.change(screen.getByLabelText("Scope kind"), {
+    target: { value: "project" },
+  });
+  fireEvent.change(screen.getByLabelText("Binding ID"), {
+    target: { value: "p-1" },
+  });
+  fireEvent.change(screen.getByLabelText("Search memory"), {
+    target: { value: "remember" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  await screen.findByText("remember this result");
+  expect(mocks.get).toHaveBeenCalledWith(
+    "/memory/search",
+    expect.objectContaining({
+      params: {
+        query: expect.objectContaining({
+          scope_kind: "project",
+          scope_id: "p-1",
+          mode: "all",
+        }),
+      },
+    }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "remember this result" }));
+  expect(await screen.findByText(/source agent:/i)).toBeTruthy();
+  expect(
+    screen
+      .getByRole("region", { name: "Memory entry details" })
+      .querySelectorAll("pre")[1].textContent,
+  ).toContain('"source": "test"');
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  fireEvent.click(screen.getByRole("button", { name: "Mark as deleted" }));
+  expect(mocks.delete).not.toHaveBeenCalled();
+  confirm.mockReturnValue(true);
+  mocks.delete.mockResolvedValue({ response: { status: 500 } });
+  fireEvent.click(screen.getByRole("button", { name: "Mark as deleted" }));
+  expect(
+    await screen.findByText(
+      "Could not delete this entry. It remains unchanged.",
+    ),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Mark as deleted" })).toBeTruthy();
+  mocks.delete.mockResolvedValue({ response: { status: 204 } });
+  fireEvent.click(screen.getByRole("button", { name: "Mark as deleted" }));
+  expect(await screen.findByText(/Deleted:/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Mark as deleted" })).toBeNull();
+  expect(mocks.delete).toHaveBeenCalled();
+});
+
+it("paginates memory entries and restarts at the first page after filters change", async () => {
+  const calls: Array<{ path: string; options?: unknown }> = [];
+  mocks.get.mockImplementation(async (path: string, options?: unknown) => {
+    calls.push({ path, options });
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "test",
+          version: "1.0",
+          capabilities: ["sessions", "memory", "memory-scope-filter"],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/memory/stats")
+      return {
+        data: {
+          total_entries: 0,
+          deleted_entries: 0,
+          by_scope: { system: 0, workspace: 0, project: 0, agent: 0, user: 0 },
+          by_project: {},
+          last_write_at: null,
+          storage_location: null,
+          storage_size_bytes: null,
+        },
+      };
+    if (path === "/memory/entries") {
+      const query = (options as { params: { query: { cursor?: string } } })
+        .params.query;
+      const item = {
+        id: query.cursor ? "entry-2" : "entry-1",
+        text: query.cursor ? "second page" : "first page",
+        scope: { kind: "system" },
+        source: { agent_id: null, session_id: null },
+        metadata: {},
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+        deleted_at: null,
+      };
+      return {
+        data: { items: [item], cursor: query.cursor ? null : "page-2" },
+      };
+    }
+    return { data: undefined };
+  });
+  renderSystem("memory");
+  await screen.findByText("first page");
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  expect(await screen.findByText("second page")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Scope kind"), {
+    target: { value: "project" },
+  });
+  fireEvent.change(screen.getByLabelText("Binding ID"), {
+    target: { value: "p-1" },
+  });
+  await vi.waitFor(() => {
+    const filteredCalls = calls.filter(
+      (call) =>
+        call.path === "/memory/entries" &&
+        JSON.stringify(call.options).includes('"scope_id":"p-1"'),
+    );
+    expect(filteredCalls.length).toBeGreaterThan(0);
+  });
+  const listCalls = calls.filter((call) => call.path === "/memory/entries");
+  expect(listCalls.at(-1)?.options).toEqual(
+    expect.objectContaining({
+      params: {
+        query: expect.objectContaining({
+          cursor: undefined,
+          scope_kind: "project",
+        }),
+      },
+    }),
+  );
+});
+
+it("does not show the Memory tab when the capability is absent", async () => {
+  mockConfigSystem(["sessions"]);
+  renderSystem();
+  await screen.findByRole("heading", { name: "System" });
+  expect(screen.queryByRole("tab", { name: "Memory" })).toBeNull();
+  expect(mocks.get).not.toHaveBeenCalledWith("/memory/stats");
+});
+
+it("offers the shared memory path editor when configuration is supported", async () => {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "test",
+          version: "1.0",
+          capabilities: [
+            "sessions",
+            "memory",
+            "system-configuration",
+            "system-configuration-write",
+          ],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/system/config")
+      return {
+        data: {
+          ...configData,
+          options: [
+            ...configData.options,
+            {
+              key: ["memory", "path"],
+              value: "/tmp/memory.db",
+              source: "default",
+            },
+          ],
+        },
+        response: new Response(null, { headers: { ETag: '"memory-rev"' } }),
+      };
+    if (path === "/memory/stats")
+      return {
+        data: {
+          total_entries: 0,
+          deleted_entries: 0,
+          by_scope: { system: 0, workspace: 0, project: 0, agent: 0, user: 0 },
+          by_project: {},
+          last_write_at: null,
+          storage_location: "/tmp/memory.db",
+          storage_size_bytes: 0,
+        },
+      };
+    if (path === "/memory/entries") return { data: { items: [] } };
+    return { data: undefined };
+  });
+  renderSystem("memory");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Edit memory.path" }),
+  );
+  expect(await screen.findByRole("dialog", { name: "Edit path" })).toBeTruthy();
+  expect(screen.getByLabelText("path")).toBeTruthy();
 });
 
 it("shows running settings by section with their API masking and backend identity", async () => {

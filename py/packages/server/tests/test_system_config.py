@@ -18,6 +18,25 @@ def _resolved(tmp_path: Path):
     return resolve_configuration(data_dir=tmp_path / "data", cwd=tmp_path)
 
 
+def test_memory_path_uses_layered_configuration(tmp_path: Path) -> None:
+    managed = tmp_path / "aodev.toml"
+    explicit = tmp_path / "extra.toml"
+    managed.write_text(f'[memory]\npath = "{tmp_path / "managed.db"}"\n')
+    explicit.write_text(f'[memory]\npath = "{tmp_path / "explicit.db"}"\n')
+
+    for files, env, filename, source in (
+        ((), {}, "managed.db", "managed"),
+        ((explicit,), {}, "explicit.db", f"config:{explicit}"),
+        ((explicit,), {"AODEV_MEMORY_PATH": str(tmp_path / "env.db")}, "env.db", "env"),
+    ):
+        resolved = resolve_configuration(data_dir=tmp_path, config_paths=files, environ=env)
+        option = next(
+            o for o in build_system_config(resolved).options if o.key == ["memory", "path"]
+        )
+        assert (option.value, option.source) == (str(tmp_path / filename), source)
+        assert not (tmp_path / filename).exists()
+
+
 def test_forced_unsupported_platform_reports_disabled_component(tmp_path: Path) -> None:
     """A forced unsupported-platform outcome reports a disabled component."""
     backend = apple_fm_factory(

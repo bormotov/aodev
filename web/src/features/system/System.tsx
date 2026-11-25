@@ -9,6 +9,7 @@ import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { BackendRow } from "./BackendRow";
 import { ConfigurationSection } from "./ConfigurationSection";
+import { MemoryPanel } from "./MemoryPanel";
 
 declare const __UI_VERSION__: string;
 declare const __BUILD_TIME__: string | undefined;
@@ -140,6 +141,13 @@ export function System({
       description: ui.backendsDescription,
     },
   ];
+  if (info?.capabilities?.includes("memory")) {
+    knownTabs.push({
+      key: "memory",
+      label: ui.memory,
+      description: "Inspect the running memory store and its entries.",
+    });
+  }
   const additional = [
     ...new Set(
       configOptions
@@ -401,6 +409,10 @@ export function System({
               ) : null}
             </>
           )}
+          {selectedKey === "memory" &&
+            info?.capabilities?.includes("memory") && (
+              <MemoryPanel api={api} info={info} refreshKey={refreshKey} />
+            )}
           {info?.capabilities?.includes("system-configuration") ? (
             <ConfigurationSection
               api={api}
@@ -411,7 +423,8 @@ export function System({
               onStateChange={onConfigState}
             />
           ) : (
-            selectedKey !== "system" && <p>{ui.configUnavailable}</p>
+            selectedKey !== "system" &&
+            selectedKey !== "memory" && <p>{ui.configUnavailable}</p>
           )}
         </section>
       </div>

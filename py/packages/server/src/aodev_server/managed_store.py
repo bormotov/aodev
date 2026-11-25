@@ -12,6 +12,7 @@ from loguru import logger
 
 from aodev_server.config_redaction import audit_value
 from aodev_server.config_validation import (
+    resolve_memory_path,
     validate_configuration_relationships,
     validate_file_options,
 )
@@ -82,6 +83,12 @@ class ManagedConfigurationStore:
             candidate = apply_managed_patch(self.startup, stored, body)
             effective = resolve_managed_candidate(self.startup, candidate)
             validate_configuration_relationships(effective, auth_enabled=self._auth_enabled)
+            session_path = Path(effective["storage"].get("path", self.startup.default_db_path))
+            memory_path = effective["memory"]["path"]
+            resolve_memory_path(memory_path, session_path=session_path)
+            staged_path = candidate.get("memory", {}).get("path")
+            if staged_path is not None and staged_path != memory_path:
+                resolve_memory_path(staged_path, session_path=session_path)
             before = dict(config_options(stored))
             after = dict(config_options(candidate))
             changes = tuple(

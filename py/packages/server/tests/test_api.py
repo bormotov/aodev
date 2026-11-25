@@ -239,12 +239,20 @@ def test_memory_http_lifecycle_and_shared_recall_store(tmp_path: Path) -> None:
 
 
 def test_memory_capability_is_gated_and_auth_protected(tmp_path: Path) -> None:
-    assert (
-        "memory"
-        not in TestClient(_build_app(memory_obj=StubMemory()))
-        .get("/v1/info")
-        .json()["capabilities"]
-    )
+    stub = TestClient(_build_app(memory_obj=StubMemory()))
+    assert {"memory", "memory-scope-filter"}.isdisjoint(stub.get("/v1/info").json()["capabilities"])
+
+    class ContextualMemory(SqliteMemoryStore):
+        supports_exact_scope_filter = False
+
+    contextual = TestClient(_build_app(memory_obj=ContextualMemory(tmp_path / "contextual.db")))
+    capabilities = contextual.get("/v1/info").json()["capabilities"]
+    assert "memory" in capabilities
+    assert "memory-scope-filter" not in capabilities
+    exact = {"mode": "all", "scope_kind": "agent", "scope_id": "agent-id"}
+    assert contextual.get("/v1/memory/entries", params=exact).status_code == 400
+    assert contextual.get("/v1/memory/search", params={**exact, "q": "tea"}).status_code == 400
+
     memory = SqliteMemoryStore(tmp_path / "memory.db")
     client = TestClient(
         _build_app(
@@ -252,6 +260,7 @@ def test_memory_capability_is_gated_and_auth_protected(tmp_path: Path) -> None:
             settings=_settings(auth_enabled=True, token="secret"),
         )
     )
+    assert "memory-scope-filter" in client.get("/v1/info").json()["capabilities"]
     unauthenticated = client.get("/v1/memory/stats")
     assert unauthenticated.status_code == 401
     assert unauthenticated.headers["www-authenticate"] == "Bearer"

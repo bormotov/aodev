@@ -1013,6 +1013,50 @@ def test_memory_path_cannot_alias_session_database(tmp_path, command):
     assert not (tmp_path / "memory.db").exists()
 
 
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_configured_memory_path_cannot_alias_existing_session_database(tmp_path, monkeypatch, link):
+    session = tmp_path / "sessions.db"
+    session.write_bytes(b"existing contents")
+    alias = tmp_path / "alias.db"
+    if link == "symlink":
+        alias.symlink_to(session)
+    else:
+        alias.hardlink_to(session)
+    monkeypatch.setenv("AODEV_MEMORY_PATH", str(alias))
+
+    result = _run_cli(tmp_path, session, "run", "tea")
+
+    assert result.exit_code == 2, result.output
+    assert "memory.path" in result.stderr
+    assert "session database path must differ" in result.stderr
+    assert session.read_bytes() == b"existing contents"
+
+
+@pytest.mark.parametrize("profile", ["run", "serve"])
+def test_stub_profiles_do_not_open_custom_memory(tmp_path, monkeypatch, profile):
+    memory = tmp_path / "custom.db"
+    monkeypatch.setenv("AODEV_MEMORY_PATH", str(memory))
+
+    class Server:
+        started = False
+
+        def __init__(self, config):
+            self.config = config
+
+        async def serve(self):
+            self.started = True
+
+    monkeypatch.setattr(cli.uvicorn, "Server", Server)
+    args = ["run", "tea", "--ephemeral"] if profile == "run" else ["serve", "--conformance"]
+    result = runner.invoke(
+        cli.app, [*args, "--data-dir", str(tmp_path), "--log-file", str(tmp_path / "aodev.log")]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert not memory.exists()
+    assert not (tmp_path / "memory.db").exists()
+
+
 def test_chat_uses_shared_memory_across_workspace_tool_rebuilds(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     path = data_dir / "memory.db"
@@ -1491,6 +1535,109 @@ def test_tool_result_shows_its_call_reference_and_author(tmp_path):
 
     exported = _run_cli(tmp_path, db, "sessions", "export", session_id, "--format", "markdown")
     assert "## tool (tool:builtin_echo_0123456789abcdef)" in exported.output
+
+
+def test_managed_memory_path_switches_on_restart(tmp_path, monkeypatch):
+    applications = []
+
+    class Server:
+        started = False
+
+        def __init__(self, config):
+            applications.append(config.app)
+
+        async def serve(self):
+            self.started = True
+
+    monkeypatch.setattr(cli.uvicorn, "Server", Server)
+    monkeypatch.delenv("AODEV_MEMORY_PATH", raising=False)
+    monkeypatch.delenv("AODEV_DB", raising=False)
+    managed = tmp_path / "aodev.toml"
+    session_path = tmp_path / "aodev.db"
+    original = tmp_path / "memory.db"
+    alternate = tmp_path / "other" / "custom.db"
+    config_url = "/v1/system/config"
+    stats_url = "/v1/memory/stats"
+    entries_url = "/v1/memory/entries"
+    args = ["--data-dir", str(tmp_path), "--log-file", str(tmp_path / "aodev.log")]
+
+    def start():
+        result = runner.invoke(cli.app, ["serve", "--no-auth", *args])
+        assert result.exit_code == 0, result.output
+        return TestClient(applications[-1], base_url="http://127.0.0.1")
+
+    def memory_option(response):
+        return next(
+            option for option in response.json()["options"] if option["key"] == ["memory", "path"]
+        )
+
+    def patch(client, value, etag):
+        return client.patch(
+            config_url, json={"memory": {"path": value}}, headers={"If-Match": etag}
+        )
+
+    with start() as client:
+        response = client.get(config_url)
+        etag = response.headers["ETag"]
+        option = memory_option(response)
+        assert (option["value"], option["source"]) == (str(original), "default")
+        assert "[memory]" not in managed.read_text()
+        entry = client.post(entries_url, json={"text": "original entry"})
+        assert entry.status_code == 201
+        stats = client.get(stats_url).json()
+        assert stats["storage_location"] == str(original.resolve())
+        assert stats["storage_size_bytes"] > 0
+        assert stats["total_entries"] == 1
+
+        before = managed.read_bytes()
+        files = set(tmp_path.glob("aodev.toml*"))
+        for invalid in (
+            "",
+            "relative.db",
+            str(tmp_path) + "\x00.db",
+            str(tmp_path),
+            str(session_path),
+        ):
+            rejected = patch(client, invalid, etag)
+            assert rejected.status_code == 400, rejected.text
+            assert rejected.json()["errors"] == ["memory.path"]
+            assert managed.read_bytes() == before
+            assert set(tmp_path.glob("aodev.toml*")) == files
+        saved = patch(client, str(alternate), etag)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["changes"] == [
+            {
+                "key": ["memory", "path"],
+                "stored_value": str(alternate),
+                "effective_value": str(original),
+                "restart_required": True,
+            }
+        ]
+        assert memory_option(client.get(config_url))["pending_value"] == str(alternate)
+        assert client.get(stats_url).json() == stats
+        assert not alternate.parent.exists()
+
+    with start() as client:
+        response = client.get(config_url)
+        option = memory_option(response)
+        assert (option["value"], option["source"]) == (str(alternate), "managed")
+        assert "pending_value" not in option
+        stats = client.get(stats_url).json()
+        assert stats["storage_location"] == str(alternate.resolve())
+        assert stats["total_entries"] == 0
+        assert client.post(entries_url, json={"text": "gyokuro custom entry"}).status_code == 201
+        turn = runner.invoke(cli.app, ["run", "gyokuro", *args])
+        assert turn.exit_code == 0, turn.output
+        assert "system: gyokuro custom entry" in turn.stdout
+        removed = patch(client, None, response.headers["ETag"])
+        assert removed.status_code == 200, removed.text
+        assert memory_option(client.get(config_url))["pending_value"] is None
+        assert client.get(stats_url).json()["storage_location"] == str(alternate.resolve())
+
+    with start() as client:
+        assert memory_option(client.get(config_url))["value"] == str(original)
+        assert client.get(f"{entries_url}/{entry.json()['id']}").json() == entry.json()
+        assert alternate.exists()
 
 
 @pytest.mark.parametrize("profile", ["regular", "no-save", "conformance"])

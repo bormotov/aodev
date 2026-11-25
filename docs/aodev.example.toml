@@ -39,6 +39,13 @@ n_gpu_layers = -1
 # tools. See docs/llamacpp-install.md ("Tool calling").
 # supports_tools = true
 
+# Optional memory database location. Regular CLI and server turns use this file.
+# The default is memory.db in the resolved data directory. Use an absolute path
+# distinct from the session database. AODEV_MEMORY_PATH overrides file settings.
+# A staged edit takes effect after restart and leaves the previous file in place.
+# [memory]
+# path = "/var/lib/aodev/memory.db"
+
 # HTTP API server settings. The server binds loopback by default and refuses a
 # non-loopback bind when authentication is disabled.
 [server]

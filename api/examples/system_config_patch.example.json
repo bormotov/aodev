@@ -2,5 +2,8 @@
   "server": {
     "port": 8081,
     "web_palette": null
+  },
+  "memory": {
+    "path": "/var/lib/aodev/memory.db"
   }
 }

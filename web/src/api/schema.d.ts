@@ -237,7 +237,10 @@ export interface paths {
          *     Applies context and deletion filtering before pagination. Within each
          *     priority group (or across eligible entries in relevant mode), results are
          *     ordered by descending update time with a stable ID tie-break. Reuse the
-         *     same context, mode and include_deleted setting when following a cursor.
+         *     same context, exact scope filter, mode and include_deleted setting
+         *     when following a cursor. With memory-scope-filter, the paired scope_kind
+         *     and scope_id match the stored binding before pagination. The pair requires
+         *     mode=all and cannot be combined with contextual selectors.
          *     Pagination covers the eligible entries in order while the store is unchanged.
          */
         get: operations["listMemoryEntries"];
@@ -309,7 +312,10 @@ export interface paths {
          *     unmatched query returns an empty list. Search interprets input as
          *     plain text. Within each priority group (or across eligible entries in
          *     relevant mode), results follow full-text relevance with a stable ID
-         *     tie-break. The limit applies after filtering and ranking.
+         *     tie-break. The limit applies after filtering and ranking. With
+         *     memory-scope-filter, the paired scope_kind and scope_id match the stored
+         *     binding. The pair requires mode=all and cannot be combined with contextual
+         *     selectors.
          */
         get: operations["searchMemoryEntries"];
         put?: never;
@@ -396,7 +402,7 @@ export interface paths {
         head?: never;
         /**
          * Stage managed configuration edits for restart
-         * @description Requires system-configuration-write and a specific strong ETag issued by GET or PATCH. Updates the managed file atomically. Running values remain in effect until restart. Backend enablement is staged by backend ID and defaults to true when omitted.
+         * @description Requires system-configuration-write and a specific strong ETag issued by GET or PATCH. Updates the managed file atomically. Running values remain in effect until restart. Backend enablement is staged by backend ID and defaults to true when omitted. For file-backed Python memory, memory.path stages a database location.
          */
         patch: operations["patchSystemConfig"];
         trace?: never;
@@ -1593,8 +1599,8 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "integrations")[];
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "integrations")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -1925,6 +1931,10 @@ export interface components {
          *     These selectors apply within the caller's permitted store.
          */
         memoryMode: "relevant" | "all";
+        /** @description Exact stored scope kind. Requires scope_id, mode=all, and no contextual selectors. */
+        memoryScopeKind: "workspace" | "project" | "agent" | "user";
+        /** @description Exact opaque binding ID for scope_kind. Requires mode=all and no contextual selectors. */
+        memoryScopeId: string;
         /** @description Include eligible deleted entries alongside eligible live entries. */
         memoryIncludeDeleted: boolean;
         memoryLimit: number;
@@ -2789,6 +2799,10 @@ export interface operations {
                 limit?: components["parameters"]["memoryLimit"];
                 /** @description Opaque continuation supplied by a previous list response. */
                 cursor?: components["parameters"]["memoryCursor"];
+                /** @description Exact stored scope kind. Requires scope_id, mode=all, and no contextual selectors. */
+                scope_kind?: components["parameters"]["memoryScopeKind"];
+                /** @description Exact opaque binding ID for scope_kind. Requires mode=all and no contextual selectors. */
+                scope_id?: components["parameters"]["memoryScopeId"];
             };
             header?: never;
             path?: never;
@@ -2963,6 +2977,10 @@ export interface operations {
                 limit?: components["parameters"]["memoryLimit"];
                 /** @description Plain-text search query. An empty value returns no matches. */
                 q: components["parameters"]["memorySearchQuery"];
+                /** @description Exact stored scope kind. Requires scope_id, mode=all, and no contextual selectors. */
+                scope_kind?: components["parameters"]["memoryScopeKind"];
+                /** @description Exact opaque binding ID for scope_kind. Requires mode=all and no contextual selectors. */
+                scope_id?: components["parameters"]["memoryScopeId"];
             };
             header?: never;
             path?: never;

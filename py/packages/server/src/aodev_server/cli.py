@@ -59,7 +59,7 @@ from aodev_server.config_snapshot import (
     ConfigSnapshot,
     capture_config_snapshot_from_text,
 )
-from aodev_server.config_validation import validate_configuration_relationships
+from aodev_server.config_validation import resolve_memory_path, validate_configuration_relationships
 from aodev_server.conformance_backend import (
     ConformanceBackend,
     PermissiveToolRegistry,
@@ -444,21 +444,6 @@ def _skill_workspace_roots(config: ResolvedConfiguration) -> tuple[Path, ...]:
     return tuple(Path(path) for path in config.get("disk_skills", "workspace_roots", default=()))
 
 
-def _memory_path(data_dir: Path, session_path: Path) -> Path:
-    memory_path = data_dir / "memory.db"
-    try:
-        alias = memory_path.resolve() == session_path.resolve()
-        if not alias:
-            alias = memory_path.samefile(session_path)
-    except FileNotFoundError:
-        alias = False
-    except (OSError, RuntimeError) as exc:
-        raise ConfigError(f"cannot resolve session and memory database paths: {exc}") from exc
-    if alias:
-        raise ConfigError("session database path must differ from the memory database path")
-    return memory_path
-
-
 async def _load_graph(
     backend_id: str,
     config: ResolvedConfiguration,
@@ -490,7 +475,9 @@ async def _load_graph(
     if session is not None and last:
         raise ConfigError("--session and --last are mutually exclusive")
     if isinstance(store, SqliteSessionStore):
-        memory = SqliteMemoryStore(_memory_path(config.data_dir, store.db_path))
+        memory = SqliteMemoryStore(
+            resolve_memory_path(config_data["memory"]["path"], session_path=store.db_path)
+        )
         await memory.initialize()
     else:
         memory = StubMemory()
@@ -1159,7 +1146,9 @@ def serve(
         startup["memory"] = (
             StubMemory()
             if conformance
-            else SqliteMemoryStore(_memory_path(configuration.data_dir, db_path))
+            else SqliteMemoryStore(
+                resolve_memory_path(configuration.values["memory"]["path"], session_path=db_path)
+            )
         )
         startup["loaded"] = load_backends_from_data(configuration.values)
         startup["settings"] = load_server_settings_from_toml(

@@ -134,6 +134,7 @@ def _record_layer(
 def _defaults(data_dir: Path) -> dict[str, Any]:
     return {
         "storage": {},
+        "memory": {"path": str(data_dir / "memory.db")},
         "logging": {"file": str(DEFAULT_LOG_FILE), "level": DEFAULT_LOG_LEVEL},
         "server": {
             "host": DEFAULT_SERVER_HOST,
@@ -667,6 +668,8 @@ def resolve_configuration(
     values = copy.deepcopy(defaults)
     sources = {path: "built-in default" for path, _ in _leaves(defaults)}
     file_values = copy.deepcopy(defaults)
+    # A missing path follows the selected data directory on every startup.
+    del file_values["memory"]
     reads: list[tuple[str, str]] = []
     snapshots: list[tuple[str, str]] = []
     changes: list[ConfigurationChange] = []

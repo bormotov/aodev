@@ -751,7 +751,10 @@ paths:
         Applies context and deletion filtering before pagination. Within each
         priority group (or across eligible entries in relevant mode), results are
         ordered by descending update time with a stable ID tie-break. Reuse the
-        same context, mode and include_deleted setting when following a cursor.
+        same context, exact scope filter, mode and include_deleted setting
+        when following a cursor. With memory-scope-filter, the paired scope_kind
+        and scope_id match the stored binding before pagination. The pair requires
+        mode=all and cannot be combined with contextual selectors.
         Pagination covers the eligible entries in order while the store is unchanged.
       security:
         - bearerAuth: []
@@ -764,6 +767,8 @@ paths:
         - $ref: '#/components/parameters/memoryIncludeDeleted'
         - $ref: '#/components/parameters/memoryLimit'
         - $ref: '#/components/parameters/memoryCursor'
+        - $ref: '#/components/parameters/memoryScopeKind'
+        - $ref: '#/components/parameters/memoryScopeId'
       responses:
         '200':
           description: Page of memory entries
@@ -878,7 +883,10 @@ paths:
         unmatched query returns an empty list. Search interprets input as
         plain text. Within each priority group (or across eligible entries in
         relevant mode), results follow full-text relevance with a stable ID
-        tie-break. The limit applies after filtering and ranking.
+        tie-break. The limit applies after filtering and ranking. With
+        memory-scope-filter, the paired scope_kind and scope_id match the stored
+        binding. The pair requires mode=all and cannot be combined with contextual
+        selectors.
       security:
         - bearerAuth: []
       parameters:
@@ -890,6 +898,8 @@ paths:
         - $ref: '#/components/parameters/memoryIncludeDeleted'
         - $ref: '#/components/parameters/memoryLimit'
         - $ref: '#/components/parameters/memorySearchQuery'
+        - $ref: '#/components/parameters/memoryScopeKind'
+        - $ref: '#/components/parameters/memoryScopeId'
       responses:
         '200':
           description: Ranked memory matches
@@ -1015,6 +1025,7 @@ paths:
       description: Requires system-configuration-write and a specific strong ETag issued by GET or PATCH.
         Updates the managed file atomically. Running values remain in effect until restart. Backend
         enablement is staged by backend ID and defaults to true when omitted.
+        For file-backed Python memory, memory.path stages a database location.
       security:
       - bearerAuth: []
       parameters:
@@ -3850,10 +3861,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics.
+          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, integrations]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, integrations]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -4384,6 +4395,20 @@ components:
         type: string
         enum: [relevant, all]
         default: relevant
+    memoryScopeKind:
+      name: scope_kind
+      in: query
+      description: Exact stored scope kind. Requires scope_id, mode=all, and no contextual selectors.
+      schema:
+        type: string
+        enum: [workspace, project, agent, user]
+    memoryScopeId:
+      name: scope_id
+      in: query
+      description: Exact opaque binding ID for scope_kind. Requires mode=all and no contextual selectors.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
     memoryIncludeDeleted:
       name: include_deleted
       in: query

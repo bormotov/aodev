@@ -16,6 +16,17 @@ class Storage(BaseModel):
     path: str | None = None
 
 
+class Memory(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    path: str | None = Field(
+        None,
+        description=("Absolute memory database path. Null removes the managed setting."),
+        min_length=1,
+    )
+
+
 class Logging(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -114,6 +125,7 @@ class SystemConfigPatch(BaseModel):
         extra="forbid",
     )
     storage: Storage | None = None
+    memory: Memory | None = None
     logging: Logging | None = None
     server: Server | None = None
     workspace: Workspace | None = None

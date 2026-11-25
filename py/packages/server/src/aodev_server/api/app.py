@@ -737,6 +737,9 @@ def create_app(
     memory_supported = isinstance(memory_obj, Memory) and callable(
         getattr(memory_obj, "statistics", None)
     )
+    memory_scope_filter_supported = (
+        memory_supported and getattr(memory_obj, "supports_exact_scope_filter", False) is True
+    )
     workspace_install_supported = skill_install_supported and workspace_install_eligible(
         workspace_root, active_workspace_id
     )
@@ -795,6 +798,8 @@ def create_app(
                 capabilities.append("system-configuration-write")
         if memory_supported:
             capabilities.append("memory")
+        if memory_scope_filter_supported:
+            capabilities.append("memory-scope-filter")
         return _json_response(
             request,
             info_dto(
@@ -864,7 +869,9 @@ def create_app(
             "deleted_at": record.deleted_at,
         }
 
-    def _memory_query(request: Request) -> tuple[MemoryQuery, int]:
+    def _memory_query(
+        request: Request, *, allow_exact_scope: bool = False
+    ) -> tuple[MemoryQuery, int]:
         params = request.query_params
         mode = MemoryMode(params.get("mode", "relevant"))
         include_deleted = params.get("include_deleted", "false")
@@ -890,7 +897,18 @@ def create_app(
             )
         ):
             raise ValueError("context selectors must be opaque IDs")
-        return MemoryQuery(context, mode, include_deleted == "true"), limit
+        exact_scope = None
+        if allow_exact_scope and ("scope_kind" in params or "scope_id" in params):
+            kind, binding = params.get("scope_kind"), params.get("scope_id")
+            if (
+                not memory_scope_filter_supported
+                or kind is None
+                or binding is None
+                or _OPAQUE_ID.fullmatch(binding) is None
+            ):
+                raise ValueError("invalid exact scope filter")
+            exact_scope = CoreMemoryScope(MemoryScopeKind(kind), binding)
+        return MemoryQuery(context, mode, include_deleted == "true", exact_scope), limit
 
     async def _memory_body(request: Request, model: Any) -> Any:
         content_type = request.headers.get("content-type", "").split(";", 1)[0]
@@ -928,7 +946,7 @@ def create_app(
 
     async def list_memory_entries(request: Request) -> Response:
         try:
-            query, limit = _memory_query(request)
+            query, limit = _memory_query(request, allow_exact_scope=True)
             page = await memory_obj.list(limit, request.query_params.get("cursor"), query=query)
             dto = MemoryEntryPage(
                 items=[_memory_entry(item) for item in page.items], cursor=page.cursor
@@ -989,7 +1007,7 @@ def create_app(
 
     async def search_memory_entries(request: Request) -> Response:
         try:
-            query, limit = _memory_query(request)
+            query, limit = _memory_query(request, allow_exact_scope=True)
             text = request.query_params.get("q")
             if text is None:
                 raise ValueError("q is required")

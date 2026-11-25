@@ -137,13 +137,18 @@ Rules for changing the API contract:
   (protocols/ABCs) for inference, tools, memory and storage. This keeps the MVP testable without a
   model and makes a later Rust port mechanical.
 - Memory uses an asynchronous add, get, search, update, delete and list interface in core. Regular
-  CLI and server turns share SQLite FTS5 memory in `<data-dir>/memory.db`, independently of session
-  database overrides. Records carry scope, source agent and session IDs when known, and metadata.
+  CLI and server turns share SQLite FTS5 memory at the effective `[memory] path`, which defaults to
+  `<data-dir>/memory.db` independently of session database overrides. Set an absolute file path
+  distinct from the session database or override it with `AODEV_MEMORY_PATH`. Managed changes apply
+  at restart and leave the previous database file in place. Records carry scope, source agent and
+  session IDs when known, and metadata.
   Internal session writes default to the stored project or to system scope for projectless sessions.
   The runtime defaults to relevant recall for every session, including system, matching workspace
   and project, and independently matching agent or user entries. Explicit all-memory mode ranks the
   current project first, then matching workspace, agent and user entries. Deleted entries are hidden
   by default. Turns only read memory. Ephemeral CLI and conformance turns use deterministic stub memory.
+  The optional `memory-scope-filter` capability adds exact stored scope binding filters to the
+  authenticated Memory list and search operations, independently of contextual recall.
 - Async by default for anything that does I/O. Type hints everywhere.
 - Logging: all Python components log through **loguru**. `aodev_core.logging.setup_logging(log_file,
   level, console, colorize)` is the only place that configures sinks; each entry point calls it once
@@ -174,7 +179,7 @@ Rules for changing the API contract:
 - Configuration layers apply in order: code defaults, <data-dir>/aodev.toml, each repeatable
   --config PATH file from left to right, AODEV_* environment overrides, then CLI options. The data
   directory comes from --data-dir, AODEV_DATA_DIR, or ./data. The default session database is
-  aodev.db, and the memory database is memory.db.
+  aodev.db, and the default memory database is memory.db.
   Regular aodev serve validates and saves file-layer settings to the managed TOML with numbered
   prior-version backups (ten retained). Use --config-no-save for one-off inputs. Conformance mode
   never saves. Current-directory aodev.toml discovery and AODEV_CONFIG are retired.

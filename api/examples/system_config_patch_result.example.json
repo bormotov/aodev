@@ -17,6 +17,12 @@
       "stored_value": null,
       "effective_value": "blue",
       "restart_required": true
+    },
+    {
+      "key": ["memory", "path"],
+      "stored_value": "/var/lib/aodev/memory.db",
+      "effective_value": "/data/memory.db",
+      "restart_required": true
     }
   ]
 }

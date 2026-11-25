@@ -108,6 +108,18 @@ class FixedClock:
         return datetime(2026, 1, 1, tzinfo=UTC)
 
 
+async def test_exact_scope_uses_stored_binding_independently_of_provenance(tmp_path: Path) -> None:
+    store = SqliteMemoryStore(tmp_path / "memory.db", clock=FixedClock())
+    scope = MemoryScope(MemoryScopeKind.user, "same")
+    user = await store.add(MemoryInput("oolong", scope, MemorySource("agent", "session")))
+    agent_scope = MemoryScope(MemoryScopeKind.agent, "same")
+    await store.add(MemoryInput("oolong", agent_scope))
+    await store.add(MemoryInput("oolong", source=MemorySource("same", "session")))
+    query = MemoryQuery(mode=MemoryMode.all, exact_scope=scope)
+    assert (await store.list(1, query=query)).items == (user,)
+    assert await store.search("oolong", 1, query=query) == (user,)
+
+
 async def test_scope_and_stable_pagination(tmp_path: Path) -> None:
     store = SqliteMemoryStore(tmp_path / "memory.db", clock=FixedClock())
     definitions = {

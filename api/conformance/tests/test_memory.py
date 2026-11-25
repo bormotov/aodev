@@ -242,6 +242,95 @@ def test_search_filters_before_limit(
     )
 
 
+@pytest.fixture
+def exact_scope_api(memory_api: httpx.Client) -> httpx.Client:
+    info = assert_json(memory_api.get("/info"), 200, "info")
+    if "memory-scope-filter" not in info["capabilities"]:
+        pytest.skip("implementation does not advertise memory-scope-filter")
+    return memory_api
+
+
+@pytest.mark.parametrize("kind", ["workspace", "project", "agent", "user"])
+def test_exact_scope_list_and_search(
+    exact_scope_api: httpx.Client, create_memory: Callable[..., dict], kind: str
+) -> None:
+    term = uuid4().hex
+    other_kind = "agent" if kind == "project" else "project"
+    entries_by_binding = {}
+    for _ in range(3):
+        binding = uuid4().hex
+        scope = {"kind": kind, "binding_id": binding}
+        entries_by_binding[binding] = [create_memory(term, scope=scope) for _ in range(2)]
+        create_memory(term, scope={"kind": other_kind, "binding_id": binding})
+    create_memory(term)
+
+    # Select a binding outside the first unfiltered page and search result
+    # without assuming any particular full-text rank or timestamp precision.
+    unfiltered = (
+        next(list_entries(exact_scope_api, mode="all", limit=1)),
+        search(exact_scope_api, term, mode="all", limit=1)[0],
+    )
+    first_bindings = {entry["scope"]["binding_id"] for entry in unfiltered}
+    binding = next(binding for binding in entries_by_binding if binding not in first_bindings)
+    matches = entries_by_binding[binding]
+    params = {"mode": "all", "scope_kind": kind, "scope_id": binding}
+    expected = sorted(matches, key=lambda item: item["id"])
+    expected.sort(key=lambda item: datetime.fromisoformat(item["updated_at"]), reverse=True)
+    assert list(list_entries(exact_scope_api, limit=1, **params)) == expected
+    match_ids = {entry["id"] for entry in matches}
+    first = search(exact_scope_api, term, limit=1, **params)
+    assert len(first) == 1 and first[0]["id"] in match_ids
+    assert {entry["id"] for entry in search(exact_scope_api, term, **params)} == match_ids
+
+    deleted = first[0]
+    live = next(entry for entry in matches if entry["id"] != deleted["id"])
+    assert_deleted(exact_scope_api.delete(f"{ENTRIES}/{deleted['id']}"))
+    assert list(list_entries(exact_scope_api, limit=1, **params)) == [live]
+    assert search(exact_scope_api, term, limit=1, **params) == [live]
+    for items in (
+        list_entries(exact_scope_api, limit=1, include_deleted="true", **params),
+        search(exact_scope_api, term, include_deleted="true", **params),
+    ):
+        assert {item["id"]: bool(item["deleted_at"]) for item in items} == {
+            live["id"]: False,
+            deleted["id"]: True,
+        }
+
+
+@pytest.mark.parametrize("path", [ENTRIES, SEARCH])
+def test_exact_scope_rejects_invalid_combinations(exact_scope_api: httpx.Client, path: str) -> None:
+    pair = {"scope_kind": "project", "scope_id": "binding"}
+    for params in (
+        {"mode": "all", "scope_kind": "project"},
+        {"mode": "all", "scope_id": "binding"},
+        {"mode": "all", **pair, "scope_kind": "system"},
+        {"mode": "all", **pair, "scope_id": "bad id"},
+        pair,
+        {**pair, "mode": "relevant"},
+        *(
+            {"mode": "all", **pair, f"{kind}_id": "binding"}
+            for kind in ("workspace", "project", "agent", "user")
+        ),
+    ):
+        query = {"q": "entry", **params} if path == SEARCH else params
+        assert_problem(exact_scope_api.get(path, params=query), 400, "validation_error")
+
+
+@pytest.mark.parametrize("path", [ENTRIES, SEARCH])
+def test_exact_scope_requires_bearer_when_configured(
+    exact_scope_api: httpx.Client, base_url: str, path: str
+) -> None:
+    if not auth_headers():
+        pytest.skip("set CONFORMANCE_TOKEN to exercise bearer protection")
+    params = {"mode": "all", "scope_kind": "project", "scope_id": "binding"}
+    if path == SEARCH:
+        params["q"] = "entry"
+    with httpx.Client(base_url=base_url, timeout=10) as client:
+        response = client.get(path, params=params)
+        assert_problem(response, 401, "unauthorized")
+        assert response.headers["www-authenticate"].lower().startswith("bearer")
+
+
 def test_memory_validation_and_unknown_ids(
     memory_api: httpx.Client, create_memory: Callable[..., dict]
 ) -> None:

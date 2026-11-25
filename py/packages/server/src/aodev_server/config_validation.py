@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import stat
 from collections.abc import Iterator, Mapping, Set
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from pydantic import ValidationError
 
 from aodev_server.api.models.system_config_patch import (
     Logging,
+    Memory,
     Server,
     Storage,
     SystemConfigPatch,
@@ -29,6 +31,7 @@ from aodev_server.errors import ConfigError
 
 _FILE_FIELDS = {
     "storage": Storage.model_fields,
+    "memory": Memory.model_fields,
     "logging": Logging.model_fields,
     "server": Server.model_fields,
     "workspace": Workspace.model_fields,
@@ -88,6 +91,42 @@ def validate_configuration_relationships(data: dict[str, Any], *, auth_enabled: 
         )
 
 
+def resolve_memory_path(
+    value: str, *, session_path: Path | None = None, verify_path: bool = True
+) -> Path:
+    """Validate a configured path and keep the two SQLite databases separate."""
+    option = ("memory", "path")
+    _validate_option_value(value, option)
+    path = Path(value)
+    if not path.is_absolute() or "\x00" in value:
+        raise ConfigOptionError(option, "must be a non-empty absolute file path")
+    if not verify_path:
+        return path
+
+    try:
+        path = path.resolve()
+        try:
+            target = path.stat()
+        except FileNotFoundError:
+            target = None
+        if target is not None and not stat.S_ISREG(target.st_mode):
+            raise ConfigOptionError(option, "must refer to a regular file")
+        if session_path is not None:
+            aliases_session = path == session_path.resolve()
+            if not aliases_session and target is not None:
+                try:
+                    aliases_session = os.path.samestat(target, session_path.stat())
+                except FileNotFoundError:
+                    pass
+            if aliases_session:
+                raise ConfigOptionError(
+                    option, "session database path must differ from the memory database path"
+                )
+    except (OSError, RuntimeError):
+        raise ConfigOptionError(option, "cannot resolve database paths") from None
+    return path
+
+
 def validate_file_options(data: Any, *, patch: bool = False, verify_paths: bool = True) -> None:
     """Validate recognized values and, for PATCH, require recognized keys."""
     if not isinstance(data, dict):
@@ -121,6 +160,10 @@ def validate_file_options(data: Any, *, patch: bool = False, verify_paths: bool 
         raise ConfigOptionError(error["loc"], reason) from None
     except (ValueError, TypeError, RecursionError):
         raise ConfigOptionError((), "unsupported file value") from None
+
+    memory_path = known.get("memory", {}).get("path")
+    if memory_path is not None:
+        resolve_memory_path(memory_path, verify_path=verify_paths)
 
     disk_skills = known.get("disk_skills", {})
     for field in ("workspace_roots", "project_roots"):
