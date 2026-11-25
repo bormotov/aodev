@@ -23,7 +23,7 @@ test("layout metrics at 1280x800", async ({ page, request }) => {
       document.querySelectorAll<HTMLLIElement>("li.session-row"),
     );
     const rowRects = rows.map((r) => r.getBoundingClientRect());
-    const nav = document.querySelector("nav");
+    const nav = document.querySelector("nav.sidebar");
     const navRect = nav?.getBoundingClientRect() ?? null;
     const fullyVisible = rowRects.filter(
       (r) =>
@@ -89,6 +89,12 @@ test("conversation header stays compact at a narrow viewport", async ({
   await page.setViewportSize({ width: 600, height: 800 });
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "Primary navigation" }),
+  ).toBeVisible();
+  await expect(page.getByRole("link", { name: "Skills" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Agents" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "System" })).toBeVisible();
   await page.goto(`/#/sessions/${ids[0]}`);
   await expect(
     page.getByRole("button", { name: "More actions", exact: true }),
@@ -97,8 +103,13 @@ test("conversation header stays compact at a narrow viewport", async ({
     app: document.querySelector(".app-header")?.getBoundingClientRect().height,
     page: document.querySelector(".page-header")?.getBoundingClientRect()
       .height,
+    headerScrollWidth: document.querySelector(".app-header")?.scrollWidth,
+    headerClientWidth: document.querySelector(".app-header")?.clientWidth,
   }));
-  expect(heights.app).toBeLessThanOrEqual(41);
+  expect(heights.app).toBeLessThanOrEqual(120);
+  expect(heights.headerScrollWidth).toBeLessThanOrEqual(
+    heights.headerClientWidth ?? 0,
+  );
   expect(heights.page).toBeLessThanOrEqual(48);
 });
 

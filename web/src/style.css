@@ -523,6 +523,36 @@ a {
   position: relative;
   z-index: 30;
 }
+.top-navigation {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.top-navigation a,
+.system-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.top-navigation a:hover,
+.system-link:hover,
+.top-navigation a[aria-current="page"],
+.system-link[aria-current="page"] {
+  background: var(--panel-muted);
+}
+.header-account {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: auto;
+  white-space: nowrap;
+}
 .app-header h1 {
   font-size: 1.2rem;
   margin: 0;
@@ -571,25 +601,6 @@ a {
 }
 .product-mark:hover {
   color: var(--accent);
-}
-.sidebar-footer {
-  margin-top: auto;
-  display: grid;
-  gap: 0.5rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--border);
-}
-.sidebar-footer .nav-link {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.4rem 0.25rem;
-  border-radius: var(--radius-sm);
-  color: var(--ink);
-  text-decoration: none;
-}
-.sidebar-footer .nav-link:hover {
-  background: var(--panel-muted);
 }
 .session-nav h2 {
   font-size: 1rem;
@@ -1077,11 +1088,38 @@ a {
   }
 }
 @media (max-width: 700px) {
-  .menu {
-    display: inline-flex;
+  :root {
+    --header-height: 5.5rem;
+  }
+  .app-header {
+    flex-wrap: wrap;
+    gap: 0.15rem 0.5rem;
+    padding: 0.25rem 0.5rem;
   }
   .collapse {
     display: none;
+  }
+  .product-mark {
+    order: 0;
+  }
+  .menu {
+    order: 1;
+  }
+  .header-account {
+    order: 2;
+    gap: 0;
+  }
+  .top-navigation {
+    order: 3;
+    flex: 1 0 100%;
+    justify-content: center;
+  }
+  .top-navigation a,
+  .system-link {
+    padding: 0.25rem 0.4rem;
+  }
+  .menu {
+    display: inline-flex;
   }
   .app-header .connection-summary {
     display: none;

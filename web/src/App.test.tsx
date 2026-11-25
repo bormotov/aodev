@@ -185,6 +185,11 @@ it("keeps the Agents route unavailable without issuing agent requests", async ()
       "Agent management and new chat are unavailable on this server.",
     ),
   ).toBeTruthy();
+  expect(
+    screen
+      .getByRole("navigation", { name: "Primary navigation" })
+      .querySelector('a[href="#/agents"]'),
+  ).toBeNull();
   expect(mocks.get).not.toHaveBeenCalledWith("/agents", expect.anything());
 });
 
@@ -201,6 +206,12 @@ it("opens a direct Agents route inside the shell when the capability is present"
       .getByRole("main")
       .contains(screen.getByRole("heading", { name: "Agents page" })),
   ).toBe(true);
+  expect(
+    screen
+      .getByRole("navigation", { name: "Primary navigation" })
+      .querySelector('a[href="#/agents"]')
+      ?.getAttribute("aria-current"),
+  ).toBe("page");
 });
 
 it("keeps the Skills route unavailable without issuing Skill requests", async () => {

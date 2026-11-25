@@ -45,6 +45,7 @@ it("provides banner, navigation, main and skip-link landmarks", () => {
   expect(
     screen.getByRole("navigation", { name: "Primary navigation" }),
   ).toBeTruthy();
+  expect(screen.getByRole("navigation", { name: "Sessions" })).toBeTruthy();
   const main = screen.getByRole("main");
   expect(main.id).toBe("main-content");
   expect(main.getAttribute("tabindex")).toBe("-1");
@@ -54,7 +55,7 @@ it("provides banner, navigation, main and skip-link landmarks", () => {
   expect(screen.getByText("Page content")).toBeTruthy();
 });
 
-it("links to System and signs out from the sidebar", () => {
+it("links to System and signs out from the top bar", () => {
   const { onSignOut } = renderShell();
   expect(
     screen.getByRole("link", { name: /System/ }).getAttribute("href"),
@@ -62,6 +63,28 @@ it("links to System and signs out from the sidebar", () => {
   expect(screen.getByText("No request has completed yet")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
   expect(onSignOut).toHaveBeenCalledOnce();
+});
+
+it("shows capability-aware page links in the top navigation", () => {
+  renderShell({
+    agentsAvailable: false,
+    skillsAvailable: true,
+    projectsAvailable: false,
+  });
+  const topNavigation = screen.getByRole("navigation", {
+    name: "Primary navigation",
+  });
+  expect(topNavigation.querySelector('a[href="#/skills"]')).toBeTruthy();
+  expect(topNavigation.querySelector('a[href="#/agents"]')).toBeNull();
+  expect(topNavigation.querySelector('a[href="#/projects"]')).toBeNull();
+  expect(topNavigation.querySelector('a[href="#/system"]')).toBeNull();
+  expect(
+    topNavigation.parentElement?.querySelector('a[href="#/system"]'),
+  ).toBeTruthy();
+  expect(
+    topNavigation.parentElement?.querySelector(".header-account button")
+      ?.textContent,
+  ).toBe("Sign out");
 });
 
 it("persists a collapsed sidebar across remounts", () => {
@@ -82,7 +105,7 @@ it("opens the narrow drawer with focus and restores focus on Escape", () => {
   renderShell();
   const menu = screen.getByRole("button", { name: "Sessions" });
   const navigation = screen.getByRole("navigation", {
-    name: "Primary navigation",
+    name: "Sessions",
   });
   fireEvent.click(menu);
   expect(menu.getAttribute("aria-expanded")).toBe("true");

@@ -7,7 +7,7 @@ import {
 } from "react";
 import { type Status, StatusDot } from "../components/ui";
 import { text as ui } from "../strings";
-import { routeHref } from "./routes";
+import { type Route, routeHref } from "./routes";
 
 export const SIDEBAR_KEY = "aodev.sidebar";
 
@@ -43,20 +43,27 @@ const statusLabel: Record<Status, string> = {
  * Owns the skip link, banner header, navigation landmark and main landmark.
  * The banner is the single global header: it holds the product mark, the
  * narrow-screen drawer opener and the wide-screen collapse control. Server
- * metadata (implementation, version, capabilities) is rendered on System
- * alone, not in the banner. The sidebar can be collapsed on wide screens
- * (persisted) and opens as an overlay drawer on narrow screens (dismissed by
- * Escape, the overlay or a navigation action, restoring focus to the opening
- * control).
+ * capabilities determine which page destinations appear in the top bar. The
+ * sidebar can be collapsed on wide screens (persisted) and opens as an overlay
+ * drawer on narrow screens (dismissed by Escape, the overlay or a navigation
+ * action, restoring focus to the opening control).
  */
 export function Shell({
   onSignOut,
   sidebar,
+  route,
+  agentsAvailable = true,
+  skillsAvailable = true,
+  projectsAvailable = true,
   connectionState = "unknown",
   children,
 }: {
   onSignOut: () => void;
   sidebar: (closeNavigation: () => void) => ReactNode;
+  route?: Route;
+  agentsAvailable?: boolean;
+  skillsAvailable?: boolean;
+  projectsAvailable?: boolean;
   connectionState?: Status;
   children: ReactNode;
 }) {
@@ -89,20 +96,10 @@ export function Shell({
       <header className="app-header">
         <button
           type="button"
-          ref={menuButton}
-          className="menu"
-          onClick={() => setDrawerOpen((open) => !open)}
-          aria-expanded={drawerOpen}
-          aria-controls="primary-navigation"
-        >
-          {ui.sessions}
-        </button>
-        <button
-          type="button"
           className="collapse"
           onClick={() => setCollapsed((value) => !value)}
           aria-expanded={!collapsed}
-          aria-controls="primary-navigation"
+          aria-controls="session-navigation"
           aria-label={collapsed ? ui.expandSidebar : ui.collapseSidebar}
           title={collapsed ? ui.expandSidebar : ui.collapseSidebar}
         >
@@ -111,37 +108,71 @@ export function Shell({
         <a className="product-mark" href={routeHref({ name: "landing" })}>
           aodev
         </a>
+        <button
+          type="button"
+          ref={menuButton}
+          className="menu"
+          onClick={() => setDrawerOpen((open) => !open)}
+          aria-expanded={drawerOpen}
+          aria-controls="session-navigation"
+        >
+          {ui.sessions}
+        </button>
+        <nav
+          id="primary-navigation"
+          className="top-navigation"
+          aria-label={ui.primaryNavigation}
+        >
+          {skillsAvailable && (
+            <a
+              href={routeHref({ name: "skills" })}
+              aria-current={route?.name === "skills" ? "page" : undefined}
+            >
+              {ui.skills}
+            </a>
+          )}
+          {agentsAvailable && (
+            <a
+              href={routeHref({ name: "agents" })}
+              aria-current={route?.name === "agents" ? "page" : undefined}
+            >
+              {ui.agents}
+            </a>
+          )}
+          {projectsAvailable && (
+            <a
+              href={routeHref({ name: "projects" })}
+              aria-current={route?.name === "projects" ? "page" : undefined}
+            >
+              {ui.projects}
+            </a>
+          )}
+        </nav>
+        <div className="header-account">
+          <a
+            className="system-link"
+            href={routeHref({ name: "system" })}
+            aria-current={route?.name === "system" ? "page" : undefined}
+          >
+            <StatusDot
+              status={connectionState}
+              label={statusLabel[connectionState]}
+            />
+            {ui.system}
+          </a>
+          <button type="button" className="btn btn-ghost" onClick={onSignOut}>
+            {ui.signOut}
+          </button>
+        </div>
       </header>
       <div className="shell-body">
         <nav
           ref={navigation}
-          id="primary-navigation"
+          id="session-navigation"
           className={drawerOpen ? "sidebar open" : "sidebar"}
-          aria-label={ui.primaryNavigation}
+          aria-label={ui.sessions}
         >
-          <div className="sidebar-inner">
-            {sidebar(closeNavigation)}
-            <div className="sidebar-footer">
-              <a
-                className="nav-link"
-                href={routeHref({ name: "system" })}
-                onClick={closeNavigation}
-              >
-                <StatusDot
-                  status={connectionState}
-                  label={statusLabel[connectionState]}
-                />
-                {ui.system}
-              </a>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={onSignOut}
-              >
-                {ui.signOut}
-              </button>
-            </div>
-          </div>
+          <div className="sidebar-inner">{sidebar(closeNavigation)}</div>
         </nav>
         {drawerOpen && (
           <button

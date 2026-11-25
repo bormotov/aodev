@@ -85,32 +85,42 @@ it("loads subsequent pages and links to new chat", async () => {
   ).toBe("#/new");
 });
 
-it("shows the Projects link for a capable workspace and closes the drawer on navigation", async () => {
-  const closeNavigation = vi.fn();
-  const client = new QueryClient();
-  const sidebar = (workspaceId: string | null) => (
+it("orders New chat, Sessions, search, project filter, and session rows", async () => {
+  const projectConnection = {
+    ...connection,
+    capabilities: ["sessions", "projects"],
+    active_workspace_id: "workspace-a",
+  };
+  mocks.get.mockImplementation(async (path: string) =>
+    path === "/workspaces/{workspace_id}/projects"
+      ? { data: { items: [], next_cursor: null } }
+      : { data: { items: [session], next_cursor: null } },
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  const { container } = render(
     <QueryClientProvider client={client}>
       <Sessions
-        connection={{
-          ...connection,
-          capabilities: ["sessions", "projects"],
-          active_workspace_id: workspaceId,
-        }}
+        connection={projectConnection}
         selected=""
         onSelect={() => {}}
         onUnauthorized={() => {}}
-        closeNavigation={closeNavigation}
       />
-    </QueryClientProvider>
+    </QueryClientProvider>,
   );
-  const { rerender } = render(sidebar(null));
-  expect(screen.queryByRole("link", { name: "Projects" })).toBeNull();
-  rerender(sidebar("workspace-a"));
   await screen.findByText(session.title);
-  const link = screen.getByRole("link", { name: "Projects" });
-  expect(link).toHaveAttribute("href", "#/projects");
-  fireEvent.click(link);
-  expect(closeNavigation).toHaveBeenCalledOnce();
+  const navigation = container.querySelector(".session-nav");
+  expect(navigation).not.toBeNull();
+  const children = Array.from(navigation?.children ?? []);
+  expect(children[0]).toHaveTextContent("New chat");
+  expect(children[1]).toHaveTextContent("Sessions");
+  expect(children[2]).toHaveTextContent("Filter sessions");
+  expect(children[3]).toHaveTextContent("Filter by project");
+  expect(children[children.length - 1]).toHaveClass("session-groups");
+  expect(screen.queryByRole("link", { name: "Projects" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Agents" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Skills" })).toBeNull();
 });
 
 it("scopes first and later session pages by project and can restore all sessions", async () => {
@@ -180,12 +190,11 @@ it("scopes first and later session pages by project and can restore all sessions
   expect(await screen.findByText("All projects")).toBeTruthy();
 });
 
-it("gates new chat and Agents links on capability and closes the drawer on navigation", async () => {
-  const closeNavigation = vi.fn();
+it("gates New chat on agent capability", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  const { rerender } = render(
+  render(
     <QueryClientProvider client={client}>
       <Sessions
         connection={connection}
@@ -198,23 +207,6 @@ it("gates new chat and Agents links on capability and closes the drawer on navig
   );
   expect(screen.queryByRole("link", { name: "New chat" })).toBeNull();
   expect(screen.queryByRole("link", { name: "Agents" })).toBeNull();
-  rerender(
-    <QueryClientProvider client={client}>
-      <Sessions
-        connection={connection}
-        selected=""
-        onSelect={() => {}}
-        onUnauthorized={() => {}}
-        agentsAvailable
-        closeNavigation={closeNavigation}
-      />
-    </QueryClientProvider>,
-  );
-  fireEvent.click(screen.getByRole("link", { name: "Agents" }));
-  expect(
-    screen.getByRole("link", { name: "Agents" }).getAttribute("href"),
-  ).toBe("#/agents");
-  expect(closeNavigation).toHaveBeenCalledOnce();
 });
 
 it("renames via the row overflow menu and explains busy deletion", async () => {

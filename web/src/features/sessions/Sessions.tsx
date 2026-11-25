@@ -58,7 +58,6 @@ export function Sessions({
   onSelect,
   onUnauthorized,
   agentsAvailable = true,
-  skillsAvailable = false,
   closeNavigation = () => {},
 }: {
   connection: ConnectionInfo;
@@ -66,7 +65,6 @@ export function Sessions({
   onSelect: (id: string) => void;
   onUnauthorized: () => void;
   agentsAvailable?: boolean;
-  skillsAvailable?: boolean;
   closeNavigation?: () => void;
 }) {
   const api = createApi(connection.baseUrl, connection.token, onUnauthorized);
@@ -167,7 +165,6 @@ export function Sessions({
   const filtering = filter.trim() !== "";
   return (
     <div className="session-nav">
-      <h2>{ui.sessions}</h2>
       {agentsAvailable && (
         <a
           className="new-chat-link"
@@ -177,33 +174,16 @@ export function Sessions({
           {ui.newChat}
         </a>
       )}
-      {skillsAvailable && (
-        <a
-          className="new-chat-link"
-          href={routeHref({ name: "skills" })}
-          onClick={closeNavigation}
-        >
-          {ui.skills}
-        </a>
-      )}
-      {agentsAvailable && (
-        <a
-          className="new-chat-link"
-          href={routeHref({ name: "agents" })}
-          onClick={closeNavigation}
-        >
-          {ui.agents}
-        </a>
-      )}
-      {projectWorkspaceId(connection) && (
-        <a
-          className="new-chat-link"
-          href={routeHref({ name: "projects" })}
-          onClick={closeNavigation}
-        >
-          {ui.projects}
-        </a>
-      )}
+      <h2>{ui.sessions}</h2>
+      <label className="filter">
+        {ui.filterSessions}
+        <input
+          type="search"
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+        />
+      </label>
+      {filtering && <p className="hint">{ui.filterLimited}</p>}
       {workspaceId && (
         <>
           <label className="filter">
@@ -251,15 +231,6 @@ export function Sessions({
           )}
         </>
       )}
-      <label className="filter">
-        {ui.filterSessions}
-        <input
-          type="search"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-        />
-      </label>
-      {filtering && <p className="hint">{ui.filterLimited}</p>}
       {error && <p role="alert">{error}</p>}
       {problem && <ProblemNotice problem={problem} />}
       {sessions.isPending && <p>{ui.loadingSessions}</p>}

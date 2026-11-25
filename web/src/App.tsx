@@ -241,6 +241,10 @@ export function App() {
     <Shell
       connectionState={connectionState}
       onSignOut={signOut}
+      route={route}
+      agentsAvailable={connection.capabilities.includes("agents")}
+      skillsAvailable={connection.capabilities.includes("skills")}
+      projectsAvailable={projectWorkspaceId(connection) !== null}
       sidebar={(closeNavigation) => (
         <Sessions
           connection={connection}
@@ -251,7 +255,6 @@ export function App() {
           }}
           onUnauthorized={unauthorized}
           agentsAvailable={connection.capabilities.includes("agents")}
-          skillsAvailable={connection.capabilities.includes("skills")}
           closeNavigation={closeNavigation}
         />
       )}
