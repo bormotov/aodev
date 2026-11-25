@@ -12,12 +12,14 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from unicodedata import normalize
 
 import aiosqlite
 from aodev_core.authors import memory_author
 from aodev_core.domain import (
     DEFAULT_MEMORY_QUERY,
+    MemoryAddResult,
     MemoryContext,
     MemoryInput,
     MemoryMode,
@@ -33,7 +35,7 @@ from aodev_core.errors import MemoryNotFound, StorageError
 from aodev_core.protocols import Clock, IdGenerator
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _INITIAL_SCHEMA = (
     """
     CREATE TABLE memory_entries (
@@ -69,6 +71,11 @@ _INITIAL_SCHEMA = (
         INSERT INTO memory_fts(rowid, text) VALUES (new.rowid, new.text);
     END
     """,
+)
+_ADD_PROVENANCE = (
+    "ALTER TABLE memory_entries ADD COLUMN source_workspace_id TEXT",
+    "ALTER TABLE memory_entries ADD COLUMN source_project_id TEXT",
+    "ALTER TABLE memory_entries ADD COLUMN source_user_id TEXT",
 )
 
 _CONTEXT_GROUP = """
@@ -108,7 +115,13 @@ def _record(row: aiosqlite.Row) -> MemoryRecord:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         scope=MemoryScope(MemoryScopeKind(row["scope_kind"]), row["binding_id"]),
-        source=MemorySource(row["source_agent_id"], row["source_session_id"]),
+        source=MemorySource(
+            agent_id=row["source_agent_id"],
+            session_id=row["source_session_id"],
+            workspace_id=row["source_workspace_id"],
+            project_id=row["source_project_id"],
+            user_id=row["source_user_id"],
+        ),
         metadata=json.loads(row["metadata"]),
         deleted_at=row["deleted_at"],
     )
@@ -178,11 +191,50 @@ class SqliteMemoryStore:
                     raise StorageError("unrecognized memory database schema")
             for statement in _INITIAL_SCHEMA:
                 await conn.execute(statement)
-            await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        if version == 1:
+            await self._backup_v1(conn)
+        if version < 2:
+            for statement in _ADD_PROVENANCE:
+                await conn.execute(statement)
+            await conn.execute("PRAGMA user_version = 2")
         # Access the virtual table on every adapter's first open to detect
         # missing FTS5 support even when the file was initialized elsewhere.
         await conn.execute("SELECT rowid FROM memory_fts LIMIT 0")
         await conn.commit()
+
+    async def _backup_v1(self, conn: aiosqlite.Connection) -> None:
+        backup = self._path.with_name(f"{self._path.name}.bak-1")
+        if backup.exists():
+            async with aiosqlite.connect(backup.resolve().as_uri() + "?mode=ro", uri=True) as copy:
+                await self._verify_v1_backup(copy)
+                # An existing backup can be reused after an interrupted migration
+                # only while it still describes the database about to be upgraded.
+                sql = "SELECT * FROM memory_entries ORDER BY rowid"
+                async with conn.execute(sql) as live, copy.execute(sql) as saved:
+                    while rows := await live.fetchmany(128):
+                        if list(map(tuple, rows)) != await saved.fetchmany(128):
+                            raise StorageError("pre-migration memory backup differs from the store")
+                    if await saved.fetchone() is not None:
+                        raise StorageError("pre-migration memory backup differs from the store")
+            return
+
+        # The writer lock on conn keeps the committed source stable throughout
+        # the backup. A second connection can read that snapshot under WAL.
+        with NamedTemporaryFile(dir=backup.parent, prefix=f".{backup.name}.") as temp:
+            async with (
+                aiosqlite.connect(self._path) as source,
+                aiosqlite.connect(temp.name) as copy,
+            ):
+                await source.backup(copy)
+                await self._verify_v1_backup(copy)
+            os.link(temp.name, backup)
+
+    @staticmethod
+    async def _verify_v1_backup(conn: aiosqlite.Connection) -> None:
+        integrity = await conn.execute_fetchall("PRAGMA integrity_check")
+        version = await conn.execute_fetchall("PRAGMA user_version")
+        if list(integrity) != [("ok",)] or list(version) != [(1,)]:
+            raise StorageError("pre-migration memory backup verification failed")
 
     @asynccontextmanager
     async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
@@ -208,32 +260,56 @@ class SqliteMemoryStore:
             await conn.commit()
 
     async def add(self, entry: MemoryInput) -> MemoryRecord:
+        """Compatibility insert for the v1 transport until the API cutover."""
         async with self._write() as conn:
-            timestamp = self._timestamp()
-            memory_id = self._ids.new_id()
+            return await self._insert(conn, entry, self._timestamp())
+
+    async def add_if_absent(self, entry: MemoryInput, *, timestamp: str) -> MemoryAddResult:
+        async with self._write() as conn:
             async with conn.execute(
                 """
-                INSERT INTO memory_entries (
-                    id, text, created_at, updated_at, scope_kind, binding_id,
-                    source_agent_id, source_session_id, metadata
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                RETURNING *
+                SELECT * FROM memory_entries
+                WHERE deleted_at IS NULL AND scope_kind = ? AND binding_id IS ?
+                    AND text COLLATE BINARY = ?
+                ORDER BY created_at, id LIMIT 1
                 """,
-                (
-                    memory_id,
-                    entry.text,
-                    timestamp,
-                    timestamp,
-                    entry.scope.kind,
-                    entry.scope.binding_id,
-                    entry.source.agent_id,
-                    entry.source.session_id,
-                    json.dumps(dict(entry.metadata), allow_nan=False),
-                ),
+                (entry.scope.kind, entry.scope.binding_id, entry.text),
             ) as cursor:
                 row = await cursor.fetchone()
-            assert row is not None
-            return _record(row)
+            if row is not None:
+                return MemoryAddResult(_record(row), created=False)
+            return MemoryAddResult(await self._insert(conn, entry, timestamp), created=True)
+
+    async def _insert(
+        self, conn: aiosqlite.Connection, entry: MemoryInput, timestamp: str
+    ) -> MemoryRecord:
+        async with conn.execute(
+            """
+            INSERT INTO memory_entries (
+                id, text, created_at, updated_at, scope_kind, binding_id,
+                source_agent_id, source_session_id, source_workspace_id, source_project_id,
+                source_user_id, metadata
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING *
+            """,
+            (
+                self._ids.new_id(),
+                entry.text,
+                timestamp,
+                timestamp,
+                entry.scope.kind,
+                entry.scope.binding_id,
+                entry.source.agent_id,
+                entry.source.session_id,
+                entry.source.workspace_id,
+                entry.source.project_id,
+                entry.source.user_id,
+                json.dumps(dict(entry.metadata), allow_nan=False),
+            ),
+        ) as cursor:
+            row = await cursor.fetchone()
+        assert row is not None
+        return _record(row)
 
     async def get(
         self, memory_id: str, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
@@ -249,7 +325,9 @@ class SqliteMemoryStore:
             raise MemoryNotFound(memory_id)
         return _record(row)
 
-    async def update(self, memory_id: str, patch: MemoryPatch) -> MemoryRecord:
+    async def update(
+        self, memory_id: str, patch: MemoryPatch, *, timestamp: str | None = None
+    ) -> MemoryRecord:
         async with self._write() as conn:
             async with conn.execute(
                 "SELECT * FROM memory_entries WHERE id = ? AND deleted_at IS NULL", (memory_id,)
@@ -263,7 +341,7 @@ class SqliteMemoryStore:
                 text=record.text if patch.text is None else patch.text,
                 scope=record.scope if patch.scope is None else patch.scope,
                 metadata=record.metadata if patch.metadata is None else patch.metadata,
-                updated_at=self._timestamp(),
+                updated_at=self._timestamp() if timestamp is None else timestamp,
             )
             async with conn.execute(
                 """

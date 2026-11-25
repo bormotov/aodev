@@ -50,6 +50,7 @@ class Code(Enum):
     project_name_conflict = "project_name_conflict"
     project_in_use = "project_in_use"
     memory_not_found = "memory_not_found"
+    memory_write_version_retired = "memory_write_version_retired"
 
 
 class Problem(BaseModel):

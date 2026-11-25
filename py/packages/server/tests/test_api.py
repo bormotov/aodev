@@ -41,6 +41,7 @@ from aodev_core.domain import (
 )
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.integrations import IntegrationTool
+from aodev_core.memory import MemoryService, MemoryWriteContext
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_core.tools import StubTool, ToolRegistry
@@ -211,19 +212,20 @@ def test_memory_http_lifecycle_and_shared_recall_store(tmp_path: Path) -> None:
     secret_text, secret_query = "HTTP memory unique fact", "private-search-term"
     sink = StringIO()
     sink_id = logger.add(sink, level="INFO")
-    created = client.post("/v1/memory/entries", json={"text": secret_text})
+    created = client.post("/v2/memory/entries", json={"text": secret_text})
     assert created.status_code == 201, created.text
     entry = created.json()
     assert entry["scope"]["kind"] == "system"
     assert entry["scope"].get("binding_id") is None
-    assert entry["source"] == {"agent_id": None, "session_id": None}
+    assert entry["source"]["user_id"] == "local-human"
+    assert entry["source"]["session_id"] is None
     assert (
         client.get("/v1/memory/search", params={"q": "unique fact"}).json()["items"][0]["id"]
         == entry["id"]
     )
     assert (
         client.patch(
-            f"/v1/memory/entries/{entry['id']}", json={"text": "updated memory"}
+            f"/v2/memory/entries/{entry['id']}", json={"text": "updated memory"}
         ).status_code
         == 200
     )
@@ -236,6 +238,66 @@ def test_memory_http_lifecycle_and_shared_recall_store(tmp_path: Path) -> None:
     logger.remove(sink_id)
     assert secret_text not in sink.getvalue()
     assert secret_query not in sink.getvalue()
+
+
+def test_memory_http_reads_harness_owned_provenance(tmp_path: Path) -> None:
+    memory = SqliteMemoryStore(tmp_path / "memory.db")
+    saved = asyncio.run(
+        MemoryService(memory).add(
+            "a plain fact", context=MemoryWriteContext(workspace_id="workspace", user_id="viewer")
+        )
+    ).record
+    client = TestClient(_build_app(memory_obj=memory))
+    r = client.get(f"/v1/memory/entries/{saved.id}")
+    assert r.status_code == 200, r.text
+    assert r.json()["source"] == {
+        "agent_id": None,
+        "session_id": None,
+        "workspace_id": "workspace",
+        "project_id": None,
+        "user_id": "viewer",
+    }
+
+
+def test_memory_v2_session_write_is_readable_through_v1(tmp_path: Path) -> None:
+    memory = SqliteMemoryStore(tmp_path / "memory.db")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    client = TestClient(
+        _build_app(
+            memory_obj=memory,
+            workspace_root=workspace,
+            backends={"stub": FakeBackend()},
+        )
+    )
+    workspace_id = client.get("/v1/info").json()["active_workspace_id"]
+    project = client.post(f"/v1/workspaces/{workspace_id}/projects", json={"name": "Project"})
+    assert project.status_code == 201, project.text
+    agent = client.post("/v1/agents", json={"name": "Agent", "backend_id": "stub"})
+    assert agent.status_code == 201, agent.text
+    session = client.post(
+        "/v1/sessions",
+        json={"agent_id": agent.json()["id"], "project_id": project.json()["id"]},
+    )
+    assert session.status_code == 201, session.text
+
+    created = client.post(
+        f"/v2/sessions/{session.json()['id']}/memory/entries",
+        json={"text": "cross-version memory", "metadata": {"tag": "kept"}},
+    )
+    assert created.status_code == 201, created.text
+    entry = created.json()
+    assert entry["scope"] == {"kind": "project", "binding_id": project.json()["id"]}
+    assert entry["source"] == {
+        "workspace_id": workspace_id,
+        "project_id": project.json()["id"],
+        "agent_id": agent.json()["id"],
+        "session_id": session.json()["id"],
+        "user_id": "local-human",
+    }
+    read = client.get(f"/v1/memory/entries/{entry['id']}", params={"mode": "all"})
+    assert read.status_code == 200 and read.json() == entry
+    assert client.delete(f"/v1/memory/entries/{entry['id']}").status_code == 204
 
 
 def test_memory_capability_is_gated_and_auth_protected(tmp_path: Path) -> None:
@@ -265,7 +327,7 @@ def test_memory_capability_is_gated_and_auth_protected(tmp_path: Path) -> None:
     assert unauthenticated.status_code == 401
     assert unauthenticated.headers["www-authenticate"] == "Bearer"
     response = client.post(
-        "/v1/memory/entries",
+        "/v2/memory/entries",
         json={"text": "must not log this"},
         headers={"Authorization": "Bearer secret"},
     )
@@ -2443,9 +2505,7 @@ def test_exa_end_to_end_search_skill_and_detach(tmp_path, monkeypatch):
         _run_turn_to_completion(client, session["id"], "Research this topic")
         assert len(requests) == 1
         assert any("exa_search" in {tool.name for tool in item.tools} for item in backend.requests)
-        assert sample_skill in "\n".join(
-            message.text for message in backend.requests[-1].messages
-        )
+        assert sample_skill in "\n".join(message.text for message in backend.requests[-1].messages)
         history = _read_all_messages(client, session["id"])
         tool_messages = [message for message in history if message["role"] == "tool"]
         assert "source.example" in json.dumps(tool_messages)

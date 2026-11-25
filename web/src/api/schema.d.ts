@@ -224,6 +224,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/memory/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a memory entry in a session context
+         * @description Available when memory-write-v2 is advertised. The stored session and
+         *     resolved viewer determine source and scope. Scope is the stored project
+         *     when present and system otherwise. Metadata defaults to an empty object.
+         */
+        post: operations["createSessionMemoryEntryV2"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/memory/entries": {
         parameters: {
             query?: never;
@@ -247,11 +269,11 @@ export interface paths {
         put?: never;
         /**
          * Create a memory entry
-         * @description Available when the memory capability is advertised.
-         *     Creates a memory entry. Scope defaults to system and metadata to an empty
-         *     object. Direct HTTP writes have no source agent or session.
+         * @description Available when memory-write-v2 is advertised. Creates or reuses an entry
+         *     in system scope using the resolved viewer and configured workspace
+         *     when available. Metadata defaults to an empty object.
          */
-        post: operations["createMemoryEntry"];
+        post: operations["createMemoryEntryV2"];
         delete?: never;
         options?: never;
         head?: never;
@@ -289,11 +311,51 @@ export interface paths {
         head?: never;
         /**
          * Update a memory entry
-         * @description Available when the memory capability is advertised.
-         *     Addresses a live entry by ID. Supplied text, scope or metadata each
-         *     replace the entire corresponding value. Omitted fields are preserved,
-         *     and explicit null is invalid for these fields. ID, creation timestamp
-         *     and source are preserved. Deleted entries return memory_not_found.
+         * @description Available when memory-write-v2 is advertised. Supplied text or metadata
+         *     replaces the entire corresponding value. Omitted fields are preserved.
+         *     ID, scope, creation timestamp and source are preserved. Deleted entries return memory_not_found.
+         */
+        patch: operations["updateMemoryEntryV2"];
+        trace?: never;
+    };
+    "/v1/memory/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retired v1 Memory write
+         * @deprecated
+         * @description On servers advertising memory-write-v2, use /v2/memory/entries or /v2/sessions/{session_id}/memory/entries.
+         */
+        post: operations["createMemoryEntry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/memory/entries/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Retired v1 Memory write
+         * @deprecated
+         * @description On servers advertising memory-write-v2, use /v2/memory/entries/{entry_id}.
          */
         patch: operations["updateMemoryEntry"];
         trace?: never;
@@ -898,10 +960,13 @@ export interface components {
             kind: "workspace" | "project" | "agent" | "user";
             binding_id: string;
         };
-        /** @description Provenance independent of scope. Direct HTTP writes set both IDs to null. */
+        /** @description Harness-assigned creation provenance independent of scope. Unknown IDs are absent or null. */
         MemorySource: {
             agent_id: string | null;
             session_id: string | null;
+            workspace_id?: string | null;
+            project_id?: string | null;
+            user_id?: string | null;
         };
         MemoryEntry: {
             /** @description Opaque memory entry identifier. */
@@ -940,6 +1005,20 @@ export interface components {
         MemoryEntryPatch: {
             text?: string;
             scope?: components["schemas"]["MemoryScope"];
+            /** @description Replaces the entire metadata object. An empty object clears it. */
+            metadata?: {
+                [key: string]: unknown;
+            };
+        };
+        MemoryEntryCreateV2: {
+            text: string;
+            /** @default {} */
+            metadata: {
+                [key: string]: unknown;
+            };
+        };
+        MemoryEntryPatchV2: {
+            text?: string;
             /** @description Replaces the entire metadata object. An empty object clears it. */
             metadata?: {
                 [key: string]: unknown;
@@ -1252,7 +1331,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict";
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
         };
@@ -1599,8 +1678,8 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "integrations")[];
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -1850,6 +1929,24 @@ export interface components {
                  *       "title": "Memory entry not found",
                  *       "status": 404,
                  *       "code": "memory_not_found"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The v1 write was retired (memory_write_version_retired) */
+        MemoryWriteVersionRetired: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Memory write version retired",
+                 *       "status": 410,
+                 *       "code": "memory_write_version_retired",
+                 *       "detail": "Use the corresponding v2 Memory write operation."
                  *     }
                  */
                 "application/problem+json": components["schemas"]["Problem"];
@@ -2775,6 +2872,53 @@ export interface operations {
             };
         };
     };
+    createSessionMemoryEntryV2: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryEntryCreateV2"];
+            };
+        };
+        responses: {
+            /** @description Existing active entry with identical text and scope */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntry"];
+                };
+            };
+            /** @description Entry created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntry"];
+                };
+            };
+            400: components["responses"]["InvalidMemoryRequest"];
+            401: components["responses"]["UnauthorizedMemoryRequest"];
+            /** @description Session unavailable (session_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["MemoryInternalError"];
+        };
+    };
     listMemoryEntries: {
         parameters: {
             query?: {
@@ -2824,7 +2968,7 @@ export interface operations {
             500: components["responses"]["MemoryInternalError"];
         };
     };
-    createMemoryEntry: {
+    createMemoryEntryV2: {
         parameters: {
             query?: never;
             header?: never;
@@ -2833,10 +2977,19 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["MemoryEntryCreate"];
+                "application/json": components["schemas"]["MemoryEntryCreateV2"];
             };
         };
         responses: {
+            /** @description Existing active entry with identical text and scope */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntry"];
+                };
+            };
             /** @description Entry created */
             201: {
                 headers: {
@@ -2922,7 +3075,7 @@ export interface operations {
             500: components["responses"]["MemoryInternalError"];
         };
     };
-    updateMemoryEntry: {
+    updateMemoryEntryV2: {
         parameters: {
             query?: never;
             header?: never;
@@ -2934,7 +3087,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["MemoryEntryPatch"];
+                "application/json": components["schemas"]["MemoryEntryPatchV2"];
             };
         };
         responses: {
@@ -2951,6 +3104,35 @@ export interface operations {
             401: components["responses"]["UnauthorizedMemoryRequest"];
             404: components["responses"]["MemoryEntryNotFound"];
             500: components["responses"]["MemoryInternalError"];
+        };
+    };
+    createMemoryEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            401: components["responses"]["UnauthorizedMemoryRequest"];
+            410: components["responses"]["MemoryWriteVersionRetired"];
+        };
+    };
+    updateMemoryEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque memory entry identifier. */
+                entry_id: components["parameters"]["memoryEntryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            401: components["responses"]["UnauthorizedMemoryRequest"];
+            410: components["responses"]["MemoryWriteVersionRetired"];
         };
     };
     searchMemoryEntries: {

@@ -21,6 +21,7 @@ from aodev_inference import StubInferenceBackend
 from aodev_server import cli
 from aodev_server.config import ConfigError, LoadedBackends
 from aodev_store import InMemorySessionStore, SqliteMemoryStore
+from memory_prompt_helpers import recalled_texts
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -989,7 +990,7 @@ def test_ephemeral_leaves_no_database_file(tmp_path):
     )
     assert result.exit_code == 0
     assert result.stdout.strip()
-    assert "[stub-memory]" in result.stdout
+    assert recalled_texts(result.stdout) == ["[stub-memory] recalled query='hello' with limit=3"]
     assert not os.path.exists(db)
     assert not (tmp_path / "memory.db").exists()
 
@@ -1102,8 +1103,7 @@ def test_chat_uses_shared_memory_across_workspace_tool_rebuilds(tmp_path, monkey
     ]
     result = runner.invoke(cli.app, ["chat", *args], input="sencha\ngyokuro\n")
     assert result.exit_code == 0, result.output
-    assert "system: sencha gyokuro are green teas" in result.stdout
-    assert "unrelatedproject" not in result.stdout
+    assert set(recalled_texts(result.stdout)) == {"sencha gyokuro are green teas"}
     assert len(searches) == 2 and searches[0][0] is searches[1][0]
     assert [texts for _, texts in searches] == [["sencha gyokuro are green teas"]] * 2
     assert db.exists()
@@ -1112,7 +1112,9 @@ def test_chat_uses_shared_memory_across_workspace_tool_rebuilds(tmp_path, monkey
     snapshot = path.read_bytes()
     ephemeral = runner.invoke(cli.app, ["run", "sencha", *args, "--ephemeral"])
     assert ephemeral.exit_code == 0, ephemeral.output
-    assert "[stub-memory]" in ephemeral.stdout
+    assert recalled_texts(ephemeral.stdout) == [
+        "[stub-memory] recalled query='sencha' with limit=3"
+    ]
     assert path.read_bytes() == snapshot
 
 
@@ -1558,7 +1560,8 @@ def test_managed_memory_path_switches_on_restart(tmp_path, monkeypatch):
     alternate = tmp_path / "other" / "custom.db"
     config_url = "/v1/system/config"
     stats_url = "/v1/memory/stats"
-    entries_url = "/v1/memory/entries"
+    entries_url = "/v2/memory/entries"
+    entries_read_url = "/v1/memory/entries"
     args = ["--data-dir", str(tmp_path), "--log-file", str(tmp_path / "aodev.log")]
 
     def start():
@@ -1628,7 +1631,7 @@ def test_managed_memory_path_switches_on_restart(tmp_path, monkeypatch):
         assert client.post(entries_url, json={"text": "gyokuro custom entry"}).status_code == 201
         turn = runner.invoke(cli.app, ["run", "gyokuro", *args])
         assert turn.exit_code == 0, turn.output
-        assert "system: gyokuro custom entry" in turn.stdout
+        assert recalled_texts(turn.stdout) == ["gyokuro custom entry"]
         removed = patch(client, None, response.headers["ETag"])
         assert removed.status_code == 200, removed.text
         assert memory_option(client.get(config_url))["pending_value"] is None
@@ -1636,7 +1639,7 @@ def test_managed_memory_path_switches_on_restart(tmp_path, monkeypatch):
 
     with start() as client:
         assert memory_option(client.get(config_url))["value"] == str(original)
-        assert client.get(f"{entries_url}/{entry.json()['id']}").json() == entry.json()
+        assert client.get(f"{entries_read_url}/{entry.json()['id']}").json() == entry.json()
         assert alternate.exists()
 
 

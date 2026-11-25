@@ -8,11 +8,11 @@ info:
     contract. Specified first, implemented second.
 
     Conventions:
-    - Base path /v1. JSON in UTF-8 except the event stream (text/event-stream).
+    - Default base path /v1. Memory writes use /v2. JSON in UTF-8 except the event stream (text/event-stream).
     - Identifiers are opaque strings matching ^[A-Za-z0-9_-]{1,128}$.
     - Timestamps are RFC 3339 UTC with a trailing Z.
     - Pagination uses limit (1-200, default 50) and an opaque cursor.
-    - Evolution inside v1 is additive only; request bodies are strict.
+    - Evolution inside v1 is additive apart from the documented Memory write retirement.
     - Errors use application/problem+json (RFC 9457) with a code field.
     - The contract is node-agnostic.
 
@@ -712,15 +712,69 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
 
+  /sessions/{session_id}/memory/entries:
+    post:
+      tags: [memory]
+      operationId: createSessionMemoryEntryV2
+      servers:
+        - url: /v2
+      summary: Create a memory entry in a session context
+      description: |
+        Available when memory-write-v2 is advertised. The stored session and
+        resolved viewer determine source and scope. Scope is the stored project
+        when present and system otherwise. Metadata defaults to an empty object.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryEntryCreateV2'
+      responses:
+        '200':
+          description: Existing active entry with identical text and scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryEntry'
+        '201':
+          description: Entry created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryEntry'
+        '400':
+          $ref: '#/components/responses/InvalidMemoryRequest'
+        '401':
+          $ref: '#/components/responses/UnauthorizedMemoryRequest'
+        '404':
+          description: Session unavailable (session_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/MemoryInternalError'
+
   /memory/entries:
     post:
       tags: [memory]
-      operationId: createMemoryEntry
+      operationId: createMemoryEntryV2
+      servers:
+        - url: /v2
       summary: Create a memory entry
       description: |
-        Available when the memory capability is advertised.
-        Creates a memory entry. Scope defaults to system and metadata to an empty
-        object. Direct HTTP writes have no source agent or session.
+        Available when memory-write-v2 is advertised. Creates or reuses an entry
+        in system scope using the resolved viewer and configured workspace
+        when available. Metadata defaults to an empty object.
       security:
         - bearerAuth: []
       requestBody:
@@ -728,8 +782,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/MemoryEntryCreate'
+              $ref: '#/components/schemas/MemoryEntryCreateV2'
       responses:
+        '200':
+          description: Existing active entry with identical text and scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryEntry'
         '201':
           description: Entry created
           content:
@@ -819,14 +879,14 @@ paths:
           $ref: '#/components/responses/MemoryInternalError'
     patch:
       tags: [memory]
-      operationId: updateMemoryEntry
+      operationId: updateMemoryEntryV2
+      servers:
+        - url: /v2
       summary: Update a memory entry
       description: |
-        Available when the memory capability is advertised.
-        Addresses a live entry by ID. Supplied text, scope or metadata each
-        replace the entire corresponding value. Omitted fields are preserved,
-        and explicit null is invalid for these fields. ID, creation timestamp
-        and source are preserved. Deleted entries return memory_not_found.
+        Available when memory-write-v2 is advertised. Supplied text or metadata
+        replaces the entire corresponding value. Omitted fields are preserved.
+        ID, scope, creation timestamp and source are preserved. Deleted entries return memory_not_found.
       security:
         - bearerAuth: []
       requestBody:
@@ -834,7 +894,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/MemoryEntryPatch'
+              $ref: '#/components/schemas/MemoryEntryPatchV2'
       responses:
         '200':
           description: Updated memory entry
@@ -872,6 +932,42 @@ paths:
           $ref: '#/components/responses/MemoryEntryNotFound'
         '500':
           $ref: '#/components/responses/MemoryInternalError'
+  /v1/memory/entries:
+    post:
+      tags: [memory]
+      operationId: createMemoryEntry
+      servers:
+        - url: /
+      deprecated: true
+      summary: Retired v1 Memory write
+      description: On servers advertising memory-write-v2, use /v2/memory/entries or /v2/sessions/{session_id}/memory/entries.
+      security:
+        - bearerAuth: []
+      responses:
+        '401':
+          $ref: '#/components/responses/UnauthorizedMemoryRequest'
+        '410':
+          $ref: '#/components/responses/MemoryWriteVersionRetired'
+
+  /v1/memory/entries/{entry_id}:
+    patch:
+      tags: [memory]
+      operationId: updateMemoryEntry
+      servers:
+        - url: /
+      deprecated: true
+      summary: Retired v1 Memory write
+      description: On servers advertising memory-write-v2, use /v2/memory/entries/{entry_id}.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/memoryEntryId'
+      responses:
+        '401':
+          $ref: '#/components/responses/UnauthorizedMemoryRequest'
+        '410':
+          $ref: '#/components/responses/MemoryWriteVersionRetired'
+
   /memory/search:
     get:
       tags: [memory]
@@ -2229,12 +2325,21 @@ components:
     MemorySource:
       type: object
       required: [agent_id, session_id]
-      description: Provenance independent of scope. Direct HTTP writes set both IDs to null.
+      description: Harness-assigned creation provenance independent of scope. Unknown IDs are absent or null.
       properties:
         agent_id:
           type: [string, 'null']
           pattern: ^[A-Za-z0-9_-]{1,128}$
         session_id:
+          type: [string, 'null']
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        workspace_id:
+          type: [string, 'null']
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        project_id:
+          type: [string, 'null']
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        user_id:
           type: [string, 'null']
           pattern: ^[A-Za-z0-9_-]{1,128}$
       additionalProperties: false
@@ -2290,6 +2395,28 @@ components:
           type: string
         scope:
           $ref: '#/components/schemas/MemoryScope'
+        metadata:
+          type: object
+          additionalProperties: true
+          description: Replaces the entire metadata object. An empty object clears it.
+      additionalProperties: false
+    MemoryEntryCreateV2:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+          default: {}
+      additionalProperties: false
+    MemoryEntryPatchV2:
+      type: object
+      minProperties: 1
+      properties:
+        text:
+          type: string
         metadata:
           type: object
           additionalProperties: true
@@ -3126,6 +3253,7 @@ components:
             - project_name_conflict
             - project_in_use
             - memory_not_found
+            - memory_write_version_retired
             - session_busy
             - session_conflict
             - events_expired
@@ -3861,10 +3989,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search.
+          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, integrations]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -4299,6 +4427,18 @@ components:
             title: Memory entry not found
             status: 404
             code: memory_not_found
+    MemoryWriteVersionRetired:
+      description: The v1 write was retired (memory_write_version_retired)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Memory write version retired
+            status: 410
+            code: memory_write_version_retired
+            detail: Use the corresponding v2 Memory write operation.
     MemoryInternalError:
       description: Memory operation failed (internal_error)
       content:

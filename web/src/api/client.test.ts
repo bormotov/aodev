@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import info from "../../../api/examples/info.example.json";
 import problem from "../../../api/examples/problem.example.json";
-import { apiBaseUrl, compatible, createApi, responseError } from "./client";
+import {
+  apiBaseUrl,
+  compatible,
+  createApi,
+  createMemoryWriteApi,
+  responseError,
+} from "./client";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -62,5 +68,26 @@ describe("API boundary", () => {
     expect((await client.GET("/info")).data?.implementation).toBe(
       info.implementation,
     );
+  });
+  it("routes generated Memory write operations through v2", async () => {
+    const request = vi.fn().mockResolvedValue(
+      new Response("{}", { status: 201 }),
+    );
+    vi.stubGlobal("fetch", request);
+    const client = createMemoryWriteApi(
+      "https://example.test/v1",
+      "token",
+      () => {},
+    );
+    await client.POST("/memory/entries", { body: { text: "fact" } });
+    expect(request.mock.calls[0][0].url).toBe(
+      "https://example.test/v2/memory/entries",
+    );
+    expect(request.mock.calls[0][0].headers.get("authorization")).toBe(
+      "Bearer token",
+    );
+    expect(() =>
+      createMemoryWriteApi("https://example.test/api", "", () => {}),
+    ).toThrow();
   });
 });

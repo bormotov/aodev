@@ -20,7 +20,7 @@
     },
     "capabilities": {
       "type": "array",
-      "description": "Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search.",
+      "description": "Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations.",
       "items": {
         "type": "string",
         "enum": [
@@ -42,6 +42,7 @@
           "project-skill-catalog",
           "memory",
           "memory-scope-filter",
+          "memory-write-v2",
           "integrations"
         ]
       },

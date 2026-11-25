@@ -35,13 +35,14 @@ from aodev_core.logging import (
     setup_logging,
 )
 from aodev_core.protocols import BackendHealth, InferenceBackend, ProjectStore
+from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from loguru import logger
 
 from aodev_server import hf_cache
 from aodev_server.api.app import create_app
 from aodev_server.api.mappers import message_author
-from aodev_server.composition import build_services, build_tools
+from aodev_server.composition import build_tools
 from aodev_server.config import (
     DEFAULT_BACKEND_ID,
     ConfigError,
@@ -1199,7 +1200,6 @@ def serve(
             _echo_error(str(exc))
             raise typer.Exit(1) from None
     store = InMemorySessionStore() if conformance else SqliteSessionStore(startup["db_path"])
-    services = build_services(loaded, store, memory)
     turn_store = store
     workspace_root = load_workspace_root(resolved.values)
     exec_enabled = load_workspace_exec_enabled(resolved.values)
@@ -1294,7 +1294,7 @@ def serve(
         exec_enabled=exec_enabled,
         edit_enabled=edit_enabled,
         write_enabled=write_enabled,
-        memory_obj=services.memory,
+        memory_obj=memory,
         config_snapshot=config_snapshot,
         system_config=system_config,
         system_config_sources=system_config_sources,
@@ -1305,8 +1305,8 @@ def serve(
                 resolved, read_only=config_no_save, auth_enabled=settings.auth_enabled
             )
         ),
-        clock=services.clock,
-        ids=services.ids,
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
     )
 
     _route_uvicorn_logging_to_loguru()

@@ -27,6 +27,7 @@ class Capability(Enum):
     project_skill_catalog = "project-skill-catalog"
     memory = "memory"
     memory_scope_filter = "memory-scope-filter"
+    memory_write_v2 = "memory-write-v2"
     integrations = "integrations"
 
 
@@ -54,6 +55,8 @@ class Info(BaseModel):
             "Memory-scope-filter builds on me"
             "mory and enables exact scope bin"
             "ding filters in list and search."
+            " Memory-write-v2 enables the ver"
+            "sioned Memory write operations."
         ),
     )
     active_workspace_id: str | None = Field(

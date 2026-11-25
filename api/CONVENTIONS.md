@@ -7,8 +7,8 @@ them; all clients MAY rely on them.
 
 ## Base Path
 
-All API paths are rooted at `/v1`. No path, request field or required
-response field refers to a node or host (the contract is node-agnostic).
+The default API base path is `/v1`. Versioned Memory create and edit operations
+use `/v2`. The contract is node-agnostic across paths and request and response fields.
 
 ## Content Types
 
@@ -47,6 +47,8 @@ Changes inside `v1` are additive only:
 - Request bodies are strict (`additionalProperties: false`); unknown request
   fields are rejected rather than silently ignored.
 - A breaking change requires a new API version (for example `/v2`).
+- At the Memory v2 cutover, the two superseded v1 operations are retired as
+  documented below.
 
 ## Errors
 
@@ -131,7 +133,15 @@ Names are trimmed and compared case-sensitively among active agents. Archival
 releases the name for reuse. `archiveAgent` is idempotent and returns the
 archived record. Existing sessions can still run turns after archival.
 
-Memory is available through the turn lifecycle.
+Memory is available through the turn lifecycle. Servers advertising
+`memory-write-v2` accept text and optional metadata at
+`POST /v2/memory/entries` or `POST /v2/sessions/{session_id}/memory/entries`.
+The harness resolves scope and provenance from runtime context. Create returns
+`201` for a new entry and `200` when an active entry with identical text and
+scope is reused. `PATCH /v2/memory/entries/{entry_id}` accepts text or metadata.
+On those servers the corresponding v1 POST and PATCH return
+`410 memory_write_version_retired`. Existing v1 Memory reads and soft
+deletion address the same store.
 
 ## Event Stream
 

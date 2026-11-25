@@ -89,3 +89,16 @@ export function createApi(
   };
   return createClient<paths>({ baseUrl, headers, fetch: fetchApi });
 }
+
+/** Create a client rooted at the versioned Memory write API. */
+export function createMemoryWriteApi(
+  baseUrl: string,
+  token: string,
+  onUnauthorized: () => void,
+) {
+  const v2BaseUrl = baseUrl.replace(/\/v1\/?$/, "/v2");
+  if (v2BaseUrl === baseUrl) {
+    throw new Error("Memory v2 client requires a /v1 API base URL");
+  }
+  return createApi(v2BaseUrl, token, onUnauthorized);
+}

@@ -18,16 +18,18 @@ The HTTP API contract SHALL be specified in language-neutral files under `api/`:
 - **THEN** every `operation` object carries an `operationId`
 
 ### Requirement: Base path and content conventions
-The API base path SHALL be `/v1`. Request and response bodies SHALL be JSON in UTF-8, except the event stream which uses `text/event-stream`.
+
+The default API base path SHALL be `/v1`. The versioned Memory write operations SHALL use `/v2`. Request and response bodies SHALL be JSON in UTF-8, except the event stream which uses `text/event-stream`.
 
 #### Scenario: Base path is /v1
+
 - **WHEN** `openapi.yaml` is parsed
-- **THEN** all server paths begin with `/v1`
+- **THEN** the versioned Memory write operations resolve under `/v2` and the other operations under `/v1`
 
 #### Scenario: Event stream uses text/event-stream
+
 - **WHEN** the `streamTurnEvents` operation is inspected
 - **THEN** its response content type is `text/event-stream`
-
 ### Requirement: Identifiers are opaque strings
 Identifiers SHALL be opaque strings matching `^[A-Za-z0-9_-]{1,128}$`. Clients MUST NOT parse identifier structure.
 
@@ -54,16 +56,18 @@ List endpoints SHALL support `limit` (1 to 200, default 50) and an opaque `curso
 - **THEN** the request is rejected
 
 ### Requirement: Evolution inside v1 is additive only
-Changes inside `v1` SHALL be additive only. Clients MUST ignore unknown response fields, unknown event types and unknown content part types. Request bodies SHALL be strict (`additionalProperties: false`).
+
+Changes inside `v1` SHALL be additive only, with the explicit retirement of the two superseded Memory write operations at the v2 Memory cutover. Clients MUST ignore unknown response fields, unknown event types and unknown content part types. Request bodies SHALL be strict (`additionalProperties: false`).
 
 #### Scenario: Clients ignore unknown fields
+
 - **WHEN** a response contains a field the client does not know
 - **THEN** the client ignores it without error
 
 #### Scenario: Request bodies are strict
-- **WHEN** a request body contains an unknown field
-- **THEN** the request is rejected
 
+- **WHEN** a client sends a write payload containing an unknown field to an active operation
+- **THEN** the request is rejected
 ### Requirement: Errors use RFC 9457 problem+json
 Errors SHALL use `application/problem+json` (RFC 9457) with an extra machine-readable `code`. Error codes: `validation_error` (400), `unauthorized` (401), `session_not_found`, `turn_not_found`, `backend_not_found`, `agent_not_found` (404), `session_busy`, `session_conflict`, `agent_name_conflict`, `agent_archived` (409), `events_expired` (410), `internal_error` (500).
 
@@ -998,3 +1002,23 @@ On implementations advertising `agent-scope`, `createSession` by agent reference
 - **WHEN** a global agent with an existing chat becomes workspace-bound and a client outside that workspace accesses the chat
 - **THEN** the chat is still readable and resumable with the original agent ID
 - **AND** a new session by that agent ID is rejected in that context
+
+### Requirement: Memory v2 writes replace retired v1 operations
+
+Servers advertising `memory-write-v2` SHALL serve POST `/v2/memory/entries`, POST `/v2/sessions/{session_id}/memory/entries`, and PATCH `/v2/memory/entries/{entry_id}`. They SHALL retire POST `/v1/memory/entries` and PATCH `/v1/memory/entries/{entry_id}` as part of the same cutover and return `410 memory_write_version_retired` for authorized requests to those operations. Existing v1 Memory reads and soft deletion SHALL remain available.
+
+#### Scenario: Create in resolved session context
+
+- **WHEN** a client posts valid text and optional metadata to the v2 session memory collection
+- **THEN** the URL's session ID selects an accessible stored session whose resolved context the harness uses to create or deduplicate the entry
+
+#### Scenario: Attempt a superseded v1 write
+
+- **WHEN** an authorized client calls the retired v1 POST or PATCH on a server advertising `memory-write-v2`
+- **THEN** it receives `410 memory_write_version_retired` as a problem document identifying the v2 replacement
+- **AND** the memory store receives no mutation
+
+#### Scenario: Read across API versions
+
+- **WHEN** an entry is created through v2 and a client uses its ID with the existing v1 read selectors or soft-delete endpoint
+- **THEN** the v1 operation addresses the same entry and applies its existing visibility or deletion rules

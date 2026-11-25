@@ -27,6 +27,7 @@ from aodev_server.projects import project_workspace_roots, register_project
 from aodev_server.skill_discovery import resolve_effective_agent, resolve_skill_context
 from aodev_server.wiring import DEFAULT_BACKEND_ID, build_graph
 from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
+from memory_prompt_helpers import recalled_texts
 
 
 class NoToolsBackend:
@@ -89,7 +90,9 @@ async def test_build_graph_runs_stub_turn():
 
     events = [event async for event in graph.loop.run(graph.agent, session.id, user_input="hello")]
     assert isinstance(events[-1], TurnFinished)
-    assert "[stub-memory] recalled query='hello' with limit=3" in events[-1].message.text
+    assert recalled_texts(events[-1].message.text) == [
+        "[stub-memory] recalled query='hello' with limit=3"
+    ]
 
 
 @pytest.mark.asyncio

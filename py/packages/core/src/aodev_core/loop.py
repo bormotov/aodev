@@ -67,11 +67,12 @@ from aodev_core.events import (
     TurnStarted,
 )
 from aodev_core.inference import CompletionAccumulator
+from aodev_core.memory import MemoryPromptMessage, render_memory
 from aodev_core.protocols import (
     Clock,
     IdGenerator,
     InferenceBackend,
-    Memory,
+    MemoryRecall,
     ProjectStore,
     SessionStore,
     Tool,
@@ -96,7 +97,7 @@ class AgentLoop:
         self,
         backend: InferenceBackend,
         sessions: SessionStore,
-        memory: Memory,
+        memory: MemoryRecall,
         tools: ToolRegistry,
         clock: Clock | None = None,
         ids: IdGenerator | None = None,
@@ -733,9 +734,9 @@ class AgentLoop:
             )
         if records:
             messages.append(
-                SystemMessage(
+                MemoryPromptMessage(
                     id=self._ids.new_id(),
-                    content=(TextPart("\n".join(record.text for record in records)),),
+                    content=(TextPart(render_memory(records)),),
                 )
             )
         for message in history:

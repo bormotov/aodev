@@ -687,6 +687,9 @@ DEFAULT_MEMORY_QUERY = MemoryQuery()
 class MemorySource:
     agent_id: str | None = None
     session_id: str | None = None
+    workspace_id: str | None = None
+    project_id: str | None = None
+    user_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -718,6 +721,12 @@ class MemoryRecord:
     source: MemorySource = MemorySource()
     metadata: Mapping[str, Any] = field(default_factory=dict)
     deleted_at: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryAddResult:
+    record: MemoryRecord
+    created: bool
 
 
 @dataclass(frozen=True, slots=True)

@@ -41,7 +41,7 @@ from aodev_core.events import (
 from aodev_core.loop import AgentLoop
 from aodev_core.protocols import (
     InferenceBackend,
-    Memory,
+    MemoryRecall,
     SessionStore,
     ToolRegistry,
     TurnStore,
@@ -126,7 +126,7 @@ class TurnRunner:
         backends: Mapping[str, InferenceBackend],
         tools: ToolRegistry | None = None,
         integrations: IntegrationService | None = None,
-        memory: Memory | None = None,
+        memory: MemoryRecall | None = None,
         default_memory_mode: MemoryMode = MemoryMode.relevant,
         workspace_root: Path | None = None,
         skill_context: SkillContext | None = None,

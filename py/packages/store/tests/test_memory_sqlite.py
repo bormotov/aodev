@@ -16,8 +16,9 @@ from aodev_core.domain import (
     MemorySource,
 )
 from aodev_core.errors import MemoryNotFound, StorageError
+from aodev_core.memory import MemoryService, MemoryWriteContext
 from aodev_core.protocols import Memory
-from aodev_store import SqliteMemoryStore, SqliteSessionStore
+from aodev_store import SqliteMemoryStore, SqliteSessionStore, memory_sqlite
 
 
 async def test_memory_initializes_concurrently_without_touching_stub_installation(
@@ -106,6 +107,105 @@ async def test_memory_update_and_soft_delete_survive_reopen(tmp_path: Path) -> N
 class FixedClock:
     def now(self) -> datetime:
         return datetime(2026, 1, 1, tzinfo=UTC)
+
+
+async def test_v1_memory_migration_preserves_backup_and_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "memory.db"
+    timestamp = "2025-01-01T00:00:00.000000+00:00"
+    backup = path.with_suffix(".db.bak-1")
+    with sqlite3.connect(path) as original:
+        original.execute("PRAGMA journal_mode=WAL")
+        for statement in memory_sqlite._INITIAL_SCHEMA:
+            original.execute(statement)
+        original.execute("PRAGMA user_version=1")
+        for scope in ("workspace", "agent", "user"):
+            original.execute(
+                """INSERT INTO memory_entries (
+                    id, text, created_at, updated_at, scope_kind, binding_id,
+                    source_agent_id, source_session_id, metadata, deleted_at
+                ) VALUES (?, 'historic tea', ?, ?, ?, 'binding', 'agent', 'session', '{}', ?)""",
+                (scope, timestamp, timestamp, scope, timestamp if scope == "user" else None),
+            )
+        original.commit()
+
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(memory_sqlite, "_ADD_PROVENANCE", ("invalid migration",))
+            with pytest.raises(StorageError, match="syntax error"):
+                await SqliteMemoryStore(path).initialize()
+        assert original.execute("PRAGMA user_version").fetchone() == (1,)
+        old_copy = backup.read_bytes()
+        stores = SqliteMemoryStore(path), SqliteMemoryStore(path)
+        await asyncio.gather(*(store.initialize() for store in stores))
+        assert original.execute("PRAGMA user_version").fetchone() == (2,)
+        assert backup.read_bytes() == old_copy
+        assert len(original.execute("SELECT * FROM memory_entries").fetchall()) == 3
+
+    for scope in (MemoryScopeKind.workspace, MemoryScopeKind.agent, MemoryScopeKind.user):
+        query = MemoryQuery(
+            mode=MemoryMode.all,
+            exact_scope=MemoryScope(scope, "binding"),
+            include_deleted=True,
+        )
+        saved = await stores[0].get(scope, query=query)
+        assert saved.source == MemorySource("agent", "session")
+        assert saved.created_at == timestamp
+        assert bool(saved.deleted_at) == (scope == MemoryScopeKind.user)
+        assert await stores[1].search("historic", 5, query=query) == (saved,)
+
+
+async def test_duplicate_add_is_atomic_and_exact(tmp_path: Path) -> None:
+    path = tmp_path / "memory.db"
+    clock = FixedClock()
+    stores = SqliteMemoryStore(path), SqliteMemoryStore(path)
+    services = tuple(MemoryService(store, clock=clock) for store in stores)
+    results = await asyncio.gather(
+        *(
+            service.add(
+                "Café", context=MemoryWriteContext(user_id=str(index)), metadata={"index": index}
+            )
+            for index, service in enumerate(services)
+        )
+    )
+    assert sum(item.created for item in results) == 1
+    first, second = results
+    assert first.record == second.record
+    assert first.record.source.user_id == str(first.record.metadata["index"])
+    service = services[0]
+    assert (await service.list(10)).items == (first.record,)
+
+    for text in ("café", "Cafe\u0301", "Café "):
+        assert (await service.add(text, context=MemoryWriteContext())).created
+
+    timestamp = first.record.created_at
+    for kind, binding in (
+        (MemoryScopeKind.project, "one"),
+        (MemoryScopeKind.project, "two"),
+        (MemoryScopeKind.workspace, "one"),
+    ):
+        entry = MemoryInput("Café", MemoryScope(kind, binding))
+        result = await stores[0].add_if_absent(entry, timestamp=timestamp)
+        assert result.created
+        duplicate = await stores[1].add_if_absent(entry, timestamp=timestamp)
+        assert duplicate.record == result.record and not duplicate.created
+
+    await service.delete(first.record.id)
+    new = await service.add("Café", context=MemoryWriteContext())
+    assert new.created and new.record.id != first.record.id
+
+
+async def test_duplicate_add_selects_earliest_then_id(tmp_path: Path) -> None:
+    store = SqliteMemoryStore(tmp_path / "memory.db", clock=FixedClock())
+    first = await store.add(MemoryInput("same"))
+    second = await store.add(MemoryInput("different"))
+    edited = await store.update(second.id, MemoryPatch(text="same"))
+    timestamp = "2026-01-02T00:00:00.000000+00:00"
+    later = await store.add_if_absent(MemoryInput("later"), timestamp=timestamp)
+    await store.update(later.record.id, MemoryPatch(text="same"), timestamp=timestamp)
+    match = await store.add_if_absent(MemoryInput("same"), timestamp=timestamp)
+    assert not match.created and match.record == min((first, edited), key=lambda entry: entry.id)
+    assert len((await store.list(10)).items) == 3
 
 
 async def test_exact_scope_uses_stored_binding_independently_of_provenance(tmp_path: Path) -> None:

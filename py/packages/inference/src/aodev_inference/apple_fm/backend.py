@@ -42,6 +42,7 @@ from aodev_core.domain import (
     UserMessage,
 )
 from aodev_core.errors import BackendError, BackendErrorKind
+from aodev_core.memory import MemoryPromptMessage
 from loguru import logger
 
 from aodev_inference.apple_fm import sdk as apple_fm_sdk
@@ -121,12 +122,12 @@ def _split_messages(
 ) -> tuple[str | None, tuple[str, ...], tuple[Message, ...]]:
     """Split a request into session instructions, recalled memory and history.
 
-    The first system message becomes the session's persistent instructions;
-    later system messages are per-turn recalled memory.
+    An initial system instruction configures the SDK session. Typed recall
+    messages are per-turn context even when they appear first.
     """
 
     first = messages[0] if messages else None
-    if isinstance(first, SystemMessage):
+    if isinstance(first, SystemMessage) and not isinstance(first, MemoryPromptMessage):
         instructions: str | None = first.text
         rest = messages[1:]
     else:

@@ -149,6 +149,9 @@ Rules for changing the API contract:
   by default. Turns only read memory. Ephemeral CLI and conformance turns use deterministic stub memory.
   The optional `memory-scope-filter` capability adds exact stored scope binding filters to the
   authenticated Memory list and search operations, independently of contextual recall.
+  Memory database schema version 2 adds nullable workspace, project and user provenance.
+  To roll back, stop the service and restore the verified `<memory-db>.bak-1` with
+  matching older code. Restoring the backup discards writes made after the upgrade.
 - Async by default for anything that does I/O. Type hints everywhere.
 - Logging: all Python components log through **loguru**. `aodev_core.logging.setup_logging(log_file,
   level, console, colorize)` is the only place that configures sinks; each entry point calls it once
@@ -574,6 +577,11 @@ deletions, and report storage location and size when available. Run the command 
 Memory conformance against an isolated authenticated Python API composition with a persistent
 temporary SQLite Memory store; the deterministic `just conformance-py` profile continues to omit
 the capability.
+
+The `memory-write-v2` capability advertises harness-owned scope and provenance for
+Memory creation and editing under `/v2`. At cutover the superseded v1 POST and PATCH
+return `410 memory_write_version_retired`. V1 reads and soft deletion continue to
+use the same store.
 
 ## 10. Working agreements for agents
 

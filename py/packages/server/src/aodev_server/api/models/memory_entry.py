@@ -44,6 +44,9 @@ class MemorySource(BaseModel):
     )
     agent_id: str | None = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     session_id: str | None = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    workspace_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    user_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
 class MemoryEntry(BaseModel):

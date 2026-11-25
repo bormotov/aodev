@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 from aodev_core.domain import MemoryInput, MemoryScope, MemoryScopeKind
 from aodev_store import SqliteMemoryStore
+from memory_prompt_helpers import recalled_texts
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -190,8 +191,7 @@ def test_cli_and_restarted_server_recall_the_same_memory(tmp_path: Path) -> None
         check=False,
     )
     assert cli.returncode == 0, cli.stderr
-    assert f"system: {fact}" in cli.stdout
-    assert "entry for the other user" not in cli.stdout
+    assert recalled_texts(cli.stdout) == [fact]
 
     port = _free_port()
     with httpx.Client(base_url=f"http://127.0.0.1:{port}/v1", timeout=10) as client:
@@ -208,7 +208,6 @@ def test_cli_and_restarted_server_recall_the_same_memory(tmp_path: Path) -> None
                 response = next(event for event in events if event["type"] == "model.responded")
                 parts = response["message"]["content"]
                 text = "".join(part["text"] for part in parts if part["type"] == "text")
-                assert f"system: {fact}" in text
-                assert "entry for the other user" not in text
+                assert recalled_texts(text) == [fact]
             finally:
                 _stop_server(process)

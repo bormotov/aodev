@@ -25,12 +25,10 @@ from aodev_core.domain import (
     Author,
     BackendConfig,
     MemoryContext,
-    MemoryInput,
     MemoryMode,
-    MemoryPatch,
     MemoryQuery,
+    MemoryRecord,
     MemoryScopeKind,
-    MemorySource,
     Project,
     SessionSummary,
     Skill,
@@ -62,6 +60,7 @@ from aodev_core.errors import (
     SkillNotFound,
     StorageError,
 )
+from aodev_core.memory import MemoryService, MemoryWriteContext
 from aodev_core.protocols import (
     AgentStore,
     BackendModelCatalog,
@@ -112,9 +111,9 @@ from aodev_server.api.models.disk_skill import DiskSkill as DiskSkillDto
 from aodev_server.api.models.integration import Integration as IntegrationDto
 from aodev_server.api.models.integration_patch import IntegrationPatch
 from aodev_server.api.models.memory_entry import MemoryEntry
-from aodev_server.api.models.memory_entry_create import MemoryEntryCreate
+from aodev_server.api.models.memory_entry_create_v2 import MemoryEntryCreateV2
 from aodev_server.api.models.memory_entry_page import MemoryEntryPage
-from aodev_server.api.models.memory_entry_patch import MemoryEntryPatch
+from aodev_server.api.models.memory_entry_patch_v2 import MemoryEntryPatchV2
 from aodev_server.api.models.memory_search_results import MemorySearchResults
 from aodev_server.api.models.memory_stats import MemoryStats
 from aodev_server.api.models.project_create import ProjectCreate
@@ -663,7 +662,7 @@ def create_app(
     exec_enabled: bool = False,
     edit_enabled: bool = False,
     write_enabled: bool = False,
-    memory_obj: Any = None,
+    memory_obj: Memory | None = None,
     default_memory_mode: MemoryMode = MemoryMode.relevant,
     config_snapshot: ConfigSnapshot | None = None,
     system_config: SystemConfig | None = None,
@@ -699,11 +698,14 @@ def create_app(
     agents_supported = isinstance(store, AgentStore)
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
     integrations = integrations if skills_supported and integrations and integrations.ids else None
+    memory_service = MemoryService(
+        memory_obj if memory_obj is not None else StubMemory(), clock=clock
+    )
     runner = TurnRunner(
         store=store,
         turn_store=turn_store,
         backends=backends,
-        memory=memory_obj,
+        memory=memory_service,
         default_memory_mode=default_memory_mode,
         tools=tools,
         integrations=integrations,
@@ -798,6 +800,7 @@ def create_app(
                 capabilities.append("system-configuration-write")
         if memory_supported:
             capabilities.append("memory")
+            capabilities.append("memory-write-v2")
         if memory_scope_filter_supported:
             capabilities.append("memory-scope-filter")
         return _json_response(
@@ -854,15 +857,12 @@ def create_app(
         data = value.model_dump(mode="json", exclude_none=True)
         return CoreMemoryScope(MemoryScopeKind(data["kind"]), data.get("binding_id"))
 
-    def _memory_entry(record: Any) -> dict[str, Any]:
+    def _memory_entry(record: MemoryRecord) -> dict[str, Any]:
         return {
             "id": record.id,
             "text": record.text,
             "scope": {"kind": record.scope.kind.value, "binding_id": record.scope.binding_id},
-            "source": {
-                "agent_id": record.source.agent_id,
-                "session_id": record.source.session_id,
-            },
+            "source": asdict(record.source),
             "metadata": dict(record.metadata),
             "created_at": record.created_at,
             "updated_at": record.updated_at,
@@ -920,34 +920,73 @@ def create_app(
         except (ValueError, ValidationError, RecursionError) as error:
             raise ValueError("Invalid memory request") from error
 
-    async def create_memory_entry(request: Request) -> Response:
+    async def create_memory_entry_v2(request: Request) -> Response:
         try:
-            body = await _memory_body(request, MemoryEntryCreate)
-            if any(
-                getattr(body, name) is None
-                for name in body.model_fields_set
-                if name in {"scope", "metadata"}
-            ):
-                raise ValueError("null is invalid for supplied fields")
-            record = await memory_obj.add(
-                MemoryInput(
-                    text=body.text,
-                    scope=_memory_scope(body.scope.root) if body.scope else CoreMemoryScope(),
-                    source=MemorySource(),
-                    metadata=body.metadata if body.metadata is not None else {},
-                )
+            body = await _memory_body(request, MemoryEntryCreateV2)
+            result = await memory_service.add(
+                body.text,
+                context=MemoryWriteContext(
+                    workspace_id=active_workspace_id, user_id=_viewer_author().id
+                ),
+                metadata=body.metadata if body.metadata is not None else {},
             )
-            dto = MemoryEntry.model_validate(_memory_entry(record))
-            return _json_response(request, dto.model_dump(mode="json"), 201)
+            dto = MemoryEntry.model_validate(_memory_entry(result.record))
+            return _json_response(
+                request, dto.model_dump(mode="json"), 201 if result.created else 200
+            )
         except ValueError:
             return _memory_problem(request, 400, "validation_error", "Validation error")
         except (StorageError, OSError):
             return _memory_problem(request, 500, "internal_error", "Internal error")
 
+    async def create_session_memory_entry_v2(request: Request) -> Response:
+        try:
+            body = await _memory_body(request, MemoryEntryCreateV2)
+            session = await store.get(request.path_params["session_id"])
+            workspace_id = active_workspace_id
+            if session.project_id is not None and isinstance(store, ProjectManagementStore):
+                project = await store.get_project(
+                    session.project_id, workspace_id=active_workspace_id
+                )
+                workspace_id = project.workspace_id
+            result = await memory_service.add(
+                body.text,
+                context=MemoryWriteContext(
+                    session=session, workspace_id=workspace_id, user_id=_viewer_author().id
+                ),
+                metadata=body.metadata if body.metadata is not None else {},
+            )
+            dto = MemoryEntry.model_validate(_memory_entry(result.record))
+            return _json_response(
+                request, dto.model_dump(mode="json"), 201 if result.created else 200
+            )
+        except (SessionNotFound, ProjectNotFound):
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/session-not-found",
+                title="Session not found",
+                status=404,
+                code="session_not_found",
+            )
+        except ValueError:
+            return _memory_problem(request, 400, "validation_error", "Validation error")
+        except (StorageError, OSError):
+            return _memory_problem(request, 500, "internal_error", "Internal error")
+
+    async def retire_memory_write(request: Request) -> Response:
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/memory-write-version-retired",
+            title="Memory write version retired",
+            status=410,
+            code="memory_write_version_retired",
+            detail="Use the corresponding v2 Memory write operation.",
+        )
+
     async def list_memory_entries(request: Request) -> Response:
         try:
             query, limit = _memory_query(request, allow_exact_scope=True)
-            page = await memory_obj.list(limit, request.query_params.get("cursor"), query=query)
+            page = await memory_service.list(limit, request.query_params.get("cursor"), query=query)
             dto = MemoryEntryPage(
                 items=[_memory_entry(item) for item in page.items], cursor=page.cursor
             )
@@ -963,7 +1002,7 @@ def create_app(
     async def get_memory_entry(request: Request) -> Response:
         try:
             query, _ = _memory_query(request)
-            record = await memory_obj.get(request.path_params["entry_id"], query=query)
+            record = await memory_service.get(request.path_params["entry_id"], query=query)
             dto = MemoryEntry.model_validate(_memory_entry(record))
             return _json_response(request, dto.model_dump(mode="json"))
         except MemoryNotFound:
@@ -973,20 +1012,19 @@ def create_app(
         except StorageError:
             return _memory_problem(request, 500, "internal_error", "Internal error")
 
-    async def update_memory_entry(request: Request) -> Response:
+    async def update_memory_entry_v2(request: Request) -> Response:
         try:
-            body = await _memory_body(request, MemoryEntryPatch)
+            body = await _memory_body(request, MemoryEntryPatchV2)
             fields = body.model_fields_set
             if not fields:
                 raise ValueError("at least one field is required")
-            patch = MemoryPatch(
-                text=body.text if "text" in fields else None,
-                scope=_memory_scope(body.scope.root) if body.scope is not None else None,
-                metadata=body.metadata if "metadata" in fields else None,
-            )
             if any(getattr(body, name) is None for name in fields):
                 raise ValueError("null is invalid for supplied fields")
-            record = await memory_obj.update(request.path_params["entry_id"], patch)
+            record = await memory_service.update(
+                request.path_params["entry_id"],
+                text=body.text if "text" in fields else None,
+                metadata=body.metadata if "metadata" in fields else None,
+            )
             dto = MemoryEntry.model_validate(_memory_entry(record))
             return _json_response(request, dto.model_dump(mode="json"))
         except MemoryNotFound:
@@ -998,7 +1036,7 @@ def create_app(
 
     async def delete_memory_entry(request: Request) -> Response:
         try:
-            await memory_obj.delete(request.path_params["entry_id"])
+            await memory_service.delete(request.path_params["entry_id"])
             return Response(status_code=204)
         except MemoryNotFound:
             return _memory_problem(request, 404, "memory_not_found", "Memory entry not found")
@@ -1011,7 +1049,7 @@ def create_app(
             text = request.query_params.get("q")
             if text is None:
                 raise ValueError("q is required")
-            records = await memory_obj.search(text, limit, query=query)
+            records = await memory_service.search(text, limit, query=query)
             dto = MemorySearchResults(items=[_memory_entry(item) for item in records])
             return _json_response(request, dto.model_dump(mode="json"))
         except (ValueError, ValidationError):
@@ -1021,7 +1059,7 @@ def create_app(
 
     async def get_memory_stats(request: Request) -> Response:
         try:
-            stats = await memory_obj.statistics()
+            stats = await memory_service.statistics()
             dto = MemoryStats.model_validate(stats)
             return _json_response(request, dto.model_dump(mode="json"))
         except (StorageError, ValidationError):
@@ -2872,10 +2910,17 @@ def create_app(
     if memory_supported:
         routes.extend(
             [
-                Route("/v1/memory/entries", create_memory_entry, methods=["POST"]),
+                Route("/v2/memory/entries", create_memory_entry_v2, methods=["POST"]),
+                Route(
+                    "/v2/sessions/{session_id}/memory/entries",
+                    create_session_memory_entry_v2,
+                    methods=["POST"],
+                ),
+                Route("/v1/memory/entries", retire_memory_write, methods=["POST"]),
                 Route("/v1/memory/entries", list_memory_entries, methods=["GET"]),
                 Route("/v1/memory/entries/{entry_id}", get_memory_entry, methods=["GET"]),
-                Route("/v1/memory/entries/{entry_id}", update_memory_entry, methods=["PATCH"]),
+                Route("/v2/memory/entries/{entry_id}", update_memory_entry_v2, methods=["PATCH"]),
+                Route("/v1/memory/entries/{entry_id}", retire_memory_write, methods=["PATCH"]),
                 Route("/v1/memory/entries/{entry_id}", delete_memory_entry, methods=["DELETE"]),
                 Route("/v1/memory/search", search_memory_entries, methods=["GET"]),
                 Route("/v1/memory/stats", get_memory_stats, methods=["GET"]),

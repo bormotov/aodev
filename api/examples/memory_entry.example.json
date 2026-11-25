@@ -6,8 +6,11 @@
     "binding_id": "project-42"
   },
   "source": {
-    "agent_id": null,
-    "session_id": null
+    "agent_id": "agent-8",
+    "session_id": "session-13",
+    "workspace_id": "workspace-1",
+    "project_id": "project-42",
+    "user_id": "local-human"
   },
   "metadata": {
     "topic": "release"

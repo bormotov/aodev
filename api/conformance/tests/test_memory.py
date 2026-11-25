@@ -55,13 +55,24 @@ def assert_deleted(response: httpx.Response) -> None:
 def memory_api(base_url: str) -> Iterator[httpx.Client]:
     with httpx.Client(base_url=base_url, headers=auth_headers(), timeout=10) as client:
         info = assert_json(client.get("/info"), 200, "info")
+        if "memory-write-v2" in info["capabilities"]:
+            assert "memory" in info["capabilities"]
         if "memory" not in info["capabilities"]:
             pytest.skip("implementation does not advertise memory")
         yield client
 
 
 @pytest.fixture
-def create_memory(memory_api: httpx.Client) -> Iterator[Callable[..., dict]]:
+def legacy_memory_api(memory_api: httpx.Client) -> httpx.Client:
+    info = assert_json(memory_api.get("/info"), 200, "info")
+    if "memory-write-v2" in info["capabilities"]:
+        pytest.skip("legacy Memory writes are retired")
+    return memory_api
+
+
+@pytest.fixture
+def create_memory(legacy_memory_api: httpx.Client) -> Iterator[Callable[..., dict]]:
+    memory_api = legacy_memory_api
     created_ids: list[str] = []
 
     def create(text: str, **fields: object) -> dict:
@@ -70,7 +81,7 @@ def create_memory(memory_api: httpx.Client) -> Iterator[Callable[..., dict]]:
         )
         created_ids.append(entry["id"])
         assert entry["text"] == text
-        assert entry["source"] == {"agent_id": None, "session_id": None}
+        assert all(value is None for value in entry["source"].values())
         assert entry["deleted_at"] is None
         return entry
 
@@ -439,6 +450,180 @@ def test_memory_routes_require_bearer_when_configured(
     if not auth_headers():
         pytest.skip("set CONFORMANCE_TOKEN to exercise bearer protection")
     with httpx.Client(base_url=base_url, timeout=10) as client:
+        response = client.request(method, path)
+        assert_problem(response, 401, "unauthorized")
+        assert response.headers["www-authenticate"].lower().startswith("bearer")
+
+
+@pytest.fixture
+def memory_v2(memory_api: httpx.Client) -> Iterator[httpx.Client]:
+    info = assert_json(memory_api.get("/info"), 200, "info")
+    if "memory-write-v2" not in info["capabilities"]:
+        pytest.skip("implementation does not advertise memory-write-v2")
+    base = memory_api.base_url
+    assert base.path.rstrip("/").endswith("/v1")
+    url = base.copy_with(path=base.path.rstrip("/")[:-1] + "2")
+    with httpx.Client(base_url=url, headers=auth_headers(), timeout=10) as client:
+        yield client
+
+
+def test_memory_v2_lifecycle(memory_api: httpx.Client, memory_v2: httpx.Client) -> None:
+    original, edited = uuid4().hex, uuid4().hex
+    entry = assert_json(memory_v2.post(ENTRIES, json={"text": original}), 201, "memory_entry")
+    path = f"{ENTRIES}/{entry['id']}"
+    try:
+        assert entry["scope"]["kind"] == "system"
+        assert all(
+            entry["source"].get(key) is None for key in ("agent_id", "session_id", "project_id")
+        )
+        assert entry["metadata"] == {}
+        assert entry["created_at"] == entry["updated_at"]
+        before = stats(memory_api)
+        duplicate = memory_v2.post(ENTRIES, json={"text": original, "metadata": {"ignored": True}})
+        assert assert_json(duplicate, 200, "memory_entry") == entry
+        assert stats(memory_api) == before
+        for field, value in (
+            ("scope", {"kind": "system"}),
+            ("source", {"user_id": "spoofed"}),
+            ("session_id", "spoofed"),
+            ("created_at", entry["created_at"]),
+        ):
+            assert_problem(
+                memory_v2.post(ENTRIES, json={"text": edited, field: value}),
+                400,
+                "validation_error",
+            )
+            assert_problem(memory_v2.patch(path, json={field: value}), 400, "validation_error")
+        assert_problem(
+            memory_api.post(ENTRIES, json={"text": edited}), 410, "memory_write_version_retired"
+        )
+        assert_problem(
+            memory_api.patch(path, json={"text": edited}), 410, "memory_write_version_retired"
+        )
+        assert search(memory_api, edited, mode="all", include_deleted="true") == []
+        assert assert_json(memory_api.get(path), 200, "memory_entry") == entry
+        updated = assert_json(
+            memory_v2.patch(path, json={"text": edited, "metadata": {"checked": True}}),
+            200,
+            "memory_entry",
+        )
+        for key in ("id", "scope", "source", "created_at"):
+            assert updated[key] == entry[key]
+        assert updated["metadata"] == {"checked": True}
+        assert search(memory_api, original) == []
+        assert search(memory_api, edited) == [updated]
+        assert_deleted(memory_api.delete(path))
+        assert_problem(memory_api.get(path), 404, "memory_not_found")
+        assert_problem(memory_v2.patch(path, json={"text": edited}), 404, "memory_not_found")
+        retained = assert_json(
+            memory_api.get(path, params={"include_deleted": "true"}), 200, "memory_entry"
+        )
+        assert retained["deleted_at"]
+        replacement = assert_json(
+            memory_v2.post(ENTRIES, json={"text": edited}), 201, "memory_entry"
+        )
+        try:
+            assert replacement["id"] != entry["id"]
+        finally:
+            assert_deleted(memory_api.delete(f"{ENTRIES}/{replacement['id']}"))
+    finally:
+        assert_deleted(memory_api.delete(path))
+
+
+def test_memory_v2_rejects_unknown_session(
+    memory_api: httpx.Client, memory_v2: httpx.Client
+) -> None:
+    text = uuid4().hex
+    assert_problem(
+        memory_v2.post(f"/sessions/{uuid4().hex}{ENTRIES}", json={"text": text}),
+        404,
+        "session_not_found",
+    )
+    assert search(memory_api, text, mode="all", include_deleted="true") == []
+
+
+def test_memory_v2_session_entries_are_scoped(
+    memory_api: httpx.Client, memory_v2: httpx.Client
+) -> None:
+    info = assert_json(memory_api.get("/info"), 200, "info")
+    if "projects" not in info["capabilities"]:
+        pytest.skip("implementation does not advertise projects")
+    workspace = info["active_workspace_id"]
+    projects = f"/workspaces/{workspace}/projects"
+    backend = memory_api.get("/backends")
+    assert backend.status_code == 200
+    backend_id = backend.json()["backends"][0]["id"]
+    viewer_response = memory_api.get("/me")
+    assert viewer_response.status_code == 200, viewer_response.text
+    viewer = viewer_response.json()
+    project_paths, session_paths, entry_paths = [], [], []
+    try:
+        shared_term = uuid4().hex
+        entries = []
+        for _ in range(2):
+            project = assert_json(
+                memory_api.post(projects, json={"name": uuid4().hex}), 201, "project"
+            )
+            project_paths.append(f"{projects}/{project['id']}")
+            session = assert_json(
+                memory_api.post(
+                    "/sessions", json={"backend_id": backend_id, "project_id": project["id"]}
+                ),
+                201,
+                "session",
+            )
+            session_path = f"/sessions/{session['id']}"
+            session_paths.append(session_path)
+            metadata = {"project_id": "spoofed"}
+            entry = assert_json(
+                memory_v2.post(
+                    f"{session_path}{ENTRIES}", json={"text": shared_term, "metadata": metadata}
+                ),
+                201,
+                "memory_entry",
+            )
+            entries.append(entry)
+            entry_paths.append(f"{ENTRIES}/{entry['id']}")
+            assert entry["scope"] == {"kind": "project", "binding_id": project["id"]}
+            assert entry["source"] == {
+                "workspace_id": workspace,
+                "project_id": project["id"],
+                "agent_id": session.get("agent_id"),
+                "user_id": viewer["id"],
+                "session_id": session["id"],
+            }
+            assert entry["metadata"] == metadata
+            assert_problem(memory_api.get(entry_paths[-1]), 404, "memory_not_found")
+            assert search(memory_api, shared_term, project_id=project["id"], limit=1) == [entry]
+            assert entry in list_entries(memory_api, project_id=project["id"], limit=200)
+            if "memory-scope-filter" in info["capabilities"]:
+                exact = dict(mode="all", scope_kind="project", scope_id=project["id"])
+                assert list(list_entries(memory_api, limit=1, **exact)) == [entry]
+                assert search(memory_api, shared_term, **exact) == [entry]
+        assert entries[0]["id"] != entries[1]["id"]
+        assert (
+            search(
+                memory_api, shared_term, mode="all", project_id=entries[1]["source"]["project_id"]
+            )
+            == entries[::-1]
+        )
+    finally:
+        for path in entry_paths + session_paths + project_paths:
+            assert_deleted(memory_api.delete(path))
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        pytest.param("POST", ENTRIES, id="createMemoryEntryV2"),
+        pytest.param("POST", f"/sessions/unknown{ENTRIES}", id="createSessionMemoryEntryV2"),
+        pytest.param("PATCH", f"{ENTRIES}/unknown", id="updateMemoryEntryV2"),
+    ],
+)
+def test_memory_v2_requires_bearer(memory_v2: httpx.Client, method: str, path: str) -> None:
+    if not auth_headers():
+        pytest.skip("set CONFORMANCE_TOKEN to exercise bearer protection")
+    with httpx.Client(base_url=memory_v2.base_url, timeout=10) as client:
         response = client.request(method, path)
         assert_problem(response, 401, "unauthorized")
         assert response.headers["www-authenticate"].lower().startswith("bearer")

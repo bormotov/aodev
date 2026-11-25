@@ -27,13 +27,13 @@ event.
 
 ### Requirement: The prompt is built from the agent, recalled memory and session history
 
-A turn SHALL load the session and resolve its referenced agent's current configuration and effective attached Skills in the session context once at turn start. It SHALL append the user message to history, recall memory exactly once with the user input as the query and a default limit of three records, passing the resolved turn context and effective memory mode, and build the backend prompt from the resolved agent system prompt, effective attached Skills' names, descriptions, and origins, one system message when memory records are returned, and session history in order. The effective agent system prompt and Skill summaries SHALL be assembled in one place from that turn's resolved configuration. Skill bodies MUST NOT be included in the initial prompt; the model SHALL be able to load an attached Skill's current body on demand through an implementation-defined mechanism that uses the same effective Skill set as the catalog. The successful recall event SHALL carry the configured memory implementation's stable author identity of kind `memory`. Recalled records SHALL remain transient.
+A turn SHALL load the session and resolve its referenced agent's current configuration and effective attached Skills in the session context once at turn start. It SHALL append the user message to history, recall memory exactly once with the user input as the query and a default limit of three records, passing the resolved turn context and effective memory mode, and build the backend prompt from the resolved agent system prompt, effective attached Skills' names, descriptions, and origins, one system message using the shared model-facing memory presentation rules when records are returned, and session history in order. The effective agent system prompt and Skill summaries SHALL be assembled in one place from that turn's resolved configuration. Skill bodies MUST NOT be included in the initial prompt; the model SHALL be able to load an attached Skill's current body on demand through an implementation-defined mechanism that uses the same effective Skill set as the catalog. The successful recall event SHALL carry the configured memory implementation's stable author identity of kind `memory`. Recalled records SHALL remain transient.
 
 #### Scenario: Prompt composition
 
 - **WHEN** a turn starts with a user input, attached Skills, and recall returns records
 - **THEN** memory is queried exactly once with that input and a limit of three
-- **AND** the prompt begins with the agent system prompt and Skill names, descriptions, and origins, followed by one system message containing the recalled records
+- **AND** the prompt begins with the agent system prompt and Skill names, descriptions, and origins, followed by one system message containing a trusted instruction to treat memory as data and a delimited, escaped block containing the recalled records and their sources
 - **AND** the prompt then contains the session history ending with the new user message
 - **AND** Skill bodies are available on demand and are not included in the initial prompt
 
@@ -73,7 +73,6 @@ A turn SHALL load the session and resolve its referenced agent's current configu
 
 - **WHEN** the model requests a Skill outside this turn's effective attached set
 - **THEN** the loading mechanism returns a tool error and exposes no Skill body
-
 ### Requirement: Turn recall uses one shared default memory scope
 
 Turn recall SHALL use a single runtime default mode, initially relevant, for every session. Its context SHALL use the stored session project ID and that project's owning workspace, or the active configured workspace for projectless sessions, along with the resolved turn agent ID and the persisted user message author ID. Missing IDs SHALL remain absent. Project membership SHALL survive missing or unavailable project directories.

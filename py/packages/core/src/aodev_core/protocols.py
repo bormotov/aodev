@@ -283,21 +283,23 @@ class SessionStore(Protocol):
     async def aclose(self) -> None: ...
 
 
-@runtime_checkable
-class Memory(Protocol):
-    """Recalls and stores persistent knowledge."""
-
+class MemoryRecall(Protocol):
     author: Author
+
+    async def search(
+        self, text: str, limit: int, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
+    ) -> Sequence[MemoryRecord]: ...
+
+
+@runtime_checkable
+class Memory(MemoryRecall, Protocol):
+    """Storage adapter for persistent knowledge."""
 
     async def add(self, entry: MemoryInput) -> MemoryRecord: ...
 
     async def get(
         self, memory_id: str, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
     ) -> MemoryRecord: ...
-
-    async def search(
-        self, text: str, limit: int, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
-    ) -> Sequence[MemoryRecord]: ...
 
     async def update(self, memory_id: str, patch: MemoryPatch) -> MemoryRecord: ...
 

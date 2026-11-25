@@ -60,6 +60,7 @@ from aodev_core.events import (
 )
 from aodev_core.logging import setup_logging
 from aodev_core.loop import MEMORY_RECALL_LIMIT, AgentLoop
+from aodev_core.memory import MemoryPromptMessage, render_memory
 from aodev_core.protocols import InferenceBackend
 from aodev_core.protocols import ToolRegistry as ToolRegistryProtocol
 from aodev_core.tools import StubTool, ToolRegistry
@@ -257,7 +258,8 @@ async def test_successful_turn_emits_events_and_composes_the_prompt() -> None:
     request = backend.requests[0]
     assert [message.role for message in request.messages] == ["system", "system", "user"]
     assert request.messages[0].text == "Be nice."
-    assert request.messages[1].text == "likes tea"
+    assert isinstance(request.messages[1], MemoryPromptMessage)
+    assert request.messages[1].text == render_memory(memory.records)
     assert request.messages[2].text == "hello"
 
     session = await store.get(session_id)
@@ -1507,7 +1509,7 @@ async def test_prompt_uses_the_resolved_turn_agent_and_omits_transcript_authors(
 
     assert isinstance(events[-1], TurnFinished)
     prompt = backend.requests[0].messages
-    expected = [("system", "recalled"), ("user", "hi"), ("user", "again")]
+    expected = [("system", render_memory(memory.records)), ("user", "hi"), ("user", "again")]
     if updated.system_prompt:
         expected.insert(0, ("system", updated.system_prompt))
     assert [(message.role, message.text) for message in prompt] == expected
@@ -1629,7 +1631,7 @@ async def test_skill_summary_order_and_deferred_loading_across_turns() -> None:
     assert initial[0].text.startswith("System instructions\n\n")
     assert initial[0].text.index(first.description) < initial[0].text.index(second.description)
     assert "reserved" not in initial[0].text
-    assert [message.text for message in initial[1:]] == ["recalled", "go"]
+    assert [message.text for message in initial[1:]] == [render_memory(memory.records), "go"]
 
     resumed = backend.requests[2].messages
     assert resumed[0].text == "System instructions"

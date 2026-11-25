@@ -21,6 +21,7 @@ from aodev_core.domain import (
 )
 from aodev_core.integrations import compose_integrations
 from aodev_core.loop import AgentLoop
+from aodev_core.memory import MemoryService
 from aodev_core.protocols import (
     Clock,
     IdGenerator,
@@ -98,7 +99,7 @@ class Services:
 
     backends: LoadedBackends
     store: SessionStore
-    memory: Memory
+    memory: MemoryService
     clock: Clock
     ids: IdGenerator
     turn_store: TurnStore
@@ -119,11 +120,12 @@ def build_services(
     default to the system clock and UUID4. Tools are built per turn by
     :func:`build_tools`.
     """
+    clock = clock if clock is not None else SystemClock()
     return Services(
         backends=backends,
         store=store,
-        memory=memory,
-        clock=clock or SystemClock(),
+        memory=MemoryService(memory, clock=clock),
+        clock=clock,
         ids=ids or Uuid4IdGenerator(),
         turn_store=turn_store,
     )
