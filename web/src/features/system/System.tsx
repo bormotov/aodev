@@ -382,29 +382,8 @@ export function System({
                         value:
                           inventory?.memory.implementation ?? ui.notAvailable,
                       },
-                      {
-                        label: ui.configFile,
-                        value: inventory?.config.file ?? ui.notAvailable,
-                      },
-                      {
-                        label: ui.configSource,
-                        value:
-                          {
-                            file: ui.configSourceFile,
-                            defaults: ui.configSourceDefaults,
-                            unavailable: ui.configSourceUnavailable,
-                          }[inventory?.config.source ?? "unavailable"] ??
-                          ui.configSourceUnavailable,
-                      },
                     ]}
                   />
-                  {inventory?.config.contents ? (
-                    <pre>{inventory.config.contents}</pre>
-                  ) : (
-                    inventory?.config.source === "defaults" && (
-                      <p>{ui.configContentsPlaceholder}</p>
-                    )
-                  )}
                   <h3>{ui.tools}</h3>
                   {inventory?.tools.map((tool) => (
                     <p key={tool.name}>
@@ -430,7 +409,6 @@ export function System({
               sectionKey={selectedKey}
               components={runtimeComponents}
               onStateChange={onConfigState}
-              hidden={selectedKey === "system"}
             />
           ) : (
             selectedKey !== "system" && <p>{ui.configUnavailable}</p>

@@ -34,7 +34,7 @@ The token and base URL SHALL persist in local storage. A 401 from any operation 
 - **THEN** saved credentials are removed and sign-in is offered
 
 ### Requirement: Browse and manage agents
-On servers advertising `agents`, the Agents screen SHALL list active and archived records with cursor pagination. It SHALL show each record's name, backend, model or backend default, and archive status. Users SHALL be able to create agents and edit active agents through labelled forms for name, backend, model binding, system prompt, and maximum steps.
+On servers advertising `agents`, the Agents screen SHALL list active and archived records with cursor pagination. On servers advertising `agent-scope`, the list SHALL use the active workspace. It SHALL show each record's name, backend, model or backend default, and archive status. Users SHALL be able to create agents and edit active agents through labelled forms for name, backend, model binding, system prompt, and maximum steps.
 
 #### Scenario: Browse multiple pages
 - **WHEN** the list spans multiple pages
@@ -400,16 +400,14 @@ Consecutive text deltas for a single assistant response SHALL form one text part
 - **THEN** authored paragraph breaks and intervening reasoning remain intact
 
 ### Requirement: System displays service inventory
-
-System SHALL display the startup configuration filename and sanitized contents, or an explicit defaults or unavailable state. It SHALL display the inventory of components supplied by the API, including storage type and details, memory and tools with availability. The configuration content SHALL render as text. Existing API capabilities SHALL remain visible.
+System SHALL display the inventory of components supplied by the API, including storage type and details, memory, tools with availability, and existing API capabilities. Configuration filename, source, and contents in the inventory response SHALL NOT be displayed.
 
 #### Scenario: Running service with configuration and tools
-
-- **WHEN** the authenticated inventory includes a configuration file, SQLite storage and available and unavailable tools
-- **THEN** System shows the file name and sanitized text, storage path, and each tool with its availability
+- **WHEN** the authenticated inventory includes configuration data, SQLite storage, and available and unavailable tools
+- **THEN** System shows the storage path and each tool with its availability
+- **AND** it does not show the configuration filename, source, or contents
 
 #### Scenario: Inventory unsupported
-
 - **WHEN** a compatible server does not support inventory
 - **THEN** System shows the existing information and indicates inventory is unavailable
 
@@ -451,12 +449,13 @@ System SHALL display the configuration options returned by a server advertising 
 - **THEN** it displays its existing service information without requesting the configuration snapshot or source history
 
 ### Requirement: System organizes configuration into tabs
-The System page SHALL show System, Server, Workspace and Backends tabs in that order, followed by a tab for each additional top-level configuration section present in the snapshot. System SHALL be the default tab and retain the runtime overview. Each configuration tab SHALL start with a short description maintained in the WebUI and use the existing option rows and edit dialog.
+The System page SHALL show System, Server, Workspace and Backends tabs in that order, followed by a tab for each additional top-level configuration section present in the snapshot. System SHALL be the default tab and show the runtime overview with read-only running settings. Each additional configuration tab SHALL start with a short description maintained in the WebUI and use the existing option rows and edit dialog.
 
 #### Scenario: Browse an additional section
-- **WHEN** the configuration snapshot includes logging and storage options
-- **THEN** Logging and Storage appear after Backends
-- **AND** selecting Logging shows its description and only its configuration rows
+- **WHEN** the configuration snapshot includes logging, storage, and disk_skills options
+- **THEN** Logging, Storage, and Disk_skills appear after Backends
+- **AND** selecting each tab shows its description and configuration rows
+- **AND** supported options remain manageable through existing controls
 
 #### Scenario: Use tabs with a keyboard
 - **WHEN** the user navigates and activates a tab using the keyboard
@@ -830,3 +829,43 @@ The Skills page SHALL identify managed Skills as Global and label disk definitio
 
 - **WHEN** a server supplies `disk-skills` without the contextual catalog
 - **THEN** disk entries continue to show the scope metadata and source supplied by the server
+
+### Requirement: Agent settings offer a scope choice
+
+On servers advertising `agent-scope`, Agent settings SHALL offer labelled Global and Workspace choices. Creation SHALL default to Global and editing SHALL display the saved scope. Workspace SHALL be available when there is an active workspace. The form SHALL submit the active workspace ID for Workspace, submit null when changing to Global, and omit scope from unrelated edits.
+
+#### Scenario: Create and reopen a workspace agent
+- **WHEN** the user selects Workspace, saves the agent, and reopens its settings
+- **THEN** the saved agent is shown with Workspace selected
+
+#### Scenario: Change a workspace agent to global
+- **WHEN** the user edits a workspace agent, selects Global, and saves
+- **THEN** the saved scope is Global and the agent remains selectable in the active workspace
+
+#### Scenario: Connect without an active workspace
+- **WHEN** the server advertises agent scope and reports no active workspace
+- **THEN** the scope control offers Global and makes Workspace unavailable
+
+#### Scenario: Connect to an older server
+- **WHEN** the server supports agents without advertising agent scope
+- **THEN** Agent settings retain their existing behavior and agent writes omit the workspace field
+
+### Requirement: New chat offers only eligible active agents
+
+New chat SHALL use the workspace-eligible agent list and exclude archived agents. A remembered agent SHALL be selectable only when its ID appears among the eligible active agents. When the workspace context changes, Agents and New chat SHALL discard agent results from the previous context and New chat SHALL clear any selection that is no longer eligible.
+
+#### Scenario: Open the agent picker in another workspace
+- **WHEN** the user opens New chat in a workspace different from the previously selected agent's workspace
+- **THEN** that agent cannot be selected or submitted and global active agents remain available
+
+### Requirement: System overview shows running settings
+When the server advertises `system-configuration` and returns a snapshot, the first System tab SHALL show its effective running values in a read-only view grouped by configuration section. Backend options SHALL identify their backend. The view SHALL render values as text and preserve API masking. Pending values and edit controls SHALL be confined to the configuration management tabs.
+
+#### Scenario: Inspect settings with a staged change
+- **WHEN** a user opens the first System tab and the snapshot contains an option with different running and pending values
+- **THEN** the settings overview displays the running value without showing the pending value or offering an editor
+- **AND** the corresponding management tab continues to show the running and pending values with its existing editing behavior
+
+#### Scenario: Configuration reads are unsupported
+- **WHEN** System opens on a server without `system-configuration`
+- **THEN** the overview continues to display supported service information and inventory without requesting a configuration snapshot

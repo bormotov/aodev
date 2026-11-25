@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import { System } from "./System";
@@ -202,23 +208,17 @@ function mockWithInventory() {
   });
 }
 
-it("displays inventory storage, memory, config and tools when supported", async () => {
+it("displays storage, memory and tools without the inventory configuration file", async () => {
   mockWithInventory();
   renderSystem();
   await screen.findByText("Inventory");
   await screen.findByText("sqlite");
   await screen.findByText("data/aodev.db");
   await screen.findByText("in-memory");
-  await screen.findByText("aodev.toml");
   await screen.findByText(/echo/);
-});
-
-it("renders sanitized configuration contents as text", async () => {
-  mockWithInventory();
-  renderSystem();
-  const pre = await screen.findByText(/\[\[backends\]\]/);
-  expect(pre.tagName).toBe("PRE");
-  expect(pre.textContent).toContain('id = "stub"');
+  expect(screen.queryByText("aodev.toml")).toBeNull();
+  expect(screen.queryByText("Configuration source")).toBeNull();
+  expect(screen.queryByText(/\[\[backends\]\]/)).toBeNull();
 });
 
 it("shows an unsupported message for older servers without the capability", async () => {
@@ -286,6 +286,11 @@ const configData = {
       source: "managed",
       pending_value: null,
     },
+    {
+      key: ["disk_skills", "workspace_roots"],
+      value: ["/workspace"],
+      source: "managed",
+    },
     { key: ["server", "host"], value: "127.0.0.1", source: "default" },
     { key: ["server", "exec_unknown"], value: "x", source: "default" },
     {
@@ -331,10 +336,30 @@ function mockConfigSystem(
 
 it("loads effective configuration only when its capability is advertised", async () => {
   mockConfigSystem(["sessions"]);
-  renderSystem("server");
+  renderSystem();
   await screen.findByRole("heading", { name: "System" });
+  await screen.findByText("1.0");
+  expect(
+    screen.queryByRole("region", { name: "Running configuration" }),
+  ).toBeNull();
   expect(mocks.get).not.toHaveBeenCalledWith("/system/config");
   expect(mocks.get).not.toHaveBeenCalledWith("/system/config/sources");
+});
+
+it("shows running settings by section with their API masking and backend identity", async () => {
+  mockConfigSystem();
+  renderSystem();
+  const overview = within(
+    await screen.findByRole("region", { name: "Running configuration" }),
+  );
+  await overview.findByText("8000");
+  expect(overview.getByRole("heading", { name: "server" })).toBeTruthy();
+  expect(overview.getByText("Backend: local · backends.model")).toBeTruthy();
+  expect(overview.getByText("old")).toBeTruthy();
+  expect(overview.getByText("********")).toBeTruthy();
+  expect(overview.queryByText("8080")).toBeNull();
+  expect(overview.queryByText("new")).toBeNull();
+  expect(overview.queryByRole("button")).toBeNull();
 });
 
 it("renders source details, backend identity and the pending restart count", async () => {
@@ -354,8 +379,17 @@ it("renders source details, backend identity and the pending restart count", asy
   expect(screen.getAllByText("Backend: local").length).toBeGreaterThan(0);
   fireEvent.click(screen.getByRole("tab", { name: /Logging/ }));
   expect(screen.getByText("Masked value changed")).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Edit logging.file" }),
+  ).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: /Storage/ }));
   expect(screen.getByText("Removal staged")).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Edit storage.path" }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "Disk_skills" }));
+  expect(screen.getByText("disk_skills › workspace_roots")).toBeTruthy();
+  expect(screen.getByText('["/workspace"]')).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: /Server/ }));
   expect(screen.getByRole("button", { name: "Edit server.host" })).toBeTruthy();
   expect(
@@ -875,6 +909,21 @@ it("reconciles a successful save with the latest running and pending values", as
   expect(screen.getByText("Overridden by Environment.")).toBeTruthy();
   expect(screen.getByText("8001")).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
+
+  const readsBeforeRefresh = reads;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await vi.waitFor(() => expect(reads).toBeGreaterThan(readsBeforeRefresh));
+  expect(
+    screen.getByRole("tab", { selected: true, name: /Server/ }),
+  ).toBeTruthy();
+  expect(screen.getByText("8001")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("tab", { name: "System" }));
+  const overview = within(
+    screen.getByRole("region", { name: "Running configuration" }),
+  );
+  expect(overview.getByText("8000")).toBeTruthy();
+  expect(overview.queryByText("8001")).toBeNull();
 });
 
 it("does not show a restart notice after a no-op save", async () => {

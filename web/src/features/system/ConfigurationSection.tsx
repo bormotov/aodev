@@ -9,7 +9,7 @@ import {
 } from "react";
 import { ApiError, type Info, type Problem } from "../../api/client";
 import type { components, paths } from "../../api/schema";
-import { Badge, Button, IconButton } from "../../components/ui";
+import { Badge, Button, IconButton, KeyValueList } from "../../components/ui";
 import { text as ui } from "../../strings";
 
 type Api = ReturnType<typeof import("../../api/client").createApi>;
@@ -146,7 +146,6 @@ export function ConfigurationSection({
   sectionKey,
   components,
   onStateChange,
-  hidden = false,
 }: {
   api: Api;
   info: Info;
@@ -159,7 +158,6 @@ export function ConfigurationSection({
     runtime: components["schemas"]["ConfigComponentRuntime"][],
     managedPath: string | null,
   ) => void;
-  hidden?: boolean;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -341,6 +339,36 @@ export function ConfigurationSection({
     }
   }
 
+  if (sectionKey === "system") {
+    const groups = new Map<string, Option[]>();
+    for (const option of options) {
+      const key = option.backend_id ? "backends" : (option.key[0] ?? "");
+      const group = groups.get(key);
+      if (group) group.push(option);
+      else groups.set(key, [option]);
+    }
+    return (
+      <section className="system-section" aria-labelledby="system-config-title">
+        <h2 id="system-config-title">{ui.runningConfiguration}</h2>
+        {loadError && <p role="alert">{loadError}</p>}
+        {snapshot && options.length === 0 && <p>{ui.configSectionEmpty}</p>}
+        {[...groups].map(([section, entries]) => (
+          <div key={section}>
+            <h3>{section}</h3>
+            <KeyValueList
+              items={entries.map((option) => ({
+                label: option.backend_id
+                  ? `${ui.configBackend(option.backend_id)} · ${optionPath(option)}`
+                  : optionPath(option),
+                value: <code>{display(option.value)}</code>,
+              }))}
+            />
+          </div>
+        ))}
+      </section>
+    );
+  }
+
   const visibleOptions =
     sectionKey === "backends"
       ? options.filter((option) => option.backend_id)
@@ -408,11 +436,7 @@ export function ConfigurationSection({
   }
 
   return (
-    <section
-      hidden={hidden}
-      className="system-section"
-      aria-labelledby="system-config-title"
-    >
+    <section className="system-section" aria-labelledby="system-config-title">
       <h2 id="system-config-title">{ui.effectiveConfiguration}</h2>
       {loadError && <p role="alert">{loadError}</p>}
       {readOnly && <output>{ui.configReadOnly}</output>}

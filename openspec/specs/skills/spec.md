@@ -123,7 +123,7 @@ An effective Skill SHALL supply its name, description, and origin of `global`, `
 
 ### Requirement: The regular server discovers configured disk Skills at startup
 
-Before serving requests, the regular server SHALL scan the effective `[workspace].root` and all roots in `[disk_skills].workspace_roots` and `[disk_skills].project_roots`. The optional lists SHALL contain absolute paths and default to empty. Discovery SHALL apply the existing directory trust, containment, file layout and parsing rules to each root.
+Before serving requests, the regular server SHALL scan the effective `[workspace].root`, all roots in `[disk_skills].workspace_roots` and `[disk_skills].project_roots`, and eligible directories of stored projects. The optional configuration lists SHALL contain absolute paths and default to empty. Discovery SHALL apply the existing directory trust, containment, file layout and parsing rules to each root.
 
 #### Scenario: Effective configuration supplies several roots
 
@@ -140,6 +140,18 @@ Before serving requests, the regular server SHALL scan the effective `[workspace
 
 - **WHEN** the Python server starts in conformance mode
 - **THEN** it performs no disk Skill catalog scan
+
+#### Scenario: A stored project supplies a directory
+
+- **WHEN** a stored project has an eligible directory in a known workspace
+- **THEN** startup catalogs the discovered Skills with qualified references for that workspace and project
+- **AND** a matching configured project root shares the scan and existing qualified references continue to select the same definitions
+
+#### Scenario: Attachment visibility follows the owning workspace
+
+- **WHEN** startup discovers Skills from stored projects in different workspaces
+- **THEN** a workspace-bound agent can attach project Skills from its own workspace only
+- **AND** a global agent can attach project Skills from all discovered workspaces
 
 ### Requirement: Disk Skill startup reports every search location
 
