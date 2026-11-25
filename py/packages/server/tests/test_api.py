@@ -2443,9 +2443,8 @@ def test_exa_end_to_end_search_skill_and_detach(tmp_path, monkeypatch):
         _run_turn_to_completion(client, session["id"], "Research this topic")
         assert len(requests) == 1
         assert any("exa_search" in {tool.name for tool in item.tools} for item in backend.requests)
-        assert any(
-            "Use `exa_search` to find relevant web sources" in message.text
-            for message in backend.requests[-1].messages
+        assert sample_skill in "\n".join(
+            message.text for message in backend.requests[-1].messages
         )
         history = _read_all_messages(client, session["id"])
         tool_messages = [message for message in history if message["role"] == "tool"]
