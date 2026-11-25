@@ -21,9 +21,11 @@ from typing import Any
 
 from aodev_core.authors import local_human_author
 from aodev_core.domain import (
+    DEFAULT_MEMORY_SCOPE,
     Agent,
     Author,
     BackendConfig,
+    MemoryScope,
     Project,
     SessionSummary,
     Skill,
@@ -633,6 +635,7 @@ def create_app(
     edit_enabled: bool = False,
     write_enabled: bool = False,
     memory_obj: Any = None,
+    default_memory_scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
     config_snapshot: ConfigSnapshot | None = None,
     system_config: SystemConfig | None = None,
     system_config_sources: SystemConfigSources | None = None,
@@ -669,6 +672,7 @@ def create_app(
         turn_store=turn_store,
         backends=backends,
         memory=memory_obj,
+        default_memory_scope=default_memory_scope,
         tools=tools,
         workspace_root=workspace_root,
         skill_context=resolved_skill_context,

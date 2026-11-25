@@ -613,12 +613,23 @@ class Session:
     project_id: str | None = None
 
 
+class MemoryScope(StrEnum):
+    """Selects the set of memory entries eligible for recall."""
+
+    project = "project"
+    all = "all"
+
+
+DEFAULT_MEMORY_SCOPE = MemoryScope.project
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryRecord:
     """A single piece of persistent knowledge."""
 
     id: str
     text: str
+    project_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

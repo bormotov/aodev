@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from aodev_core.authors import builtin_tool_author, memory_author
 from aodev_core.domain import (
+    DEFAULT_MEMORY_SCOPE,
     AgentConfig,
     Author,
     Capabilities,
@@ -14,6 +16,7 @@ from aodev_core.domain import (
     CompletionRequest,
     Done,
     MemoryRecord,
+    MemoryScope,
     Message,
     Page,
     ReasoningDelta,
@@ -34,6 +37,7 @@ from aodev_core.errors import (
     SessionNotFound,
     ToolNotFound,
 )
+from aodev_core.memory import scope_memory_matches
 
 
 class FakeClock:
@@ -115,9 +119,11 @@ class FakeStore:
         self._ids = SequentialIds(prefix="session")
         self._sessions: dict[str, Session] = {}
 
-    async def create(self, agent: AgentConfig, title: str | None = None) -> Session:
+    async def create(
+        self, agent: AgentConfig, title: str | None = None, *, project_id: str | None = None
+    ) -> Session:
         session_id = self._ids.new_id()
-        session = Session(id=session_id, agent=agent, title=title or "")
+        session = Session(id=session_id, agent=agent, title=title or "", project_id=project_id)
         self._sessions[session_id] = session
         return session
 
@@ -137,12 +143,7 @@ class FakeStore:
         if expected_count is not None and len(session.messages) != expected_count:
             raise SessionConflict(session_id, expected_count, len(session.messages))
         stored = list(messages)
-        updated = Session(
-            id=session.id,
-            agent=session.agent,
-            title=session.title,
-            messages=session.messages + tuple(stored),
-        )
+        updated = replace(session, messages=session.messages + tuple(stored))
         self._sessions[session_id] = updated
         return stored
 
@@ -156,9 +157,7 @@ class FakeStore:
 
     async def set_title(self, session_id: str, title: str) -> None:
         session = await self.get(session_id)
-        self._sessions[session_id] = Session(
-            id=session.id, agent=session.agent, title=title, messages=session.messages
-        )
+        self._sessions[session_id] = replace(session, title=title)
 
     async def delete(self, session_id: str) -> None:
         await self.get(session_id)
@@ -188,14 +187,21 @@ class FakeMemory:
     ) -> None:
         self.records = tuple(records)
         self.error = error
-        self.recalls: list[tuple[str, int]] = []
+        self.recalls: list[tuple[str, int, str | None, MemoryScope]] = []
         self.remembered: list[MemoryRecord] = []
 
-    async def recall(self, query: str, limit: int) -> Sequence[MemoryRecord]:
-        self.recalls.append((query, limit))
+    async def recall(
+        self,
+        query: str,
+        limit: int,
+        *,
+        project_id: str | None = None,
+        scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
+    ) -> Sequence[MemoryRecord]:
+        self.recalls.append((query, limit, project_id, scope))
         if self.error is not None:
             raise self.error
-        return self.records
+        return scope_memory_matches(self.records, limit, project_id=project_id, scope=scope)
 
     async def remember(self, record: MemoryRecord) -> None:
         self.remembered.append(record)

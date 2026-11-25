@@ -136,6 +136,12 @@ Rules for changing the API contract:
 - The agent loop lives in `core` and talks to the outside world only through small interfaces
   (protocols/ABCs) for inference, tools, memory and storage. This keeps the MVP testable without a
   model and makes a later Rust port mechanical.
+- Memory uses the stored session's optional project ID to label internal writes and scope recall.
+  Unlabeled records are global. The internal `default_memory_scope` setting defaults to `project`
+  for both CLI and server composition. Project scope includes the session's project and global
+  matches in their usual order. The `all` scope ranks the session's project first, preserving
+  match order within each group. Projectless sessions query all memory in the usual order.
+  Turns only read memory. The shipped stub returns a deterministic echo and discards writes.
 - Async by default for anything that does I/O. Type hints everywhere.
 - Logging: all Python components log through **loguru**. `aodev_core.logging.setup_logging(log_file,
   level, console, colorize)` is the only place that configures sinks; each entry point calls it once

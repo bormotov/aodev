@@ -19,6 +19,7 @@ from aodev_core.authors import (
     runtime_author,
 )
 from aodev_core.domain import (
+    DEFAULT_MEMORY_SCOPE,
     AgentConfig,
     AssistantMessage,
     Author,
@@ -27,6 +28,7 @@ from aodev_core.domain import (
     Done,
     GenerationInfo,
     MemoryRecord,
+    MemoryScope,
     Message,
     ReasoningDelta,
     ReasoningPart,
@@ -95,10 +97,13 @@ class AgentLoop:
         tools: ToolRegistry,
         clock: Clock | None = None,
         ids: IdGenerator | None = None,
+        *,
+        default_memory_scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
     ) -> None:
         self._backend = backend
         self._sessions = sessions
         self._memory = memory
+        self._default_memory_scope = default_memory_scope
         self._tools = tools
         self._clock = clock or SystemClock()
         self._ids = ids or Uuid4IdGenerator()
@@ -198,8 +203,16 @@ class AgentLoop:
             expected_count += 1
 
         recall_author = self._memory.author
+        scope = self._default_memory_scope if session.project_id is not None else MemoryScope.all
         try:
-            records = tuple(await self._memory.recall(user_message.text, MEMORY_RECALL_LIMIT))
+            records = tuple(
+                await self._memory.recall(
+                    user_message.text,
+                    MEMORY_RECALL_LIMIT,
+                    project_id=session.project_id,
+                    scope=scope,
+                )
+            )
         except asyncio.CancelledError:
             raise
         except BackendError as exc:

@@ -14,6 +14,7 @@ from aodev_core.authors import (
     tool_author_id,
 )
 from aodev_core.domain import (
+    DEFAULT_MEMORY_SCOPE,
     AgentConfig,
     Author,
     Capabilities,
@@ -22,6 +23,7 @@ from aodev_core.domain import (
     CompletionRequest,
     Done,
     MemoryRecord,
+    MemoryScope,
     Message,
     Page,
     ReasoningDelta,
@@ -80,6 +82,7 @@ def build_loop(
     tools: ToolRegistryProtocol | None = None,
     clock: FakeClock | None = None,
     ids: SequentialIds | None = None,
+    default_memory_scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
 ) -> AgentLoop:
     return AgentLoop(
         backend=backend,
@@ -88,6 +91,7 @@ def build_loop(
         tools=tools or FakeToolRegistry(),
         clock=clock or FakeClock(),
         ids=ids or SequentialIds(),
+        default_memory_scope=default_memory_scope,
     )
 
 
@@ -227,7 +231,7 @@ async def test_successful_turn_emits_events_and_composes_the_prompt() -> None:
         ModelResponded,
         TurnFinished,
     ]
-    assert memory.recalls == [("hello", MEMORY_RECALL_LIMIT)]
+    assert memory.recalls == [("hello", MEMORY_RECALL_LIMIT, None, MemoryScope.all)]
     assert memory.recalls[0][1] == 3
     recalled = next(event for event in events if isinstance(event, MemoryRecalled))
     assert recalled.author == memory.author
@@ -241,6 +245,43 @@ async def test_successful_turn_emits_events_and_composes_the_prompt() -> None:
     session = await store.get(session_id)
     assert [message.role for message in session.messages] == ["user", "assistant"]
     assert session.messages[-1].text == "hello back"
+
+
+@pytest.mark.parametrize(
+    ("project_id", "default_scope", "effective_scope", "recalled_text"),
+    [
+        ("project-a", MemoryScope.project, MemoryScope.project, "shared fact\nproject fact"),
+        ("project-a", MemoryScope.all, MemoryScope.all, "project fact\nother fact\nshared fact"),
+        (None, MemoryScope.project, MemoryScope.all, "other fact\nshared fact\nproject fact"),
+    ],
+)
+async def test_turn_recall_uses_stored_project_and_runtime_default(
+    project_id: str | None,
+    default_scope: MemoryScope,
+    effective_scope: MemoryScope,
+    recalled_text: str,
+) -> None:
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
+    store = FakeStore()
+    memory = FakeMemory(
+        records=(
+            MemoryRecord("other", "other fact", "project-b"),
+            MemoryRecord("shared", "shared fact"),
+            MemoryRecord("own", "project fact", "project-a"),
+        )
+    )
+    loop = build_loop(backend, store=store, memory=memory, default_memory_scope=default_scope)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session = await store.create(agent, project_id=project_id)
+
+    events = [event async for event in loop.run(agent, session.id, user_input="fact")]
+
+    assert isinstance(events[-1], TurnFinished)
+    assert memory.recalls == [("fact", 3, project_id, effective_scope)]
+    recalled = next(event for event in events if isinstance(event, MemoryRecalled))
+    assert recalled.author == memory.author
+    assert backend.requests[0].messages[0].text == recalled_text
+    assert memory.remembered == []
 
 
 async def test_second_turn_prompt_contains_the_first_exchange() -> None:

@@ -6,6 +6,7 @@ from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
     MemoryRecord,
+    MemoryScope,
     Skill,
     TextPart,
     UserMessage,
@@ -117,6 +118,7 @@ async def test_recall_echoes_query_and_limit() -> None:
     assert "hello" in records[0].text
     assert "3" in records[0].text
     assert records == await memory.recall("hello", 3)
+    assert records == await memory.recall("hello", 3, project_id="project", scope=MemoryScope.all)
 
 
 async def test_remember_writes_nothing() -> None:

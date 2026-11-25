@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from aodev_core.domain import AgentConfig, SkillContext
+from aodev_core.domain import DEFAULT_MEMORY_SCOPE, AgentConfig, MemoryScope, SkillContext
 from aodev_core.loop import AgentLoop
 
 from aodev_server.composition import (
@@ -50,6 +50,7 @@ async def build_graph(
     write_enabled: bool = False,
     skill_context: SkillContext | None = None,
     skill_workspace_roots: tuple[Path, ...] = (),
+    default_memory_scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
 ) -> Graph:
     """Build the agent graph from a resolved backend configuration.
 
@@ -70,6 +71,7 @@ async def build_graph(
         tools=tools,
         system_prompt=system_prompt,
         max_steps=max_steps,
+        default_memory_scope=default_memory_scope,
     )
     backend_models = backend_model_bindings({config.id: config for config in backends.configs})
     if session_id is not None:

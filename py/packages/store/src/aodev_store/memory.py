@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from aodev_core.authors import memory_author
-from aodev_core.domain import MemoryRecord
+from aodev_core.domain import DEFAULT_MEMORY_SCOPE, MemoryRecord, MemoryScope
 
 
 class StubMemory:
@@ -13,7 +13,14 @@ class StubMemory:
 
     author = memory_author("stub-memory")
 
-    async def recall(self, query: str, limit: int) -> Sequence[MemoryRecord]:
+    async def recall(
+        self,
+        query: str,
+        limit: int,
+        *,
+        project_id: str | None = None,
+        scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
+    ) -> Sequence[MemoryRecord]:
         return (
             MemoryRecord(
                 id="stub-memory-1",

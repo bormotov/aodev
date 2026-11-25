@@ -12,7 +12,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from aodev_core.domain import AgentConfig, BackendConfig, ToolMode
+from aodev_core.domain import (
+    DEFAULT_MEMORY_SCOPE,
+    AgentConfig,
+    BackendConfig,
+    MemoryScope,
+    ToolMode,
+)
 from aodev_core.loop import AgentLoop
 from aodev_core.protocols import (
     Clock,
@@ -165,6 +171,7 @@ def build_loop(
     tools: CoreToolRegistry | None = None,
     workspace_root: Path | None = None,
     edit_enabled: bool = False,
+    default_memory_scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
 ) -> AgentLoop:
     """Build an :class:`aodev_core.loop.AgentLoop` over the shared services.
 
@@ -182,4 +189,5 @@ def build_loop(
         tools=tools,
         clock=services.clock,
         ids=services.ids,
+        default_memory_scope=default_memory_scope,
     )

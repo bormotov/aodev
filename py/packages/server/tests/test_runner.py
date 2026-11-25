@@ -18,12 +18,14 @@ import httpx
 import pytest
 from aodev_core.authors import agent_author, local_human_author, runtime_author
 from aodev_core.domain import (
+    DEFAULT_MEMORY_SCOPE,
     Agent,
     AgentConfig,
     Author,
     Capabilities,
     Completion,
     Done,
+    MemoryScope,
     Project,
     Skill,
     TextDelta,
@@ -51,7 +53,7 @@ from aodev_server.config import ServerSettings
 from aodev_server.projects import register_project
 from aodev_server.runtime.turn_runner import TurnRunner
 from aodev_server.skill_discovery import discover_skills, resolve_skill_context
-from aodev_store import InMemorySessionStore, SqliteSessionStore
+from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
 from aodev_store import sqlite as sqlite_store
 
 
@@ -204,7 +206,14 @@ def _settings(**overrides) -> ServerSettings:
 
 
 def _build_runner(
-    *, store, backends=None, clock=None, settings=None, tools=None, workspace_root=None
+    *,
+    store,
+    backends=None,
+    clock=None,
+    settings=None,
+    tools=None,
+    workspace_root=None,
+    default_memory_scope=DEFAULT_MEMORY_SCOPE,
 ) -> TurnRunner:
     return TurnRunner(
         store=store,
@@ -212,6 +221,7 @@ def _build_runner(
         backends=backends or {},
         tools=tools if tools is not None else FakeTools(),
         workspace_root=workspace_root,
+        default_memory_scope=default_memory_scope,
         clock=clock or _utc_clock(),
         ids=Uuid4IdGenerator(),
         settings=settings or _settings(),
@@ -939,7 +949,10 @@ async def test_disk_skill_is_turn_scoped_and_reloaded_on_next_turn(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_reopened_project_and_projectless_sessions_use_server_skill_context(tmp_path):
+@pytest.mark.parametrize("default_scope", [MemoryScope.project, MemoryScope.all])
+async def test_reopened_project_and_projectless_sessions_use_server_context(
+    tmp_path, monkeypatch, default_scope
+):
     workspace = tmp_path / "workspace"
     project_root = workspace / "project"
     skill_file = project_root / ".agents/skills/guide.md"
@@ -980,7 +993,20 @@ async def test_reopened_project_and_projectless_sessions_use_server_skill_contex
 
     reopened = SqliteSessionStore(path)
     backend = CapturingBackend()
-    runner = _build_runner(store=reopened, backends={"stub": backend}, workspace_root=workspace)
+    recalls = []
+    stub_recall = StubMemory.recall
+
+    async def record_recall(self, query, limit, *, project_id, scope):
+        recalls.append((project_id, scope))
+        return await stub_recall(self, query, limit, project_id=project_id, scope=scope)
+
+    monkeypatch.setattr(StubMemory, "recall", record_recall)
+    runner = _build_runner(
+        store=reopened,
+        backends={"stub": backend},
+        workspace_root=workspace,
+        default_memory_scope=default_scope,
+    )
     project_turn = await runner.start_turn(
         project_session.id, _user_message("project", "u-project")
     )
@@ -993,6 +1019,7 @@ async def test_reopened_project_and_projectless_sessions_use_server_skill_contex
     projectless_prompt = "\n".join(message.text for message in backend.requests[1].messages)
     assert "Project instructions" in project_prompt
     assert "Project instructions" not in projectless_prompt
+    assert recalls == [(project.id, default_scope), (None, MemoryScope.all)]
     await runner.shutdown(grace_seconds=0)
     await reopened.aclose()
     await store.aclose()

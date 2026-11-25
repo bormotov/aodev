@@ -1499,7 +1499,7 @@ def test_memory_recall_failure_source_is_persisted():
     class FailingMemory:
         author = Author(kind="memory", id="test-memory")
 
-        async def recall(self, query, limit):
+        async def recall(self, query, limit, *, project_id, scope):
             raise RuntimeError("recall unavailable")
 
         async def remember(self, record):
@@ -1776,7 +1776,13 @@ def test_viewer_matches_the_persisted_input_author(client_and_store):
     session_id = _create_session(client)
     viewer = client.get("/v1/me").json()
 
-    _run_turn_to_completion(client, session_id, "hi")
+    events = _run_turn_to_completion(client, session_id, "hi")
+    recall = next(event for event in events if event["type"] == "memory.recalled")
+    assert recall == {
+        "type": "memory.recalled",
+        "turn_id": events[0]["turn_id"],
+        "author": {"kind": "memory", "id": "stub-memory"},
+    }
 
     messages = _read_all_messages(client, session_id)
     assert messages[0]["role"] == "user"

@@ -4,6 +4,7 @@ from datetime import UTC, timedelta
 
 from aodev_core.authors import builtin_tool_author, memory_author
 from aodev_core.domain import (
+    DEFAULT_MEMORY_SCOPE,
     AgentConfig,
     Author,
     BackendStatus,
@@ -12,6 +13,7 @@ from aodev_core.domain import (
     CompletionRequest,
     Done,
     MemoryRecord,
+    MemoryScope,
     Message,
     Page,
     Session,
@@ -106,7 +108,14 @@ class FakeStore:
 class FakeMemory:
     author = memory_author("fake-memory")
 
-    async def recall(self, query: str, limit: int) -> Sequence[MemoryRecord]:
+    async def recall(
+        self,
+        query: str,
+        limit: int,
+        *,
+        project_id: str | None = None,
+        scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
+    ) -> Sequence[MemoryRecord]:
         return ()
 
     async def remember(self, record: MemoryRecord) -> None:

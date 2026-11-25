@@ -13,6 +13,7 @@ from aodev_core.domain import (
     CompletionChunk,
     CompletionRequest,
     Done,
+    MemoryScope,
     Project,
     SkillContext,
     TextDelta,
@@ -25,7 +26,7 @@ from aodev_server.config import LoadedBackends
 from aodev_server.projects import project_workspace_roots, register_project
 from aodev_server.skill_discovery import resolve_effective_agent, resolve_skill_context
 from aodev_server.wiring import DEFAULT_BACKEND_ID, build_graph
-from aodev_store import InMemorySessionStore, SqliteSessionStore
+from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
 
 
 class NoToolsBackend:
@@ -88,7 +89,7 @@ async def test_build_graph_runs_stub_turn():
 
     events = [event async for event in graph.loop.run(graph.agent, session.id, user_input="hello")]
     assert isinstance(events[-1], TurnFinished)
-    assert events[-1].message.content is not None
+    assert "[stub-memory] recalled query='hello' with limit=3" in events[-1].message.text
 
 
 @pytest.mark.asyncio
@@ -170,8 +171,9 @@ async def test_build_graph_project_directory_and_workspace_fallback(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_reopened_project_and_projectless_sessions_resolve_cli_skill_context(
-    tmp_path: Path,
+@pytest.mark.parametrize("default_scope", [MemoryScope.project, MemoryScope.all])
+async def test_reopened_project_and_projectless_sessions_resolve_cli_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, default_scope: MemoryScope
 ) -> None:
     workspace = tmp_path / "workspace"
     project_root = workspace / "project"
@@ -199,13 +201,29 @@ async def test_reopened_project_and_projectless_sessions_resolve_cli_skill_conte
     projectless_session = await store.create_for_agent(agent.id, workspace_id=default.workspace_id)
     await store.aclose()
 
+    recalls = []
+    stub_recall = StubMemory.recall
+
+    async def record_recall(self, query, limit, *, project_id, scope):
+        recalls.append((project_id, scope))
+        return await stub_recall(self, query, limit, project_id=project_id, scope=scope)
+
+    monkeypatch.setattr(StubMemory, "recall", record_recall)
     reopened = SqliteSessionStore(tmp_path / "sessions.db")
     loaded = make_loaded_backends()
     project_graph = await build_graph(
-        loaded, reopened, session_id=project_session.id, workspace_root=workspace
+        loaded,
+        reopened,
+        session_id=project_session.id,
+        workspace_root=workspace,
+        default_memory_scope=default_scope,
     )
     projectless_graph = await build_graph(
-        loaded, reopened, session_id=projectless_session.id, workspace_root=workspace
+        loaded,
+        reopened,
+        session_id=projectless_session.id,
+        workspace_root=workspace,
+        default_memory_scope=default_scope,
     )
     assert resolve_effective_agent(project_graph.agent, project_graph.skill_context).skills[
         0
@@ -214,6 +232,13 @@ async def test_reopened_project_and_projectless_sessions_resolve_cli_skill_conte
         resolve_effective_agent(projectless_graph.agent, projectless_graph.skill_context).skills
         == ()
     )
+    for graph in (project_graph, projectless_graph):
+        events = [
+            event
+            async for event in graph.loop.run(graph.agent, graph.session_id, user_input="fact")
+        ]
+        assert isinstance(events[-1], TurnFinished)
+    assert recalls == [(project.id, default_scope), (None, MemoryScope.all)]
     await reopened.aclose()
 
 

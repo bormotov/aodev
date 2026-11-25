@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Protocol, runtime_checkable
 
 from aodev_core.domain import (
+    DEFAULT_MEMORY_SCOPE,
     Agent,
     AgentConfig,
     Author,
@@ -19,6 +20,7 @@ from aodev_core.domain import (
     CompletionChunk,
     CompletionRequest,
     MemoryRecord,
+    MemoryScope,
     Message,
     Page,
     Project,
@@ -285,9 +287,18 @@ class Memory(Protocol):
 
     author: Author
 
-    async def recall(self, query: str, limit: int) -> Sequence[MemoryRecord]: ...
+    async def recall(
+        self,
+        query: str,
+        limit: int,
+        *,
+        project_id: str | None = None,
+        scope: MemoryScope = DEFAULT_MEMORY_SCOPE,
+    ) -> Sequence[MemoryRecord]: ...
 
-    async def remember(self, record: MemoryRecord) -> None: ...
+    async def remember(self, record: MemoryRecord) -> None:
+        """Store a record whose project label has already been resolved."""
+        ...
 
 
 @runtime_checkable
