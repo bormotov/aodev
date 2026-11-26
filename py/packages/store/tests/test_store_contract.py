@@ -12,6 +12,7 @@ import os
 from dataclasses import replace
 
 import pytest
+from aodev_core.authors import builtin_tool_author, client_executor_author, local_human_author
 from aodev_core.domain import (
     Agent,
     AgentConfig,
@@ -36,6 +37,12 @@ from aodev_core.errors import (
     SessionNotFound,
 )
 from aodev_core.protocols import AgentStore, SessionStore, TurnStore
+from aodev_core.user_input import (
+    UserInputPhase,
+    build_user_input_request,
+    parse_user_input_submission,
+    render_user_input_answer,
+)
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 
 AGENT = AgentConfig(id="agent-1", name="aodev", system_prompt="Be nice.")
@@ -779,6 +786,395 @@ async def test_mark_orphans_marks_running_only(turn_store: TurnStore) -> None:
     assert (await turn_store.get_turn("t-1")).reason == "server_restarted"
     assert (await turn_store.get_turn("t-1")).source == Author(kind="runtime", id="turn-runner")
     assert (await turn_store.get_turn("t-2")).status == "finished"
+
+
+# -- UserInputStore ------------------------------------------------------
+
+ASK_USER_QUESTIONS = {
+    "questions": [
+        {
+            "text": "Deploy where?",
+            "mode": "single",
+            "options": [{"label": "Staging"}, {"label": "Production"}],
+        }
+    ]
+}
+ACTOR = local_human_author()
+PRODUCER = builtin_tool_author("ask_user")
+
+
+class _FixedIds:
+    """A deterministic identifier generator."""
+
+    def __init__(self) -> None:
+        self._count = 0
+
+    def new_id(self) -> str:
+        self._count += 1
+        return f"id-{self._count}"
+
+
+@pytest.fixture(params=[InMemorySessionStore, SqliteSessionStore], ids=["in-memory", "sqlite"])
+async def user_input_store(request: pytest.FixtureRequest, tmp_path):
+    if request.param is SqliteSessionStore:
+        db_path = os.path.join(str(tmp_path), "user-input.db")
+        store = request.param(db_path)
+    else:
+        store = request.param()
+    yield store
+    await store.aclose()
+
+
+async def _seed_ask(store, *, turn_id: str = "turn-1"):
+    """Create a session whose running turn has committed the ask_user call."""
+    session = await store.create(AGENT, title=f"ask {turn_id}")
+    await store.append(session.id, [UserMessage(id="u-1", content=(TextPart("go"),))])
+    call = ToolCall(id="call-1", name="ask_user", arguments=ASK_USER_QUESTIONS)
+    await store.append(
+        session.id,
+        [
+            AssistantMessage(
+                id="a-1",
+                content=(),
+                tool_calls=(call,),
+                generation=GenerationInfo(backend_id="stub"),
+            )
+        ],
+    )
+    await store.create_turn(
+        Turn(
+            id=turn_id,
+            session_id=session.id,
+            status="running",
+            backend_id="stub",
+            input_message_id="u-1",
+            started_at="2026-11-27T10:00:00Z",
+        )
+    )
+    request = build_user_input_request(ASK_USER_QUESTIONS, request_id="req-1", ids=_FixedIds())
+    return session, call, request
+
+
+async def _publish(
+    store, session, call, request, *, turn_id: str = "turn-1", call_id=None, history_position=2
+):
+    return await store.publish_user_input(
+        turn_id,
+        session_id=session.id,
+        request=request,
+        call_id=call.id if call_id is None else call_id,
+        actor=ACTOR,
+        history_position=history_position,
+    )
+
+
+def _answer(request, text: str = "staging"):
+    return parse_user_input_submission(
+        request,
+        {
+            "request_id": request.id,
+            "answers": [{"question_id": request.questions[0].id, "text": text}],
+        },
+    )
+
+
+def _closing(call_id: str) -> ToolMessage:
+    return ToolMessage(
+        id=f"close-{call_id}",
+        content=(TextPart("[tool error] Cancelled while waiting for user input."),),
+        tool_call_id=call_id,
+        author=client_executor_author(),
+    )
+
+
+async def _tool_results(store, session) -> tuple[ToolMessage, ...]:
+    stored = await store.get(session.id)
+    return tuple(message for message in stored.messages if message.role == "tool")
+
+
+async def test_user_input_store_satisfies_the_protocol(user_input_store) -> None:
+    from aodev_core.protocols import UserInputStore
+
+    assert isinstance(user_input_store, UserInputStore)
+
+
+async def test_publish_exposes_the_wait_only_for_the_committed_call(user_input_store) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+
+    for kwargs in (
+        {"call_id": "other-call"},
+        {"history_position": 3},
+        {"history_position": 1},
+    ):
+        with pytest.raises(ValueError):
+            await _publish(user_input_store, session, call, request, **kwargs)
+    assert await user_input_store.get_user_input("turn-1") is None
+    assert await user_input_store.list_user_input() == ()
+
+    checkpoint = await _publish(user_input_store, session, call, request)
+    assert checkpoint.phase is UserInputPhase.pending
+    assert checkpoint.request == request
+    assert checkpoint.call_id == call.id
+    assert checkpoint.actor == ACTOR
+
+    # A second publication for the same turn is rejected.
+    with pytest.raises(ValueError):
+        await _publish(user_input_store, session, call, request)
+    assert [item.turn_id for item in await user_input_store.list_user_input()] == ["turn-1"]
+
+
+async def test_publish_rejects_unknown_and_terminal_turns(user_input_store) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+
+    with pytest.raises(ValueError):
+        await _publish(user_input_store, session, call, request, turn_id="missing")
+
+    await user_input_store.finish_turn(
+        "turn-1", status="finished", finished_at="2026-11-27T10:05:00Z"
+    )
+    with pytest.raises(ValueError):
+        await _publish(user_input_store, session, call, request)
+    assert await user_input_store.get_user_input("turn-1") is None
+
+
+async def test_answer_commit_records_exactly_one_linked_result(user_input_store) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+    await _publish(user_input_store, session, call, request)
+    answer = _answer(request)
+
+    result = await user_input_store.commit_user_input_answer(
+        "turn-1", request_id=request.id, answer=answer, actor=ACTOR, producer=PRODUCER
+    )
+
+    assert result is not None
+    assert result.tool_call_id == call.id
+    assert result.author == PRODUCER
+    results = await _tool_results(user_input_store, session)
+    assert len(results) == 1
+    assert results[0].tool_call_id == call.id
+    assert results[0].text == render_user_input_answer(request, answer)
+
+    ready = await user_input_store.get_user_input("turn-1")
+    assert ready.phase is UserInputPhase.ready
+    assert ready.answer == answer
+
+
+async def test_stale_and_foreign_submissions_add_no_result(user_input_store) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+    await _publish(user_input_store, session, call, request)
+    answer = _answer(request)
+
+    async def submit(*, request_id=request.id, actor=ACTOR):
+        return await user_input_store.commit_user_input_answer(
+            "turn-1", request_id=request_id, answer=answer, actor=actor, producer=PRODUCER
+        )
+
+    assert await submit(request_id="other") is None
+    assert await submit(actor=Author(kind="human", id="someone-else")) is None
+    assert (
+        await user_input_store.commit_user_input_answer(
+            "missing", request_id=request.id, answer=answer, actor=ACTOR, producer=PRODUCER
+        )
+        is None
+    )
+    assert await submit() is not None
+
+    # A retried submission cannot add another result or change the answer.
+    assert await submit() is None
+    assert len(await _tool_results(user_input_store, session)) == 1
+
+    # A submission after resumption was claimed is stale as well.
+    assert await user_input_store.claim_user_input("turn-1") is not None
+    assert await submit() is None
+    assert len(await _tool_results(user_input_store, session)) == 1
+
+
+async def test_competing_answers_accept_exactly_one(user_input_store) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+    await _publish(user_input_store, session, call, request)
+
+    results = await asyncio.gather(
+        user_input_store.commit_user_input_answer(
+            "turn-1",
+            request_id=request.id,
+            answer=_answer(request, "staging"),
+            actor=ACTOR,
+            producer=PRODUCER,
+        ),
+        user_input_store.commit_user_input_answer(
+            "turn-1",
+            request_id=request.id,
+            answer=_answer(request, "production"),
+            actor=ACTOR,
+            producer=PRODUCER,
+        ),
+    )
+
+    assert len([result for result in results if result is not None]) == 1
+    stored = await _tool_results(user_input_store, session)
+    assert len(stored) == 1
+    ready = await user_input_store.get_user_input("turn-1")
+    assert ready.phase is UserInputPhase.ready
+    assert stored[0].text == render_user_input_answer(request, ready.answer)
+
+
+async def test_competing_claims_consume_the_continuation_once(user_input_store) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+    await _publish(user_input_store, session, call, request)
+    await user_input_store.commit_user_input_answer(
+        "turn-1", request_id=request.id, answer=_answer(request), actor=ACTOR, producer=PRODUCER
+    )
+
+    claims = await asyncio.gather(
+        user_input_store.claim_user_input("turn-1"),
+        user_input_store.claim_user_input("turn-1"),
+    )
+
+    assert len([claim for claim in claims if claim is not None]) == 1
+    assert await user_input_store.get_user_input("turn-1") is None
+
+
+async def test_answer_cannot_commit_after_cancellation(user_input_store) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+    await _publish(user_input_store, session, call, request)
+
+    assert await user_input_store.cancel_user_input(
+        "turn-1", finished_at="2026-11-27T10:05:00Z", reason="user cancelled"
+    )
+
+    assert (
+        await user_input_store.commit_user_input_answer(
+            "turn-1", request_id=request.id, answer=_answer(request), actor=ACTOR, producer=PRODUCER
+        )
+        is None
+    )
+    turn = await user_input_store.get_turn("turn-1")
+    assert turn.status == "cancelled"
+    assert turn.reason == "user cancelled"
+    assert await user_input_store.get_user_input("turn-1") is None
+    assert await _tool_results(user_input_store, session) == ()
+
+
+async def test_cancellation_preserves_the_accepted_answer_and_closes_the_batch(
+    user_input_store,
+) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+    await _publish(user_input_store, session, call, request)
+    accepted = await user_input_store.commit_user_input_answer(
+        "turn-1", request_id=request.id, answer=_answer(request), actor=ACTOR, producer=PRODUCER
+    )
+    assert accepted is not None
+
+    assert await user_input_store.cancel_user_input(
+        "turn-1",
+        finished_at="2026-11-27T10:05:00Z",
+        closing=(_closing("call-2"),),
+    )
+
+    results = await _tool_results(user_input_store, session)
+    assert [result.id for result in results] == [accepted.id, "close-call-2"]
+    assert results[0].tool_call_id == "call-1"
+    assert results[1].tool_call_id == "call-2"
+    assert results[1].author == client_executor_author()
+    assert (await user_input_store.get_turn("turn-1")).status == "cancelled"
+    assert await user_input_store.get_user_input("turn-1") is None
+
+    # Cancellation is final: neither submission nor claim can revive the turn.
+    assert (
+        await user_input_store.commit_user_input_answer(
+            "turn-1", request_id=request.id, answer=_answer(request), actor=ACTOR, producer=PRODUCER
+        )
+        is None
+    )
+    assert await user_input_store.claim_user_input("turn-1") is None
+
+
+async def test_competing_answer_and_cancel_follow_commit_order(user_input_store) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+    await _publish(user_input_store, session, call, request)
+
+    accepted, cancelled = await asyncio.gather(
+        user_input_store.commit_user_input_answer(
+            "turn-1", request_id=request.id, answer=_answer(request), actor=ACTOR, producer=PRODUCER
+        ),
+        user_input_store.cancel_user_input("turn-1", finished_at="2026-11-27T10:05:00Z"),
+    )
+
+    assert cancelled is True
+    assert (await user_input_store.get_turn("turn-1")).status == "cancelled"
+    results = await _tool_results(user_input_store, session)
+    if accepted is not None:
+        # The accepted answer was committed first and is preserved.
+        assert [result.id for result in results] == [accepted.id]
+    else:
+        assert results == ()
+
+
+async def test_mark_orphans_preserves_durable_continuations(user_input_store) -> None:
+    waiting_session, waiting_call, waiting_request = await _seed_ask(
+        user_input_store, turn_id="turn-1"
+    )
+    await _publish(user_input_store, waiting_session, waiting_call, waiting_request)
+    answered_session, answered_call, answered_request = await _seed_ask(
+        user_input_store, turn_id="turn-2"
+    )
+    await _publish(
+        user_input_store, answered_session, answered_call, answered_request, turn_id="turn-2"
+    )
+    await user_input_store.commit_user_input_answer(
+        "turn-2",
+        request_id=answered_request.id,
+        answer=_answer(answered_request),
+        actor=ACTOR,
+        producer=PRODUCER,
+    )
+    plain_session, _, _ = await _seed_ask(user_input_store, turn_id="turn-3")
+
+    marked = await user_input_store.mark_orphans(
+        reason="server_restarted",
+        detail="previous process died",
+        finished_at="2026-11-27T10:05:00Z",
+        source=Author(kind="runtime", id="turn-runner"),
+    )
+
+    assert marked == 1
+    # Both a waiting turn and one holding an accepted answer stay active.
+    assert (await user_input_store.get_turn("turn-1")).status == "running"
+    assert (await user_input_store.get_turn("turn-2")).status == "running"
+    assert (await user_input_store.get_turn("turn-3")).status == "failed"
+    assert (await user_input_store.get_turn("turn-3")).reason == "server_restarted"
+    assert plain_session.id
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+async def test_unresolved_request_reserves_the_session_after_reopen(tmp_path, persistent) -> None:
+    if persistent:
+        path = os.path.join(str(tmp_path), "user-input.db")
+        store = SqliteSessionStore(path)
+    else:
+        path = None
+        store = InMemorySessionStore()
+    session, call, request = await _seed_ask(store)
+    await _publish(store, session, call, request)
+    if persistent:
+        await store.aclose()
+        store = SqliteSessionStore(path)
+
+    with pytest.raises(SessionConflict):
+        await store.create_turn(
+            Turn(
+                id="turn-2",
+                session_id=session.id,
+                status="running",
+                started_at="2026-11-27T10:10:00Z",
+            )
+        )
+
+    active = await store.active_turn_for_session(session.id)
+    assert active is not None
+    assert active.id == "turn-1"
+    if persistent:
+        await store.aclose()
 
 
 async def test_store_supports_concurrent_appends(session_store: SessionStore) -> None:

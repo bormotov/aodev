@@ -2689,7 +2689,11 @@ def test_turn_memory_tools_use_captured_context_and_selection(
 
         event_path, response = run_turn("record a decision")
         names = [tool.name for tool in backend.requests[0].tools]
-        assert names == (["memory_add"] if enabled else [])
+        expected = ["memory_add"] if enabled else []
+        if mode is ToolMode.client:
+            # ask_user is advertised on eligible resumable client-mode turns.
+            expected.append("ask_user")
+        assert names == expected
         if not enabled:
             if regular_runtime:
                 assert "event: turn.finished" in response.text
@@ -2738,7 +2742,8 @@ def test_turn_memory_tools_use_captured_context_and_selection(
 
         _, resumed = run_turn("next turn")
         assert "event: turn.finished" in resumed.text
-        assert backend.requests[-1].tools == ()
+        expected_last = ["ask_user"] if mode is ToolMode.client else []
+        assert [tool.name for tool in backend.requests[-1].tools] == expected_last
         assert any(m.role == "tool" and m.text == output for m in backend.requests[-1].messages)
 
 

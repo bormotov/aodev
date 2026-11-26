@@ -16,13 +16,21 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from aodev_core.authors import agent_author, runtime_author
+from aodev_core.authors import (
+    agent_author,
+    builtin_tool_author,
+    client_executor_author,
+    local_human_author,
+    runtime_author,
+)
 from aodev_core.domain import (
     AgentConfig,
     Author,
     Message,
     Session,
     SkillContext,
+    TextPart,
+    ToolMessage,
     Turn,
     UserMessage,
 )
@@ -36,6 +44,7 @@ from aodev_core.events import (
     TurnFailed,
     TurnFailureReason,
     TurnFinished,
+    TurnSuspended,
 )
 from aodev_core.loop import AgentLoop
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES, MemoryService
@@ -46,7 +55,9 @@ from aodev_core.protocols import (
     SessionStore,
     ToolRegistry,
     TurnStore,
+    UserInputStore,
 )
+from aodev_core.user_input import UserInputAnswer, UserInputPhase
 from aodev_store import StubMemory
 from loguru import logger
 
@@ -60,6 +71,23 @@ from aodev_server.skill_discovery import resolve_skill_context
 
 AGENT_ID = "agent-1"
 AGENT_NAME = "aodev"
+
+
+class _RunnerHumanInput:
+    """Turn-scoped eligibility marker for the runner.
+
+    The runner supplies answers and cancellation through its own operations
+    (:meth:`TurnRunner.submit_user_input`, :meth:`TurnRunner.cancel_user_input`);
+    the loop only needs a non-``None`` adapter to gate ``ask_user`` registration
+    and dispatch on an explicitly interactive, resumable turn. The loop suspends
+    instead of awaiting an answer, so ``request_answer`` is never called here.
+    """
+
+    async def request_answer(self, call, request):  # pragma: no cover
+        raise RuntimeError("answers arrive via TurnRunner.submit_user_input")
+
+
+_HUMAN_INPUT = _RunnerHumanInput()
 
 
 @dataclass(slots=True)
@@ -177,7 +205,7 @@ class TurnRunner:
     # -- lifecycle -------------------------------------------------------
 
     async def start(self) -> None:
-        """Reconcile orphaned turns and start the retention janitor."""
+        """Reconcile orphaned turns, recover durable waits, start the janitor."""
         now = self._clock.now().isoformat()
         await self._turn_store.mark_orphans(
             reason=TurnFailureReason.SERVER_RESTARTED.value,
@@ -185,11 +213,16 @@ class TurnRunner:
             finished_at=now,
             source=runtime_author("turn-runner"),
         )
+        await self._recover_waits()
         self._janitor = asyncio.create_task(self._janitor_loop())
         self._closed = False
 
     async def shutdown(self, grace_seconds: float) -> None:
-        """Refuse new turns, cancel running ones within grace, mark server_shutdown."""
+        """Refuse new turns, cancel running ones within grace, mark server_shutdown.
+
+        Turns holding a durable user-input continuation are preserved (their
+        waits survive the restart); only running turns without one are failed.
+        """
         self._closed = True
         if self._janitor is not None:
             self._janitor.cancel()
@@ -220,20 +253,57 @@ class TurnRunner:
                 break
             await asyncio.sleep(min(0.1, left))
 
+        user_input = self._user_input_store()
         for state in list(self._turns.values()):
-            if not state.terminal:
-                await self._fail(
-                    state,
-                    TurnFailureReason.SERVER_SHUTDOWN,
-                    "server shut down during turn",
-                    source=runtime_author("turn-runner"),
-                )
+            if state.terminal:
+                continue
+            if user_input is not None and (
+                await user_input.get_user_input(state.turn.id) is not None
+            ):
+                # Preserve the durable user-input continuation: the turn stays
+                # running with its wait so it survives the restart.
+                continue
+            await self._fail(
+                state,
+                TurnFailureReason.SERVER_SHUTDOWN,
+                "server shut down during turn",
+                source=runtime_author("turn-runner"),
+            )
 
         saves = list(self._memory_saves.values())
         for task in saves:
             task.cancel()
         if saves:
             await asyncio.gather(*saves, return_exceptions=True)
+
+    async def _recover_waits(self) -> None:
+        """Rehydrate durable user-input continuations after a restart.
+
+        Pending waits become discoverable again with their session reserved;
+        ready continuations (whose answer already committed) are claimed once
+        and scheduled so a response that arrived before shutdown still resumes.
+        """
+        user_input = self._user_input_store()
+        if user_input is None:
+            return
+        for checkpoint in await user_input.list_user_input():
+            turn = await self._turn_store.get_turn(checkpoint.turn_id)
+            if turn is None or turn.status != "running":
+                continue
+            state = self._turns.get(checkpoint.turn_id)
+            if state is None:
+                state = _TurnState(turn=turn, log=TurnEventLog())
+                self._turns[checkpoint.turn_id] = state
+            self._active_by_session[checkpoint.session_id] = checkpoint.turn_id
+            if checkpoint.phase is UserInputPhase.ready:
+                claimed = await user_input.claim_user_input(checkpoint.turn_id)
+                if claimed is None:
+                    continue
+                resume_steps = None
+                if claimed.continuation:
+                    value = claimed.continuation.get("steps_consumed")
+                    resume_steps = value if isinstance(value, int) else None
+                await self._resume_turn(checkpoint.session_id, checkpoint.turn_id, resume_steps)
 
     # -- turn operations -------------------------------------------------
 
@@ -363,8 +433,9 @@ class TurnRunner:
         state: _TurnState,
         session: Session,
         agent: AgentConfig,
-        user_message: Message,
+        user_message: Message | None,
         backend: InferenceBackend,
+        resume_steps: int | None = None,
     ) -> None:
         if self._tools is not None:
             tools = self._tools
@@ -410,9 +481,18 @@ class TurnRunner:
                 user_message,
                 already_persisted=True,
                 turn_id=state.turn.id,
+                resume_steps=resume_steps,
+                human_input=_HUMAN_INPUT,
             ):
                 if state.terminal:
                     return
+                if isinstance(core_event, TurnSuspended):
+                    # The turn is now waiting for user input: persist the
+                    # checkpoint and keep the turn running (session reserved)
+                    # without emitting a terminal event. Wait discovery is
+                    # store-backed, independent of this event buffer.
+                    await self._publish_checkpoint(state, core_event)
+                    continue
                 if isinstance(core_event, (TurnFinished, TurnFailed)):
                     terminal_event = core_event
                     break
@@ -528,6 +608,29 @@ class TurnRunner:
         )
         if not ok:
             return False
+        await self._finalize_state(
+            state,
+            status=status,
+            reason=reason,
+            error_kind=error_kind,
+            detail=detail,
+            finished_at=finished_at,
+            source=source,
+        )
+        return True
+
+    async def _finalize_state(
+        self,
+        state: _TurnState,
+        *,
+        status: str,
+        reason: str | None,
+        error_kind: str | None,
+        detail: str | None,
+        finished_at: str | None,
+        source: Author | None,
+    ) -> None:
+        """Update in-memory turn state after its store record is terminal."""
         state.terminal = True
         state.finished_at = finished_at
         state.turn = replace(
@@ -542,6 +645,145 @@ class TurnRunner:
         async with self._lock:
             if self._active_by_session.get(state.turn.session_id) == state.turn.id:
                 del self._active_by_session[state.turn.session_id]
+
+    # -- user input (durable waits) ---------------------------------------
+
+    def _user_input_store(self) -> UserInputStore | None:
+        if isinstance(self._store, UserInputStore):
+            return self._store
+        return None
+
+    async def _publish_checkpoint(self, state: _TurnState, event: TurnSuspended) -> None:
+        """Persist the pending checkpoint after a committed tool boundary.
+
+        The waiting state is store-backed so wait discovery is independent of
+        this runner's in-memory event buffer and survives event retention.
+        """
+        user_input = self._user_input_store()
+        if user_input is None:
+            await self._fail(
+                state,
+                TurnFailureReason.STORAGE_ERROR,
+                "user input storage is unavailable",
+                source=runtime_author("turn-runner"),
+            )
+            return
+        await user_input.publish_user_input(
+            event.turn_id,
+            session_id=event.session_id,
+            request=event.request,
+            call_id=event.call_id,
+            actor=local_human_author(),
+            history_position=event.history_position,
+            continuation={
+                "version": 1,
+                "steps_consumed": event.steps_consumed,
+                "max_steps": event.max_steps,
+            },
+        )
+
+    async def get_user_input(self, session_id: str):
+        """Discover the session's pending wait, if any (store-backed)."""
+        turn = await self.active_turn_for_session(session_id)
+        if turn is None:
+            return None
+        user_input = self._user_input_store()
+        if user_input is None:
+            return None
+        return await user_input.get_user_input(turn.id)
+
+    async def submit_user_input(
+        self,
+        session_id: str,
+        turn_id: str,
+        request_id: str,
+        answer: UserInputAnswer,
+        actor: Author,
+    ) -> Message | None:
+        """Commit the accepted answer, claim the ready continuation once, resume."""
+        user_input = self._user_input_store()
+        if user_input is None:
+            return None
+        turn = await user_input.get_turn(turn_id)
+        if turn is None or turn.session_id != session_id or turn.status != "running":
+            return None
+        producer = builtin_tool_author("ask_user")
+        result = await user_input.commit_user_input_answer(
+            turn_id, request_id=request_id, answer=answer, actor=actor, producer=producer
+        )
+        if result is None:
+            return None
+        checkpoint = await user_input.claim_user_input(turn_id)
+        resume_steps: int | None = None
+        if checkpoint is not None and checkpoint.continuation is not None:
+            value = checkpoint.continuation.get("steps_consumed")
+            resume_steps = value if isinstance(value, int) else None
+        await self._resume_turn(session_id, turn_id, resume_steps)
+        return result
+
+    async def _resume_turn(self, session_id: str, turn_id: str, resume_steps: int | None) -> None:
+        """Relaunch the loop for the same turn, restoring its step budget."""
+        state = self._turns.get(turn_id)
+        if state is None or state.terminal:
+            return
+        session = await self._store.get(session_id)
+        agent = _agent_for(session, state.turn.backend_id, None)
+        backend = self._backends.get(agent.backend_id)
+        if backend is None:
+            return
+        state.task = asyncio.create_task(
+            self._run_turn(state, session, agent, None, backend, resume_steps=resume_steps)
+        )
+
+    async def cancel_user_input(
+        self,
+        session_id: str,
+        turn_id: str,
+        *,
+        finished_at: str,
+        reason: str | None = None,
+        detail: str | None = None,
+    ) -> bool:
+        """Cancel a waiting turn: invalidate the checkpoint, finalize the turn
+        and close the suspended call so a later turn sees coherent history."""
+        user_input = self._user_input_store()
+        if user_input is None:
+            return False
+        turn = await user_input.get_turn(turn_id)
+        if turn is None or turn.session_id != session_id or turn.status != "running":
+            return False
+        checkpoint = await user_input.get_user_input(turn_id)
+        closing: list[ToolMessage] = []
+        if checkpoint is not None:
+            closing.append(
+                ToolMessage(
+                    id=self._ids.new_id(),
+                    content=(TextPart("[tool error] Cancelled while waiting for user input."),),
+                    tool_call_id=checkpoint.call_id,
+                    author=client_executor_author(),
+                )
+            )
+        cancelled = await user_input.cancel_user_input(
+            turn_id,
+            finished_at=finished_at,
+            reason=reason,
+            detail=detail,
+            closing=closing,
+        )
+        if not cancelled:
+            return False
+        state = self._turns.get(turn_id)
+        if state is not None and not state.terminal:
+            # The store already finalized the turn; sync the in-memory state.
+            await self._finalize_state(
+                state,
+                status="cancelled",
+                reason=reason,
+                error_kind=None,
+                detail=detail,
+                finished_at=finished_at,
+                source=None,
+            )
         return True
 
     def _schedule_memory_save(self, request: MemorySaveRequest, backend: InferenceBackend) -> None:

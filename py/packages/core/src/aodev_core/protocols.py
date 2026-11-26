@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import datetime
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from aodev_core.domain import (
     DEFAULT_MEMORY_QUERY,
@@ -31,10 +31,18 @@ from aodev_core.domain import (
     SessionSummary,
     Skill,
     ToolCall,
+    ToolMessage,
     ToolResult,
     ToolSpec,
     Turn,
 )
+
+if TYPE_CHECKING:
+    from aodev_core.user_input import (
+        UserInputAnswer,
+        UserInputCheckpoint,
+        UserInputRequest,
+    )
 
 
 @runtime_checkable
@@ -411,6 +419,97 @@ class TurnStore(Protocol):
         finished_at: str,
         source: Author,
     ) -> int:
-        """Mark every running turn as failed with the given reason, returning the
-        number of turns marked. Terminal turns are unchanged."""
+        """Mark every running turn without a durable user-input continuation as
+        failed with the given reason, returning the number of turns marked.
+
+        Terminal turns are unchanged, and durably suspended turns — waiting for
+        an answer or holding one until resumption — remain active."""
+        ...
+
+
+@runtime_checkable
+class UserInputStore(Protocol):
+    """Persists durable user-input continuations keyed by their turn.
+
+    Store-agnostic like ``SessionStore``: ids are opaque strings and nothing
+    SQLite-specific leaks through this protocol. The guarded transitions
+    publish a pending request after its assistant call is committed, commit an
+    accepted answer as its linked tool result, claim a ready continuation
+    exactly once, and cancel a wait while finalizing its turn. Competing
+    transitions are ordered by their storage commits.
+    """
+
+    async def publish_user_input(
+        self,
+        turn_id: str,
+        *,
+        session_id: str,
+        request: UserInputRequest,
+        call_id: str,
+        actor: Author,
+        history_position: int,
+        continuation: Mapping[str, Any] | None = None,
+    ) -> UserInputCheckpoint:
+        """Publish the pending request and its continuation, returning the
+        stored checkpoint.
+
+        The waiting state is exposed only after the corresponding assistant
+        call is verified as committed at the guarded history position. Raises
+        ValueError when the turn is unknown or not running, a request is already
+        published for the turn, or the call is not committed there.
+        """
+        ...
+
+    async def get_user_input(self, turn_id: str) -> UserInputCheckpoint | None:
+        """Fetch the turn's live continuation (pending or ready), if any."""
+        ...
+
+    async def list_user_input(self) -> Sequence[UserInputCheckpoint]:
+        """Return every live continuation in creation order, for discovery and
+        recovery independent of live tasks and event retention."""
+        ...
+
+    async def commit_user_input_answer(
+        self,
+        turn_id: str,
+        *,
+        request_id: str,
+        answer: UserInputAnswer,
+        actor: Author,
+        producer: Author,
+    ) -> ToolMessage | None:
+        """Atomically append the accepted answer as the tool result linked to
+        the original call and mark the continuation ready.
+
+        Guards the request, actor and expected history position, so a stale,
+        foreign or duplicate submission returns None and cannot append another
+        result. The returned message is the committed result.
+        """
+        ...
+
+    async def claim_user_input(self, turn_id: str) -> UserInputCheckpoint | None:
+        """Consume the ready continuation exactly once.
+
+        Returns the consumed checkpoint for handoff to execution, or None when
+        the continuation is pending or was already claimed.
+        """
+        ...
+
+    async def cancel_user_input(
+        self,
+        turn_id: str,
+        *,
+        finished_at: str,
+        reason: str | None = None,
+        detail: str | None = None,
+        closing: Sequence[ToolMessage] = (),
+    ) -> bool:
+        """Cancel the wait in one guarded transaction.
+
+        Finalizes the turn as cancelled, invalidates its continuation and
+        appends ``closing`` results for unresolved calls in the suspended
+        batch, preserving the recorded call and any accepted answer. Returns
+        False when no live continuation exists; an answer can never commit
+        after cancellation or revive a terminal turn.
+        """
         ...

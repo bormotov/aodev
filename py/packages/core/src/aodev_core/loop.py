@@ -61,6 +61,7 @@ from aodev_core.events import (
     TurnFailureReason,
     TurnFinished,
     TurnStarted,
+    TurnSuspended,
 )
 from aodev_core.inference import CompletionAccumulator
 from aodev_core.memory import (
@@ -82,8 +83,16 @@ from aodev_core.protocols import (
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.tools import LoadSkillTool, NativeToolExecutor
+from aodev_core.user_input import (
+    ASK_USER_TOOL_NAME,
+    AskUserTool,
+    HumanInputAdapter,
+    build_user_input_request,
+    session_ask_user_tool,
+)
 
 LOAD_SKILL_AUTHOR = builtin_tool_author(LoadSkillTool.spec.name)
+ASK_USER_AUTHOR = builtin_tool_author(ASK_USER_TOOL_NAME)
 
 
 def _failure_detail(exc: BaseException) -> str:
@@ -126,6 +135,8 @@ class AgentLoop:
         already_persisted: bool = False,
         turn_id: str | None = None,
         user_input: str | None = None,
+        human_input: HumanInputAdapter | None = None,
+        resume_steps: int | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Run one turn and emit its events, ending with exactly one terminal event.
 
@@ -134,7 +145,15 @@ class AgentLoop:
         is and does not append it again; otherwise the loop appends it once as
         today. ``turn_id`` lets the caller fix the turn id (the runner owns the
         turn); when omitted the loop generates one. ``user_input`` preserves the
-        historical string-based entry point used by the CLI.
+        historical string-based entry point used by the CLI. ``human_input`` is
+        the turn-scoped human input adapter, provided only for explicitly
+        interactive turns whose tool execution can resume from durable state;
+        without it ``ask_user`` is neither advertised nor dispatched.
+
+        ``resume_steps`` resumes a turn that was suspended at an ``ask_user``
+        tool boundary: the committed answer has already been recorded as a tool
+        result in the session history, so the loop restores ``steps`` from the
+        suspension point and the turn keeps its remaining step budget and id.
         """
 
         resolved_turn_id = turn_id or self._ids.new_id()
@@ -158,7 +177,7 @@ class AgentLoop:
             )
             return
 
-        if user_message is None:
+        if not already_persisted and user_message is None:
             if user_input is None:
                 yield self._failure(
                     log,
@@ -211,7 +230,11 @@ class AgentLoop:
             messages.append(user_message)
             expected_count += 1
 
-        user_id = user_message.author.id if user_message.author is not None else None
+        user_id = (
+            user_message.author.id
+            if user_message is not None and user_message.author is not None
+            else None
+        )
         try:
             memory_context = await resolve_session_memory_context(
                 self._sessions, session, self._workspace_id, agent.id, user_id
@@ -258,9 +281,19 @@ class AgentLoop:
             memory_context,
             self._backend.capabilities.tool_mode,
         )
+        # Registration gate: ask_user is turn-scoped and never taken from the
+        # shared registry, so it is advertised only with a turn-scoped human
+        # input adapter on a resumable client-mode execution path.
+        ask_user_tool = session_ask_user_tool(
+            human_input, self._ids, self._backend.capabilities.tool_mode
+        )
         tool_specs = tuple(
-            spec for spec in self._tools.specs() if spec.name not in MemoryToolName
+            spec
+            for spec in self._tools.specs()
+            if spec.name not in MemoryToolName and spec.name != ASK_USER_TOOL_NAME
         ) + tuple(memory_tools.specs())
+        if ask_user_tool is not None:
+            tool_specs += (ask_user_tool.spec,)
         skill_loader = LoadSkillTool(skills) if skills else None
         if skill_loader is not None:
             tool_specs = tuple(spec for spec in tool_specs if spec.name != skill_loader.spec.name)
@@ -285,6 +318,12 @@ class AgentLoop:
         author = agent_author(agent.id)
         native = self._backend.capabilities.tool_mode is ToolMode.native
         steps = 0
+        if resume_steps is not None:
+            # Resume a turn suspended at an ``ask_user`` boundary: the
+            # committed answer has already been recorded as a tool result in
+            # the session history, so restore the step budget from the
+            # suspension point; the turn id carries over.
+            steps = resume_steps
         while True:
             if steps >= agent.max_steps:
                 yield self._failure(
@@ -321,6 +360,7 @@ class AgentLoop:
                     tool_specs=tool_specs,
                     skill_loader=skill_loader,
                     memory_tools=memory_tools,
+                    ask_user_tool=ask_user_tool,
                     steps=steps,
                     started=started,
                     expected_count=expected_count,
@@ -439,12 +479,43 @@ class AgentLoop:
                 steps += 1
                 log.info("tool step step={}", steps)
                 try:
-                    resolved = self._resolve_tool(call, skill_loader, memory_tools)
+                    resolved = self._resolve_tool(call, skill_loader, memory_tools, ask_user_tool)
                 except Exception as exc:
                     resolved = exc
                 tool_author = None if isinstance(resolved, Exception) else resolved[1]
                 yield ToolCalled(call=call, author=author, tool_author=tool_author)
                 log.info("tool called name={} call_id={}", call.name, call.id)
+
+                # Eligible ``ask_user``: suspend at the committed tool boundary
+                # instead of executing, so the runner can persist the checkpoint
+                # and resume the same turn when the user answers. A malformed
+                # payload reports a tool error and creates no pending request.
+                if not isinstance(resolved, Exception) and isinstance(resolved[0], AskUserTool):
+                    try:
+                        request = build_user_input_request(
+                            call.arguments, request_id=self._ids.new_id(), ids=self._ids
+                        )
+                    except ValueError as exc:
+                        failure_detail = _failure_detail(exc)
+                        result_author = client_executor_author()
+                        result = ToolResult(
+                            tool_call_id=call.id,
+                            content="[tool error] Tool call failed.",
+                            author=result_author,
+                        )
+                    else:
+                        yield TurnSuspended(
+                            turn_id=resolved_turn_id,
+                            session_id=session_id,
+                            call_id=call.id,
+                            request=request,
+                            history_position=expected_count,
+                            steps_consumed=steps,
+                            max_steps=agent.max_steps,
+                            remaining_calls=completion.tool_calls[index + 1 :],
+                        )
+                        log.info("turn suspended call={}", call.id)
+                        return
 
                 failure_detail = None
                 result_author = tool_author
@@ -527,6 +598,7 @@ class AgentLoop:
         tool_specs: tuple[ToolSpec, ...],
         skill_loader: LoadSkillTool | None,
         memory_tools: ToolRegistry,
+        ask_user_tool: AskUserTool | None,
         steps: int,
         started: datetime,
         expected_count: int,
@@ -613,7 +685,9 @@ class AgentLoop:
                             )
                             return
                         steps += 1
-                        resolved = self._resolve_tool(call, skill_loader, memory_tools)
+                        resolved = self._resolve_tool(
+                            call, skill_loader, memory_tools, ask_user_tool
+                        )
                         tool_author = None if isinstance(resolved, ToolNotFound) else resolved[1]
                         yield ToolCalled(call=call, author=author, tool_author=tool_author)
                         log.info("tool called name={} call_id={}", call.name, call.id)
@@ -713,10 +787,21 @@ class AgentLoop:
         log.info("turn finished steps={}", steps)
 
     def _resolve_tool(
-        self, call: ToolCall, skill_loader: LoadSkillTool | None, memory_tools: ToolRegistry
+        self,
+        call: ToolCall,
+        skill_loader: LoadSkillTool | None,
+        memory_tools: ToolRegistry,
+        ask_user_tool: AskUserTool | None,
     ) -> tuple[Tool, Author] | ToolNotFound:
         if call.name == LoadSkillTool.spec.name and skill_loader is not None:
             return skill_loader, LOAD_SKILL_AUTHOR
+        # Dispatch gate: ask_user resolves only to the turn-scoped tool. A call
+        # outside the eligibility conditions fails immediately without waiting
+        # and never falls through to the shared registry.
+        if call.name == ASK_USER_TOOL_NAME:
+            if ask_user_tool is not None:
+                return ask_user_tool, ASK_USER_AUTHOR
+            return ToolNotFound(f"tool is unavailable: {ASK_USER_TOOL_NAME}")
         registry = memory_tools if call.name in MemoryToolName else self._tools
         try:
             return registry.get(call.name), registry.author_for(call.name)

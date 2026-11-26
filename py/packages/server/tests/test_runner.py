@@ -17,7 +17,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from aodev_core.authors import agent_author, local_human_author, runtime_author
+from aodev_core.authors import agent_author, builtin_tool_author, local_human_author, runtime_author
 from aodev_core.domain import (
     Agent,
     AgentConfig,
@@ -50,6 +50,12 @@ from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger
 from aodev_core.runtime import Uuid4IdGenerator
 from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_core.tools import StubTool, ToolRegistry
+from aodev_core.user_input import (
+    ASK_USER_TOOL_NAME,
+    TextAnswer,
+    UserInputAnswer,
+    UserInputPhase,
+)
 from aodev_inference.ollama.backend import OllamaBackend
 from aodev_server import managed_config
 from aodev_server.config import ServerSettings
@@ -171,6 +177,30 @@ class FakeTools:
 
     def specs(self):
         return ()
+
+
+class AskUserBackend:
+    """Yields one ``ask_user`` call first, then plain text on later requests."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
+    def __init__(self, question: dict) -> None:
+        self._question = question
+        self.calls = 0
+
+    async def stream(self, request):
+        self.calls += 1
+        if self.calls == 1:
+            yield ToolCallChunk(
+                ToolCall(
+                    id="ask-1",
+                    name=ASK_USER_TOOL_NAME,
+                    arguments={"questions": [self._question]},
+                )
+            )
+        else:
+            yield TextDelta("understood")
+        yield Done(finish_reason="stop")
 
 
 class FakeClock:
@@ -1254,3 +1284,237 @@ async def test_reopened_project_and_projectless_sessions_use_server_context(tmp_
     await runner.shutdown(grace_seconds=0)
     await reopened.aclose()
     await store.aclose()
+
+
+# -- user input (durable waits) ------------------------------------------
+
+ASK_QUESTION = {
+    "text": "Deploy where?",
+    "mode": "single",
+    "options": [{"label": "Staging"}, {"label": "Production"}],
+}
+
+
+async def _wait_for_wait(runner, session_id, wait_timeout: float = 2.0):
+    deadline = asyncio.get_event_loop().time() + wait_timeout
+    while True:
+        checkpoint = await runner.get_user_input(session_id)
+        if checkpoint is not None:
+            return checkpoint
+        if asyncio.get_event_loop().time() > deadline:
+            raise AssertionError("pending wait did not become visible")
+        await asyncio.sleep(0.01)
+
+
+async def _start_ask_turn(runner, store, message_id="u-ask"):
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    turn = await runner.start_turn(session.id, _user_message("go", message_id))
+    checkpoint = await _wait_for_wait(runner, session.id)
+    return session, turn, checkpoint
+
+
+@pytest.mark.asyncio
+async def test_ask_user_wait_becomes_visible_after_commit():
+    store = InMemorySessionStore()
+    backend = AskUserBackend(ASK_QUESTION)
+    runner = _build_runner(store=store, backends={"stub": backend})
+    session, turn, checkpoint = await _start_ask_turn(runner, store)
+
+    assert checkpoint.phase is UserInputPhase.pending
+    assert checkpoint.turn_id == turn.id
+    assert checkpoint.request.questions[0].text == "Deploy where?"
+    # The turn stays running and its session stays reserved while waiting.
+    active = await runner.active_turn_for_session(session.id)
+    assert active is not None and active.id == turn.id
+    await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
+async def test_ask_user_wait_survives_event_retention():
+    store = InMemorySessionStore()
+    backend = AskUserBackend(ASK_QUESTION)
+    clock = FakeClock(datetime(2026, 1, 1, tzinfo=UTC))
+    runner = _build_runner(store=store, backends={"stub": backend}, clock=clock)
+    session, turn, checkpoint = await _start_ask_turn(runner, store)
+
+    # Advance past event retention and sweep the retained logs.
+    clock.set(datetime(2026, 1, 1, 0, 20, tzinfo=UTC))
+    runner._sweep()
+
+    # The wait is store-backed, not event-buffer-backed, so retention cannot
+    # expire it: it is still discoverable and the turn is still active.
+    still = await runner.get_user_input(session.id)
+    assert still is not None
+    assert still.turn_id == turn.id
+    assert still.request == checkpoint.request
+    active = await runner.active_turn_for_session(session.id)
+    assert active is not None and active.id == turn.id
+    await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
+async def test_cancel_ask_user_releases_session_and_keeps_history():
+    store = InMemorySessionStore()
+    backend = AskUserBackend(ASK_QUESTION)
+    runner = _build_runner(store=store, backends={"stub": backend})
+    session, turn, _checkpoint = await _start_ask_turn(runner, store)
+
+    cancelled = await runner.cancel_user_input(
+        session.id, turn.id, finished_at="2026-01-01T00:01:00Z", reason="user cancelled"
+    )
+    assert cancelled is True
+
+    # The session is released and the wait is gone.
+    assert await runner.active_turn_for_session(session.id) is None
+    assert await runner.get_user_input(session.id) is None
+    assert (await runner.get_turn(turn.id)).status == "cancelled"
+
+    # Coherent history: the recorded question plus a closing result for the call.
+    stored = await store.get(session.id)
+    assert [message.role for message in stored.messages] == ["user", "assistant", "tool"]
+    closing = stored.messages[2]
+    assert closing.tool_call_id == "ask-1"
+    assert "waiting for user input" in closing.text.lower()
+    await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
+async def test_submit_user_input_commits_answer_and_resumes():
+    store = InMemorySessionStore()
+    backend = AskUserBackend(ASK_QUESTION)
+    runner = _build_runner(store=store, backends={"stub": backend})
+    session, turn, checkpoint = await _start_ask_turn(runner, store)
+
+    answer = UserInputAnswer(
+        request_id=checkpoint.request.id,
+        answers=(TextAnswer(question_id=checkpoint.request.questions[0].id, text="staging"),),
+    )
+    result = await runner.submit_user_input(
+        session.id, turn.id, checkpoint.request.id, answer, local_human_author()
+    )
+
+    # The answer is committed as the linked tool result and the wait consumed.
+    assert result is not None
+    assert result.tool_call_id == "ask-1"
+    assert await runner.get_user_input(session.id) is None
+    stored = await store.get(session.id)
+    linked = [m for m in stored.messages if m.role == "tool" and m.tool_call_id == "ask-1"]
+    assert len(linked) == 1
+
+    # The turn resumes and finishes (the backend yields text on its next call).
+    final = await _wait_for_terminal(runner, turn.id)
+    assert final.status == "finished"
+    await runner.shutdown(grace_seconds=0)
+
+
+# -- startup / shutdown recovery ----------------------------------------
+
+
+async def _commit_answer_direct(store, turn_id, checkpoint):
+    """Commit the accepted answer through the store (ready, no handoff yet)."""
+    answer = UserInputAnswer(
+        request_id=checkpoint.request.id,
+        answers=(TextAnswer(question_id=checkpoint.request.questions[0].id, text="staging"),),
+    )
+    result = await store.commit_user_input_answer(
+        turn_id,
+        request_id=checkpoint.request.id,
+        answer=answer,
+        actor=local_human_author(),
+        producer=builtin_tool_author(ASK_USER_TOOL_NAME),
+    )
+    assert result is not None
+    return result
+
+
+@pytest.mark.asyncio
+async def test_restart_before_answer_preserves_wait(tmp_path):
+    path = tmp_path / "sessions.db"
+    store = SqliteSessionStore(path)
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(store=store, backends={"stub": AskUserBackend(ASK_QUESTION)})
+    turn = await runner.start_turn(session.id, _user_message())
+    checkpoint = await _wait_for_wait(runner, session.id)
+    assert checkpoint.phase is UserInputPhase.pending
+
+    # Shut down with the wait unresolved, then reopen the store (a restart).
+    await runner.shutdown(grace_seconds=0)
+    await store.aclose()
+
+    reopened = SqliteSessionStore(path)
+    runner2 = _build_runner(store=reopened, backends={"stub": AskUserBackend(ASK_QUESTION)})
+    await runner2.start()
+
+    still = await runner2.get_user_input(session.id)
+    assert still is not None
+    assert still.turn_id == turn.id
+    assert still.request == checkpoint.request
+    active = await runner2.active_turn_for_session(session.id)
+    assert active is not None and active.id == turn.id
+
+    await runner2.shutdown(grace_seconds=0)
+    await reopened.aclose()
+
+
+@pytest.mark.asyncio
+async def test_restart_after_answer_commit_resumes_before_handoff(tmp_path):
+    path = tmp_path / "sessions.db"
+    store = SqliteSessionStore(path)
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(store=store, backends={"stub": AskUserBackend(ASK_QUESTION)})
+    turn = await runner.start_turn(session.id, _user_message())
+    checkpoint = await _wait_for_wait(runner, session.id)
+    await _commit_answer_direct(store, turn.id, checkpoint)
+    assert (await store.get_user_input(turn.id)).phase is UserInputPhase.ready
+
+    # Shut down after the commit but before handoff, then reopen (a restart).
+    await runner.shutdown(grace_seconds=0)
+    await store.aclose()
+
+    reopened = SqliteSessionStore(path)
+    runner2 = _build_runner(
+        store=reopened, backends={"stub": ScriptedBackend(Completion(content="ok"))}
+    )
+    await runner2.start()
+
+    # Recovery schedules the accepted response; the turn resumes and finishes.
+    final = await _wait_for_terminal(runner2, turn.id)
+    assert final.status == "finished"
+    stored = await reopened.get(session.id)
+    results = [m for m in stored.messages if m.role == "tool" and m.tool_call_id == "ask-1"]
+    assert len(results) == 1
+
+    await runner2.shutdown(grace_seconds=0)
+    await reopened.aclose()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_wakeups_accept_exactly_one_result(tmp_path):
+    path = tmp_path / "sessions.db"
+    store = SqliteSessionStore(path)
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(store=store, backends={"stub": AskUserBackend(ASK_QUESTION)})
+    turn = await runner.start_turn(session.id, _user_message())
+    checkpoint = await _wait_for_wait(runner, session.id)
+    await _commit_answer_direct(store, turn.id, checkpoint)
+
+    await runner.shutdown(grace_seconds=0)
+    await store.aclose()
+
+    reopened = SqliteSessionStore(path)
+    runner2 = _build_runner(
+        store=reopened, backends={"stub": ScriptedBackend(Completion(content="ok"))}
+    )
+    await runner2.start()
+    # A duplicate wake-up: the ready checkpoint is already claimed, so this
+    # recovery pass must not schedule a second handoff or append a second result.
+    await runner2._recover_waits()
+
+    final = await _wait_for_terminal(runner2, turn.id)
+    assert final.status == "finished"
+    stored = await reopened.get(session.id)
+    results = [m for m in stored.messages if m.role == "tool" and m.tool_call_id == "ask-1"]
+    assert len(results) == 1
+
+    await runner2.shutdown(grace_seconds=0)
+    await reopened.aclose()

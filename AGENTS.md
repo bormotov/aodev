@@ -441,6 +441,13 @@ Rules for changing the API contract:
   harness-managed context reduction must call the same bounded pass before it
   removes eligible committed activity.
 
+- User-input continuations: SQLite schema version 16 adds durable pending and ready
+  user-input continuations keyed by their turn. Existing sessions, messages and turns
+  are unchanged. To roll back, stop the service and restore the verified
+  `<database>.bak-15` with matching version 15 code, or use the original version's
+  backup and code after an upgrade from an older version. Restoring discards later
+  session database writes.
+
 - Projects: SQLite schema version 12 adds workspace-owned project records and nullable session
   project references. Existing sessions keep their agent references, history, and turns and have no
   project. To roll back, stop the server and restore the verified `<database>.bak-11` with version

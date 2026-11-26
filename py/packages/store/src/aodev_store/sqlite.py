@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
+from typing import Any, cast
 
 import aiosqlite
 from aodev_core.authors import (
@@ -33,7 +34,9 @@ from aodev_core.domain import (
     SkillFile,
     SkillProvenance,
     SystemMessage,
+    TextPart,
     ToolCall,
+    ToolMessage,
     Turn,
 )
 from aodev_core.errors import (
@@ -57,6 +60,18 @@ from aodev_core.integrations import IntegrationSettings
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.skill_refs import SkillAttachment, SkillRef
+from aodev_core.user_input import (
+    ChoiceMode,
+    OptionAnswer,
+    QuestionOption,
+    TextAnswer,
+    UserInputAnswer,
+    UserInputCheckpoint,
+    UserInputPhase,
+    UserInputRequest,
+    UserQuestion,
+    render_user_input_answer,
+)
 from loguru import logger
 
 from aodev_store.message_codec import (
@@ -68,7 +83,7 @@ from aodev_store.message_codec import (
 )
 
 AGENT_SCHEMA_VERSION = 6
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 _PROJECT_SELECT = "SELECT id, workspace_id, name, directory, legacy_scope_id FROM projects "
 
 # The schema version that added message authors. Databases below it are
@@ -297,6 +312,27 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         CREATE INDEX messages_session_message_id ON messages(session_id, id);
         """,
     ),
+    (
+        16,
+        """
+        CREATE TABLE user_input_checkpoints (
+            turn_id TEXT PRIMARY KEY NOT NULL,
+            session_id TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            call_id TEXT NOT NULL,
+            phase TEXT NOT NULL,
+            request_json TEXT NOT NULL,
+            answer_json TEXT,
+            actor_kind TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            history_position INTEGER NOT NULL,
+            continuation_json TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX user_input_checkpoints_session ON user_input_checkpoints(session_id);
+        """,
+    ),
 )
 
 _SKILL_SELECT = """
@@ -393,6 +429,107 @@ def _tool_calls_from_json(text: str | None) -> tuple[ToolCall, ...]:
     return tuple(
         ToolCall(id=item["id"], name=item["name"], arguments=item.get("arguments", {}))
         for item in data
+    )
+
+
+def _request_to_json(request: UserInputRequest) -> str:
+    return json.dumps(
+        {
+            "id": request.id,
+            "questions": [
+                {
+                    "id": question.id,
+                    "text": question.text,
+                    "mode": question.mode.value,
+                    "options": [
+                        {
+                            "id": option.id,
+                            "label": option.label,
+                            "description": option.description,
+                        }
+                        for option in question.options
+                    ],
+                }
+                for question in request.questions
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+
+def _request_from_json(text: str) -> UserInputRequest:
+    data = json.loads(text)
+    return UserInputRequest(
+        id=data["id"],
+        questions=tuple(
+            UserQuestion(
+                id=question["id"],
+                text=question["text"],
+                mode=ChoiceMode(question["mode"]),
+                options=tuple(
+                    QuestionOption(
+                        id=option["id"],
+                        label=option["label"],
+                        description=option.get("description"),
+                    )
+                    for option in question["options"]
+                ),
+            )
+            for question in data["questions"]
+        ),
+    )
+
+
+def _answer_to_json(answer: UserInputAnswer) -> str:
+    return json.dumps(
+        {
+            "request_id": answer.request_id,
+            "answers": [
+                {"question_id": item.question_id, "option_ids": list(item.option_ids)}
+                if isinstance(item, OptionAnswer)
+                else {"question_id": item.question_id, "text": item.text}
+                for item in answer.answers
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+
+def _answer_from_json(text: str | None) -> UserInputAnswer | None:
+    if not text:
+        return None
+    data = json.loads(text)
+    return UserInputAnswer(
+        request_id=data["request_id"],
+        answers=tuple(
+            OptionAnswer(question_id=item["question_id"], option_ids=tuple(item["option_ids"]))
+            if "option_ids" in item
+            else TextAnswer(question_id=item["question_id"], text=item["text"])
+            for item in data["answers"]
+        ),
+    )
+
+
+_USER_INPUT_COLUMNS = (
+    "turn_id, session_id, request_id, call_id, phase, request_json, answer_json, "
+    "actor_kind, actor_id, history_position, continuation_json, created_at, updated_at"
+)
+
+
+def _row_to_user_input(row) -> UserInputCheckpoint:
+    return UserInputCheckpoint(
+        turn_id=row["turn_id"],
+        session_id=row["session_id"],
+        request_id=row["request_id"],
+        call_id=row["call_id"],
+        request=_request_from_json(row["request_json"]),
+        phase=UserInputPhase(row["phase"]),
+        actor=Author(kind=row["actor_kind"], id=row["actor_id"]),
+        history_position=int(row["history_position"]),
+        answer=_answer_from_json(row["answer_json"]),
+        continuation=json.loads(row["continuation_json"]) if row["continuation_json"] else None,
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
     )
 
 
@@ -1716,6 +1853,299 @@ class SqliteSessionStore:
             return None
         return self._row_to_turn(row)
 
+    # -- UserInputStore ----------------------------------------------------
+
+    async def publish_user_input(
+        self,
+        turn_id: str,
+        *,
+        session_id: str,
+        request: UserInputRequest,
+        call_id: str,
+        actor: Author,
+        history_position: int,
+        continuation: Mapping[str, Any] | None = None,
+    ) -> UserInputCheckpoint:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await conn.execute(
+                    "SELECT session_id, status FROM turns WHERE id = ?", (turn_id,)
+                )
+                turn = await cursor.fetchone()
+                if turn is None:
+                    raise ValueError("user input requires an existing turn")
+                if turn["status"] != "running":
+                    raise ValueError("user input requires a running turn")
+                if turn["session_id"] != session_id:
+                    raise ValueError("user input turn does not belong to the session")
+                cursor = await conn.execute(
+                    "SELECT 1 FROM user_input_checkpoints WHERE turn_id = ?", (turn_id,)
+                )
+                if await cursor.fetchone() is not None:
+                    raise ValueError("user input request is already published for this turn")
+                # The waiting state is exposed only after the corresponding
+                # assistant call is committed at the guarded history position.
+                cursor = await conn.execute(
+                    "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?", (session_id,)
+                )
+                row = await cursor.fetchone()
+                if int(row["n"]) != history_position:
+                    raise ValueError("assistant call is not committed at the guarded position")
+                cursor = await conn.execute(
+                    "SELECT role, tool_calls FROM messages WHERE session_id = ? AND seq = ?",
+                    (session_id, history_position),
+                )
+                row = await cursor.fetchone()
+                if (
+                    row is None
+                    or row["role"] != "assistant"
+                    or not any(
+                        call.id == call_id for call in _tool_calls_from_json(row["tool_calls"])
+                    )
+                ):
+                    raise ValueError("assistant call is not committed at the guarded position")
+                now = self._clock.now().isoformat()
+                await conn.execute(
+                    f"""
+                    INSERT INTO user_input_checkpoints ({_USER_INPUT_COLUMNS})
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        turn_id,
+                        session_id,
+                        request.id,
+                        call_id,
+                        UserInputPhase.pending.value,
+                        _request_to_json(request),
+                        None,
+                        actor.kind,
+                        actor.id,
+                        history_position,
+                        json.dumps(continuation, ensure_ascii=False)
+                        if continuation is not None
+                        else None,
+                        now,
+                        now,
+                    ),
+                )
+                await conn.commit()
+                return UserInputCheckpoint(
+                    turn_id=turn_id,
+                    session_id=session_id,
+                    request_id=request.id,
+                    call_id=call_id,
+                    request=request,
+                    phase=UserInputPhase.pending,
+                    actor=actor,
+                    history_position=history_position,
+                    continuation=continuation,
+                    created_at=now,
+                    updated_at=now,
+                )
+            except BaseException:
+                await conn.rollback()
+                raise
+
+    async def get_user_input(self, turn_id: str) -> UserInputCheckpoint | None:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                f"SELECT {_USER_INPUT_COLUMNS} FROM user_input_checkpoints WHERE turn_id = ?",
+                (turn_id,),
+            )
+            row = await cursor.fetchone()
+        return _row_to_user_input(row) if row is not None else None
+
+    async def list_user_input(self) -> Sequence[UserInputCheckpoint]:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                f"SELECT {_USER_INPUT_COLUMNS} FROM user_input_checkpoints "
+                "ORDER BY created_at, turn_id"
+            )
+            rows = await cursor.fetchall()
+        return tuple(_row_to_user_input(row) for row in rows)
+
+    async def commit_user_input_answer(
+        self,
+        turn_id: str,
+        *,
+        request_id: str,
+        answer: UserInputAnswer,
+        actor: Author,
+        producer: Author,
+    ) -> ToolMessage | None:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await conn.execute(
+                    f"SELECT {_USER_INPUT_COLUMNS} FROM user_input_checkpoints WHERE turn_id = ?",
+                    (turn_id,),
+                )
+                row = await cursor.fetchone()
+                if (
+                    row is None
+                    or row["phase"] != UserInputPhase.pending.value
+                    or row["request_id"] != request_id
+                    or row["actor_kind"] != actor.kind
+                    or row["actor_id"] != actor.id
+                ):
+                    # Stale, foreign or duplicate submissions cannot add a
+                    # second result or change the accepted answer.
+                    return None
+                checkpoint = _row_to_user_input(row)
+                cursor = await conn.execute("SELECT status FROM turns WHERE id = ?", (turn_id,))
+                turn = await cursor.fetchone()
+                if turn is None or turn["status"] != "running":
+                    return None
+                cursor = await conn.execute(
+                    "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?",
+                    (checkpoint.session_id,),
+                )
+                row = await cursor.fetchone()
+                if int(row["n"]) != checkpoint.history_position:
+                    return None
+                # Validate the whole answer before any state change.
+                content = render_user_input_answer(checkpoint.request, answer)
+                now = self._clock.now().isoformat()
+                message = ToolMessage(
+                    id=self._ids.new_id(),
+                    content=(TextPart(content),),
+                    tool_call_id=checkpoint.call_id,
+                    author=producer,
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO messages
+                        (session_id, seq, id, role, content_json, tool_calls,
+                         tool_call_id, created_at, generation_json, author_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        checkpoint.session_id,
+                        checkpoint.history_position + 1,
+                        message.id,
+                        message.role,
+                        parts_to_json(message),
+                        _tool_calls_to_json(()),
+                        message.tool_call_id,
+                        now,
+                        generation_to_json(message),
+                        author_to_json(message.author),
+                    ),
+                )
+                await conn.execute(
+                    "UPDATE user_input_checkpoints "
+                    "SET phase = ?, answer_json = ?, updated_at = ? "
+                    "WHERE turn_id = ? AND phase = ?",
+                    (
+                        UserInputPhase.ready.value,
+                        _answer_to_json(answer),
+                        now,
+                        turn_id,
+                        UserInputPhase.pending.value,
+                    ),
+                )
+                await conn.execute(
+                    "UPDATE sessions SET updated_at = ? WHERE id = ?",
+                    (now, checkpoint.session_id),
+                )
+                await conn.commit()
+                return cast(ToolMessage, stored_message(message, now))
+            except BaseException:
+                await conn.rollback()
+                raise
+
+    async def claim_user_input(self, turn_id: str) -> UserInputCheckpoint | None:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await conn.execute(
+                    f"SELECT {_USER_INPUT_COLUMNS} FROM user_input_checkpoints WHERE turn_id = ?",
+                    (turn_id,),
+                )
+                row = await cursor.fetchone()
+                if row is None or row["phase"] != UserInputPhase.ready.value:
+                    return None
+                await conn.execute(
+                    "DELETE FROM user_input_checkpoints WHERE turn_id = ? AND phase = ?",
+                    (turn_id, UserInputPhase.ready.value),
+                )
+                await conn.commit()
+                return _row_to_user_input(row)
+            except BaseException:
+                await conn.rollback()
+                raise
+
+    async def cancel_user_input(
+        self,
+        turn_id: str,
+        *,
+        finished_at: str,
+        reason: str | None = None,
+        detail: str | None = None,
+        closing: Sequence[ToolMessage] = (),
+    ) -> bool:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await conn.execute(
+                    "SELECT session_id FROM user_input_checkpoints WHERE turn_id = ?", (turn_id,)
+                )
+                row = await cursor.fetchone()
+                if row is None:
+                    return False
+                session_id = row["session_id"]
+                # Finalize the turn and invalidate its continuation together.
+                await conn.execute(
+                    """
+                    UPDATE turns
+                    SET status = 'cancelled', reason = ?, detail = ?, finished_at = ?
+                    WHERE id = ? AND status = 'running'
+                    """,
+                    (reason, detail, finished_at, turn_id),
+                )
+                await conn.execute(
+                    "DELETE FROM user_input_checkpoints WHERE turn_id = ?", (turn_id,)
+                )
+                if closing:
+                    # Close unresolved calls in the suspended batch so a later
+                    # turn receives coherent tool history.
+                    cursor = await conn.execute(
+                        "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?", (session_id,)
+                    )
+                    count_row = await cursor.fetchone()
+                    seq = int(count_row["n"])
+                    now = self._clock.now().isoformat()
+                    for offset, message in enumerate(closing, start=1):
+                        await conn.execute(
+                            """
+                            INSERT INTO messages
+                                (session_id, seq, id, role, content_json, tool_calls,
+                                 tool_call_id, created_at, generation_json, author_json)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                session_id,
+                                seq + offset,
+                                message.id,
+                                message.role,
+                                parts_to_json(message),
+                                _tool_calls_to_json(()),
+                                message.tool_call_id,
+                                message.created_at or now,
+                                generation_to_json(message),
+                                author_to_json(message.author),
+                            ),
+                        )
+                    await conn.execute(
+                        "UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id)
+                    )
+                await conn.commit()
+                return True
+            except BaseException:
+                await conn.rollback()
+                raise
+
     async def active_turn_for_session(self, session_id: str) -> Turn | None:
         async with self._connect() as conn:
             cursor = await conn.execute(
@@ -1746,6 +2176,7 @@ class SqliteSessionStore:
                 SET status = 'failed', reason = ?, detail = ?, finished_at = ?,
                     source_kind = ?, source_id = ?
                 WHERE status = 'running'
+                  AND id NOT IN (SELECT turn_id FROM user_input_checkpoints)
                 """,
                 (reason, detail, finished_at, source.kind, source.id),
             )

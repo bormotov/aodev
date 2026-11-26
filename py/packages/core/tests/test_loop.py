@@ -36,6 +36,7 @@ from aodev_core.domain import (
     TextPart,
     ToolCall,
     ToolCallChunk,
+    ToolMessage,
     ToolMode,
     ToolResult,
     Usage,
@@ -58,6 +59,7 @@ from aodev_core.events import (
     TurnFailureReason,
     TurnFinished,
     TurnStarted,
+    TurnSuspended,
 )
 from aodev_core.logging import setup_logging
 from aodev_core.loop import AgentLoop
@@ -70,6 +72,7 @@ from aodev_core.memory import (
 from aodev_core.protocols import InferenceBackend
 from aodev_core.protocols import ToolRegistry as ToolRegistryProtocol
 from aodev_core.tools import StubTool, ToolRegistry
+from aodev_core.user_input import ASK_USER_TOOL_NAME, TextAnswer, UserInputAnswer
 from helpers import (
     BlockingBackend,
     FakeClock,
@@ -1698,3 +1701,191 @@ async def test_skill_summary_order_and_deferred_loading_across_turns() -> None:
     assert all(skill.body not in message.text for skill in (first, second) for message in resumed)
     assert resumed[4].tool_call_id == call.id
     assert (await store.get(session.id)).messages[2].text == first.body
+
+
+ASK_USER_QUESTIONS = {
+    "questions": [
+        {
+            "text": "Deploy where?",
+            "mode": "single",
+            "options": [{"label": "Staging"}, {"label": "Production"}],
+        }
+    ]
+}
+
+
+class _AnsweringAdapter:
+    """Turn-scoped human input double that answers every question with text."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[ToolCall, object]] = []
+
+    async def request_answer(self, call, request):
+        self.requests.append((call, request))
+        return UserInputAnswer(
+            request_id=request.id,
+            answers=tuple(
+                TextAnswer(question_id=question.id, text="staging")
+                for question in request.questions
+            ),
+        )
+
+
+async def test_eligible_turn_suspends_at_ask_user_and_resumes() -> None:
+    call_a = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
+    call_user = ToolCall(id="call-2", name=ASK_USER_TOOL_NAME, arguments=ASK_USER_QUESTIONS)
+    call_c = ToolCall(id="call-3", name="echo", arguments={"raw": "c"})
+    backend = ScriptedBackend(
+        Completion(tool_calls=(call_a, call_user)),
+        Completion(tool_calls=(call_c,)),
+        Completion(content=(TextPart("done"),)),
+    )
+    adapter = _AnsweringAdapter()
+    store = FakeStore()
+    tool = RecordingTool("echo")
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(tool))
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    # First run: advertise ask_user, then suspend at the committed call.
+    first = [
+        event async for event in loop.run(agent, session_id, user_input="go", human_input=adapter)
+    ]
+
+    assert [type(event) for event in first] == [
+        TurnStarted,
+        MemoryRecalled,
+        ModelRequested,
+        ModelResponded,
+        ToolCalled,
+        ToolReturned,
+        ToolCalled,
+        TurnSuspended,
+    ]
+    assert ASK_USER_TOOL_NAME in [spec.name for spec in backend.requests[0].tools]
+    # No wait was created: the adapter was not asked for an answer.
+    assert adapter.requests == []
+
+    suspended = [event for event in first if isinstance(event, TurnSuspended)][0]
+    turn_id = suspended.turn_id
+    assert suspended.call_id == "call-2"
+    assert suspended.steps_consumed == 3
+    assert suspended.history_position == 3
+    assert suspended.max_steps == agent.max_steps
+    # ask_user is the last call in this batch, so nothing remains to complete.
+    assert suspended.remaining_calls == ()
+
+    # The earlier call executed once; no wait was created.
+    assert adapter.requests == []
+
+    # Record the committed answer as a tool result for the original call, as
+    # the runner would after committing it through the store.
+    answer_message = ToolMessage(
+        id="result-call-2",
+        content=(TextPart("staging"),),
+        tool_call_id="call-2",
+        author=builtin_tool_author(ASK_USER_TOOL_NAME),
+    )
+    await store.append(session_id, [answer_message], expected_count=suspended.history_position)
+
+    # Second run: resume the same turn, restoring the step budget.
+    second = [
+        event
+        async for event in loop.run(
+            agent,
+            session_id,
+            user_input=None,
+            already_persisted=True,
+            turn_id=turn_id,
+            human_input=adapter,
+            resume_steps=suspended.steps_consumed,
+        )
+    ]
+
+    assert [type(event) for event in second] == [
+        TurnStarted,
+        MemoryRecalled,
+        ModelRequested,
+        ModelResponded,
+        ToolCalled,
+        ToolReturned,
+        ModelRequested,
+        ModelDelta,
+        ModelResponded,
+        TurnFinished,
+    ]
+    # Same turn id carries over; step budget restored from the suspension point.
+    assert second[0].turn_id == turn_id
+    # The answer is the linked tool result for the original ask_user call.
+    stored = await store.get(session_id)
+    answer = [m for m in stored.messages if m.role == "tool" and m.tool_call_id == "call-2"]
+    assert len(answer) == 1
+    assert answer[0].author == builtin_tool_author(ASK_USER_TOOL_NAME)
+    # The later sibling executed after the answer, in order; the earlier call
+    # was not replayed.
+    echo_calls = [call.id for call in tool.calls]
+    assert echo_calls == ["call-1", "call-3"]
+
+
+async def test_native_mode_does_not_advertise_or_execute_ask_user() -> None:
+    call = ToolCall(id="call-1", name=ASK_USER_TOOL_NAME, arguments=ASK_USER_QUESTIONS)
+    backend = NativeChunkBackend(TextDelta("Let me ask."), ToolCallChunk(call), Done())
+    adapter = _AnsweringAdapter()
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [
+        event async for event in loop.run(agent, session_id, user_input="go", human_input=adapter)
+    ]
+
+    # Native execution cannot resume from durable state: the tool is not
+    # advertised, and a call anyway fails immediately without waiting or
+    # creating a pending request.
+    assert ASK_USER_TOOL_NAME not in [spec.name for spec in backend.requests[0].tools]
+    assert adapter.requests == []
+    returned = [event for event in events if isinstance(event, ToolReturned)][0]
+    assert returned.result.content.startswith("[tool error]")
+    assert isinstance(events[-1], TurnFinished)
+
+
+async def test_no_tool_mode_never_advertises_ask_user() -> None:
+    backend = NoneModeBackend()
+    adapter = _AnsweringAdapter()
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [
+        event async for event in loop.run(agent, session_id, user_input="go", human_input=adapter)
+    ]
+
+    # No tools are advertised at all (an advertised tool would fail the turn
+    # with a rejected backend), and nothing waits on the user.
+    assert not backend.requests[0].tools
+    assert adapter.requests == []
+    assert not [event for event in events if isinstance(event, TurnFailed)]
+    assert isinstance(events[-1], TurnFinished)
+
+
+async def test_turn_without_human_input_fails_ask_user_immediately() -> None:
+    call = ToolCall(id="call-1", name=ASK_USER_TOOL_NAME, arguments=ASK_USER_QUESTIONS)
+    backend = ScriptedBackend(
+        Completion(tool_calls=(call,)),
+        Completion(content=(TextPart("done"),)),
+    )
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert ASK_USER_TOOL_NAME not in [spec.name for spec in backend.requests[0].tools]
+    returned = [event for event in events if isinstance(event, ToolReturned)][0]
+    assert returned.result.content == "[tool error] Tool call failed."
+    failed = [event for event in events if isinstance(event, TurnFailed)][0]
+    assert failed.reason == TurnFailureReason.TOOL_ERROR
+    assert "unavailable" in failed.detail

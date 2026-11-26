@@ -14,6 +14,7 @@ from aodev_core.domain import (
     ToolResult,
 )
 from aodev_core.errors import BackendErrorKind
+from aodev_core.user_input import UserInputRequest
 
 
 class TurnFailureReason(StrEnum):
@@ -100,6 +101,26 @@ class TurnFailed:
     source: Author | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class TurnSuspended:
+    """A turn paused at a committed tool boundary waiting for user input.
+
+    The turn stays running and its session reserved; the runner releases the
+    task without emitting a terminal event. ``remaining_calls`` are the sibling
+    tool calls that follow the suspended call in the same batch and must be
+    completed in order when execution resumes.
+    """
+
+    turn_id: str
+    session_id: str
+    call_id: str
+    request: UserInputRequest
+    history_position: int
+    steps_consumed: int
+    max_steps: int
+    remaining_calls: tuple[ToolCall, ...]
+
+
 AgentEvent = (
     TurnStarted
     | MemoryRecalled
@@ -110,4 +131,5 @@ AgentEvent = (
     | ToolReturned
     | TurnFinished
     | TurnFailed
+    | TurnSuspended
 )

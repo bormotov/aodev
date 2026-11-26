@@ -5,10 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
+from typing import Any, cast
 
 from aodev_core.domain import (
     Agent,
     AgentConfig,
+    AssistantMessage,
     Author,
     MemorySaveActivity,
     Message,
@@ -17,6 +19,8 @@ from aodev_core.domain import (
     Session,
     SessionSummary,
     Skill,
+    TextPart,
+    ToolMessage,
     Turn,
 )
 from aodev_core.errors import (
@@ -39,6 +43,13 @@ from aodev_core.errors import (
 from aodev_core.integrations import IntegrationSettings
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+from aodev_core.user_input import (
+    UserInputAnswer,
+    UserInputCheckpoint,
+    UserInputPhase,
+    UserInputRequest,
+    render_user_input_answer,
+)
 
 from aodev_store.message_codec import stored_message
 
@@ -74,6 +85,7 @@ class InMemorySessionStore:
         self._inline_successors: dict[str, str] = {}
         self._sessions: dict[str, _Record] = {}
         self._turns: dict[str, Turn] = {}
+        self._user_input: dict[str, UserInputCheckpoint] = {}
         self._closed = False
 
     def _ensure_open(self) -> None:
@@ -667,7 +679,9 @@ class InMemorySessionStore:
     ) -> int:
         marked = 0
         for turn_id, turn in list(self._turns.items()):
-            if turn.status == "running":
+            # Durably suspended turns stay active: they wait for an answer or
+            # hold one until execution resumes.
+            if turn.status == "running" and turn_id not in self._user_input:
                 self._turns[turn_id] = Turn(
                     id=turn.id,
                     session_id=turn.session_id,
@@ -683,6 +697,167 @@ class InMemorySessionStore:
                 )
                 marked += 1
         return marked
+
+    # -- UserInputStore ----------------------------------------------------
+
+    async def publish_user_input(
+        self,
+        turn_id: str,
+        *,
+        session_id: str,
+        request: UserInputRequest,
+        call_id: str,
+        actor: Author,
+        history_position: int,
+        continuation: Mapping[str, Any] | None = None,
+    ) -> UserInputCheckpoint:
+        self._ensure_open()
+        turn = self._turns.get(turn_id)
+        if turn is None:
+            raise ValueError("user input requires an existing turn")
+        if turn.status != "running":
+            raise ValueError("user input requires a running turn")
+        if turn.session_id != session_id:
+            raise ValueError("user input turn does not belong to the session")
+        if turn_id in self._user_input:
+            raise ValueError("user input request is already published for this turn")
+        record = self._sessions.get(session_id)
+        messages = record.messages if record is not None else ()
+        last = (
+            messages[history_position - 1]
+            if history_position > 0 and len(messages) == history_position
+            else None
+        )
+        if (
+            last is None
+            or not isinstance(last, AssistantMessage)
+            or not any(call.id == call_id for call in last.tool_calls)
+        ):
+            # The waiting state is exposed only after the corresponding
+            # assistant call is committed at the guarded history position.
+            raise ValueError("assistant call is not committed at the guarded position")
+        now = self._clock.now().isoformat()
+        checkpoint = UserInputCheckpoint(
+            turn_id=turn_id,
+            session_id=session_id,
+            request_id=request.id,
+            call_id=call_id,
+            request=request,
+            phase=UserInputPhase.pending,
+            actor=actor,
+            history_position=history_position,
+            continuation=continuation,
+            created_at=now,
+            updated_at=now,
+        )
+        self._user_input[turn_id] = checkpoint
+        return checkpoint
+
+    async def get_user_input(self, turn_id: str) -> UserInputCheckpoint | None:
+        self._ensure_open()
+        return self._user_input.get(turn_id)
+
+    async def list_user_input(self) -> Sequence[UserInputCheckpoint]:
+        self._ensure_open()
+        return tuple(self._user_input.values())
+
+    async def commit_user_input_answer(
+        self,
+        turn_id: str,
+        *,
+        request_id: str,
+        answer: UserInputAnswer,
+        actor: Author,
+        producer: Author,
+    ) -> ToolMessage | None:
+        self._ensure_open()
+        checkpoint = self._user_input.get(turn_id)
+        if (
+            checkpoint is None
+            or checkpoint.phase is not UserInputPhase.pending
+            or checkpoint.request_id != request_id
+            or checkpoint.actor != actor
+        ):
+            # Stale, foreign or duplicate submissions cannot add a second
+            # result or change the accepted answer.
+            return None
+        turn = self._turns.get(turn_id)
+        if turn is None or turn.status != "running":
+            return None
+        record = self._sessions.get(checkpoint.session_id)
+        if record is None or len(record.messages) != checkpoint.history_position:
+            return None
+        # Validate the whole answer before any state change.
+        content = render_user_input_answer(checkpoint.request, answer)
+        now_dt = self._clock.now()
+        now = now_dt.isoformat()
+        message = ToolMessage(
+            id=self._ids.new_id(),
+            content=(TextPart(content),),
+            tool_call_id=checkpoint.call_id,
+            author=producer,
+        )
+        self._sessions[checkpoint.session_id] = replace(
+            record,
+            messages=record.messages + (stored_message(message, now),),
+            updated_at=now_dt,
+        )
+        self._user_input[turn_id] = replace(
+            checkpoint, phase=UserInputPhase.ready, answer=answer, updated_at=now
+        )
+        return cast(ToolMessage, stored_message(message, now))
+
+    async def claim_user_input(self, turn_id: str) -> UserInputCheckpoint | None:
+        self._ensure_open()
+        checkpoint = self._user_input.get(turn_id)
+        if checkpoint is None or checkpoint.phase is not UserInputPhase.ready:
+            return None
+        del self._user_input[turn_id]
+        return checkpoint
+
+    async def cancel_user_input(
+        self,
+        turn_id: str,
+        *,
+        finished_at: str,
+        reason: str | None = None,
+        detail: str | None = None,
+        closing: Sequence[ToolMessage] = (),
+    ) -> bool:
+        self._ensure_open()
+        checkpoint = self._user_input.get(turn_id)
+        if checkpoint is None:
+            return False
+        # Finalize the turn and invalidate its continuation together.
+        del self._user_input[turn_id]
+        turn = self._turns.get(turn_id)
+        if turn is not None and turn.status == "running":
+            self._turns[turn_id] = Turn(
+                id=turn.id,
+                session_id=turn.session_id,
+                status="cancelled",
+                reason=reason,
+                error_kind=None,
+                detail=detail,
+                backend_id=turn.backend_id,
+                input_message_id=turn.input_message_id,
+                started_at=turn.started_at,
+                finished_at=finished_at,
+                source=None,
+            )
+        if closing:
+            # Close unresolved calls in the suspended batch so a later turn
+            # receives coherent tool history.
+            record = self._sessions.get(checkpoint.session_id)
+            if record is not None:
+                now = self._clock.now().isoformat()
+                self._sessions[checkpoint.session_id] = replace(
+                    record,
+                    messages=record.messages
+                    + tuple(stored_message(message, now) for message in closing),
+                    updated_at=self._clock.now(),
+                )
+        return True
 
     async def list(
         self,
