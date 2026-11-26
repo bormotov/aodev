@@ -3,5 +3,6 @@
   "system_prompt": "Answer concisely.",
   "skill_refs": [
     "/Python"
-  ]
+  ],
+  "memory_tools": []
 }

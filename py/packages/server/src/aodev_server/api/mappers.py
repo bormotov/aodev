@@ -123,6 +123,7 @@ def agent_to_dto(agent: Agent) -> agent_models.Agent:
         workspace_id=agent.workspace_id,
         skill_ids=list(agent.skill_ids),
         integration_ids=list(agent.integration_ids),
+        memory_tools=list(agent.memory_tools),
     )
 
 

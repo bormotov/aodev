@@ -1253,6 +1253,8 @@ export interface components {
             skill_ids?: string[];
             /** @description Ordered logical Skill attachments. Present when skill-references is advertised. */
             skill_refs?: string[];
+            /** @description Selected built-in memory tools. Present when agent-memory-tools is advertised. */
+            memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
             /** @description Ordered selected integration IDs. Present when integrations is advertised. */
             integration_ids?: string[];
         };
@@ -1282,6 +1284,8 @@ export interface components {
             skill_ids?: string[];
             /** @description Requires skill-references. Ordered logical Skill attachments. Use one attachment field per request. */
             skill_refs?: string[];
+            /** @description Requires agent-memory-tools. Omission defaults to an empty array. */
+            memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
             /** @description Requires integrations. Omission defaults to an empty array. */
             integration_ids?: string[];
         };
@@ -1302,6 +1306,8 @@ export interface components {
             skill_ids?: string[];
             /** @description Requires skill-references. Replaces the full ordered attachment list. Use one attachment field per request. */
             skill_refs?: string[];
+            /** @description Requires agent-memory-tools. Omission preserves the selection. An empty array clears it. */
+            memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
             /** @description Requires integrations. Omission preserves the selection. An empty array clears it. */
             integration_ids?: string[];
         };
@@ -1678,8 +1684,8 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations")[];
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;

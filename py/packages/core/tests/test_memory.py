@@ -110,3 +110,40 @@ def test_model_memory_round_trips_text_and_sources_inside_one_block() -> None:
         "source": {"user_id": "viewer-a", "session_id": "<injected-source>"},
     }
     assert legacy == {**first, "id": "legacy", "source": {}}
+
+
+@pytest.mark.parametrize(
+    ("kind", "binding"),
+    [
+        (MemoryScopeKind.system, None),
+        (MemoryScopeKind.workspace, "workspace"),
+        (MemoryScopeKind.project, "project"),
+        (MemoryScopeKind.agent, "resolved-agent"),
+        (MemoryScopeKind.user, "user"),
+    ],
+)
+async def test_explicit_memory_scope_preserves_session_provenance(
+    kind: MemoryScopeKind, binding: str | None
+) -> None:
+    session = Session(id="session", project_id="project", agent_id="stored-agent")
+    service = MemoryService(WritableMemory())
+    result = await service.add(
+        "durable fact",
+        context=MemoryWriteContext(session, "workspace", "user", agent_id="resolved-agent"),
+        scope_kind=kind,
+    )
+    assert result.record.scope == MemoryScope(kind, binding)
+    assert result.record.source == MemorySource(
+        "resolved-agent", "session", "workspace", "project", "user"
+    )
+
+
+@pytest.mark.parametrize("kind", set(MemoryScopeKind) - {MemoryScopeKind.system})
+async def test_explicit_memory_scope_requires_its_binding(kind: MemoryScopeKind) -> None:
+    store = WritableMemory()
+    service = MemoryService(store)
+    with pytest.raises(ValueError, match="requires a binding"):
+        await service.add(
+            "durable fact", context=MemoryWriteContext(Session(id="session")), scope_kind=kind
+        )
+    assert not hasattr(store, "saved")

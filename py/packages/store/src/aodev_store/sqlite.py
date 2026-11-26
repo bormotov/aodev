@@ -322,6 +322,8 @@ def _agent_to_json(agent: Agent | AgentConfig) -> str:
     }
     if agent.integration_ids:
         data["integration_ids"] = list(agent.integration_ids)
+    if agent.memory_tools:
+        data["memory_tools"] = list(agent.memory_tools)
     if isinstance(agent, AgentConfig):
         data["skill_names"] = list(agent.skill_names)
         if agent.skills:
@@ -353,6 +355,7 @@ def _agent_from_json(text: str | None) -> AgentConfig | None:
         workspace_id=data.get("workspace_id"),
         skill_names=tuple(data.get("skill_names", ())),
         integration_ids=tuple(data.get("integration_ids", ())),
+        memory_tools=tuple(data.get("memory_tools", ())),
     )
 
 

@@ -328,3 +328,66 @@ def test_archival_keeps_existing_turns_and_inline_creation(
     successor = create_session(client, backend_id=backend["id"])
     assert successor["agent_id"] != original_id
     assert successor["agent"] == first["agent"]
+
+
+@pytest.fixture
+def memory_tools_client(agents_client: httpx.Client) -> httpx.Client:
+    info = assert_json(agents_client.get("/info"), 200, "info")
+    if "agent-memory-tools" not in info["capabilities"]:
+        pytest.skip("implementation does not advertise agent-memory-tools")
+    return agents_client
+
+
+def test_agent_memory_tool_selection(memory_tools_client: httpx.Client, backend: dict) -> None:
+    client = memory_tools_client
+    agent = create_agent(client, backend["id"])
+    assert agent["memory_tools"] == []
+    tools = ["memory_search", "memory_read"]
+    second = create_agent(client, backend["id"], memory_tools=tools)
+    assert second["memory_tools"] == tools
+    path = f"/agents/{agent['id']}"
+
+    for patch, expected in (
+        ({"memory_tools": tools}, tools),
+        ({"max_steps": 4}, tools),
+        ({"memory_tools": []}, []),
+    ):
+        updated = assert_json(client.patch(path, json=patch, headers=MERGE_PATCH), 200, "agent")
+        assert updated["memory_tools"] == expected
+        assert assert_json(client.get(path), 200, "agent") == updated
+
+    params: dict[str, str | int] = {"limit": 2}
+    listed = {}
+    while True:
+        page = assert_json(client.get("/agents", params=params), 200, "agent_page")
+        listed.update(
+            (item["id"], item["memory_tools"])
+            for item in page["items"]
+            if item["id"] in {agent["id"], second["id"]}
+        )
+        if page["next_cursor"] is None:
+            break
+        params["cursor"] = page["next_cursor"]
+    assert listed == {agent["id"]: [], second["id"]: tools}
+
+
+def test_invalid_agent_memory_tools_are_atomic(
+    memory_tools_client: httpx.Client, backend: dict
+) -> None:
+    client = memory_tools_client
+    agent = create_agent(client, backend["id"], memory_tools=["memory_read"])
+    path = f"/agents/{agent['id']}"
+    existing = list_agent_ids(client)
+    valid = {"name": f"Agent {uuid4().hex}", "backend_id": backend["id"]}
+
+    for invalid in (None, "memory_read", ["echo"], ["memory_read", "memory_read"], [1]):
+        assert_problem(
+            client.post("/agents", json={**valid, "memory_tools": invalid}), 400, "validation_error"
+        )
+        assert_problem(
+            client.patch(path, json={"memory_tools": invalid, "max_steps": 4}, headers=MERGE_PATCH),
+            400,
+            "validation_error",
+        )
+    assert assert_json(client.get(path), 200, "agent") == agent
+    assert list_agent_ids(client) == existing

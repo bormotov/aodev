@@ -1769,3 +1769,38 @@ def test_serve_disk_skill_catalog_startup_snapshot_and_conformance_skip(
             "---\nname: shared\ndescription: edited\n---\nchanged", encoding="utf-8"
         )
         assert client.get("/v1/disk-skills").json() == page
+
+
+def test_cli_continuation_invokes_selected_memory_tool(tmp_path, monkeypatch):
+    from aodev_core.domain import Agent, Done, TextDelta, ToolCall, ToolCallChunk
+    from aodev_store import SqliteSessionStore
+
+    db = tmp_path / "sessions.db"
+    memory = SqliteMemoryStore(tmp_path / "data" / "memory.db")
+
+    async def seed():
+        store = SqliteSessionStore(db)
+        await store.create_agent(Agent("agent", "Agent", memory_tools=("memory_add",)))
+        session = await store.create_for_agent("agent")
+        await store.aclose()
+        return session.id
+
+    async def stream(self, request):
+        assert "memory_add" in {tool.name for tool in request.tools}
+        if request.messages[-1].role == "user":
+            yield ToolCallChunk(ToolCall("add", "memory_add", {"text": "prefer small patches"}))
+        else:
+            assert "Memory entry created." in request.messages[-1].text
+            yield TextDelta("Saved.")
+        yield Done()
+
+    session_id = asyncio.run(seed())
+    monkeypatch.setattr(StubInferenceBackend, "stream", stream)
+    result = _run_cli(tmp_path, db, "run", "Remember my preference", "--session", session_id)
+    assert result.exit_code == 0, result.output
+    assert "Saved." in result.stdout
+    (saved,) = asyncio.run(memory.search("patches", 3))
+    assert saved.scope == MemoryScope()
+    assert saved.source.session_id == session_id
+    assert saved.source.agent_id == "agent"
+    assert saved.source.user_id == "local-human"

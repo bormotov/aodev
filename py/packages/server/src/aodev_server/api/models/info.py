@@ -29,6 +29,7 @@ class Capability(Enum):
     memory_scope_filter = "memory-scope-filter"
     memory_write_v2 = "memory-write-v2"
     integrations = "integrations"
+    agent_memory_tools = "agent-memory-tools"
 
 
 class Info(BaseModel):
@@ -56,7 +57,10 @@ class Info(BaseModel):
             "mory and enables exact scope bin"
             "ding filters in list and search."
             " Memory-write-v2 enables the ver"
-            "sioned Memory write operations."
+            "sioned Memory write operations. "
+            "Agent-memory-tools enables per-a"
+            "gent selection of built-in memor"
+            "y tools."
         ),
     )
     active_workspace_id: str | None = Field(

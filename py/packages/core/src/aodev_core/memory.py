@@ -12,6 +12,7 @@ from aodev_core.domain import (
     DEFAULT_MEMORY_QUERY,
     Author,
     MemoryAddResult,
+    MemoryContext,
     MemoryInput,
     MemoryPatch,
     MemoryQuery,
@@ -26,6 +27,8 @@ from aodev_core.domain import (
 from aodev_core.errors import StorageError
 from aodev_core.protocols import Clock, Memory
 from aodev_core.runtime import SystemClock
+
+MEMORY_RECALL_LIMIT = 3
 
 _JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
 # JSON already escapes quotes, backslashes and line breaks inside each string.
@@ -77,6 +80,7 @@ class MemoryWriteContext:
     session: Session | None = None
     workspace_id: str | None = None
     user_id: str | None = None
+    agent_id: str | None = None
 
 
 @runtime_checkable
@@ -84,7 +88,12 @@ class MemoryWriter(Protocol):
     async def add_if_absent(self, entry: MemoryInput, *, timestamp: str) -> MemoryAddResult: ...
 
     async def update(
-        self, memory_id: str, patch: MemoryPatch, *, timestamp: str
+        self,
+        memory_id: str,
+        patch: MemoryPatch,
+        *,
+        timestamp: str,
+        query: MemoryQuery | None = None,
     ) -> MemoryRecord: ...
 
 
@@ -104,6 +113,10 @@ class MemoryService:
     def author(self) -> Author:
         return self._store.author
 
+    @property
+    def supports_agent_tools(self) -> bool:
+        return isinstance(self._store, MemoryWriter)
+
     def _timestamp(self) -> str:
         return self._clock.now().astimezone(UTC).isoformat(timespec="microseconds")
 
@@ -113,14 +126,14 @@ class MemoryService:
         *,
         context: MemoryWriteContext,
         metadata: Mapping[str, Any] | None = None,
+        scope_kind: MemoryScopeKind | None = None,
     ) -> MemoryAddResult:
         if not isinstance(self._store, MemoryWriter):
             raise StorageError("memory writes are unavailable")
         session = context.session
         project_id = session.project_id if session is not None else None
-        scope = MemoryScope(MemoryScopeKind.project, project_id) if project_id else MemoryScope()
-        agent_id = None
-        if session is not None:
+        agent_id = context.agent_id
+        if agent_id is None and session is not None:
             agent_id = session.agent_id or (session.agent.id if session.agent is not None else None)
         source = MemorySource(
             agent_id=agent_id,
@@ -129,6 +142,15 @@ class MemoryService:
             project_id=project_id,
             user_id=context.user_id,
         )
+        if scope_kind is None:
+            scope_kind = MemoryScopeKind.project if project_id else MemoryScopeKind.system
+        bindings = {
+            MemoryScopeKind.workspace: source.workspace_id,
+            MemoryScopeKind.project: source.project_id,
+            MemoryScopeKind.agent: source.agent_id,
+            MemoryScopeKind.user: source.user_id,
+        }
+        scope = MemoryScope(scope_kind, bindings.get(scope_kind))
         entry = MemoryInput(text, scope, source, dict(metadata) if metadata is not None else {})
         return await self._store.add_if_absent(entry, timestamp=self._timestamp())
 
@@ -138,12 +160,17 @@ class MemoryService:
         *,
         text: str | None = None,
         metadata: Mapping[str, Any] | None = None,
+        context: MemoryContext | None = None,
     ) -> MemoryRecord:
         if not isinstance(self._store, MemoryWriter):
             raise StorageError("memory writes are unavailable")
         if text is None and metadata is None:
             raise ValueError("at least one memory field is required")
         patch = MemoryPatch(text=text, metadata=dict(metadata) if metadata is not None else None)
+        if context is not None:
+            return await self._store.update(
+                memory_id, patch, timestamp=self._timestamp(), query=MemoryQuery(context)
+            )
         return await self._store.update(memory_id, patch, timestamp=self._timestamp())
 
     async def get(
@@ -156,8 +183,11 @@ class MemoryService:
     ) -> Sequence[MemoryRecord]:
         return await self._store.search(text, limit, query=query)
 
-    async def delete(self, memory_id: str) -> None:
-        await self._store.delete(memory_id)
+    async def delete(self, memory_id: str, *, context: MemoryContext | None = None) -> None:
+        if context is None:
+            await self._store.delete(memory_id)
+        else:
+            await self._store.delete(memory_id, query=MemoryQuery(context, include_deleted=True))
 
     async def list(
         self, limit: int, cursor: str | None = None, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY

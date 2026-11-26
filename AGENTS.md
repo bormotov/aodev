@@ -146,7 +146,15 @@ Rules for changing the API contract:
   The runtime defaults to relevant recall for every session, including system, matching workspace
   and project, and independently matching agent or user entries. Explicit all-memory mode ranks the
   current project first, then matching workspace, agent and user entries. Deleted entries are hidden
-  by default. Turns only read memory. Ephemeral CLI and conformance turns use deterministic stub memory.
+  by default. Automatic recall only reads memory. With durable memory and a tool-capable backend,
+  a regular CLI or server turn can invoke the individually selected `memory_search`, `memory_read`,
+  `memory_add`, `memory_update`, and `memory_delete` tools. Existing and new agents default to
+  an empty selection. The tools use session-derived context. Search can widen to all memory for
+  one call. Direct reads and mutations use relevant scope. Adding an entry can select a scope
+  level whose binding is available in the session. The store deduplicates exact active text in
+  that scope. Updates preserve scope and provenance, and deletion is soft. Returned entry data
+  uses the same escaped memory block as recall. Ephemeral CLI and conformance turns use
+  deterministic stub memory and do not expose the memory tools.
   The optional `memory-scope-filter` capability adds exact stored scope binding filters to the
   authenticated Memory list and search operations, independently of contextual recall.
   Memory database schema version 2 adds nullable workspace, project and user provenance.

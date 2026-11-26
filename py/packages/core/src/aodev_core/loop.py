@@ -30,6 +30,7 @@ from aodev_core.domain import (
     MemoryMode,
     MemoryQuery,
     MemoryRecord,
+    MemoryToolName,
     Message,
     ReasoningDelta,
     ReasoningPart,
@@ -67,7 +68,8 @@ from aodev_core.events import (
     TurnStarted,
 )
 from aodev_core.inference import CompletionAccumulator
-from aodev_core.memory import MemoryPromptMessage, render_memory
+from aodev_core.memory import MEMORY_RECALL_LIMIT, MemoryPromptMessage, MemoryService, render_memory
+from aodev_core.memory_tools import MemoryTool
 from aodev_core.protocols import (
     Clock,
     IdGenerator,
@@ -80,8 +82,8 @@ from aodev_core.protocols import (
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.tools import LoadSkillTool, NativeToolExecutor
+from aodev_core.tools import ToolRegistry as BuiltinToolRegistry
 
-MEMORY_RECALL_LIMIT = 3
 LOAD_SKILL_AUTHOR = builtin_tool_author(LoadSkillTool.spec.name)
 
 
@@ -104,12 +106,14 @@ class AgentLoop:
         *,
         default_memory_mode: MemoryMode = MemoryMode.relevant,
         workspace_id: str | None = None,
+        memory_tools_service: MemoryService | None = None,
     ) -> None:
         self._backend = backend
         self._sessions = sessions
         self._memory = memory
         self._default_memory_mode = default_memory_mode
         self._workspace_id = workspace_id
+        self._memory_tools_service = memory_tools_service
         self._tools = tools
         self._clock = clock or SystemClock()
         self._ids = ids or Uuid4IdGenerator()
@@ -226,10 +230,8 @@ class AgentLoop:
 
         recall_author = self._memory.author
         user_id = user_message.author.id if user_message.author is not None else None
-        query = MemoryQuery(
-            context=MemoryContext(workspace_id, session.project_id, agent.id, user_id),
-            mode=self._default_memory_mode,
-        )
+        memory_context = MemoryContext(workspace_id, session.project_id, agent.id, user_id)
+        query = MemoryQuery(memory_context, mode=self._default_memory_mode)
         try:
             records = tuple(
                 await self._memory.search(
@@ -258,7 +260,21 @@ class AgentLoop:
         log.info("memory recalled records={}", len(records))
 
         system_prompt = agent.system_prompt
-        tool_specs = tuple(self._tools.specs())
+        memory_service = self._memory_tools_service
+        memory_tools = BuiltinToolRegistry()
+        if (
+            agent.memory_tools
+            and memory_service is not None
+            and memory_service.supports_agent_tools
+            and self._backend.capabilities.tool_mode is not ToolMode.none
+        ):
+            memory_tools = BuiltinToolRegistry(
+                MemoryTool(MemoryToolName(name), memory_service, session, memory_context)
+                for name in agent.memory_tools
+            )
+        tool_specs = tuple(
+            spec for spec in self._tools.specs() if spec.name not in MemoryToolName
+        ) + tuple(memory_tools.specs())
         skill_loader = LoadSkillTool(skills) if skills else None
         if skill_loader is not None:
             tool_specs = tuple(spec for spec in tool_specs if spec.name != skill_loader.spec.name)
@@ -318,6 +334,7 @@ class AgentLoop:
                     prompt=prompt,
                     tool_specs=tool_specs,
                     skill_loader=skill_loader,
+                    memory_tools=memory_tools,
                     steps=steps,
                     started=started,
                     expected_count=expected_count,
@@ -436,7 +453,7 @@ class AgentLoop:
                 steps += 1
                 log.info("tool step step={}", steps)
                 try:
-                    resolved = self._resolve_tool(call, skill_loader)
+                    resolved = self._resolve_tool(call, skill_loader, memory_tools)
                 except Exception as exc:
                     resolved = exc
                 tool_author = None if isinstance(resolved, Exception) else resolved[1]
@@ -523,6 +540,7 @@ class AgentLoop:
         prompt: Sequence[Message],
         tool_specs: tuple[ToolSpec, ...],
         skill_loader: LoadSkillTool | None,
+        memory_tools: ToolRegistry,
         steps: int,
         started: datetime,
         expected_count: int,
@@ -609,7 +627,7 @@ class AgentLoop:
                             )
                             return
                         steps += 1
-                        resolved = self._resolve_tool(call, skill_loader)
+                        resolved = self._resolve_tool(call, skill_loader, memory_tools)
                         tool_author = None if isinstance(resolved, ToolNotFound) else resolved[1]
                         yield ToolCalled(call=call, author=author, tool_author=tool_author)
                         log.info("tool called name={} call_id={}", call.name, call.id)
@@ -709,12 +727,13 @@ class AgentLoop:
         log.info("turn finished steps={}", steps)
 
     def _resolve_tool(
-        self, call: ToolCall, skill_loader: LoadSkillTool | None
+        self, call: ToolCall, skill_loader: LoadSkillTool | None, memory_tools: ToolRegistry
     ) -> tuple[Tool, Author] | ToolNotFound:
         if call.name == LoadSkillTool.spec.name and skill_loader is not None:
             return skill_loader, LOAD_SKILL_AUTHOR
+        registry = memory_tools if call.name in MemoryToolName else self._tools
         try:
-            return self._tools.get(call.name), self._tools.author_for(call.name)
+            return registry.get(call.name), registry.author_for(call.name)
         except ToolNotFound as exc:
             return exc
 

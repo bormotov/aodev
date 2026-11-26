@@ -848,6 +848,79 @@ it("omits integration controls and requests on servers without the capability", 
   );
 });
 
+it("creates and clears selected memory tools only when the capability is advertised", async () => {
+  connection.capabilities = ["agents", "agent-memory-tools"];
+  mocks.post.mockResolvedValue({
+    data: { id: "new" },
+    response: { status: 201 },
+  });
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === "/backends"
+        ? { data: { backends: [{ id: "stub" }] } }
+        : { data: { items: [], next_cursor: null } },
+    ),
+  );
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Memory agent" },
+  });
+  fireEvent.click(await screen.findByLabelText("Search memory"));
+  fireEvent.click(await screen.findByLabelText("Add memory entry"));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: expect.objectContaining({
+        memory_tools: ["memory_search", "memory_add"],
+      }),
+    }),
+  );
+
+  mocks.post.mockClear();
+  mocks.patch.mockResolvedValue({
+    data: { id: "agent" },
+    response: { status: 200 },
+  });
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === "/backends"
+        ? { data: { backends: [{ id: "stub" }] } }
+        : {
+            data: {
+              items: [
+                {
+                  id: "agent",
+                  name: "Memory agent",
+                  backend_id: "stub",
+                  model: null,
+                  system_prompt: "",
+                  max_steps: 10,
+                  archived: false,
+                  memory_tools: ["memory_search"],
+                },
+              ],
+              next_cursor: null,
+            },
+          },
+    ),
+  );
+  cleanup();
+  renderAgents();
+  await screen.findByText("Memory agent");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  const search = await screen.findByLabelText<HTMLInputElement>("Search memory");
+  expect(search.checked).toBe(true);
+  fireEvent.click(search);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/agents/{agent_id}",
+      expect.objectContaining({ body: { memory_tools: [] } }),
+    ),
+  );
+});
+
 it("resolves a saved Skill outside loaded pages and sends an explicit empty array when detached", async () => {
   connection.capabilities = ["agents", "skills"];
   mocks.patch.mockResolvedValue({

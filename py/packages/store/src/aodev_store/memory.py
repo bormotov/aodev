@@ -54,7 +54,7 @@ class StubMemory:
     async def update(self, memory_id: str, patch: MemoryPatch) -> MemoryRecord:
         raise MemoryNotFound(memory_id)
 
-    async def delete(self, memory_id: str) -> None:
+    async def delete(self, memory_id: str, *, query: MemoryQuery | None = None) -> None:
         raise MemoryNotFound(memory_id)
 
     async def list(

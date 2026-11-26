@@ -39,6 +39,7 @@ from aodev_core.events import (
     TurnFinished,
 )
 from aodev_core.loop import AgentLoop
+from aodev_core.memory import MemoryService
 from aodev_core.protocols import (
     InferenceBackend,
     MemoryRecall,
@@ -127,6 +128,7 @@ class TurnRunner:
         tools: ToolRegistry | None = None,
         integrations: IntegrationService | None = None,
         memory: MemoryRecall | None = None,
+        memory_tools_enabled: bool = True,
         default_memory_mode: MemoryMode = MemoryMode.relevant,
         workspace_root: Path | None = None,
         skill_context: SkillContext | None = None,
@@ -144,6 +146,9 @@ class TurnRunner:
         self._tools = tools
         self._integrations = integrations
         self._memory = memory if memory is not None else StubMemory()
+        self._memory_tools_service = (
+            memory if memory_tools_enabled and isinstance(memory, MemoryService) else None
+        )
         self._default_memory_mode = default_memory_mode
         self._workspace_root = workspace_root
         self._skill_context = resolve_skill_context(workspace_root, skill_context)
@@ -377,6 +382,7 @@ class TurnRunner:
                 ids=self._ids,
                 default_memory_mode=self._default_memory_mode,
                 workspace_id=self._skill_context.workspace_id,
+                memory_tools_service=self._memory_tools_service,
             )
             terminal_event = None
             async for core_event in loop.run(

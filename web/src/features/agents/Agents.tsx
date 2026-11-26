@@ -231,6 +231,9 @@ function AgentForm({
   const skillsSupported = connection.capabilities.includes("skills");
   const integrationsSupported =
     connection.capabilities.includes("integrations");
+  const memoryToolsSupported = connection.capabilities.includes(
+    "agent-memory-tools",
+  );
   const integrationCatalogue = useQuery({
     queryKey: ["integrations", connection.baseUrl],
     enabled: integrationsSupported,
@@ -248,6 +251,15 @@ function AgentForm({
     integrationSelection.length !== originalIntegrations.length ||
     integrationSelection.some(
       (id, index) => id !== originalIntegrations[index],
+    );
+  const originalMemoryTools = agent?.memory_tools ?? [];
+  const [memoryToolSelection, setMemoryToolSelection] = useState<string[]>(
+    originalMemoryTools,
+  );
+  const memoryToolsChanged =
+    memoryToolSelection.length !== originalMemoryTools.length ||
+    memoryToolSelection.some(
+      (tool, index) => tool !== originalMemoryTools[index],
     );
   const skillRefsSupported =
     connection.capabilities.includes("skill-references");
@@ -398,6 +410,9 @@ function AgentForm({
           ...(integrationsSupported
             ? { integration_ids: integrationSelection }
             : {}),
+          ...(memoryToolsSupported
+            ? { memory_tools: memoryToolSelection }
+            : {}),
         };
         const result = await api.POST("/agents", {
           body,
@@ -420,6 +435,8 @@ function AgentForm({
         if (skillsSupported && skillsChanged) Object.assign(body, skillFields);
         if (integrationsSupported && integrationsChanged)
           body.integration_ids = integrationSelection;
+        if (memoryToolsSupported && memoryToolsChanged)
+          body.memory_tools = memoryToolSelection;
         if (Object.keys(body).length) {
           const result = await api.PATCH("/agents/{agent_id}", {
             params: { path: { agent_id: agent.id } },
@@ -691,6 +708,33 @@ function AgentForm({
                   </span>
                 </label>
               ))}
+          </fieldset>
+        )}
+        {memoryToolsSupported && (
+          <fieldset className="skill-selector">
+            <legend>{ui.agentMemoryTools}</legend>
+            {[
+              ["memory_search", ui.memorySearchTool],
+              ["memory_read", ui.memoryReadTool],
+              ["memory_add", ui.memoryAddTool],
+              ["memory_update", ui.memoryUpdateTool],
+              ["memory_delete", ui.memoryDeleteTool],
+            ].map(([tool, label]) => (
+              <label key={tool} className="skill-option">
+                <input
+                  type="checkbox"
+                  checked={memoryToolSelection.includes(tool)}
+                  onChange={(event) =>
+                    setMemoryToolSelection((current) =>
+                      event.target.checked
+                        ? [...current, tool]
+                        : current.filter((item) => item !== tool),
+                    )
+                  }
+                />
+                <span>{label}</span>
+              </label>
+            ))}
           </fieldset>
         )}
         {catalogSupported && (

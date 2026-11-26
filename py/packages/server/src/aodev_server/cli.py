@@ -1295,6 +1295,7 @@ def serve(
         edit_enabled=edit_enabled,
         write_enabled=write_enabled,
         memory_obj=memory,
+        memory_tools_enabled=not conformance,
         config_snapshot=config_snapshot,
         system_config=system_config,
         system_config_sources=system_config_sources,

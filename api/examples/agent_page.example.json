@@ -8,7 +8,11 @@
       "system_prompt": "",
       "max_steps": 100,
       "archived": false,
-      "skill_refs": []
+      "skill_refs": [],
+      "memory_tools": [
+        "memory_search",
+        "memory_read"
+      ]
     }
   ],
   "next_cursor": null

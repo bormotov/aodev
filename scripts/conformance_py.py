@@ -208,6 +208,7 @@ def _serve_authenticated() -> None:
             store, IntegrationCredentials(Path(data_dir) / "conformance.db.integration-key")
         ),
         memory_obj=memory,
+        memory_tools_enabled=False,
         clock=SystemClock(),
         ids=Uuid4IdGenerator(),
     )

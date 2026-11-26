@@ -326,11 +326,19 @@ class SqliteMemoryStore:
         return _record(row)
 
     async def update(
-        self, memory_id: str, patch: MemoryPatch, *, timestamp: str | None = None
+        self,
+        memory_id: str,
+        patch: MemoryPatch,
+        *,
+        timestamp: str | None = None,
+        query: MemoryQuery | None = None,
     ) -> MemoryRecord:
+        predicate, params = _visibility(query) if query is not None else ("1", ())
         async with self._write() as conn:
             async with conn.execute(
-                "SELECT * FROM memory_entries WHERE id = ? AND deleted_at IS NULL", (memory_id,)
+                f"SELECT m.* FROM memory_entries m "
+                f"WHERE m.id = ? AND m.deleted_at IS NULL AND {predicate}",
+                (memory_id, *params),
             ) as cursor:
                 row = await cursor.fetchone()
             if row is None:
@@ -363,14 +371,16 @@ class SqliteMemoryStore:
             assert result is not None
             return _record(result)
 
-    async def delete(self, memory_id: str) -> None:
+    async def delete(self, memory_id: str, *, query: MemoryQuery | None = None) -> None:
+        predicate, params = _visibility(query) if query is not None else ("1", ())
         async with self._write() as conn:
             async with conn.execute(
-                """
-                UPDATE memory_entries SET deleted_at = COALESCE(deleted_at, ?) WHERE id = ?
+                f"""
+                UPDATE memory_entries AS m SET deleted_at = COALESCE(deleted_at, ?)
+                WHERE m.id = ? AND {predicate}
                 RETURNING id
                 """,
-                (self._timestamp(), memory_id),
+                (self._timestamp(), memory_id, *params),
             ) as cursor:
                 if await cursor.fetchone() is None:
                     raise MemoryNotFound(memory_id)

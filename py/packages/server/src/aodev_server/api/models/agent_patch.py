@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from enum import Enum
+
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 
@@ -12,6 +14,14 @@ class SkillId(RootModel[str]):
 
 class SkillRef(RootModel[str]):
     root: str = Field(..., min_length=2, pattern="^/")
+
+
+class MemoryTool(Enum):
+    memory_search = "memory_search"
+    memory_read = "memory_read"
+    memory_add = "memory_add"
+    memory_update = "memory_update"
+    memory_delete = "memory_delete"
 
 
 class IntegrationId(RootModel[str]):
@@ -66,6 +76,14 @@ class AgentPatch(BaseModel):
             "ces the full ordered attachment "
             "list. Use one attachment field p"
             "er request."
+        ),
+    )
+    memory_tools: list[MemoryTool] | None = Field(
+        None,
+        description=(
+            "Requires agent-memory-tools. Omi"
+            "ssion preserves the selection. A"
+            "n empty array clears it."
         ),
     )
     integration_ids: list[IntegrationId] | None = Field(

@@ -211,4 +211,5 @@ def build_loop(
         ids=services.ids,
         default_memory_mode=default_memory_mode,
         workspace_id=workspace_id,
+        memory_tools_service=services.memory,
     )

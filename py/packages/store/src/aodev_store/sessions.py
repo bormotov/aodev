@@ -469,6 +469,7 @@ class InMemorySessionStore:
                 skill_names=current.skill_names,
                 skill_attachments=current.skill_attachments,
                 integration_ids=current.integration_ids,
+                memory_tools=current.memory_tools,
             )
         return record
 

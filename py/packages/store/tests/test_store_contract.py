@@ -804,3 +804,49 @@ async def test_store_supports_concurrent_appends(session_store: SessionStore) ->
 
     stored = await session_store.get(session.id)
     assert len(stored.messages) == 1
+
+
+async def test_agent_memory_tool_selection_survives_inline_session_creation(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    initial = await session_store.create(AGENT)
+    assert initial.agent is not None
+    assert initial.agent.memory_tools == ()
+    agent = await session_store.get_agent(AGENT.id)
+    tools = ("memory_search", "memory_add")
+    await session_store.update_agent(replace(agent, memory_tools=tools))
+    await session_store.create(AGENT)
+    resumed = await session_store.get(initial.id)
+    assert resumed.agent is not None
+    assert resumed.agent.memory_tools == tools
+
+
+async def test_agent_memory_tool_selection_survives_reopening(tmp_path) -> None:
+    path = tmp_path / "sessions.db"
+    store = SqliteSessionStore(path)
+    session = await store.create(AGENT)
+    await store.aclose()
+
+    store = SqliteSessionStore(path)
+    try:
+        agent = await store.get_agent(AGENT.id)
+        assert agent.memory_tools == ()
+        await store.update_agent(replace(agent, memory_tools=("memory_read",)))
+    finally:
+        await store.aclose()
+
+    reopened = SqliteSessionStore(path)
+    try:
+        resumed = await reopened.get(session.id)
+        assert resumed.agent is not None
+        assert resumed.agent.memory_tools == ("memory_read",)
+        assert resumed.agent.for_turn(max_steps=5).memory_tools == ("memory_read",)
+    finally:
+        await reopened.aclose()
+
+
+@pytest.mark.parametrize("invalid", [("echo",), ("memory_read", "memory_read"), ["memory_read"]])
+def test_agent_settings_reject_invalid_memory_tool_selections(invalid) -> None:
+    for agent in (AGENT, Agent.from_snapshot(AGENT)):
+        with pytest.raises(ValueError, match="memory tool"):
+            replace(agent, memory_tools=invalid)

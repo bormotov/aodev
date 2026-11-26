@@ -11,5 +11,9 @@
   ],
   "skill_refs": [
     "/Python"
+  ],
+  "memory_tools": [
+    "memory_search",
+    "memory_read"
   ]
 }

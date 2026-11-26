@@ -103,7 +103,9 @@ from aodev_server.api.models import inventory as inventory_models
 from aodev_server.api.models import session as session_models
 from aodev_server.api.models import session_create as session_create_models
 from aodev_server.api.models.agent_create import AgentCreate
+from aodev_server.api.models.agent_create import MemoryTool as CreateMemoryTool
 from aodev_server.api.models.agent_patch import AgentPatch
+from aodev_server.api.models.agent_patch import MemoryTool as PatchMemoryTool
 from aodev_server.api.models.backend_model_catalog import (
     BackendModelCatalog as BackendModelCatalogDto,
 )
@@ -663,6 +665,7 @@ def create_app(
     edit_enabled: bool = False,
     write_enabled: bool = False,
     memory_obj: Memory | None = None,
+    memory_tools_enabled: bool = True,
     default_memory_mode: MemoryMode = MemoryMode.relevant,
     config_snapshot: ConfigSnapshot | None = None,
     system_config: SystemConfig | None = None,
@@ -706,6 +709,7 @@ def create_app(
         turn_store=turn_store,
         backends=backends,
         memory=memory_service,
+        memory_tools_enabled=memory_tools_enabled,
         default_memory_mode=default_memory_mode,
         tools=tools,
         integrations=integrations,
@@ -780,6 +784,7 @@ def create_app(
         ]
         if agents_supported:
             capabilities.extend(("agents", "agent-scope"))
+            capabilities.append("agent-memory-tools")
         if integrations is not None:
             capabilities.append("integrations")
         if projects_supported:
@@ -1456,6 +1461,22 @@ def create_app(
             )
         return None
 
+    def validate_memory_tool_selection(
+        request: Request, payload: AgentCreate | AgentPatch
+    ) -> JSONResponse | None:
+        if "memory_tools" not in payload.model_fields_set:
+            return None
+        if payload.memory_tools is None:
+            return _agent_validation_problem(
+                request, "memory_tools must be an array", ["memory_tools"]
+            )
+        selected = [item.value for item in payload.memory_tools]
+        if len(set(selected)) != len(selected):
+            return _agent_validation_problem(
+                request, "memory_tools must contain unique names", ["memory_tools"]
+            )
+        return None
+
     async def _agent_json(agents: tuple[Agent, ...]) -> list[dict[str, object]]:
         exclude = {"skill_refs"}
         if integrations is None:
@@ -1944,6 +1965,19 @@ def create_app(
         except Exception:
             return _agent_validation_problem(request, "invalid JSON body", [])
         try:
+            if isinstance(body, dict) and isinstance(body.get("memory_tools"), list):
+                body = {
+                    **body,
+                    "memory_tools": [
+                        next(
+                            (tool for tool in CreateMemoryTool if tool.value == item),
+                            item,
+                        )
+                        if isinstance(item, str)
+                        else item
+                        for item in body["memory_tools"]
+                    ],
+                }
             payload = AgentCreate.model_validate(body, strict=True)
         except ValidationError as exc:
             errors = sorted(
@@ -1957,6 +1991,8 @@ def create_app(
         if (error := validate_agent_workspace(request, payload.workspace_id)) is not None:
             return error
         if (error := validate_integration_selection(request, payload)) is not None:
+            return error
+        if (error := validate_memory_tool_selection(request, payload)) is not None:
             return error
         for field in ("system_prompt", "max_steps", "skill_ids"):
             if field in payload.model_fields_set and getattr(payload, field) is None:
@@ -1999,6 +2035,7 @@ def create_app(
             skill_ids=tuple(item.root for item in (payload.skill_ids or ())),
             workspace_id=payload.workspace_id,
             integration_ids=tuple(item.root for item in (payload.integration_ids or ())),
+            memory_tools=tuple(item.value for item in (payload.memory_tools or ())),
         )
         try:
             if resolve_attachments is None:
@@ -2054,6 +2091,19 @@ def create_app(
         except Exception:
             return _agent_validation_problem(request, "invalid JSON body", [])
         try:
+            if isinstance(body, dict) and isinstance(body.get("memory_tools"), list):
+                body = {
+                    **body,
+                    "memory_tools": [
+                        next(
+                            (tool for tool in PatchMemoryTool if tool.value == item),
+                            item,
+                        )
+                        if isinstance(item, str)
+                        else item
+                        for item in body["memory_tools"]
+                    ],
+                }
             patch = AgentPatch.model_validate(body, strict=True)
         except ValidationError as exc:
             errors = sorted(
@@ -2067,6 +2117,8 @@ def create_app(
         if (error := validate_agent_workspace(request, patch.workspace_id)) is not None:
             return error
         if (error := validate_integration_selection(request, patch)) is not None:
+            return error
+        if (error := validate_memory_tool_selection(request, patch)) is not None:
             return error
         for field in ("name", "backend_id", "system_prompt", "max_steps", "skill_ids"):
             if field in patch.model_fields_set and getattr(patch, field) is None:
@@ -2162,6 +2214,8 @@ def create_app(
                 updates["max_steps"] = patch.max_steps
             if patch.integration_ids is not None:
                 updates["integration_ids"] = tuple(item.root for item in patch.integration_ids)
+            if patch.memory_tools is not None:
+                updates["memory_tools"] = tuple(item.value for item in patch.memory_tools)
             if patch.skill_ids is not None:
                 current = replace_managed_attachments(
                     current, tuple(item.root for item in patch.skill_ids)
