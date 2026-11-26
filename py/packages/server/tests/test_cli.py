@@ -1859,3 +1859,74 @@ def test_cli_continuation_invokes_selected_memory_tool(tmp_path, monkeypatch):
     assert saved.source.session_id == session_id
     assert saved.source.agent_id == "agent"
     assert saved.source.user_id == "local-human"
+
+
+def test_cli_reads_server_redactions_from_shared_memory_database(tmp_path, monkeypatch):
+    from aodev_core.domain import Agent, Done, TextDelta, ToolCall, ToolCallChunk
+    from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+    from aodev_server.api.app import create_app
+    from aodev_server.config import ServerSettings
+    from aodev_store import InMemorySessionStore, SqliteSessionStore
+
+    memory_path = tmp_path / "shared" / "memory.db"
+    memory_path.parent.mkdir()
+    monkeypatch.setenv("AODEV_MEMORY_PATH", str(memory_path))
+    api_store = InMemorySessionStore()
+    settings = ServerSettings(
+        host="127.0.0.1",
+        port=8000,
+        token_env=None,
+        auth_enabled=False,
+        allowed_hosts=("127.0.0.1",),
+        token=None,
+        cors_origins=(),
+        event_retention_seconds=300,
+        max_retained_turns=1000,
+        max_events_per_turn=100_000,
+        max_request_bytes=1_048_576,
+        cancel_wait_seconds=5,
+        shutdown_grace_seconds=10,
+    )
+    app = create_app(
+        settings=settings,
+        backends={},
+        store=api_store,
+        turn_store=api_store,
+        memory_obj=SqliteMemoryStore(memory_path),
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        response = client.post(
+            "/v2/memory/entries", json={"text": "shared fact password=fixture-shared-secret"}
+        )
+        assert response.status_code == 201
+        assert response.json()["text"] == "shared fact password=[REDACTED:password]"
+
+    session_db = tmp_path / "sessions.db"
+
+    async def seed_session():
+        sessions = SqliteSessionStore(session_db)
+        await sessions.create_agent(Agent("agent", "Agent", memory_tools=("memory_search",)))
+        session = await sessions.create_for_agent("agent")
+        await sessions.aclose()
+        return session.id
+
+    async def stream(self, request):
+        if request.messages[-1].role == "user":
+            assert any("REDACTED" in message.text for message in request.messages)
+            assert "fixture-shared-secret" not in str(request.messages)
+            yield ToolCallChunk(ToolCall("search", "memory_search", {"query": "shared fact"}))
+        else:
+            assert "fixture-shared-secret" not in request.messages[-1].text
+            assert "REDACTED" in request.messages[-1].text
+            yield TextDelta("Found the shared fact.")
+        yield Done()
+
+    session_id = asyncio.run(seed_session())
+    monkeypatch.setattr(StubInferenceBackend, "stream", stream)
+    result = _run_cli(
+        tmp_path, session_db, "run", "Recall the shared fact", "--session", session_id
+    )
+    assert result.exit_code == 0, result.output
+    assert "Found the shared fact." in result.stdout

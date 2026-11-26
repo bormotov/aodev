@@ -304,7 +304,8 @@ async def save_session_memory(
         outcome = "cancelled"
         raise
     except Exception as exc:
-        log.debug("memory save failed detail={}", exc)
+        # Exception text may include a provider echo of supplied memory text.
+        log.debug("memory save failed error_type={}", type(exc).__name__)
     finally:
         execution.stopped = True
         if execution.native is not None:

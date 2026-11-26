@@ -1,0 +1,52 @@
+# version selects the catalog format. Each rule supplies a lowercase kind,
+# a Python regular expression, and the named capture containing only the secret.
+# Earlier rules choose the placeholder kind for overlapping spans. Every matched
+# kind is reported. Keep expressions bounded or linear on malformed input.
+version = 1
+
+[[rules]]
+kind = "private-key"
+capture = "secret"
+pattern = '''(?m)^[ \t]*(?P<secret>-----BEGIN (?P<label>(?:[A-Z0-9]+ ){0,4}PRIVATE KEY)-----[ \t]*\r?\n(?:(?![ \t]*-----BEGIN )[^\r\n]*\r?\n)*?^[ \t]*-----END (?P=label)-----)'''
+
+[[rules]]
+kind = "url-credential"
+capture = "secret"
+pattern = '''(?<![\w+.-])[a-zA-Z][a-zA-Z0-9+.-]{0,31}://[^:/?#@\s"'<>]+:(?P<secret>[^/?#@\s"'<>]+)@(?=[^/?#@\s"'<>])'''
+
+[[rules]]
+kind = "api-key"
+capture = "secret"
+pattern = '''(?<![\w-])(?P<secret>sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,256}|(?:AKIA|ASIA)[A-Z0-9]{16})(?![\w-])'''
+
+[[rules]]
+kind = "token"
+capture = "secret"
+pattern = '''(?<![\w-])(?P<secret>gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{40,255}|xox[baprs]-(?:[A-Za-z0-9]+-){1,8}[A-Za-z0-9]{8,128})(?![\w-])'''
+
+[[rules]]
+kind = "token"
+capture = "secret"
+pattern = '''(?<![\w-])(?P<secret>eyJ[A-Za-z0-9_-]{4,4096}\.eyJ[A-Za-z0-9_-]{4,8192}\.[A-Za-z0-9_-]{16,2048})(?![\w-])'''
+
+# Password assignments also cover common semicolon-delimited connection strings.
+# Delimiters around quoted and braced values remain in the text.
+[[rules]]
+kind = "password"
+capture = "secret"
+pattern = '''(?i)(?<![\w-])(?:password|passwd|pwd)["']?[ \t]*[:=][ \t]*"(?P<secret>(?:\\[^\r\n]|[^"\\\r\n])+)"'''
+
+[[rules]]
+kind = "password"
+capture = "secret"
+pattern = """(?i)(?<![\\w-])(?:password|passwd|pwd)[\"']?[ \\t]*[:=][ \\t]*'(?P<secret>(?:\\\\[^\\r\\n]|[^'\\\\\\r\\n])+)'"""
+
+[[rules]]
+kind = "password"
+capture = "secret"
+pattern = '''(?i)(?<![\w-])(?:password|passwd|pwd)["']?[ \t]*[:=][ \t]*\{(?P<secret>(?:[^}\r\n]|}})+)\}(?!})'''
+
+[[rules]]
+kind = "password"
+capture = "secret"
+pattern = '''(?i)(?<![\w-])(?:password|passwd|pwd)["']?[ \t]*[:=][ \t]*(?P<secret>[^\s;,"'{}]+)'''

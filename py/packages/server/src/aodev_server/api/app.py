@@ -951,8 +951,16 @@ def create_app(
                 metadata=body.metadata if body.metadata is not None else {},
             )
             dto = MemoryEntry.model_validate(_memory_entry(result.record))
+            headers = (
+                {"Memory-Redacted-Kinds": ", ".join(result.redacted_kinds)}
+                if result.redacted_kinds
+                else None
+            )
             return _json_response(
-                request, dto.model_dump(mode="json"), 201 if result.created else 200
+                request,
+                dto.model_dump(mode="json"),
+                201 if result.created else 200,
+                headers=headers,
             )
         except ValueError:
             return _memory_problem(request, 400, "validation_error", "Validation error")
@@ -977,8 +985,16 @@ def create_app(
                 metadata=body.metadata if body.metadata is not None else {},
             )
             dto = MemoryEntry.model_validate(_memory_entry(result.record))
+            headers = (
+                {"Memory-Redacted-Kinds": ", ".join(result.redacted_kinds)}
+                if result.redacted_kinds
+                else None
+            )
             return _json_response(
-                request, dto.model_dump(mode="json"), 201 if result.created else 200
+                request,
+                dto.model_dump(mode="json"),
+                201 if result.created else 200,
+                headers=headers,
             )
         except (SessionNotFound, ProjectNotFound):
             return _problem_response(
@@ -1040,13 +1056,18 @@ def create_app(
                 raise ValueError("at least one field is required")
             if any(getattr(body, name) is None for name in fields):
                 raise ValueError("null is invalid for supplied fields")
-            record = await memory_service.update(
+            result = await memory_service.update(
                 request.path_params["entry_id"],
                 text=body.text if "text" in fields else None,
                 metadata=body.metadata if "metadata" in fields else None,
             )
-            dto = MemoryEntry.model_validate(_memory_entry(record))
-            return _json_response(request, dto.model_dump(mode="json"))
+            dto = MemoryEntry.model_validate(_memory_entry(result.record))
+            headers = (
+                {"Memory-Redacted-Kinds": ", ".join(result.redacted_kinds)}
+                if result.redacted_kinds
+                else None
+            )
+            return _json_response(request, dto.model_dump(mode="json"), headers=headers)
         except MemoryNotFound:
             return _memory_problem(request, 404, "memory_not_found", "Memory entry not found")
         except (ValueError, ValidationError):
@@ -3100,7 +3121,12 @@ def create_app(
                 allow_origins=list(settings.cors_origins),
                 allow_methods=["*"],
                 allow_headers=["Authorization", "Content-Type", "Last-Event-ID", "If-Match"],
-                expose_headers=["Location", "X-Request-ID", "ETag"],
+                expose_headers=[
+                    "Location",
+                    "X-Request-ID",
+                    "ETag",
+                    "Memory-Redacted-Kinds",
+                ],
             )
         )
 

@@ -542,6 +542,80 @@ def test_memory_v2_rejects_unknown_session(
     assert search(memory_api, text, mode="all", include_deleted="true") == []
 
 
+@pytest.mark.parametrize("in_session", [False, True], ids=["system", "session"])
+def test_memory_v2_redacts_text(
+    memory_api: httpx.Client, memory_v2: httpx.Client, in_session: bool
+) -> None:
+    header = "Memory-Redacted-Kinds"
+    term, secret, duplicate_secret, updated_secret, url_secret = (uuid4().hex for _ in range(5))
+    session_path = ""
+    if in_session:
+        backends = memory_api.get("/backends")
+        assert backends.status_code == 200
+        session = assert_json(
+            memory_api.post("/sessions", json={"backend_id": backends.json()["backends"][0]["id"]}),
+            201,
+            "session",
+        )
+        session_path = f"/sessions/{session['id']}"
+    entry_path = None
+    try:
+        collection = f"{session_path}{ENTRIES}"
+        created = memory_v2.post(collection, json={"text": f"{term} password={secret}"})
+        entry = assert_json(created, 201, "memory_entry")
+        entry_path = f"{ENTRIES}/{entry['id']}"
+        assert entry["text"] == f"{term} password=[REDACTED:password]"
+        assert secret not in created.text and secret not in str(created.headers)
+        assert created.headers[header] == "password"
+
+        duplicate = memory_v2.post(collection, json={"text": f"{term} password={duplicate_secret}"})
+        assert assert_json(duplicate, 200, "memory_entry") == entry
+        assert duplicate.headers[header] == "password"
+        assert duplicate_secret not in duplicate.text and duplicate_secret not in str(
+            duplicate.headers
+        )
+
+        replay = memory_v2.post(collection, json={"text": entry["text"]})
+        assert assert_json(replay, 200, "memory_entry") == entry
+        assert header not in replay.headers
+
+        patch = memory_v2.patch(
+            entry_path,
+            json={
+                "text": f"{term} https://demo:{url_secret}@example.invalid "
+                f"password={updated_secret}"
+            },
+        )
+        updated = assert_json(patch, 200, "memory_entry")
+        assert [kind.strip() for kind in patch.headers[header].split(",")] == [
+            "password",
+            "url-credential",
+        ]
+        assert updated["text"] == (
+            f"{term} https://demo:[REDACTED:url-credential]@example.invalid "
+            "password=[REDACTED:password]"
+        )
+        for value in (updated_secret, url_secret):
+            assert value not in patch.text and value not in str(patch.headers)
+
+        metadata_patch = memory_v2.patch(entry_path, json={"metadata": {"checked": True}})
+        final = assert_json(metadata_patch, 200, "memory_entry")
+        assert final["text"] == updated["text"]
+        assert final["metadata"] == {"checked": True}
+        assert header not in metadata_patch.headers
+        read = memory_api.get(entry_path)
+        assert assert_json(read, 200, "memory_entry") == final
+        assert header not in read.headers
+        assert search(memory_api, term) == [final]
+        for value in (secret, duplicate_secret, updated_secret, url_secret):
+            assert search(memory_api, value, mode="all") == []
+    finally:
+        if entry_path:
+            assert_deleted(memory_api.delete(entry_path))
+        if session_path:
+            assert_deleted(memory_api.delete(session_path))
+
+
 def test_memory_v2_session_entries_are_scoped(
     memory_api: httpx.Client, memory_v2: httpx.Client
 ) -> None:

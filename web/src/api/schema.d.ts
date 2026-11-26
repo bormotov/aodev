@@ -2085,7 +2085,14 @@ export interface components {
         sessionCursor: string;
     };
     requestBodies: never;
-    headers: never;
+    headers: {
+        /**
+         * @description Present only if secrets were redacted from text supplied in this request,
+         *     including on duplicate reuse. Split on commas and trim whitespace to read
+         *     the unique lowercase kind identifiers, listed in lexical order.
+         */
+        MemoryRedactedKinds: string;
+    };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -2907,9 +2914,10 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Existing active entry with identical text and scope */
+            /** @description Existing active entry with identical text after redaction and the same scope */
             200: {
                 headers: {
+                    "Memory-Redacted-Kinds": components["headers"]["MemoryRedactedKinds"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -2919,6 +2927,7 @@ export interface operations {
             /** @description Entry created */
             201: {
                 headers: {
+                    "Memory-Redacted-Kinds": components["headers"]["MemoryRedactedKinds"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3001,9 +3010,10 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Existing active entry with identical text and scope */
+            /** @description Existing active entry with identical text after redaction and the same scope */
             200: {
                 headers: {
+                    "Memory-Redacted-Kinds": components["headers"]["MemoryRedactedKinds"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3013,6 +3023,7 @@ export interface operations {
             /** @description Entry created */
             201: {
                 headers: {
+                    "Memory-Redacted-Kinds": components["headers"]["MemoryRedactedKinds"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3114,6 +3125,7 @@ export interface operations {
             /** @description Updated memory entry */
             200: {
                 headers: {
+                    "Memory-Redacted-Kinds": components["headers"]["MemoryRedactedKinds"];
                     [name: string]: unknown;
                 };
                 content: {

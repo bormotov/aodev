@@ -168,12 +168,28 @@ class MemoryTool:
                 status = (
                     "Memory entry created." if result.created else "Memory entry already exists."
                 )
-                return f"{status}\n{render_memory((result.record,))}", not result.created
+                notice = _redaction_notice(result.redacted_kinds)
+                return f"{status}{notice}\n{render_memory((result.record,))}", not result.created
             case MemoryToolName.update:
-                record = await self._service.update(
+                result = await self._service.update(
                     args["entry_id"], text=args["text"], context=self._context
                 )
-                return render_memory((record,)), False
+                notice = _redaction_notice(result.redacted_kinds)
+                return (
+                    f"{notice.lstrip()}\n{render_memory((result.record,))}"
+                    if notice
+                    else render_memory((result.record,)),
+                    False,
+                )
             case MemoryToolName.delete:
                 await self._service.delete(args["entry_id"], context=self._context)
                 return "Memory entry marked deleted.", False
+
+
+def _redaction_notice(kinds: tuple[str, ...]) -> str:
+    if not kinds:
+        return ""
+    return (
+        f"\nMemory text was redacted ({', '.join(kinds)}). "
+        "Use the returned entry and do not resubmit the original text."
+    )

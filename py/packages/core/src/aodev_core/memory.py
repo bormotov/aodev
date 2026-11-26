@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass
 from datetime import UTC
 from typing import Any, Protocol, runtime_checkable
 
+from loguru import logger
+
 from aodev_core.domain import (
     DEFAULT_MEMORY_QUERY,
     Author,
@@ -26,6 +28,7 @@ from aodev_core.domain import (
     SystemMessage,
 )
 from aodev_core.errors import ProjectNotFound, StorageError
+from aodev_core.memory_redaction import redact_memory_text
 from aodev_core.protocols import Clock, Memory, MemoryList, ProjectStore, SessionStore
 from aodev_core.runtime import SystemClock
 
@@ -160,6 +163,17 @@ class MemoryStatistics(Protocol):
     async def statistics(self) -> dict[str, object]: ...
 
 
+@dataclass(frozen=True, slots=True)
+class MemoryAddOutcome(MemoryAddResult):
+    redacted_kinds: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryUpdateOutcome:
+    record: MemoryRecord
+    redacted_kinds: tuple[str, ...]
+
+
 class MemoryService:
     """Apply harness rules before forwarding operations to a storage adapter."""
 
@@ -185,7 +199,7 @@ class MemoryService:
         context: MemoryWriteContext,
         metadata: Mapping[str, Any] | None = None,
         scope_kind: MemoryScopeKind | None = None,
-    ) -> MemoryAddResult:
+    ) -> MemoryAddOutcome:
         if not isinstance(self._store, MemoryWriter):
             raise StorageError("memory writes are unavailable")
         session = context.session
@@ -209,8 +223,23 @@ class MemoryService:
             MemoryScopeKind.user: source.user_id,
         }
         scope = MemoryScope(scope_kind, bindings.get(scope_kind))
-        entry = MemoryInput(text, scope, source, dict(metadata) if metadata is not None else {})
-        return await self._store.add_if_absent(entry, timestamp=self._timestamp())
+        try:
+            text, redacted_kinds = redact_memory_text(text)
+            entry = MemoryInput(text, scope, source, dict(metadata) if metadata is not None else {})
+            saved = await self._store.add_if_absent(entry, timestamp=self._timestamp())
+        except Exception as exc:
+            logger.debug(
+                "memory write failed operation=add redacted_kinds={} error_type={}",
+                locals().get("redacted_kinds", ()),
+                type(exc).__name__,
+            )
+            raise
+        logger.debug(
+            "memory write succeeded operation=add created={} redacted_kinds={}",
+            saved.created,
+            redacted_kinds,
+        )
+        return MemoryAddOutcome(saved.record, saved.created, redacted_kinds)
 
     async def update(
         self,
@@ -219,17 +248,34 @@ class MemoryService:
         text: str | None = None,
         metadata: Mapping[str, Any] | None = None,
         context: MemoryContext | None = None,
-    ) -> MemoryRecord:
+    ) -> MemoryUpdateOutcome:
         if not isinstance(self._store, MemoryWriter):
             raise StorageError("memory writes are unavailable")
         if text is None and metadata is None:
             raise ValueError("at least one memory field is required")
-        patch = MemoryPatch(text=text, metadata=dict(metadata) if metadata is not None else None)
-        if context is not None:
-            return await self._store.update(
-                memory_id, patch, timestamp=self._timestamp(), query=MemoryQuery(context)
+        redacted_kinds = ()
+        try:
+            if text is not None:
+                text, redacted_kinds = redact_memory_text(text)
+            patch = MemoryPatch(
+                text=text, metadata=dict(metadata) if metadata is not None else None
             )
-        return await self._store.update(memory_id, patch, timestamp=self._timestamp())
+            timestamp = self._timestamp()
+            if context is None:
+                saved = await self._store.update(memory_id, patch, timestamp=timestamp)
+            else:
+                saved = await self._store.update(
+                    memory_id, patch, timestamp=timestamp, query=MemoryQuery(context)
+                )
+        except Exception as exc:
+            logger.debug(
+                "memory write failed operation=update redacted_kinds={} error_type={}",
+                redacted_kinds,
+                type(exc).__name__,
+            )
+            raise
+        logger.debug("memory write succeeded operation=update redacted_kinds={}", redacted_kinds)
+        return MemoryUpdateOutcome(saved, redacted_kinds)
 
     async def get(
         self, memory_id: str, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY

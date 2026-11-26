@@ -154,8 +154,11 @@ Rules for changing the API contract:
   `memory_add`, `memory_update`, and `memory_delete` tools. Existing and new agents default to
   an empty selection. The tools use session-derived context. Search can widen to all memory for
   one call. Direct reads and mutations use relevant scope. Adding an entry can select a scope
-  level whose binding is available in the session. The store deduplicates exact active text in
-  that scope. Updates preserve scope and provenance, and deletion is soft. Returned entry data
+  level whose binding is available in the session. The harness replaces recognized secrets in
+  supplied entry text with typed placeholders using the bundled TOML rules. The store deduplicates
+  exact active text after redaction in that scope. The harness write outcome reports the detected
+  kinds for that attempt. Metadata-only updates retain existing text. Updates preserve scope
+  and provenance, and deletion is soft. Returned entry data
   uses the same escaped memory block as the digest. Ephemeral CLI and conformance turns use
   deterministic stub memory and do not expose the memory tools.
   The optional `memory-scope-filter` capability adds exact stored scope binding filters to the

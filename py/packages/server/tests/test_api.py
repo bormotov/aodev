@@ -1847,6 +1847,22 @@ def test_cors_preflight():
     assert "http://localhost:3000" in response.headers.get("access-control-allow-origin", "")
 
 
+def test_memory_redaction_header_is_exposed_to_cors_clients(tmp_path: Path) -> None:
+    settings = _settings(cors_origins=("http://localhost:3000",))
+    memory = SqliteMemoryStore(tmp_path / "memory.db")
+    client = TestClient(_build_app(settings=settings, memory_obj=memory))
+    response = client.post(
+        "/v2/memory/entries",
+        json={"text": "remember password=fixture-secret-value"},
+        headers={"Origin": "http://localhost:3000"},
+    )
+    assert response.status_code == 201
+    assert response.json()["text"] == "remember password=[REDACTED:password]"
+    assert response.headers["memory-redacted-kinds"] == "password"
+    exposed = response.headers["access-control-expose-headers"].lower()
+    assert "memory-redacted-kinds" in exposed
+
+
 def test_turn_rejects_invalid_typed_input_and_overrides(client_and_store):
     client, _ = client_and_store
     session_id = _create_session(client)

@@ -1,8 +1,10 @@
 import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 
 import pytest
+from aodev_core import memory_redaction
 from aodev_core.domain import (
     MemoryAddResult,
     MemoryContext,
@@ -14,13 +16,22 @@ from aodev_core.domain import (
     MemoryScope,
     MemoryScopeKind,
     MemorySource,
+    MemoryToolName,
     Session,
+    ToolCall,
 )
+from aodev_core.errors import StorageError
 from aodev_core.memory import MemoryService, MemoryWriteContext, read_memory_digest, render_memory
+from aodev_core.memory_tools import MemoryTool
 from helpers import FakeClock, FakeMemory
+from loguru import logger
 
 
 class WritableMemory(FakeMemory):
+    def __init__(self) -> None:
+        super().__init__()
+        self.patches: list[MemoryPatch] = []
+
     async def add_if_absent(self, entry: MemoryInput, *, timestamp: str) -> MemoryAddResult:
         record = await self.add(entry)
         self.saved = replace(record, created_at=timestamp, updated_at=timestamp)
@@ -31,7 +42,13 @@ class WritableMemory(FakeMemory):
     ) -> MemoryRecord:
         assert memory_id == self.saved.id and timestamp is not None
         assert patch.scope is None
-        self.saved = replace(self.saved, metadata=patch.metadata, updated_at=timestamp)
+        self.patches.append(patch)
+        self.saved = replace(
+            self.saved,
+            text=patch.text if patch.text is not None else self.saved.text,
+            metadata=patch.metadata if patch.metadata is not None else self.saved.metadata,
+            updated_at=timestamp,
+        )
         return self.saved
 
 
@@ -73,7 +90,90 @@ async def test_memory_service_owns_creation_context(
     assert saved.created_at == saved.updated_at == "2026-01-01T00:00:00.000000+00:00"
     assert saved.metadata == {"project_id": "untrusted"}
     updated = await service.update(saved.id, metadata={})
-    assert updated == replace(saved, metadata={}, updated_at="2026-01-01T00:00:00.005000+00:00")
+    assert updated.record == replace(
+        saved, metadata={}, updated_at="2026-01-01T00:00:00.005000+00:00"
+    )
+    assert updated.redacted_kinds == ()
+
+
+async def test_memory_service_sanitizes_inputs_before_persistence() -> None:
+    store = WritableMemory()
+    service = MemoryService(store)
+    created = await service.add("before password=firstfixture", context=MemoryWriteContext())
+    assert created.created and created.redacted_kinds == ("password",)
+    assert store.remembered[0].text == created.record.text == "before password=[REDACTED:password]"
+
+    result = await service.update(created.record.id, text="next pwd='second fixture'")
+    assert result.redacted_kinds == ("password",)
+    assert store.patches[0].text == result.record.text == "next pwd='[REDACTED:password]'"
+
+
+async def test_memory_tools_report_redaction_and_render_sanitized_entry() -> None:
+    store = WritableMemory()
+    service = MemoryService(store)
+    session = Session(id="session")
+    context = MemoryContext()
+    tool = MemoryTool(MemoryToolName.add, service, session, context)
+    result = await tool.invoke(
+        ToolCall("call", "memory_add", {"text": "remember password=fixture-secret"})
+    )
+    assert "password" in result.content
+    assert "Use the returned entry" in result.content
+    assert r"\u005bREDACTED" in result.content and "password" in result.content
+    assert "fixture-secret" not in result.content
+
+
+async def test_memory_write_debug_diagnostics_omit_supplied_secret() -> None:
+    output = StringIO()
+    sink = logger.add(output, level="DEBUG", format="{message}")
+    store = WritableMemory()
+    service = MemoryService(store)
+    try:
+        created = await service.add("password=fixture-secret-value", context=MemoryWriteContext())
+        assert created.redacted_kinds == ("password",)
+
+        async def fail(*args, **kwargs):
+            raise StorageError("failed password=fixture-secret-value")
+
+        store.add_if_absent = fail  # type: ignore[method-assign]
+        with pytest.raises(StorageError):
+            await service.add("password=fixture-secret-value", context=MemoryWriteContext())
+    finally:
+        logger.remove(sink)
+    diagnostics = output.getvalue()
+    assert "memory write succeeded operation=add" in diagnostics
+    assert "memory write failed operation=add" in diagnostics
+    assert "fixture-secret-value" not in diagnostics
+
+
+async def test_memory_service_blocks_failed_redaction_and_skips_metadata_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = WritableMemory()
+    service = MemoryService(store)
+    historical_text = "password=historicalfixture"
+    historical = await store.add_if_absent(MemoryInput(historical_text), timestamp="2026-01-01")
+    secret = "password=failedfixture"
+    attempts = []
+
+    def unavailable() -> None:
+        attempts.append(True)
+        raise ValueError(secret)
+
+    monkeypatch.setattr(memory_redaction, "_bundled_redactor", unavailable)
+    with pytest.raises(StorageError, match="^storage error: memory text redaction failed$"):
+        await service.add(secret, context=MemoryWriteContext())
+    with pytest.raises(StorageError, match="^storage error: memory text redaction failed$"):
+        await service.update(historical.record.id, text=secret)
+    assert store.remembered == [MemoryInput(historical_text)]
+    assert store.patches == []
+    assert store.saved == historical.record
+
+    updated = await service.update(historical.record.id, metadata={"reviewed": True})
+    assert len(attempts) == 2
+    assert store.patches == [MemoryPatch(metadata={"reviewed": True})]
+    assert updated.record.text == historical_text
+    assert updated.redacted_kinds == ()
 
 
 def test_memory_query_defaults_and_scope_validation() -> None:

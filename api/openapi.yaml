@@ -740,13 +740,19 @@ paths:
               $ref: '#/components/schemas/MemoryEntryCreateV2'
       responses:
         '200':
-          description: Existing active entry with identical text and scope
+          description: Existing active entry with identical text after redaction and the same scope
+          headers:
+            Memory-Redacted-Kinds:
+              $ref: '#/components/headers/MemoryRedactedKinds'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/MemoryEntry'
         '201':
           description: Entry created
+          headers:
+            Memory-Redacted-Kinds:
+              $ref: '#/components/headers/MemoryRedactedKinds'
           content:
             application/json:
               schema:
@@ -785,13 +791,19 @@ paths:
               $ref: '#/components/schemas/MemoryEntryCreateV2'
       responses:
         '200':
-          description: Existing active entry with identical text and scope
+          description: Existing active entry with identical text after redaction and the same scope
+          headers:
+            Memory-Redacted-Kinds:
+              $ref: '#/components/headers/MemoryRedactedKinds'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/MemoryEntry'
         '201':
           description: Entry created
+          headers:
+            Memory-Redacted-Kinds:
+              $ref: '#/components/headers/MemoryRedactedKinds'
           content:
             application/json:
               schema:
@@ -898,6 +910,9 @@ paths:
       responses:
         '200':
           description: Updated memory entry
+          headers:
+            Memory-Redacted-Kinds:
+              $ref: '#/components/headers/MemoryRedactedKinds'
           content:
             application/json:
               schema:
@@ -4442,6 +4457,15 @@ components:
           items:
             $ref: '#/components/schemas/ConfigSource'
       additionalProperties: false
+
+  headers:
+    MemoryRedactedKinds:
+      description: |
+        Present only if secrets were redacted from text supplied in this request,
+        including on duplicate reuse. Split on commas and trim whitespace to read
+        the unique lowercase kind identifiers, listed in lexical order.
+      schema:
+        type: string
 
   responses:
     InvalidMemoryRequest:

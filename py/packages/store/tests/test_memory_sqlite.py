@@ -246,6 +246,59 @@ async def test_duplicate_add_selects_earliest_then_id(tmp_path: Path) -> None:
     assert len((await store.list(10)).items) == 3
 
 
+async def test_redacted_memory_deduplicates_and_indexes_across_connections(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "memory.db"
+    first = MemoryService(SqliteMemoryStore(path))
+    second = MemoryService(SqliteMemoryStore(path))
+    project = MemoryWriteContext(session=Session(id="session", project_id="project"))
+    context = MemoryContext(project_id="project")
+    relevant = MemoryQuery(context)
+    original_secrets = ("redactionfixturealpha", "redactionfixturebeta")
+    added = await asyncio.gather(
+        first.add(f"initialmarker password={original_secrets[0]}", context=project),
+        second.add(f"initialmarker password={original_secrets[1]}", context=project),
+    )
+    record = added[0].record
+    assert sum(result.created for result in added) == 1
+    assert all(
+        result.record == record and result.redacted_kinds == ("password",) for result in added
+    )
+    assert record.text == "initialmarker password=[REDACTED:password]"
+    assert record.scope == MemoryScope(MemoryScopeKind.project, "project")
+
+    reopened = MemoryService(SqliteMemoryStore(path))
+    assert await reopened.search("initialmarker", 5, query=relevant) == (record,)
+    for secret in original_secrets:
+        assert await reopened.search(secret, 5, query=relevant) == ()
+
+    global_entry = await reopened.add(record.text, context=MemoryWriteContext())
+    assert global_entry.created and global_entry.record.id != record.id
+    assert global_entry.redacted_kinds == ()
+    assert await reopened.search("initialmarker", 5) == (global_entry.record,)
+
+    updated_secret = "redactionfixturechanged"
+    changed = await second.update(
+        record.id, text=f"changedmarker pwd={updated_secret}", context=context
+    )
+    assert changed.redacted_kinds == ("password",)
+    assert changed.record.text == "changedmarker pwd=[REDACTED:password]"
+    readback = MemoryService(SqliteMemoryStore(path))
+    assert await readback.get(record.id, query=relevant) == changed.record
+    assert await readback.search("changedmarker", 5, query=relevant) == (changed.record,)
+    assert await readback.search("initialmarker", 5, query=relevant) == (global_entry.record,)
+    assert await readback.search(updated_secret, 5, query=relevant) == ()
+
+    await readback.delete(record.id, context=context)
+    replacement = await first.add("changedmarker pwd=redactionfixturenew", context=project)
+    assert replacement.created and replacement.record.id != record.id
+    assert replacement.record.text == changed.record.text
+    assert await readback.search("changedmarker", 5, query=relevant) == (replacement.record,)
+    deleted = await readback.get(record.id, query=MemoryQuery(context, include_deleted=True))
+    assert deleted.deleted_at is not None and deleted.text == changed.record.text
+
+
 async def test_exact_scope_uses_stored_binding_independently_of_provenance(tmp_path: Path) -> None:
     store = SqliteMemoryStore(tmp_path / "memory.db", clock=FixedClock())
     scope = MemoryScope(MemoryScopeKind.user, "same")
@@ -382,7 +435,8 @@ async def test_contextual_memory_mutations_keep_scope_and_preserve_first_delete(
             await service.delete(entry_id, context=other_context)
     assert await service.get(original.id, query=own_query) == original
 
-    changed = await service.update(original.id, text="updated text", context=own_context)
+    outcome = await service.update(original.id, text="updated text", context=own_context)
+    changed = outcome.record
     assert changed.text == "updated text"
     assert changed.id == original.id
     assert changed.created_at == original.created_at
