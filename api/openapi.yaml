@@ -4191,6 +4191,18 @@ components:
             path:
               type: [string, 'null']
           additionalProperties: false
+        memory:
+          type: object
+          properties:
+            path:
+              type: [string, 'null']
+              minLength: 1
+              description: Absolute memory database path. Null removes the managed setting.
+            digest_budget_bytes:
+              type: [integer, 'null']
+              minimum: 0
+              description: Budget for rendered memory in bytes. Zero disables the digest. Null removes the managed setting.
+          additionalProperties: false
         logging:
           type: object
           properties:

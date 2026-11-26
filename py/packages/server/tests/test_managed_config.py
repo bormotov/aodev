@@ -37,6 +37,14 @@ def test_data_directory_precedence_and_default_database(tmp_path: Path) -> None:
     assert env_only.data_dir == tmp_path / "env-data"
 
 
+@pytest.mark.parametrize("value", ["-1", "1.5", "true"])
+def test_memory_digest_budget_rejects_invalid_environment_values(
+    tmp_path: Path, value: str
+) -> None:
+    with pytest.raises((ConfigOptionError, ConfigError)):
+        resolve_configuration(environ={"AODEV_MEMORY_DIGEST_BUDGET_BYTES": value}, cwd=tmp_path)
+
+
 def test_explicit_layers_environment_cli_and_provenance(tmp_path: Path) -> None:
     first = tmp_path / "first.toml"
     second = tmp_path / "second.toml"

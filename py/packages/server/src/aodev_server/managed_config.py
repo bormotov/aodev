@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from aodev_core.logging import DEFAULT_LOG_FILE, DEFAULT_LOG_LEVEL, setup_logging
+from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES
 from loguru import logger
 
 from aodev_server.config import (
@@ -134,7 +135,10 @@ def _record_layer(
 def _defaults(data_dir: Path) -> dict[str, Any]:
     return {
         "storage": {},
-        "memory": {"path": str(data_dir / "memory.db")},
+        "memory": {
+            "path": str(data_dir / "memory.db"),
+            "digest_budget_bytes": DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
+        },
         "logging": {"file": str(DEFAULT_LOG_FILE), "level": DEFAULT_LOG_LEVEL},
         "server": {
             "host": DEFAULT_SERVER_HOST,
@@ -770,6 +774,11 @@ def resolve_configuration(
             "server.web_dir": "--web-dir",
         }.get(dotted, "--" + dotted.replace(".", "-"))
         _record_layer(before, values, sources[key], changes)
+    # File layers are validated as they are read. Validate the effective value
+    # again here so integer environment and CLI overrides share the contract.
+    validate_file_options(
+        {"memory": {"digest_budget_bytes": values["memory"]["digest_budget_bytes"]}}
+    )
     startup_sources.append(StartupSource(kind="env", location=None, used=env_used))
     startup_sources.append(StartupSource(kind="cli", location=None, used=cli_used))
     log_level = values.get("logging", {}).get("level", DEFAULT_LOG_LEVEL)

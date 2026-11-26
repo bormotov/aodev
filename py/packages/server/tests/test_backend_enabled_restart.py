@@ -26,9 +26,14 @@ def _free_port() -> int:
         return int(listener.getsockname()[1])
 
 
-def _start_server(data_dir: Path, port: int) -> subprocess.Popen:
+def _start_server(
+    data_dir: Path, port: int, *, digest_budget: int | None = None
+) -> subprocess.Popen:
     executable = Path(sys.executable).with_name("aodev")
     log_file = data_dir / "server.log"
+    env = {key: value for key, value in os.environ.items() if not key.startswith("AODEV_")}
+    if digest_budget is not None:
+        env["AODEV_MEMORY_DIGEST_BUDGET_BYTES"] = str(digest_budget)
     return subprocess.Popen(
         [
             str(executable),
@@ -48,7 +53,7 @@ def _start_server(data_dir: Path, port: int) -> subprocess.Popen:
             "ERROR",
         ],
         cwd=REPO_ROOT,
-        env={key: value for key, value in os.environ.items() if not key.startswith("AODEV_")},
+        env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -177,7 +182,7 @@ def test_cli_and_restarted_server_recall_the_same_memory(tmp_path: Path) -> None
         [
             str(executable),
             "run",
-            "azurite",
+            "What is on the specimen shelf?",
             "--data-dir",
             str(data_dir),
             "--log-file",
@@ -201,7 +206,9 @@ def test_cli_and_restarted_server_recall_the_same_memory(tmp_path: Path) -> None
                 _wait_for_server(client, process)
                 session = client.post("/sessions", json={"backend_id": "stub"})
                 assert session.status_code == 201, session.text
-                events = _turn_events(client, session.json()["id"], "azurite")
+                events = _turn_events(
+                    client, session.json()["id"], "What is on the specimen shelf?"
+                )
                 assert events[-1]["type"] == "turn.finished"
                 recall = next(event for event in events if event["type"] == "memory.recalled")
                 assert recall["author"] == {"kind": "memory", "id": "sqlite-memory"}
@@ -211,3 +218,43 @@ def test_cli_and_restarted_server_recall_the_same_memory(tmp_path: Path) -> None
                 assert recalled_texts(text) == [fact]
             finally:
                 _stop_server(process)
+
+    zero_env = {key: value for key, value in os.environ.items() if not key.startswith("AODEV_")}
+    zero_env["AODEV_MEMORY_DIGEST_BUDGET_BYTES"] = "0"
+    zero_cli = subprocess.run(
+        [
+            str(executable),
+            "run",
+            "What is on the specimen shelf?",
+            "--data-dir",
+            str(data_dir),
+            "--log-file",
+            str(tmp_path / "cli-zero.log"),
+        ],
+        cwd=REPO_ROOT,
+        env=zero_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert zero_cli.returncode == 0, zero_cli.stderr
+    assert recalled_texts(zero_cli.stdout) == []
+
+    port = _free_port()
+    with httpx.Client(base_url=f"http://127.0.0.1:{port}/v1", timeout=10) as client:
+        process = _start_server(data_dir, port, digest_budget=0)
+        try:
+            _wait_for_server(client, process)
+            session = client.post("/sessions", json={"backend_id": "stub"})
+            assert session.status_code == 201, session.text
+            events = _turn_events(client, session.json()["id"], "What is on the specimen shelf?")
+            assert events[-1]["type"] == "turn.finished"
+            assert all(event["type"] != "memory.recalled" for event in events)
+            response = next(event for event in events if event["type"] == "model.responded")
+            text = "".join(
+                part["text"] for part in response["message"]["content"] if part["type"] == "text"
+            )
+            assert recalled_texts(text) == []
+        finally:
+            _stop_server(process)

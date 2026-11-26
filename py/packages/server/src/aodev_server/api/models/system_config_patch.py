@@ -25,6 +25,15 @@ class Memory(BaseModel):
         description=("Absolute memory database path. Null removes the managed setting."),
         min_length=1,
     )
+    digest_budget_bytes: int | None = Field(
+        None,
+        description=(
+            "Budget for rendered memory in by"
+            "tes. Zero disables the digest. N"
+            "ull removes the managed setting."
+        ),
+        ge=0,
+    )
 
 
 class Logging(BaseModel):

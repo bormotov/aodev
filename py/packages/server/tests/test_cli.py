@@ -990,7 +990,7 @@ def test_ephemeral_leaves_no_database_file(tmp_path):
     )
     assert result.exit_code == 0
     assert result.stdout.strip()
-    assert recalled_texts(result.stdout) == ["[stub-memory] recalled query='hello' with limit=3"]
+    assert recalled_texts(result.stdout) == []
     assert not os.path.exists(db)
     assert not (tmp_path / "memory.db").exists()
 
@@ -1081,15 +1081,15 @@ def test_chat_uses_shared_memory_across_workspace_tool_rebuilds(tmp_path, monkey
         )
 
     asyncio.run(seed())
-    searches = []
-    search = SqliteMemoryStore.search
+    digest_reads = []
+    list_memory = SqliteMemoryStore.list
 
-    async def capture(self, text, limit, *, query):
-        matches = await search(self, text, limit, query=query)
-        searches.append((self, [record.text for record in matches]))
-        return matches
+    async def capture(self, limit, cursor=None, *, query):
+        page = await list_memory(self, limit, cursor, query=query)
+        digest_reads.append((self, [record.text for record in page.items]))
+        return page
 
-    monkeypatch.setattr(SqliteMemoryStore, "search", capture)
+    monkeypatch.setattr(SqliteMemoryStore, "list", capture)
     db = tmp_path / "override" / "sessions.db"
     args = [
         "--data-dir",
@@ -1101,20 +1101,18 @@ def test_chat_uses_shared_memory_across_workspace_tool_rebuilds(tmp_path, monkey
         "--log-file",
         str(tmp_path / "aodev.log"),
     ]
-    result = runner.invoke(cli.app, ["chat", *args], input="sencha\ngyokuro\n")
+    result = runner.invoke(cli.app, ["chat", *args], input="hello\ngoodbye\n")
     assert result.exit_code == 0, result.output
     assert set(recalled_texts(result.stdout)) == {"sencha gyokuro are green teas"}
-    assert len(searches) == 2 and searches[0][0] is searches[1][0]
-    assert [texts for _, texts in searches] == [["sencha gyokuro are green teas"]] * 2
+    assert len(digest_reads) == 2 and digest_reads[0][0] is digest_reads[1][0]
+    assert [texts for _, texts in digest_reads] == [["sencha gyokuro are green teas"]] * 2
     assert db.exists()
     assert not (db.parent / "memory.db").exists()
 
     snapshot = path.read_bytes()
     ephemeral = runner.invoke(cli.app, ["run", "sencha", *args, "--ephemeral"])
     assert ephemeral.exit_code == 0, ephemeral.output
-    assert recalled_texts(ephemeral.stdout) == [
-        "[stub-memory] recalled query='sencha' with limit=3"
-    ]
+    assert recalled_texts(ephemeral.stdout) == []
     assert path.read_bytes() == snapshot
 
 

@@ -20,7 +20,6 @@ from aodev_core.authors import agent_author, runtime_author
 from aodev_core.domain import (
     AgentConfig,
     Author,
-    MemoryMode,
     Message,
     Session,
     SkillContext,
@@ -39,10 +38,10 @@ from aodev_core.events import (
     TurnFinished,
 )
 from aodev_core.loop import AgentLoop
-from aodev_core.memory import MemoryService
+from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES, MemoryService
 from aodev_core.protocols import (
     InferenceBackend,
-    MemoryRecall,
+    MemoryList,
     SessionStore,
     ToolRegistry,
     TurnStore,
@@ -127,9 +126,9 @@ class TurnRunner:
         backends: Mapping[str, InferenceBackend],
         tools: ToolRegistry | None = None,
         integrations: IntegrationService | None = None,
-        memory: MemoryRecall | None = None,
+        memory: MemoryList | None = None,
         memory_tools_enabled: bool = True,
-        default_memory_mode: MemoryMode = MemoryMode.relevant,
+        memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
         workspace_root: Path | None = None,
         skill_context: SkillContext | None = None,
         skill_workspace_roots: tuple[Path, ...] = (),
@@ -149,7 +148,7 @@ class TurnRunner:
         self._memory_tools_service = (
             memory if memory_tools_enabled and isinstance(memory, MemoryService) else None
         )
-        self._default_memory_mode = default_memory_mode
+        self._memory_digest_budget_bytes = memory_digest_budget_bytes
         self._workspace_root = workspace_root
         self._skill_context = resolve_skill_context(workspace_root, skill_context)
         self._skill_workspace_roots = project_workspace_roots(
@@ -380,9 +379,9 @@ class TurnRunner:
                 tools=tools,
                 clock=self._clock,
                 ids=self._ids,
-                default_memory_mode=self._default_memory_mode,
                 workspace_id=self._skill_context.workspace_id,
                 memory_tools_service=self._memory_tools_service,
+                memory_digest_budget_bytes=self._memory_digest_budget_bytes,
             )
             terminal_event = None
             async for core_event in loop.run(

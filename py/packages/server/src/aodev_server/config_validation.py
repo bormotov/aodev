@@ -188,7 +188,7 @@ def validate_file_options(data: Any, *, patch: bool = False, verify_paths: bool 
             logger.level(level)
         except ValueError:
             raise ConfigOptionError(("logging", "level"), "unknown log level") from None
-    for section in ("storage", "logging", "server", "workspace", "disk_skills"):
+    for section in ("storage", "memory", "logging", "server", "workspace", "disk_skills"):
         for key, value in known.get(section, {}).items():
             if value is None:
                 continue

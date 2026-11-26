@@ -27,9 +27,6 @@ from aodev_core.domain import (
     Done,
     GenerationInfo,
     MemoryContext,
-    MemoryMode,
-    MemoryQuery,
-    MemoryRecord,
     MemoryToolName,
     Message,
     ReasoningDelta,
@@ -68,13 +65,18 @@ from aodev_core.events import (
     TurnStarted,
 )
 from aodev_core.inference import CompletionAccumulator
-from aodev_core.memory import MEMORY_RECALL_LIMIT, MemoryPromptMessage, MemoryService, render_memory
+from aodev_core.memory import (
+    DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
+    MemoryPromptMessage,
+    MemoryService,
+    read_memory_digest,
+)
 from aodev_core.memory_tools import MemoryTool
 from aodev_core.protocols import (
     Clock,
     IdGenerator,
     InferenceBackend,
-    MemoryRecall,
+    MemoryList,
     ProjectStore,
     SessionStore,
     Tool,
@@ -99,19 +101,19 @@ class AgentLoop:
         self,
         backend: InferenceBackend,
         sessions: SessionStore,
-        memory: MemoryRecall,
+        memory: MemoryList,
         tools: ToolRegistry,
         clock: Clock | None = None,
         ids: IdGenerator | None = None,
         *,
-        default_memory_mode: MemoryMode = MemoryMode.relevant,
+        memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
         workspace_id: str | None = None,
         memory_tools_service: MemoryService | None = None,
     ) -> None:
         self._backend = backend
         self._sessions = sessions
         self._memory = memory
-        self._default_memory_mode = default_memory_mode
+        self._memory_digest_budget_bytes = memory_digest_budget_bytes
         self._workspace_id = workspace_id
         self._memory_tools_service = memory_tools_service
         self._tools = tools
@@ -228,36 +230,33 @@ class AgentLoop:
                 )
                 return
 
-        recall_author = self._memory.author
         user_id = user_message.author.id if user_message.author is not None else None
         memory_context = MemoryContext(workspace_id, session.project_id, agent.id, user_id)
-        query = MemoryQuery(memory_context, mode=self._default_memory_mode)
-        try:
-            records = tuple(
-                await self._memory.search(
-                    user_message.text,
-                    MEMORY_RECALL_LIMIT,
-                    query=query,
+        digest = ""
+        if self._memory_digest_budget_bytes:
+            recall_author = self._memory.author
+            try:
+                records, digest = await read_memory_digest(
+                    self._memory, memory_context, self._memory_digest_budget_bytes
                 )
-            )
-        except asyncio.CancelledError:
-            raise
-        except BackendError as exc:
-            yield self._failure(
-                log,
-                TurnFailureReason.BACKEND_ERROR,
-                _failure_detail(exc),
-                error_kind=exc.kind,
-                source=recall_author,
-            )
-            return
-        except Exception as exc:
-            yield self._failure(
-                log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc), source=recall_author
-            )
-            return
-        yield MemoryRecalled(records=records, author=recall_author)
-        log.info("memory recalled records={}", len(records))
+            except asyncio.CancelledError:
+                raise
+            except BackendError as exc:
+                yield self._failure(
+                    log,
+                    TurnFailureReason.BACKEND_ERROR,
+                    _failure_detail(exc),
+                    error_kind=exc.kind,
+                    source=recall_author,
+                )
+                return
+            except Exception as exc:
+                yield self._failure(
+                    log, TurnFailureReason.STORAGE_ERROR, _failure_detail(exc), source=recall_author
+                )
+                return
+            yield MemoryRecalled(records=records, author=recall_author)
+            log.info("memory recalled records={}", len(records))
 
         system_prompt = agent.system_prompt
         memory_service = self._memory_tools_service
@@ -310,7 +309,7 @@ class AgentLoop:
                 return
 
             steps += 1
-            prompt = self._build_prompt(system_prompt, records, messages)
+            prompt = self._build_prompt(system_prompt, digest, messages)
             yield ModelRequested(step=steps, message_count=len(prompt), author=author)
             log.info("model requested step={} message_count={}", steps, len(prompt))
 
@@ -740,7 +739,7 @@ class AgentLoop:
     def _build_prompt(
         self,
         system_prompt: str,
-        records: Sequence[MemoryRecord],
+        digest: str,
         history: Sequence[Message],
     ) -> tuple[Message, ...]:
         messages: list[Message] = []
@@ -751,11 +750,11 @@ class AgentLoop:
                     content=(TextPart(system_prompt),),
                 )
             )
-        if records:
+        if digest:
             messages.append(
                 MemoryPromptMessage(
                     id=self._ids.new_id(),
-                    content=(TextPart(render_memory(records)),),
+                    content=(TextPart(digest),),
                 )
             )
         for message in history:

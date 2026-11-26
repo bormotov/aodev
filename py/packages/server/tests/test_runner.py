@@ -212,7 +212,6 @@ def _build_runner(
     settings=None,
     tools=None,
     workspace_root=None,
-    default_memory_mode=MemoryMode.relevant,
 ) -> TurnRunner:
     return TurnRunner(
         store=store,
@@ -220,7 +219,6 @@ def _build_runner(
         backends=backends or {},
         tools=tools if tools is not None else FakeTools(),
         workspace_root=workspace_root,
-        default_memory_mode=default_memory_mode,
         clock=clock or _utc_clock(),
         ids=Uuid4IdGenerator(),
         settings=settings or _settings(),
@@ -948,10 +946,7 @@ async def test_disk_skill_is_turn_scoped_and_reloaded_on_next_turn(tmp_path, mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("default_scope", [MemoryMode.relevant, MemoryMode.all])
-async def test_reopened_project_and_projectless_sessions_use_server_context(
-    tmp_path, monkeypatch, default_scope
-):
+async def test_reopened_project_and_projectless_sessions_use_server_context(tmp_path, monkeypatch):
     workspace = tmp_path / "workspace"
     project_root = workspace / "project"
     skill_file = project_root / ".agents/skills/guide.md"
@@ -992,11 +987,11 @@ async def test_reopened_project_and_projectless_sessions_use_server_context(
 
     reopened = SqliteSessionStore(path)
     backend = CapturingBackend()
-    recalls = []
-    stub_search = StubMemory.search
+    digest_queries = []
+    stub_list = StubMemory.list
 
-    async def record_search(self, text, limit, *, query):
-        recalls.append(
+    async def record_list(self, limit, cursor=None, *, query):
+        digest_queries.append(
             (
                 query.context.workspace_id,
                 query.context.project_id,
@@ -1005,14 +1000,13 @@ async def test_reopened_project_and_projectless_sessions_use_server_context(
                 query.mode,
             )
         )
-        return await stub_search(self, text, limit, query=query)
+        return await stub_list(self, limit, cursor, query=query)
 
-    monkeypatch.setattr(StubMemory, "search", record_search)
+    monkeypatch.setattr(StubMemory, "list", record_list)
     runner = _build_runner(
         store=reopened,
         backends={"stub": backend},
         workspace_root=workspace,
-        default_memory_mode=default_scope,
     )
     project_turn = await runner.start_turn(
         project_session.id,
@@ -1034,10 +1028,10 @@ async def test_reopened_project_and_projectless_sessions_use_server_context(
     assert (await _wait_for_terminal(runner, directoryless_turn.id)).status == "finished"
     directoryless_prompt = "\n".join(message.text for message in backend.requests[2].messages)
     assert "Project instructions" not in directoryless_prompt
-    assert recalls == [
-        (context.workspace_id, project.id, agent.id, "viewer", default_scope),
-        (context.workspace_id, None, agent.id, None, default_scope),
-        (context.workspace_id, project.id, agent.id, None, default_scope),
+    assert digest_queries == [
+        (context.workspace_id, project.id, agent.id, "viewer", MemoryMode.relevant),
+        (context.workspace_id, None, agent.id, None, MemoryMode.relevant),
+        (context.workspace_id, project.id, agent.id, None, MemoryMode.relevant),
     ]
     await runner.shutdown(grace_seconds=0)
     await reopened.aclose()

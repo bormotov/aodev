@@ -15,13 +15,12 @@ from pathlib import Path
 from aodev_core.domain import (
     AgentConfig,
     BackendConfig,
-    MemoryMode,
     SkillContext,
     ToolMode,
 )
 from aodev_core.integrations import compose_integrations
 from aodev_core.loop import AgentLoop
-from aodev_core.memory import MemoryService
+from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES, MemoryService
 from aodev_core.protocols import (
     Clock,
     IdGenerator,
@@ -190,8 +189,8 @@ def build_loop(
     tools: ToolRegistry | None = None,
     workspace_root: Path | None = None,
     edit_enabled: bool = False,
-    default_memory_mode: MemoryMode = MemoryMode.relevant,
     workspace_id: str | None = None,
+    memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
 ) -> AgentLoop:
     """Build an :class:`aodev_core.loop.AgentLoop` over the shared services.
 
@@ -209,7 +208,7 @@ def build_loop(
         tools=tools,
         clock=services.clock,
         ids=services.ids,
-        default_memory_mode=default_memory_mode,
         workspace_id=workspace_id,
         memory_tools_service=services.memory,
+        memory_digest_budget_bytes=memory_digest_budget_bytes,
     )

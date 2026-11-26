@@ -42,9 +42,12 @@ n_gpu_layers = -1
 # Optional memory database location. Regular CLI and server turns use this file.
 # The default is memory.db in the resolved data directory. Use an absolute path
 # distinct from the session database. AODEV_MEMORY_PATH overrides file settings.
-# A staged edit takes effect after restart and leaves the previous file in place.
+# The contextual digest defaults to 2048 rendered UTF-8 bytes and can be disabled
+# with zero. AODEV_MEMORY_DIGEST_BUDGET_BYTES overrides file settings. Managed
+# edits take effect after restart and leave the previous file in place.
 # [memory]
 # path = "/var/lib/aodev/memory.db"
+# digest_budget_bytes = 2048
 
 # HTTP API server settings. The server binds loopback by default and refuses a
 # non-loopback bind when authentication is disabled.

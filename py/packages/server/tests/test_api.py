@@ -1681,7 +1681,7 @@ def test_memory_recall_failure_source_is_persisted():
     class FailingMemory(StubMemory):
         author = Author(kind="memory", id="test-memory")
 
-        async def search(self, text, limit, *, query):
+        async def list(self, limit, cursor=None, *, query):
             raise RuntimeError("recall unavailable")
 
     backend = FakeBackend(completions=[Completion(content="must not run")])
@@ -2724,11 +2724,11 @@ def test_turn_memory_tools_use_captured_context_and_selection(
 
 
 def test_managed_memory_tool_is_shared_with_cli_on_resumed_session(tmp_path, monkeypatch):
-    from typer.testing import CliRunner
     from aodev_core.domain import Done, TextDelta, ToolCall, ToolCallChunk
     from aodev_inference import StubInferenceBackend
     from aodev_server import cli
     from aodev_store import SqliteSessionStore
+    from typer.testing import CliRunner
 
     database = tmp_path / "sessions.db"
     memory_path = tmp_path / "data" / "memory.db"

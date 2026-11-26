@@ -37,6 +37,31 @@ def test_memory_path_uses_layered_configuration(tmp_path: Path) -> None:
         assert not (tmp_path / filename).exists()
 
 
+def test_memory_digest_budget_defaults_and_environment_source(tmp_path: Path) -> None:
+    managed = tmp_path / "aodev.toml"
+    managed.write_text("[memory]\ndigest_budget_bytes = 512\n", encoding="utf-8")
+    for env, expected, source in (
+        ({}, 512, "managed"),
+        ({"AODEV_MEMORY_DIGEST_BUDGET_BYTES": "0"}, 0, "env"),
+    ):
+        resolved = resolve_configuration(data_dir=tmp_path, environ=env, cwd=tmp_path)
+        option = next(
+            o
+            for o in build_system_config(resolved).options
+            if o.key == ["memory", "digest_budget_bytes"]
+        )
+        assert (option.value, option.source) == (expected, source)
+
+    managed.unlink()
+    resolved = resolve_configuration(data_dir=tmp_path, environ={}, cwd=tmp_path)
+    option = next(
+        o
+        for o in build_system_config(resolved).options
+        if o.key == ["memory", "digest_budget_bytes"]
+    )
+    assert (option.value, option.source) == (2048, "default")
+
+
 def test_forced_unsupported_platform_reports_disabled_component(tmp_path: Path) -> None:
     """A forced unsupported-platform outcome reports a disabled component."""
     backend = apple_fm_factory(

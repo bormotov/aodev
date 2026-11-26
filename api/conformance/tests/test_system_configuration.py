@@ -466,3 +466,63 @@ def test_patch_system_config_backend_enabled_is_revision_checked(writable_config
         if item["key"] == ["enabled"] and item.get("backend_id") == backend_id
     )
     assert "pending_value" not in reset_row
+
+
+def test_patch_system_config_stages_memory_digest_budget(writable_config) -> None:
+    if os.environ.get("CONFORMANCE_CONFIG_WRITE") != "1":
+        pytest.skip("set CONFORMANCE_CONFIG_WRITE=1 for a disposable regular server")
+
+    key = ["memory", "digest_budget_bytes"]
+    baseline = writable_config.get("system/config")
+    assert baseline.status_code == 200, baseline.text
+    tag = baseline.headers["ETag"]
+    for invalid in (-1, 0.5, True, "2048"):
+        response = writable_config.patch(
+            "system/config",
+            json={"memory": {"digest_budget_bytes": invalid}},
+            headers={"If-Match": tag},
+        )
+        assert response.status_code == 400, response.text
+        assert response.json()["code"] == "validation_error"
+        assert "digest_budget_bytes" in " ".join(response.json()["errors"])
+        unchanged = writable_config.get("system/config")
+        assert unchanged.headers["ETag"] == tag
+        assert unchanged.json() == baseline.json()
+
+    options = {tuple(row["key"]): row for row in baseline.json()["options"]}
+    running = options[tuple(key)]
+    assert type(running["value"]) is int and running["value"] >= 0, running
+    current_values = (running["value"], running.get("pending_value"))
+    budget = next(value for value in (0, 1, 2) if value not in current_values)
+    edits = {"memory": {"digest_budget_bytes": budget}}
+    response = writable_config.patch("system/config", json=edits, headers={"If-Match": tag})
+    assert response.status_code == 200, response.text
+    new_tag = response.headers["ETag"]
+    assert new_tag != tag
+    result = response.json()
+    jsonschema.validate(
+        result, _load_schema("system_config_patch_result"), registry=SCHEMA_REGISTRY
+    )
+    expected = {
+        "key": key,
+        "stored_value": budget,
+        "effective_value": running["value"],
+        "restart_required": True,
+    }
+    source = running["source"]
+    if source in {"env", "cli"} or source.startswith("config:"):
+        expected["overridden_by"] = source
+    assert result["changes"] == [expected]
+
+    current = writable_config.get("system/config")
+    assert current.headers["ETag"] == new_tag
+    current_options = {tuple(row["key"]): row for row in current.json()["options"]}
+    assert current_options[tuple(key)] == {**running, "pending_value": budget}
+
+    response = writable_config.patch(
+        "system/config",
+        json={"memory": {"digest_budget_bytes": None}},
+        headers={"If-Match": new_tag},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["changes"] == [{**expected, "stored_value": None}]

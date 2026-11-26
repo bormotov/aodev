@@ -20,10 +20,43 @@ from aodev_core.domain import (
     ToolCall,
 )
 from aodev_core.errors import MemoryNotFound, StorageError
-from aodev_core.memory import MemoryService, MemoryWriteContext
+from aodev_core.memory import MemoryService, MemoryWriteContext, read_memory_digest, render_memory
 from aodev_core.memory_tools import MemoryTool
 from aodev_core.protocols import Memory
 from aodev_store import SqliteMemoryStore, SqliteSessionStore, memory_sqlite
+
+
+async def test_digest_uses_active_contextual_entries_in_update_order(tmp_path: Path) -> None:
+    memory = SqliteMemoryStore(tmp_path / "memory.db")
+    old = "2026-01-01T00:00:00.000000+00:00"
+    new = "2026-01-02T00:00:00.000000+00:00"
+    scopes = (
+        MemoryScope(),
+        MemoryScope(MemoryScopeKind.workspace, "workspace"),
+        MemoryScope(MemoryScopeKind.project, "project"),
+        MemoryScope(MemoryScopeKind.agent, "agent"),
+        MemoryScope(MemoryScopeKind.user, "user"),
+    )
+    records = [
+        (await memory.add_if_absent(MemoryInput(f"fact {i}", scope), timestamp=old)).record
+        for i, scope in enumerate(scopes)
+    ]
+    deleted = await memory.add_if_absent(MemoryInput("deleted fact"), timestamp=new)
+    await memory.delete(deleted.record.id)
+    for scope in scopes[1:]:
+        unrelated = MemoryScope(scope.kind, "unrelated")
+        await memory.add_if_absent(MemoryInput("unrelated fact", unrelated), timestamp=new)
+
+    updated = await memory.update(records[1].id, MemoryPatch(text="updated fact"), timestamp=new)
+    expected = (updated, *sorted([records[0], *records[2:]], key=lambda record: record.id))
+    context = MemoryContext("workspace", "project", "agent", "user")
+    assert await read_memory_digest(memory, context, 2048) == (expected, render_memory(expected))
+
+    unbound = (records[0],)
+    assert await read_memory_digest(memory, MemoryContext(), 2048) == (
+        unbound,
+        render_memory(unbound),
+    )
 
 
 async def test_memory_initializes_concurrently_without_touching_stub_installation(

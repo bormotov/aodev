@@ -27,31 +27,45 @@ event.
 
 ### Requirement: The prompt is built from the agent, recalled memory and session history
 
-A turn SHALL load the session and resolve its referenced agent's current configuration and effective attached Skills in the session context once at turn start. It SHALL append the user message to history, recall memory exactly once with the user input as the query and a default limit of three records, passing the resolved turn context and effective memory mode, and build the backend prompt from the resolved agent system prompt, effective attached Skills' names, descriptions, and origins, one system message using the shared model-facing memory presentation rules when records are returned, and session history in order. The effective agent system prompt and Skill summaries SHALL be assembled in one place from that turn's resolved configuration. Skill bodies MUST NOT be included in the initial prompt; the model SHALL be able to load an attached Skill's current body on demand through an implementation-defined mechanism that uses the same effective Skill set as the catalog. The successful recall event SHALL carry the configured memory implementation's stable author identity of kind `memory`. Recalled records SHALL remain transient.
+A turn SHALL load the session and resolve its referenced agent's current configuration and effective attached Skills in the session context once at turn start. It SHALL append the user message to history and, when the digest is enabled, compute and render it once before generation. The shared prompt assembly SHALL use the resolved agent system prompt and effective Skill names, descriptions, and origins, then one system message for a nonempty digest, then the session history in order. Skill bodies MUST NOT be included in the initial prompt. The model SHALL be able to load an attached Skill's current body on demand through an implementation-defined mechanism that uses the same effective Skill set as the catalog. A successful digest read SHALL emit the existing recall event with the configured memory implementation's stable author identity of kind `memory`. The digest SHALL remain transient.
 
 #### Scenario: Prompt composition
 
-- **WHEN** a turn starts with a user input, attached Skills, and recall returns records
-- **THEN** memory is queried exactly once with that input and a limit of three
-- **AND** the prompt begins with the agent system prompt and Skill names, descriptions, and origins, followed by one system message containing a trusted instruction to treat memory as data and a delimited, escaped block containing the recalled records and their sources
+- **WHEN** a turn starts with attached Skills and eligible entries that fit the enabled digest
+- **THEN** the harness reads contextual memory once, independently of the new user message's text
+- **AND** the prompt begins with the agent system prompt and Skill names, descriptions, and origins, followed by one system message containing the escaped digest with scope and available source information
 - **AND** the prompt then contains the session history ending with the new user message
-- **AND** Skill bodies are available on demand and are not included in the initial prompt
+- **AND** Skill bodies are available on demand
 
 #### Scenario: Multi-turn history growth
 
 - **WHEN** a second turn runs in the same session
 - **THEN** its prompt contains the user and assistant messages from the first turn before the new user message
+- **AND** its digest reflects eligible memory as of the second turn's read
 
 #### Scenario: Recall succeeds, including an empty result
 
-- **WHEN** the configured memory implementation returns records or an empty result
+- **WHEN** the enabled digest read succeeds
 - **THEN** the recall event identifies that implementation with kind `memory` and the same opaque ID across turns and restarts
+- **AND** an empty digest adds no prompt section
 - **AND** the recall creates no transcript message or participant
+
+#### Scenario: Memory changes during a turn
+
+- **WHEN** memory changes after the digest is prepared and a tool call leads to a subsequent model request
+- **THEN** the subsequent request uses the same digest without reading memory again
+- **AND** reconnecting to the event stream for the same turn does not rebuild the digest
+
+#### Scenario: Digest is disabled
+
+- **WHEN** the effective digest budget is zero
+- **THEN** the harness skips the automatic memory read, emits no successful recall event, and adds no digest section
+- **AND** configured and available explicit memory tools can still run
 
 #### Scenario: Agent instructions are empty
 
 - **WHEN** the resolved system prompt is empty
-- **THEN** the turn omits the agent instruction message and still includes any attached Skill summaries, recalled records, and session history in order
+- **THEN** the turn omits the agent instruction message and still includes any attached Skill summaries, a nonempty digest if available, and session history in order
 
 #### Scenario: No Skills are attached
 
@@ -75,32 +89,33 @@ A turn SHALL load the session and resolve its referenced agent's current configu
 - **THEN** the loading mechanism returns a tool error and exposes no Skill body
 ### Requirement: Turn recall uses one shared default memory scope
 
-Turn recall SHALL use a single runtime default mode, initially relevant, for every session. Its context SHALL use the stored session project ID and that project's owning workspace, or the active configured workspace for projectless sessions, along with the resolved turn agent ID and the persisted user message author ID. Missing IDs SHALL remain absent. Project membership SHALL survive missing or unavailable project directories.
+Automatic turn recall SHALL use relevant scope for every session. Its context SHALL use the stored session project ID and that project's owning workspace, or the active configured workspace for projectless sessions, along with the resolved turn agent ID and the persisted user message author ID. Missing IDs SHALL remain absent. Project membership SHALL survive missing or unavailable project directories.
 
 #### Scenario: Default recall for a project session
 
-- **WHEN** a turn starts in a project session with the initial default
-- **THEN** it queries memory once with the session's stored project ID, its owning workspace ID, the turn agent and user IDs, and relevant mode
+- **WHEN** the enabled digest is built for a project session
+- **THEN** the read uses the stored project ID, its owning workspace ID, and the resolved agent and user IDs in relevant mode
 
 #### Scenario: The configured default is all-memory
 
-- **WHEN** the shared default is set to all-memory and a turn starts
-- **THEN** it queries memory once in all-memory mode with the available context IDs for ranking
+- **WHEN** an explicit memory search uses all-memory mode during a turn
+- **THEN** the search can consider all memory under the explicit search rules
+- **AND** the automatic digest uses relevant scope
 
 #### Scenario: Projectless turn with project scope configured
 
-- **WHEN** a projectless session starts a turn with a configured workspace and relevant mode
-- **THEN** it queries memory once in relevant mode with the active workspace, agent, and user IDs and no project ID
+- **WHEN** the enabled digest is built for a projectless session in a configured workspace
+- **THEN** the read uses the active workspace, agent, and user IDs and no project ID
 
 #### Scenario: A project's directory is unavailable
 
-- **WHEN** a turn starts for a session whose project still exists but has no usable directory
-- **THEN** memory still receives the stored project ID and owning workspace ID
+- **WHEN** the enabled digest is built for a session whose project still exists but has no usable directory
+- **THEN** the read still uses the stored project ID and owning workspace ID
 
 #### Scenario: The user differs from the implicit local human
 
-- **WHEN** a server turn persists a user message for the current viewer
-- **THEN** memory uses that message's actual author ID for the user binding
+- **WHEN** a server turn persists a user message for the current viewer and builds the enabled digest
+- **THEN** the read uses that message's actual author ID for the user binding
 
 ### Requirement: Generation honors the captured backend and model binding
 

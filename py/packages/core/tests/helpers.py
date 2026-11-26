@@ -189,6 +189,7 @@ class FakeMemory:
         self.records = tuple(records)
         self.error = error
         self.recalls: list[tuple[str, int, MemoryQuery]] = []
+        self.list_calls: list[tuple[int, str | None, MemoryQuery]] = []
         self.remembered: list[MemoryInput] = []
 
     async def add(self, entry: MemoryInput) -> MemoryRecord:
@@ -226,7 +227,10 @@ class FakeMemory:
     async def list(
         self, limit: int, cursor: str | None = None, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
     ) -> Page[MemoryRecord]:
-        raise AssertionError("unexpected memory list")
+        self.list_calls.append((limit, cursor, query))
+        if self.error is not None:
+            raise self.error
+        return Page(items=self.records[:limit])
 
 
 class RecordingTool:

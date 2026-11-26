@@ -60,7 +60,11 @@ from aodev_core.errors import (
     SkillNotFound,
     StorageError,
 )
-from aodev_core.memory import MemoryService, MemoryWriteContext
+from aodev_core.memory import (
+    DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
+    MemoryService,
+    MemoryWriteContext,
+)
 from aodev_core.protocols import (
     AgentStore,
     BackendModelCatalog,
@@ -666,7 +670,7 @@ def create_app(
     write_enabled: bool = False,
     memory_obj: Memory | None = None,
     memory_tools_enabled: bool = True,
-    default_memory_mode: MemoryMode = MemoryMode.relevant,
+    memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
     config_snapshot: ConfigSnapshot | None = None,
     system_config: SystemConfig | None = None,
     system_config_sources: SystemConfigSources | None = None,
@@ -710,7 +714,7 @@ def create_app(
         backends=backends,
         memory=memory_service,
         memory_tools_enabled=memory_tools_enabled,
-        default_memory_mode=default_memory_mode,
+        memory_digest_budget_bytes=memory_digest_budget_bytes,
         tools=tools,
         integrations=integrations,
         workspace_root=workspace_root,

@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from aodev_core.domain import AgentConfig, MemoryMode, SkillContext
+from aodev_core.domain import AgentConfig, SkillContext
 from aodev_core.loop import AgentLoop
+from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES
 from aodev_core.protocols import Memory
 from aodev_store import StubMemory
 
@@ -56,7 +57,7 @@ async def build_graph(
     skill_context: SkillContext | None = None,
     skill_workspace_roots: tuple[Path, ...] = (),
     memory: Memory | None = None,
-    default_memory_mode: MemoryMode = MemoryMode.relevant,
+    memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
 ) -> Graph:
     """Build the agent graph from a resolved backend configuration.
 
@@ -109,8 +110,8 @@ async def build_graph(
         tools=tools,
         system_prompt=system_prompt,
         max_steps=max_steps,
-        default_memory_mode=default_memory_mode,
         workspace_id=default.workspace_id,
+        memory_digest_budget_bytes=memory_digest_budget_bytes,
     )
     return Graph(
         loop=loop,

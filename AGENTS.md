@@ -143,17 +143,20 @@ Rules for changing the API contract:
   at restart and leave the previous database file in place. Records carry scope, source agent and
   session IDs when known, and metadata.
   Internal session writes default to the stored project or to system scope for projectless sessions.
-  The runtime defaults to relevant recall for every session, including system, matching workspace
-  and project, and independently matching agent or user entries. Explicit all-memory mode ranks the
+  The runtime defaults to a contextual memory digest for every session, including system entries,
+  matching workspace and project entries, and independently matching agent or user entries. It
+  includes whole escaped entries ordered by descending update time and ascending ID, within the
+  configurable `memory.digest_budget_bytes` limit (default 2048 UTF-8 bytes, zero disables it);
+  `AODEV_MEMORY_DIGEST_BUDGET_BYTES` overrides file settings. Explicit all-memory mode ranks the
   current project first, then matching workspace, agent and user entries. Deleted entries are hidden
-  by default. Automatic recall only reads memory. With durable memory and a tool-capable backend,
+  by default. Automatic digesting only reads memory. With durable memory and a tool-capable backend,
   a regular CLI or server turn can invoke the individually selected `memory_search`, `memory_read`,
   `memory_add`, `memory_update`, and `memory_delete` tools. Existing and new agents default to
   an empty selection. The tools use session-derived context. Search can widen to all memory for
   one call. Direct reads and mutations use relevant scope. Adding an entry can select a scope
   level whose binding is available in the session. The store deduplicates exact active text in
   that scope. Updates preserve scope and provenance, and deletion is soft. Returned entry data
-  uses the same escaped memory block as recall. Ephemeral CLI and conformance turns use
+  uses the same escaped memory block as the digest. Ephemeral CLI and conformance turns use
   deterministic stub memory and do not expose the memory tools.
   The optional `memory-scope-filter` capability adds exact stored scope binding filters to the
   authenticated Memory list and search operations, independently of contextual recall.

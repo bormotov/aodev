@@ -1796,6 +1796,12 @@ export interface components {
             storage?: {
                 path?: string | null;
             };
+            memory?: {
+                /** @description Absolute memory database path. Null removes the managed setting. */
+                path?: string | null;
+                /** @description Budget for rendered memory in bytes. Zero disables the digest. Null removes the managed setting. */
+                digest_budget_bytes?: number | null;
+            };
             logging?: {
                 file?: string | null;
                 level?: string | null;

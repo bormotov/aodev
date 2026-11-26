@@ -21,8 +21,9 @@ from aodev_core.domain import (
     CompletionChunk,
     CompletionRequest,
     Done,
+    MemoryAddResult,
     MemoryContext,
-    MemoryMode,
+    MemoryInput,
     MemoryQuery,
     MemoryRecord,
     Message,
@@ -59,8 +60,13 @@ from aodev_core.events import (
     TurnStarted,
 )
 from aodev_core.logging import setup_logging
-from aodev_core.loop import MEMORY_RECALL_LIMIT, AgentLoop
-from aodev_core.memory import MemoryPromptMessage, render_memory
+from aodev_core.loop import AgentLoop
+from aodev_core.memory import (
+    DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
+    MemoryPromptMessage,
+    MemoryService,
+    render_memory,
+)
 from aodev_core.protocols import InferenceBackend
 from aodev_core.protocols import ToolRegistry as ToolRegistryProtocol
 from aodev_core.tools import StubTool, ToolRegistry
@@ -84,7 +90,8 @@ def build_loop(
     tools: ToolRegistryProtocol | None = None,
     clock: FakeClock | None = None,
     ids: SequentialIds | None = None,
-    default_memory_mode: MemoryMode = MemoryMode.relevant,
+    memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
+    memory_tools_service: MemoryService | None = None,
     workspace_id: str | None = None,
 ) -> AgentLoop:
     return AgentLoop(
@@ -94,7 +101,8 @@ def build_loop(
         tools=tools or FakeToolRegistry(),
         clock=clock or FakeClock(),
         ids=ids or SequentialIds(),
-        default_memory_mode=default_memory_mode,
+        memory_digest_budget_bytes=memory_digest_budget_bytes,
+        memory_tools_service=memory_tools_service,
         workspace_id=workspace_id,
     )
 
@@ -244,14 +252,10 @@ async def test_successful_turn_emits_events_and_composes_the_prompt() -> None:
         ModelResponded,
         TurnFinished,
     ]
-    assert memory.recalls == [
-        (
-            "hello",
-            MEMORY_RECALL_LIMIT,
-            MemoryQuery(MemoryContext(agent_id=agent.id, user_id="local-human")),
-        )
-    ]
-    assert memory.recalls[0][1] == 3
+    [(limit, cursor, query)] = memory.list_calls
+    assert limit > 0 and cursor is None
+    assert query == MemoryQuery(MemoryContext(agent_id=agent.id, user_id="local-human"))
+    assert memory.recalls == []
     recalled = next(event for event in events if isinstance(event, MemoryRecalled))
     assert recalled.author == memory.author
 
@@ -268,17 +272,13 @@ async def test_successful_turn_emits_events_and_composes_the_prompt() -> None:
 
 
 @pytest.mark.parametrize("project_id", ["project-a", None])
-@pytest.mark.parametrize("mode", [MemoryMode.relevant, MemoryMode.all])
-async def test_turn_recall_uses_stored_project_and_runtime_default(
+async def test_turn_digest_uses_stored_session_context(
     project_id: str | None,
-    mode: MemoryMode,
 ) -> None:
     backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
     store = FakeStore()
     memory = FakeMemory()
-    loop = build_loop(
-        backend, store=store, memory=memory, default_memory_mode=mode, workspace_id="workspace-a"
-    )
+    loop = build_loop(backend, store=store, memory=memory, workspace_id="workspace-a")
     agent = AgentConfig(id="agent-1", name="aodev")
     session = await store.create(agent, project_id=project_id)
     user = UserMessage(id="m1", content=(TextPart("fact"),), author=Author("human", "user-a"))
@@ -287,14 +287,65 @@ async def test_turn_recall_uses_stored_project_and_runtime_default(
 
     assert isinstance(events[-1], TurnFinished)
     workspace_id = "workspace-a" if project_id is None else None
-    assert memory.recalls == [
-        ("fact", 3, MemoryQuery(MemoryContext(workspace_id, project_id, agent.id, "user-a"), mode)),
-    ]
+    [(_, _, query)] = memory.list_calls
+    assert query == MemoryQuery(MemoryContext(workspace_id, project_id, agent.id, "user-a"))
     recalled = next(event for event in events if isinstance(event, MemoryRecalled))
     assert recalled.author == memory.author
     assert recalled.records == ()
     assert [message.role for message in backend.requests[0].messages] == ["user"]
     assert memory.remembered == []
+
+
+@pytest.mark.parametrize("digest_enabled", [True, False])
+async def test_memory_tool_write_only_refreshes_digest_on_next_turn(digest_enabled: bool) -> None:
+    class WritableMemory(FakeMemory):
+        async def add_if_absent(self, entry: MemoryInput, *, timestamp: str) -> MemoryAddResult:
+            record = await self.add(entry)
+            record = replace(record, created_at=timestamp, updated_at=timestamp)
+            self.records = (record, *self.records)
+            return MemoryAddResult(record, created=True)
+
+    initial = MemoryRecord("first", "existing fact", "created", "updated")
+    memory = WritableMemory([initial])
+    backend = ScriptedBackend(
+        Completion(
+            tool_calls=(ToolCall("call", "memory_add", {"text": "new fact"}),),
+        ),
+        Completion(content=(TextPart("first reply"),)),
+        Completion(content=(TextPart("second reply"),)),
+    )
+    store = FakeStore()
+    loop = build_loop(
+        backend,
+        store=store,
+        memory=memory,
+        memory_digest_budget_bytes=DEFAULT_MEMORY_DIGEST_BUDGET_BYTES if digest_enabled else 0,
+        memory_tools_service=MemoryService(memory),
+    )
+    agent = AgentConfig(id="agent", name="aodev", memory_tools=("memory_add",))
+    session = await store.create(agent)
+    first = [event async for event in loop.run(agent, session.id, user_input="hello")]
+    second = [event async for event in loop.run(agent, session.id, user_input="again")]
+
+    assert isinstance(first[-1], TurnFinished)
+    assert isinstance(second[-1], TurnFinished)
+    assert any(isinstance(event, ToolReturned) for event in first)
+    assert [entry.text for entry in memory.remembered] == ["new fact"]
+    prompts = [
+        [message.text for message in request.messages if isinstance(message, MemoryPromptMessage)]
+        for request in backend.requests
+    ]
+    if digest_enabled:
+        assert len(memory.list_calls) == 2
+        assert prompts == [
+            [render_memory([initial])],
+            [render_memory([initial])],
+            [render_memory(memory.records)],
+        ]
+    else:
+        assert memory.list_calls == []
+        assert prompts == [[], [], []]
+        assert not any(isinstance(event, MemoryRecalled) for event in first + second)
 
 
 async def test_second_turn_prompt_contains_the_first_exchange() -> None:
@@ -602,7 +653,7 @@ async def test_successful_turn_never_writes_to_memory() -> None:
     async for _ in loop.run(agent, session_id, user_input="hello"):
         pass
 
-    assert len(memory.recalls) == 1
+    assert len(memory.list_calls) == 1
     assert memory.remembered == []
 
 
