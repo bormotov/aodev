@@ -57,7 +57,7 @@
         "minLength": 2,
         "pattern": "^/"
       },
-      "description": "Requires skill-references. Replaces the full ordered attachment list. Use one attachment field per request."
+      "description": "Requires skill-references. Replaces the full ordered attachment list. Built-in references use /!/<encoded-name> when built-in-skills is advertised. Use one attachment field per request."
     },
     "memory_save_on_events": {
       "type": ["boolean", "null"],

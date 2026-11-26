@@ -18,6 +18,7 @@ from loguru import logger
 from pydantic import ValidationError
 
 from aodev_server.api.models.system_config_patch import (
+    DiskSkills,
     Logging,
     Memory,
     Server,
@@ -35,7 +36,7 @@ _FILE_FIELDS = {
     "logging": Logging.model_fields,
     "server": Server.model_fields,
     "workspace": Workspace.model_fields,
-    "disk_skills": {"workspace_roots": None, "project_roots": None},
+    "disk_skills": DiskSkills.model_fields,
 }
 _BACKEND_FIELDS = {
     "stub": _STUB_KEYS,
@@ -166,7 +167,7 @@ def validate_file_options(data: Any, *, patch: bool = False, verify_paths: bool 
         resolve_memory_path(memory_path, verify_path=verify_paths)
 
     disk_skills = known.get("disk_skills", {})
-    for field in ("workspace_roots", "project_roots"):
+    for field in DiskSkills.model_fields:
         roots = disk_skills.get(field) if isinstance(disk_skills, dict) else None
         if roots is None:
             continue

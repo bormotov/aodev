@@ -64,7 +64,7 @@
         "minLength": 2,
         "pattern": "^/"
       },
-      "description": "Requires skill-references. Ordered logical Skill attachments. Use one attachment field per request."
+      "description": "Requires skill-references. Ordered logical Skill attachments. Built-in references use /!/<encoded-name> when built-in-skills is advertised. Use one attachment field per request."
     },
     "memory_save_on_events": {
       "type": ["boolean", "null"],

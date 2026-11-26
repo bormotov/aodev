@@ -126,6 +126,7 @@ export const text = {
   diskSkillScope: (origin: string, scope: string) => `${origin} · ${scope}`,
   diskSkillSource: (layout: string, path: string) => `${layout} · ${path}`,
   workspaceScope: "Workspace",
+  builtInScope: "Built-in",
   projectScope: "Project",
   flatSkillSource: "Flat file",
   packageSkillSource: "Package",

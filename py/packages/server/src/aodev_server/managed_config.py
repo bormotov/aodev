@@ -155,7 +155,11 @@ def _defaults(data_dir: Path) -> dict[str, Any]:
             "web_palette": DEFAULT_SERVER_WEB_PALETTE,
         },
         "workspace": {"exec_enabled": False, "edit_enabled": False, "write_enabled": False},
-        "disk_skills": {"workspace_roots": [], "project_roots": []},
+        "disk_skills": {
+            "built_in_roots": [str(Path(__file__).resolve().with_name("built_in_skills"))],
+            "workspace_roots": [],
+            "project_roots": [],
+        },
         "backends": [
             {"id": "stub", "kind": "stub"},
             {
@@ -673,8 +677,9 @@ def resolve_configuration(
     values = copy.deepcopy(defaults)
     sources = {path: "built-in default" for path, _ in _leaves(defaults)}
     file_values = copy.deepcopy(defaults)
-    # A missing path follows the selected data directory on every startup.
+    # Keep installation- and data-relative defaults dynamic across launches.
     del file_values["memory"]
+    del file_values["disk_skills"]["built_in_roots"]
     reads: list[tuple[str, str]] = []
     snapshots: list[tuple[str, str]] = []
     changes: list[ConfigurationChange] = []
@@ -781,7 +786,8 @@ def resolve_configuration(
         {
             "memory": {
                 key: values["memory"][key] for key in ("digest_budget_bytes", "save_on_events")
-            }
+            },
+            "disk_skills": values["disk_skills"],
         }
     )
     startup_sources.append(StartupSource(kind="env", location=None, used=env_used))

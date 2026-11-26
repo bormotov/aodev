@@ -11,12 +11,20 @@ from aodev_core.skill_refs import SkillAttachment, SkillRef, managed_skill_paths
         (SkillRef("guide", "workspace"), "/workspace/guide"),
         (SkillRef("guide", "workspace", "project"), "/workspace/project/guide"),
         (SkillRef("guide", legacy=True), "/*/guide"),
+        (SkillRef("Built in / Guide", built_in=True), "/!/Built%20in%20%2F%20Guide"),
         (SkillRef("guide", managed_id="skill", legacy=True), "/*/guide~skill"),
     ],
 )
 def test_logical_skill_ref_round_trips(ref: SkillRef, path: str) -> None:
     assert str(ref) == path
     assert SkillRef.parse(path) == ref
+
+
+def test_built_in_reference_is_attachable_without_scope() -> None:
+    ref = SkillRef.parse("/!/guide")
+    attachment = SkillAttachment(ref=ref)
+    assert ref.built_in
+    assert attachment.ref == ref
 
 
 @pytest.mark.parametrize(

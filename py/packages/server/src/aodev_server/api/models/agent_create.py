@@ -78,9 +78,11 @@ class AgentCreate(BaseModel):
         None,
         description=(
             "Requires skill-references. Order"
-            "ed logical Skill attachments. Us"
-            "e one attachment field per reque"
-            "st."
+            "ed logical Skill attachments. Bu"
+            "ilt-in references use /!/<encode"
+            "d-name> when built-in-skills is "
+            "advertised. Use one attachment f"
+            "ield per request."
         ),
     )
     memory_save_on_events: bool | None = Field(

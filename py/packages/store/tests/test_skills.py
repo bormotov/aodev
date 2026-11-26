@@ -21,6 +21,7 @@ async def test_mixed_attachments_preserve_order_and_managed_links(
     attachments = (
         SkillAttachment(managed_id=first.id),
         SkillAttachment(ref=SkillRef.parse("/workspace/project/guide")),
+        SkillAttachment(ref=SkillRef.parse("/!/Built%20in")),
         SkillAttachment(managed_id=second.id, legacy_managed=True),
     )
     agent = await skill_store.create_agent(

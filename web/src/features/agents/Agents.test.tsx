@@ -120,6 +120,74 @@ it("selects qualified global and project namesakes across catalog pages", async 
   connection.active_workspace_id = null;
 });
 
+it("offers built-in references to workspace agents beside managed namesakes", async () => {
+  connection.capabilities = [
+    "agents",
+    "skills",
+    "skill-references",
+    "disk-skills",
+    "built-in-skills",
+    "agent-scope",
+  ];
+  connection.active_workspace_id = "w";
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/skills")
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              id: "managed",
+              name: "Guide",
+              description: "User guide",
+              body: "",
+              project_label: null,
+              skill_ref: "/Guide",
+            },
+          ],
+          next_cursor: null,
+        },
+      });
+    if (path === "/disk-skills")
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              id: "builtin",
+              name: "Guide",
+              description: "Application guide",
+              origin: "built-in",
+              scope_label: "Built-in",
+              source_layout: "flat",
+              file_path: "guide.md",
+              skill_ref: "/!/Guide",
+            },
+          ],
+          next_cursor: null,
+        },
+      });
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  mocks.post.mockResolvedValue({ data: { id: "created" } });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Scoped reviewer" },
+  });
+  fireEvent.change(screen.getByLabelText("Availability"), {
+    target: { value: "workspace" },
+  });
+  fireEvent.click(await screen.findByLabelText(/Guide.*Built-in/));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: expect.objectContaining({ skill_refs: ["/!/Guide"] }),
+    }),
+  );
+  connection.active_workspace_id = null;
+});
+
 it("retains saved missing paths during an unrelated edit on a managed-only qualified server", async () => {
   connection.capabilities = ["agents", "skills", "skill-references"];
   const agent = {
@@ -909,7 +977,8 @@ it("creates and clears selected memory tools only when the capability is adverti
   renderAgents();
   await screen.findByText("Memory agent");
   fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-  const search = await screen.findByLabelText<HTMLInputElement>("Search memory");
+  const search =
+    await screen.findByLabelText<HTMLInputElement>("Search memory");
   expect(search.checked).toBe(true);
   fireEvent.click(search);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));

@@ -36,6 +36,7 @@
           "backend-model-catalog",
           "skills",
           "disk-skills",
+          "built-in-skills",
           "skill-references",
           "skill-installation",
           "projects",

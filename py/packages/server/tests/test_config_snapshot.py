@@ -70,11 +70,14 @@ def test_valid_config_is_sanitized(tmp_path) -> None:
 def test_disk_skill_roots_are_preserved_in_sanitized_config(tmp_path) -> None:
     root = tmp_path / "skills"
     snapshot = capture_config_snapshot_from_text(
-        "settings.toml", f'[disk_skills]\nworkspace_roots = ["{root}"]\nproject_roots = []\n'
+        "settings.toml",
+        f'[disk_skills]\nworkspace_roots = ["{root}"]\nproject_roots = []\n'
+        f'built_in_roots = ["{root / "built-in"}"]\n',
     )
     assert snapshot.contents is not None
     assert f'workspace_roots = ["{root}"]' in snapshot.contents
     assert "project_roots = []" in snapshot.contents
+    assert f'built_in_roots = ["{root / "built-in"}"]' in snapshot.contents
 
 
 def test_nested_unknown_fields_are_redacted(tmp_path) -> None:

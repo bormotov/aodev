@@ -85,3 +85,28 @@ def test_legacy_project_alias_is_active_only_in_its_linked_project():
     assert resolve_attached_skills(agent, sibling, (candidate,)) == ()
     projectless = SkillContext("workspace", "/workspace")
     assert resolve_attached_skills(agent, projectless, (candidate,)) == ()
+
+
+def test_builtin_attachment_is_available_without_workspace_and_loses_to_local_scope():
+    built_in = SkillCandidate(Skill("builtin", "guide", "built-in", "built-in"), "built-in")
+    workspace = SkillCandidate(
+        Skill("workspace", "guide", "workspace", "workspace"), "workspace", "w"
+    )
+    agent = Agent(
+        "agent",
+        "Agent",
+        skill_attachments=(SkillAttachment(ref=SkillRef("guide", built_in=True)),),
+    )
+    assert [
+        (item.skill.id, item.origin)
+        for item in resolve_attached_skills(agent, SkillContext(), (built_in,))
+    ] == [("builtin", "built-in")]
+    local_agent = agent.with_skill_attachments(
+        (*agent.ordered_skill_attachments, SkillAttachment(ref=SkillRef("guide", "w")))
+    )
+    assert [
+        (item.skill.id, item.origin)
+        for item in resolve_attached_skills(
+            local_agent, SkillContext("w", "/workspace"), (built_in, workspace)
+        )
+    ] == [("workspace", "workspace")]

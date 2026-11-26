@@ -52,24 +52,25 @@
           "enum": [
             "global",
             "workspace",
-            "project"
+            "project",
+            "built-in"
           ]
         },
         "scope_id": {
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{1,128}$",
-          "description": "Workspace or project identifier. Omitted for global entries."
+          "description": "Workspace or project identifier. Omitted for global and built-in entries."
         },
         "scope_label": {
           "type": "string",
           "minLength": 1,
-          "description": "Global, the workspace label, or the current project name."
+          "description": "Global, Built-in, the workspace label, or the current project name."
         },
         "skill_ref": {
           "type": "string",
           "minLength": 2,
           "pattern": "^/",
-          "description": "Canonical qualified attachment reference."
+          "description": "Canonical qualified attachment reference. Built-in references use /!/<encoded-name>."
         }
       },
       "additionalProperties": false,
@@ -98,9 +99,15 @@
             }
           },
           "else": {
-            "required": [
-              "scope_id"
-            ]
+            "if": {"properties": {"origin": {"const": "built-in"}}},
+            "then": {
+              "not": {"required": ["scope_id"]},
+              "properties": {
+                "scope_label": {"const": "Built-in"},
+                "skill_ref": {"pattern": "^/!/[^/]+$"}
+              }
+            },
+            "else": {"required": ["scope_id"]}
           }
         }
       ]

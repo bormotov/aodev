@@ -130,7 +130,13 @@ shutdown_grace_seconds = 10
 # These settings do not change which project is active for a turn. Paths must be absolute. Missing
 # or unreadable locations are reported in startup logs and do not block other
 # roots. Each list replaces the value from lower-priority configuration.
+# built_in_roots defaults to an application-relative directory. A source root
+# uses the same .claude/skills, .agents/skills and .opencode/skills layouts.
+# When multiple built-in roots provide the same name, the first eligible root
+# supplies it. Set built_in_roots = [] to disable the built-in sources.
+# AODEV_DISK_SKILLS_BUILT_IN_ROOTS accepts a comma-separated override.
 # [disk_skills]
+# built_in_roots = ["/absolute/path/to/application-skill-root"]
 # workspace_roots = ["/absolute/path/to/shared-workspace"]
 # project_roots = ["/absolute/path/to/shared-workspace/project"]
 

@@ -1783,19 +1783,26 @@ def test_serve_disk_skill_catalog_startup_snapshot_and_conformance_skip(
     monkeypatch.setattr(cli.uvicorn, "Server", Server)
     workspace = tmp_path / "workspace"
     project = tmp_path / "project"
+    built_in = tmp_path / "application-skills"
     workspace_skill = workspace / ".claude/skills/shared.md"
     project_skill = project / ".agents/skills/shared.md"
+    built_in_skill = built_in / ".agents/skills/shared.md"
     workspace_skill.parent.mkdir(parents=True)
     project_skill.parent.mkdir(parents=True)
+    built_in_skill.parent.mkdir(parents=True)
     workspace_skill.write_text(
         "---\nname: shared\ndescription: workspace\n---\nbody", encoding="utf-8"
     )
     project_skill.write_text("---\nname: shared\ndescription: project\n---\nbody", encoding="utf-8")
+    built_in_skill.write_text(
+        "---\nname: shared\ndescription: application\n---\nbody", encoding="utf-8"
+    )
     config = tmp_path / "catalog.toml"
     config.write_text(
         f'[workspace]\nroot = "{workspace}"\n'
         f'[disk_skills]\nworkspace_roots = ["{workspace}", "{workspace}/."]\n'
-        f'project_roots = ["{project}", "{project}/."]\n',
+        f'project_roots = ["{project}", "{project}/."]\n'
+        f'built_in_roots = ["{built_in}", "{built_in}/."]\n',
         encoding="utf-8",
     )
     log_file = tmp_path / "server.log"
@@ -1811,8 +1818,9 @@ def test_serve_disk_skill_catalog_startup_snapshot_and_conformance_skip(
             assert client.get("/v1/disk-skills").status_code == 404
         return
 
-    assert log.count("Disk Skill source") == 6
-    assert log.count("Disk Skill discovered") == 2
+    assert log.count("Disk Skill source") == 9
+    assert log.count("Disk Skill discovered") == 3
+    assert f"Disk Skill discovered path={str(built_in_skill.resolve())!r}" in log
     with TestClient(applications[0], base_url="http://127.0.0.1") as client:
         assert "disk-skills" in client.get("/v1/info").json()["capabilities"]
         page = client.get("/v1/disk-skills").json()

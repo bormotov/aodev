@@ -68,9 +68,14 @@ export function useSkills(
 }
 
 /** Independent startup snapshot query for read-only disk Skill metadata. */
-export function useDiskSkills(api: Api, baseUrl: string, enabled = true) {
+export function useDiskSkills(
+  api: Api,
+  baseUrl: string,
+  enabled = true,
+  includeBuiltIn = false,
+) {
   const query = useInfiniteQuery({
-    queryKey: ["disk-skills", baseUrl],
+    queryKey: ["disk-skills", baseUrl, includeBuiltIn],
     enabled,
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
@@ -78,6 +83,7 @@ export function useDiskSkills(api: Api, baseUrl: string, enabled = true) {
         params: {
           query: {
             limit: 50,
+            ...(includeBuiltIn ? { include_built_in: true } : {}),
             ...(pageParam ? { cursor: pageParam } : {}),
           },
         },

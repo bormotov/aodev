@@ -119,7 +119,7 @@ def test_disk_skill_catalog_roots_appear_in_effective_configuration(tmp_path: Pa
     project_root = tmp_path / "project"
     first.write_text(
         f'[disk_skills]\nworkspace_roots = ["{workspace_root}"]\n'
-        f'project_roots = ["{project_root}"]\n',
+        f'project_roots = ["{project_root}"]\nbuilt_in_roots = []\n',
         encoding="utf-8",
     )
     config = build_system_config(resolve_configuration(config_paths=[first], cwd=tmp_path))
@@ -127,6 +127,8 @@ def test_disk_skill_catalog_roots_appear_in_effective_configuration(tmp_path: Pa
     assert options[("disk_skills", "workspace_roots")].value == [str(workspace_root)]
     assert options[("disk_skills", "workspace_roots")].source.startswith("config:")
     assert options[("disk_skills", "project_roots")].value == [str(project_root)]
+    assert options[("disk_skills", "built_in_roots")].value == []
+    assert options[("disk_skills", "built_in_roots")].source.startswith("config:")
 
 
 def test_sources_snapshot_is_ordered_and_complete(tmp_path: Path) -> None:

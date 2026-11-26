@@ -135,6 +135,7 @@ class TurnRunner:
         workspace_root: Path | None = None,
         skill_context: SkillContext | None = None,
         skill_workspace_roots: tuple[Path, ...] = (),
+        built_in_skill_roots: tuple[Path, ...] = (),
         exec_enabled: bool = False,
         edit_enabled: bool = False,
         write_enabled: bool = False,
@@ -158,6 +159,7 @@ class TurnRunner:
         self._skill_workspace_roots = project_workspace_roots(
             self._skill_context, skill_workspace_roots
         )
+        self._built_in_skill_roots = built_in_skill_roots
         self._exec_enabled = exec_enabled
         self._edit_enabled = edit_enabled
         self._write_enabled = write_enabled
@@ -382,7 +384,7 @@ class TurnRunner:
                 self._store, session, self._skill_context, self._skill_workspace_roots
             )
             agent, tools = await resolve_turn_capabilities(
-                agent, context, backend, tools, self._integrations
+                agent, context, backend, tools, self._integrations, self._built_in_skill_roots
             )
             loop = AgentLoop(
                 backend=backend,

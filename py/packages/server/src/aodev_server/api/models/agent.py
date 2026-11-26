@@ -58,7 +58,10 @@ class Agent(BaseModel):
     skill_refs: list[SkillRef] | None = Field(
         None,
         description=(
-            "Ordered logical Skill attachments. Present when skill-references is advertised."
+            "Ordered logical Skill attachment"
+            "s. Built-in references use /!/<e"
+            "ncoded-name>. Present when skill"
+            "-references is advertised."
         ),
     )
     memory_save_on_events: bool | None = Field(

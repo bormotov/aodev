@@ -12,6 +12,7 @@ class Origin(Enum):
     global_ = "global"
     workspace = "workspace"
     project = "project"
+    built_in = "built-in"
 
 
 class SkillCatalogEntry(BaseModel):
@@ -24,12 +25,19 @@ class SkillCatalogEntry(BaseModel):
     origin: Origin
     scope_id: str | None = Field(
         None,
-        description=("Workspace or project identifier. Omitted for global entries."),
+        description=("Workspace or project identifier. Omitted for global and built-in entries."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
     scope_label: str = Field(
-        ..., description=("Global, the workspace label, or the current project name."), min_length=1
+        ...,
+        description=("Global, Built-in, the workspace label, or the current project name."),
+        min_length=1,
     )
     skill_ref: str = Field(
-        ..., description=("Canonical qualified attachment reference."), min_length=2, pattern="^/"
+        ...,
+        description=(
+            "Canonical qualified attachment reference. Built-in references use /!/<encoded-name>."
+        ),
+        min_length=2,
+        pattern="^/",
     )

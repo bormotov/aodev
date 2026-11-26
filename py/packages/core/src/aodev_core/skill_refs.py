@@ -20,6 +20,11 @@ def _encode(value: str) -> str:
     return quote(value, safe="").replace("~", "%7E")
 
 
+def built_in_skill_path(name: str) -> str:
+    """Return the canonical path for a normalized built-in Skill name."""
+    return f"/!/{_encode(name)}"
+
+
 @dataclass(frozen=True, slots=True)
 class SkillRef:
     name: str
@@ -27,6 +32,7 @@ class SkillRef:
     project_id: str | None = None
     managed_id: str | None = None
     legacy: bool = False
+    built_in: bool = False
 
     def __post_init__(self) -> None:
         if not self.name or self.name != self.name.strip():
@@ -40,9 +46,18 @@ class SkillRef:
             raise ValueError("a project reference requires a workspace")
         if self.workspace_id is not None and (self.legacy or self.managed_id is not None):
             raise ValueError("a scoped reference cannot have a managed or legacy selector")
+        if self.built_in and (
+            self.workspace_id is not None
+            or self.project_id is not None
+            or self.legacy
+            or self.managed_id is not None
+        ):
+            raise ValueError("a built-in reference cannot have a scope or managed selector")
 
     def __str__(self) -> str:
         name = _encode(self.name)
+        if self.built_in:
+            return f"/!/{name}"
         if self.managed_id is not None:
             name += f"~{_encode(self.managed_id)}"
         if self.legacy:
@@ -56,6 +71,9 @@ class SkillRef:
         if len(parts) not in (2, 3, 4) or parts[0]:
             raise ValueError("invalid Skill reference path")
         scopes = parts[1:-1]
+        built_in = scopes == ["!"]
+        if built_in:
+            scopes = []
         legacy = scopes == ["*"]
         if legacy:
             scopes = []
@@ -68,6 +86,7 @@ class SkillRef:
             project_id=scopes[1] if len(scopes) == 2 else None,
             managed_id=unquote(managed_id, errors="strict") if separator else None,
             legacy=legacy,
+            built_in=built_in,
         )
         if str(ref) != path:
             raise ValueError("Skill reference path must use canonical encoding")
@@ -110,7 +129,7 @@ class SkillAttachment:
             self.ref is None
             or self.ref.managed_id is not None
             or self.legacy_managed
-            or (self.ref.workspace_id is None and not self.ref.legacy)
+            or (self.ref.workspace_id is None and not self.ref.legacy and not self.ref.built_in)
         ):
             raise ValueError("a Skill attachment requires a disk or legacy name reference")
 

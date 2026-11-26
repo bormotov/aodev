@@ -266,6 +266,39 @@ it("shows duplicate names in separate managed and read-only sections", async () 
   }
 });
 
+it("opts into built-in entries and labels them read-only", async () => {
+  const builtin = {
+    id: "builtin-1",
+    name: "Guide",
+    description: "Application instructions",
+    origin: "built-in",
+    scope_label: "Built-in",
+    source_layout: "flat",
+    file_path: "guide.md",
+    skill_ref: "/!/Guide",
+  };
+  mocks.get.mockImplementation(async (path: string) =>
+    path === "/disk-skills"
+      ? { data: { items: [builtin], next_cursor: null } }
+      : { data: { items: [row], next_cursor: null } },
+  );
+  connection.capabilities.push("disk-skills", "built-in-skills");
+  try {
+    renderSkills();
+    const section = await screen.findByRole("region", { name: "Disk Skills" });
+    expect(await within(section).findByText("Guide")).toBeTruthy();
+    expect(within(section).getByText("Built-in")).toBeTruthy();
+    expect(within(section).getByText("Read-only")).toBeTruthy();
+    expect(mocks.get).toHaveBeenCalledWith("/disk-skills", {
+      params: { query: { limit: 50, include_built_in: true } },
+    });
+  } finally {
+    connection.capabilities = connection.capabilities.filter(
+      (capability) => !["disk-skills", "built-in-skills"].includes(capability),
+    );
+  }
+});
+
 it("loads disk pages independently and retries catalog failures", async () => {
   const diskSkill = {
     id: "disk-1",

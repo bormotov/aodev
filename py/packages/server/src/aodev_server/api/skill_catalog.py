@@ -4,7 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from aodev_core.domain import Project, Skill
-from aodev_core.skill_refs import SkillRef, managed_skill_paths
+from aodev_core.skill_refs import SkillRef, built_in_skill_path, managed_skill_paths
 
 from aodev_server.api.models.skill_catalog_page import SkillCatalogEntry, SkillCatalogPage
 from aodev_server.projects import resolve_project_directory
@@ -17,9 +17,23 @@ def discover_catalog_skills(
     projects: tuple[Project, ...],
     *,
     include_workspace: bool = True,
+    built_in_roots: tuple[Path, ...] = (),
 ) -> list[SkillCatalogEntry]:
     """Discover each root once per layer, even when projects share a directory."""
     entries: list[SkillCatalogEntry] = []
+    for root in dict.fromkeys(path.resolve() for path in built_in_roots):
+        result = discover_skill_sources(root, origin="built-in")
+        entries.extend(
+            SkillCatalogEntry(
+                id=item.id,
+                name=item.name,
+                description=item.description,
+                origin="built-in",
+                scope_label="Built-in",
+                skill_ref=built_in_skill_path(item.name),
+            )
+            for item in result.catalog
+        )
     if include_workspace:
         workspace = discover_skill_sources(
             workspace_root, origin="workspace", within=workspace_root

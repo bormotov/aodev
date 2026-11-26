@@ -231,9 +231,8 @@ function AgentForm({
   const skillsSupported = connection.capabilities.includes("skills");
   const integrationsSupported =
     connection.capabilities.includes("integrations");
-  const memoryToolsSupported = connection.capabilities.includes(
-    "agent-memory-tools",
-  );
+  const memoryToolsSupported =
+    connection.capabilities.includes("agent-memory-tools");
   const integrationCatalogue = useQuery({
     queryKey: ["integrations", connection.baseUrl],
     enabled: integrationsSupported,
@@ -253,9 +252,8 @@ function AgentForm({
       (id, index) => id !== originalIntegrations[index],
     );
   const originalMemoryTools = agent?.memory_tools ?? [];
-  const [memoryToolSelection, setMemoryToolSelection] = useState<string[]>(
-    originalMemoryTools,
-  );
+  const [memoryToolSelection, setMemoryToolSelection] =
+    useState<string[]>(originalMemoryTools);
   const memoryToolsChanged =
     memoryToolSelection.length !== originalMemoryTools.length ||
     memoryToolSelection.some(
@@ -265,6 +263,8 @@ function AgentForm({
     connection.capabilities.includes("skill-references");
   const diskSkillsSupported =
     skillRefsSupported && connection.capabilities.includes("disk-skills");
+  const builtInSkillsSupported =
+    diskSkillsSupported && connection.capabilities.includes("built-in-skills");
   const originalSkills =
     (skillRefsSupported ? agent?.skill_refs : agent?.skill_ids) ?? [];
   const [skillSelection, setSkillSelection] =
@@ -286,6 +286,7 @@ function AgentForm({
     api,
     connection.baseUrl,
     diskSkillsSupported,
+    builtInSkillsSupported,
   );
   const projectCatalogue = useProjectSkillCatalog(
     api,
@@ -311,15 +312,22 @@ function AgentForm({
     if (
       diskSkillsSupported &&
       ref &&
-      (!selectedWorkspace || ref.split("/")[1] === selectedWorkspace)
+      (skill.origin === "built-in" ||
+        !selectedWorkspace ||
+        ref.split("/")[1] === selectedWorkspace)
     ) {
       skillOptions.set(ref, {
         name: skill.name,
         description: skill.description,
-        scope: ui.diskSkillScope(
-          skill.origin === "project" ? ui.projectScope : ui.workspaceScope,
-          skill.scope_label,
-        ),
+        scope:
+          skill.origin === "built-in"
+            ? ui.builtInScope
+            : ui.diskSkillScope(
+                skill.origin === "project"
+                  ? ui.projectScope
+                  : ui.workspaceScope,
+                skill.scope_label,
+              ),
       });
     }
   }

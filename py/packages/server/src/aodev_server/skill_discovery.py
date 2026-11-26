@@ -12,7 +12,7 @@ from pathlib import Path
 import yaml
 from aodev_core.domain import Agent, AgentConfig, Project, Skill, SkillContext, SkillProvenance
 from aodev_core.skill_context import SkillCandidate, resolve_attached_skills
-from aodev_core.skill_refs import SkillRef
+from aodev_core.skill_refs import SkillRef, built_in_skill_path
 from loguru import logger
 
 from aodev_server.skill_markdown import split_skill_markdown
@@ -28,7 +28,7 @@ class DiskSkillMetadata:
     name: str
     description: str
     origin: str
-    scope_id: str
+    scope_id: str | None
     scope_label: str
     source_layout: str
     file_path: str
@@ -63,6 +63,13 @@ def _inside(path: Path, root: Path) -> bool:
 def _disk_scope_id(origin: str, canonical_root: Path) -> str:
     identity = f"{origin}\0{canonical_root}"
     return "scope-" + hashlib.sha256(identity.encode()).hexdigest()[:24]
+
+
+def _canonical_skill_root(root: Path) -> Path:
+    try:
+        return root.resolve()
+    except (OSError, RuntimeError):
+        return root.absolute()
 
 
 def resolve_skill_context(
@@ -192,8 +199,9 @@ def discover_skill_sources(
                 )
         return SkillDiscovery((), (), tuple(summaries))
 
-    scope_id = _disk_scope_id(origin, canonical)
-    scope_label = canonical.name or "root"
+    built_in = origin == "built-in"
+    scope_id = None if built_in else _disk_scope_id(origin, canonical)
+    scope_label = "Built-in" if built_in else canonical.name or "root"
     for source in _SOURCES:
         source_path = canonical / source
         count = 0
@@ -302,16 +310,16 @@ def discover_skill_sources(
                 read_errors = read_errors or read_error
                 if skill is None:
                     continue
-                provenance = (
-                    _installed_provenance(resolved) if relative.name == "SKILL.md" else None
-                )
+                provenance = None
+                if not built_in and relative.name == "SKILL.md":
+                    provenance = _installed_provenance(resolved)
                 if provenance is not None:
                     skill = replace(skill, provenance=provenance)
                 candidate = SkillCandidate(
                     skill,
                     origin,
-                    workspace_id or scope_id,
-                    project_id or (scope_id if origin == "project" else None),
+                    None if built_in else workspace_id or scope_id,
+                    None if built_in else project_id or (scope_id if origin == "project" else None),
                 )
                 candidates.append(candidate)
                 count += 1
@@ -326,6 +334,7 @@ def discover_skill_sources(
                         scope_label=scope_label,
                         source_layout=layout,
                         file_path=relative.as_posix(),
+                        skill_ref=built_in_skill_path(skill.name) if built_in else None,
                         provenance=provenance,
                     )
                 )
@@ -379,11 +388,21 @@ def discover_skills(
     return tuple(winners[name] for name in sorted(winners))
 
 
+def discover_built_in_skills(roots: tuple[Path, ...]) -> tuple[SkillCandidate, ...]:
+    """Select the first configured root with a valid definition of each name."""
+    winners: dict[str, SkillCandidate] = {}
+    for root in dict.fromkeys(map(_canonical_skill_root, roots)):
+        for candidate in discover_skills(root, origin="built-in"):
+            winners.setdefault(candidate.skill.name, candidate)
+    return tuple(winners.values())
+
+
 def build_disk_skill_catalog(
     workspace_root: Path | None,
     *,
     workspace_roots: tuple[Path, ...] = (),
     project_roots: tuple[Path, ...] = (),
+    built_in_roots: tuple[Path, ...] = (),
     stored_projects: tuple[Project, ...] = (),
     workspace_roots_by_id: Mapping[str, Path] | None = None,
     context: SkillContext | None = None,
@@ -394,6 +413,7 @@ def build_disk_skill_catalog(
         configured.append(("workspace", workspace_root))
     configured.extend(("workspace", root) for root in workspace_roots)
     configured.extend(("project", root) for root in project_roots)
+    configured.extend(("built-in", root) for root in built_in_roots)
     stored_scopes: dict[Path, list[tuple[str, str, str | None]]] = {}
     stored_workspace_ids: dict[Path, str] = {}
     for project in stored_projects:
@@ -412,13 +432,7 @@ def build_disk_skill_catalog(
         )
         stored_workspace_ids[owner] = project.workspace_id
         configured.append(("project", canonical))
-    roots: dict[tuple[str, Path], None] = {}
-    for origin, root in configured:
-        try:
-            canonical = root.resolve()
-        except (OSError, RuntimeError):
-            canonical = root.absolute()
-        roots[origin, canonical] = None
+    roots = dict.fromkeys((origin, _canonical_skill_root(root)) for origin, root in configured)
 
     workspace_ids = {
         root: _disk_scope_id(origin, root) for origin, root in roots if origin == "workspace"
@@ -433,6 +447,10 @@ def build_disk_skill_catalog(
 
     entries: list[DiskSkillMetadata] = []
     for origin, canonical in roots:
+        result = discover_skill_sources(canonical, origin=origin, summarize=True)
+        if origin == "built-in":
+            entries.extend(result.catalog)
+            continue
         workspace_id = workspace_ids.get(canonical)
         project_id = None
         if origin == "project":
@@ -450,7 +468,6 @@ def build_disk_skill_catalog(
             ):
                 workspace_id = context.workspace_id
                 project_id = context.project_id
-        result = discover_skill_sources(canonical, origin=origin, summarize=True)
         qualifications = [(workspace_id, project_id, None)]
         if origin == "project":
             qualifications.extend(stored_scopes.get(canonical, ()))
@@ -510,7 +527,9 @@ def publish_workspace_catalog_entry(
     return tuple(sorted((*preserved, installed), key=lambda item: item.id))
 
 
-def resolve_effective_agent(agent: AgentConfig, context: SkillContext) -> AgentConfig:
+def resolve_effective_agent(
+    agent: AgentConfig, context: SkillContext, built_in_roots: tuple[Path, ...] = ()
+) -> AgentConfig:
     """Capture managed and disk definitions into one immutable turn value."""
     managed = tuple(SkillCandidate(skill, "global") for skill in agent.skills)
     project_candidates = discover_skills(
@@ -533,6 +552,7 @@ def resolve_effective_agent(agent: AgentConfig, context: SkillContext) -> AgentC
             workspace_id=context.workspace_id,
         ),
         *project_candidates,
+        *discover_built_in_skills(built_in_roots),
     )
     durable = replace(
         Agent.from_snapshot(agent),

@@ -31,7 +31,13 @@ export function Skills({
   const cache = useQueryClient();
   const catalogue = useSkills(api, connection.baseUrl);
   const diskSupported = connection.capabilities.includes("disk-skills");
-  const diskCatalogue = useDiskSkills(api, connection.baseUrl, diskSupported);
+  const builtInSupported = connection.capabilities.includes("built-in-skills");
+  const diskCatalogue = useDiskSkills(
+    api,
+    connection.baseUrl,
+    diskSupported,
+    builtInSupported,
+  );
   const projectCatalogue = useProjectSkillCatalog(api, connection);
   const installSupported =
     connection.capabilities.includes("skill-installation");
@@ -363,12 +369,14 @@ export function Skills({
                   <strong>{skill.name}</strong>
                   {skill.description && <p>{skill.description}</p>}
                   <p className="muted">
-                    {ui.diskSkillScope(
-                      skill.origin === "workspace"
-                        ? ui.workspaceScope
-                        : ui.projectScope,
-                      skill.scope_label,
-                    )}
+                    {skill.origin === "built-in"
+                      ? ui.builtInScope
+                      : ui.diskSkillScope(
+                          skill.origin === "workspace"
+                            ? ui.workspaceScope
+                            : ui.projectScope,
+                          skill.scope_label,
+                        )}
                   </p>
                   {skill.provenance && (
                     <p className="muted">

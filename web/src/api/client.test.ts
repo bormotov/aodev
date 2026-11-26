@@ -70,9 +70,9 @@ describe("API boundary", () => {
     );
   });
   it("routes generated Memory write operations through v2", async () => {
-    const request = vi.fn().mockResolvedValue(
-      new Response("{}", { status: 201 }),
-    );
+    const request = vi
+      .fn()
+      .mockResolvedValue(new Response("{}", { status: 201 }));
     vi.stubGlobal("fetch", request);
     const client = createMemoryWriteApi(
       "https://example.test/v1",

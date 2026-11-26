@@ -5,6 +5,7 @@ from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_server.skill_discovery import (
     DiskSkillMetadata,
     build_disk_skill_catalog,
+    discover_built_in_skills,
     discover_skill_sources,
     discover_skills,
     publish_workspace_catalog_entry,
@@ -127,6 +128,66 @@ def test_catalog_reports_rejected_source_that_escapes_root(tmp_path):
     assert result.summaries[1].outcome == "rejected"
 
 
+def test_built_in_catalog_keeps_layouts_and_stable_refs_without_scope(tmp_path):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    _write(first / ".claude/skills/guide.md", '---\nname: "Review / naïve~%"\n---\nold body')
+    _write(second / ".agents/skills/guide/SKILL.md", '---\nname: "Review / naïve~%"\n---\nnew body')
+    alias = tmp_path / "alias"
+    alias.symlink_to(first, target_is_directory=True)
+
+    entries = build_disk_skill_catalog(first, built_in_roots=(first, alias, second))
+    built_in = [entry for entry in entries if entry.origin == "built-in"]
+    assert len(built_in) == 2
+    assert {entry.source_layout for entry in built_in} == {"flat", "package"}
+    assert {entry.skill_ref for entry in built_in} == {"/!/Review%20%2F%20na%C3%AFve%7E%25"}
+    assert all(entry.scope_id is None and entry.scope_label == "Built-in" for entry in built_in)
+    assert {entry.file_path for entry in built_in} == {"guide.md", "guide/SKILL.md"}
+    assert len({entry.id for entry in entries}) == 3
+
+
+def test_built_in_root_order_uses_first_valid_definition(tmp_path):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    missing = tmp_path / "missing"
+    rejected = tmp_path / "rejected"
+    _write(first / ".claude/skills/guide.md", "first fallback")
+    _write(first / ".agents/skills/guide/SKILL.md", "first preferred")
+    _write(second / ".agents/skills/guide.md", "second")
+    rejected.mkdir()
+    (rejected / ".agents").symlink_to(second / ".agents", target_is_directory=True)
+
+    (winner,) = discover_built_in_skills((missing, rejected, first, second))
+    assert (winner.skill.body, winner.origin) == ("first preferred", "built-in")
+    assert winner.workspace_id is None and winner.project_id is None
+    (reversed_winner,) = discover_built_in_skills((second, first))
+    assert reversed_winner.skill.body == "second"
+
+    entries = build_disk_skill_catalog(None, built_in_roots=(missing, rejected, second))
+    assert [entry.name for entry in entries] == ["guide"]
+
+
+def test_built_in_discovery_logs_origin_and_outcome_without_content(tmp_path):
+    file = tmp_path / ".agents/skills/guide.md"
+    _write(file, "---\nname: guide\ndescription: private description\n---\nprivate body")
+    records = []
+    sink = logger.add(records.append, format="{message}", level="INFO")
+    try:
+        result = discover_skill_sources(tmp_path, origin="built-in", summarize=True)
+    finally:
+        logger.remove(sink)
+
+    assert [summary.outcome for summary in result.summaries] == ["missing", "populated", "missing"]
+    messages = [str(record).strip() for record in records]
+    candidates = [message for message in messages if message.startswith("Disk Skill discovered")]
+    assert len(candidates) == 1
+    assert str(file.resolve()) in candidates[0] and "origin='built-in'" in candidates[0]
+    assert all(
+        "private description" not in message and "private body" not in message
+        for message in messages
+    )
+
+
 def test_installed_workspace_provenance_and_catalog_publication(tmp_path):
     package = tmp_path / ".agents/skills/imported/SKILL.md"
     _write(package, "---\nname: Imported\ndescription: Use\n---\nbody")
@@ -232,6 +293,47 @@ def test_global_only_context_does_not_read_disk_skills(monkeypatch):
     resolved = resolve_effective_agent(AgentConfig(id="agent", name="Agent"), SkillContext())
     assert resolved.skills == ()
     assert calls == [None, None]
+
+
+def test_built_in_attachment_resolves_live_without_workspace_and_after_local_overrides(tmp_path):
+    root = tmp_path / "application"
+    built_in_file = root / ".agents/skills/guide.md"
+    _write(built_in_file, "---\nname: guide\ndescription: built in\n---\nbuilt in body")
+    built_in_ref = SkillRef("guide", built_in=True)
+    agent = AgentConfig(
+        id="agent",
+        name="Agent",
+        skill_attachments=(SkillAttachment(ref=built_in_ref),),
+    )
+    no_workspace = resolve_effective_agent(agent, SkillContext(), (root,))
+    assert no_workspace.skills[0].body == "built in body"
+    assert no_workspace.skill_origins == ("built-in",)
+
+    workspace = tmp_path / "workspace"
+    _write(workspace / ".agents/skills/guide.md", "workspace body")
+    agent = AgentConfig(
+        id="agent",
+        name="Agent",
+        skill_attachments=(
+            SkillAttachment(ref=built_in_ref),
+            SkillAttachment(ref=SkillRef("guide", "w")),
+        ),
+    )
+    local = resolve_effective_agent(agent, SkillContext("w", str(workspace)), (root,))
+    assert local.skills[0].body == "workspace body"
+    built_in_file.write_text(
+        "---\nname: guide\ndescription: revised\n---\nrevised body", encoding="utf-8"
+    )
+    updated = resolve_effective_agent(
+        AgentConfig(
+            id="agent",
+            name="Agent",
+            skill_attachments=(SkillAttachment(ref=built_in_ref),),
+        ),
+        SkillContext(),
+        (root,),
+    )
+    assert updated.skills[0].body == "revised body"
 
 
 def test_catalog_refs_resolve_live_in_the_selected_workspace_and_project(tmp_path):

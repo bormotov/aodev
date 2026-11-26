@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class Origin(Enum):
     workspace = "workspace"
     project = "project"
+    built_in = "built-in"
 
 
 class SourceLayout(Enum):
@@ -39,12 +40,17 @@ class DiskSkill(BaseModel):
     name: str = Field(..., min_length=1)
     description: str
     origin: Origin
-    scope_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    scope_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
     scope_label: str = Field(..., min_length=1)
     source_layout: SourceLayout
     skill_ref: str | None = Field(
         None,
-        description=("Logical attachment path when the scope can be identified."),
+        description=(
+            "Logical attachment path when the"
+            " scope can be identified. Built-"
+            "in references use /!/<encoded-na"
+            "me>."
+        ),
         min_length=2,
         pattern="^/",
     )

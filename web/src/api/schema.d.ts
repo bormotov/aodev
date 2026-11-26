@@ -171,7 +171,7 @@ export interface paths {
         };
         /**
          * List contextual Skill metadata
-         * @description Requires project-skill-catalog. Lists global definitions and eligible definitions in the active workspace and its stored projects. A project selector restricts the project layer. An agent selector applies its attachment eligibility. Both selectors intersect before pagination.
+         * @description Requires project-skill-catalog. Lists global definitions and eligible definitions in the active workspace and its stored projects. A project selector restricts the project layer. An agent selector applies its attachment eligibility. Both selectors intersect before pagination. Built-in definitions remain eligible with either selector.
          */
         get: operations["listSkillCatalog"];
         put?: never;
@@ -1137,7 +1137,10 @@ export interface components {
         } | {
             /** @constant */
             kind: "workspace";
-            skill: components["schemas"]["DiskSkill"];
+            skill: components["schemas"]["DiskSkill"] & {
+                /** @enum {unknown} */
+                origin?: "workspace" | "project";
+            };
         };
         SkillCatalogEntry: {
             /** @description Opaque Skill identifier. */
@@ -1145,12 +1148,12 @@ export interface components {
             name: string;
             description: string;
             /** @enum {string} */
-            origin: "global" | "workspace" | "project";
-            /** @description Workspace or project identifier. Omitted for global entries. */
+            origin: "global" | "workspace" | "project" | "built-in";
+            /** @description Workspace or project identifier. Omitted for global and built-in entries. */
             scope_id?: string;
-            /** @description Global, the workspace label, or the current project name. */
+            /** @description Global, Built-in, the workspace label, or the current project name. */
             scope_label: string;
-            /** @description Canonical qualified attachment reference. */
+            /** @description Canonical qualified attachment reference. Built-in references use /!/<encoded-name>. */
             skill_ref: string;
         } & unknown;
         SkillCatalogPage: {
@@ -1163,14 +1166,14 @@ export interface components {
             name: string;
             description: string;
             /** @enum {string} */
-            origin: "workspace" | "project";
-            scope_id: string;
+            origin: "workspace" | "project" | "built-in";
+            scope_id?: string;
             scope_label: string;
             /** @enum {string} */
             source_layout: "flat" | "package";
             /** @description Source-relative path; never an absolute server path. */
             file_path: string;
-            /** @description Logical attachment path when the scope can be identified. */
+            /** @description Logical attachment path when the scope can be identified. Built-in references use /!/<encoded-name>. */
             skill_ref?: string;
             provenance?: components["schemas"]["SkillInstallProvenance"];
         };
@@ -1251,7 +1254,7 @@ export interface components {
             workspace_id?: string | null;
             /** @description Ordered attached managed Skill IDs. Present when skills is advertised. */
             skill_ids?: string[];
-            /** @description Ordered logical Skill attachments. Present when skill-references is advertised. */
+            /** @description Ordered logical Skill attachments. Built-in references use /!/<encoded-name>. Present when skill-references is advertised. */
             skill_refs?: string[];
             /** @description Selected built-in memory tools. Present when agent-memory-tools is advertised. */
             memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
@@ -1284,7 +1287,7 @@ export interface components {
             workspace_id?: string | null;
             /** @description Ordered managed Skill IDs. Omission defaults to an empty array. Use one attachment field per request. */
             skill_ids?: string[];
-            /** @description Requires skill-references. Ordered logical Skill attachments. Use one attachment field per request. */
+            /** @description Requires skill-references. Ordered logical Skill attachments. Built-in references use /!/<encoded-name> when built-in-skills is advertised. Use one attachment field per request. */
             skill_refs?: string[];
             /** @description Requires agent-memory-tools. Omission defaults to an empty array. */
             memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
@@ -1308,7 +1311,7 @@ export interface components {
             workspace_id?: string | null;
             /** @description Replaces the managed Skill ID subset. Use one attachment field per request. */
             skill_ids?: string[];
-            /** @description Requires skill-references. Replaces the full ordered attachment list. Use one attachment field per request. */
+            /** @description Requires skill-references. Replaces the full ordered attachment list. Built-in references use /!/<encoded-name> when built-in-skills is advertised. Use one attachment field per request. */
             skill_refs?: string[];
             /** @description Requires agent-memory-tools. Omission preserves the selection. An empty array clears it. */
             memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
@@ -1691,7 +1694,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -1837,6 +1840,8 @@ export interface components {
                 write_enabled?: boolean | null;
             };
             disk_skills?: {
+                /** @description Ordered absolute roots for built-in Skills. An empty list disables discovery. Null restores inheritance. */
+                built_in_roots?: string[] | null;
                 workspace_roots?: string[] | null;
                 project_roots?: string[] | null;
             };
@@ -2067,6 +2072,8 @@ export interface components {
         projectId: string;
         /** @description Restricts results to scopes eligible for this agent. */
         catalogAgentId: string;
+        /** @description Includes built-in Skill definitions before pagination. Requires built-in-skills. */
+        includeBuiltInSkills: boolean;
         /** @description Opaque agent identifier. */
         agentIdPath: string;
         /** @description Opaque backend identifier. */
@@ -2468,6 +2475,8 @@ export interface operations {
             query?: {
                 limit?: number;
                 cursor?: string;
+                /** @description Includes built-in Skill definitions before pagination. Requires built-in-skills. */
+                include_built_in?: components["parameters"]["includeBuiltInSkills"];
             };
             header?: never;
             path?: never;
@@ -2812,6 +2821,8 @@ export interface operations {
                 project_id?: components["parameters"]["projectId"];
                 /** @description Restricts results to scopes eligible for this agent. */
                 agent_id?: components["parameters"]["catalogAgentId"];
+                /** @description Includes built-in Skill definitions before pagination. Requires built-in-skills. */
+                include_built_in?: components["parameters"]["includeBuiltInSkills"];
             };
             header?: never;
             path?: never;

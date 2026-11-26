@@ -56,6 +56,7 @@ async def build_graph(
     write_enabled: bool = False,
     skill_context: SkillContext | None = None,
     skill_workspace_roots: tuple[Path, ...] = (),
+    built_in_roots: tuple[Path, ...] = (),
     memory: Memory | None = None,
     memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
 ) -> Graph:
@@ -99,11 +100,9 @@ async def build_graph(
         store, session, default, project_workspace_roots(default, skill_workspace_roots)
     )
     integrations = configured_integrations(store)
-    turn_agent = None
-    if integrations is not None:
-        turn_agent, tools = await resolve_turn_capabilities(
-            agent, context, backend, tools, integrations
-        )
+    turn_agent, tools = await resolve_turn_capabilities(
+        agent, context, backend, tools, integrations, built_in_roots
+    )
     loop = build_loop(
         services,
         backend_id,

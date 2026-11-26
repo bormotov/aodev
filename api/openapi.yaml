@@ -350,6 +350,7 @@ paths:
         in: query
         schema:
           type: string
+      - $ref: '#/components/parameters/includeBuiltInSkills'
       responses:
         '200':
           description: Success
@@ -612,6 +613,7 @@ paths:
       description: Requires project-skill-catalog. Lists global definitions and eligible definitions in
         the active workspace and its stored projects. A project selector restricts the project layer. An
         agent selector applies its attachment eligibility. Both selectors intersect before pagination.
+        Built-in definitions remain eligible with either selector.
       security:
         - bearerAuth: []
       parameters:
@@ -619,6 +621,7 @@ paths:
         - $ref: '#/components/parameters/cursor'
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/catalogAgentId'
+        - $ref: '#/components/parameters/includeBuiltInSkills'
       responses:
         '200':
           description: Page of contextual Skill metadata
@@ -2753,7 +2756,11 @@ components:
             type: string
             const: workspace
           skill:
-            $ref: '#/components/schemas/DiskSkill'
+            allOf:
+              - $ref: '#/components/schemas/DiskSkill'
+              - properties:
+                  origin:
+                    enum: [workspace, project]
         additionalProperties: false
 
     SkillCatalogEntry:
@@ -2781,19 +2788,20 @@ components:
             - global
             - workspace
             - project
+            - built-in
         scope_id:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
-          description: Workspace or project identifier. Omitted for global entries.
+          description: Workspace or project identifier. Omitted for global and built-in entries.
         scope_label:
           type: string
           minLength: 1
-          description: Global, the workspace label, or the current project name.
+          description: Global, Built-in, the workspace label, or the current project name.
         skill_ref:
           type: string
           minLength: 2
           pattern: ^/
-          description: Canonical qualified attachment reference.
+          description: Canonical qualified attachment reference. Built-in references use /!/<encoded-name>.
       additionalProperties: false
       allOf:
         - if:
@@ -2810,8 +2818,20 @@ components:
               scope_label:
                 const: Global
           else:
-            required:
-              - scope_id
+            if:
+              properties:
+                origin:
+                  const: built-in
+            then:
+              not:
+                required: [scope_id]
+              properties:
+                scope_label:
+                  const: Built-in
+                skill_ref:
+                  pattern: '^/!/[^/]+$'
+            else:
+              required: [scope_id]
     SkillCatalogPage:
       type: object
       required:
@@ -2831,7 +2851,7 @@ components:
 
     DiskSkill:
       type: object
-      required: [id, name, description, origin, scope_id, scope_label, source_layout, file_path]
+      required: [id, name, description, origin, scope_label, source_layout, file_path]
       properties:
         id:
           type: string
@@ -2843,7 +2863,7 @@ components:
           type: string
         origin:
           type: string
-          enum: [workspace, project]
+          enum: [workspace, project, built-in]
         scope_id:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
@@ -2861,10 +2881,25 @@ components:
           type: string
           minLength: 2
           pattern: ^/
-          description: Logical attachment path when the scope can be identified.
+          description: Logical attachment path when the scope can be identified. Built-in references use /!/<encoded-name>.
         provenance:
           $ref: '#/components/schemas/SkillInstallProvenance'
       additionalProperties: false
+      if:
+        properties:
+          origin:
+            const: built-in
+      then:
+        required: [skill_ref]
+        not:
+          required: [scope_id]
+        properties:
+          scope_label:
+            const: Built-in
+          skill_ref:
+            pattern: '^/!/[^/]+$'
+      else:
+        required: [scope_id]
 
     DiskSkillPage:
       type: object
@@ -3081,7 +3116,7 @@ components:
             type: string
             minLength: 2
             pattern: ^/
-          description: Ordered logical Skill attachments. Present when skill-references is advertised.
+          description: Ordered logical Skill attachments. Built-in references use /!/<encoded-name>. Present when skill-references is advertised.
         memory_tools:
           type: array
           uniqueItems: true
@@ -3149,7 +3184,7 @@ components:
             type: string
             minLength: 2
             pattern: ^/
-          description: Requires skill-references. Ordered logical Skill attachments. Use one attachment field per request.
+          description: Requires skill-references. Ordered logical Skill attachments. Built-in references use /!/<encoded-name> when built-in-skills is advertised. Use one attachment field per request.
         memory_tools:
           type: array
           uniqueItems: true
@@ -3213,7 +3248,7 @@ components:
             type: string
             minLength: 2
             pattern: ^/
-          description: Requires skill-references. Replaces the full ordered attachment list. Use one attachment field per request.
+          description: Requires skill-references. Replaces the full ordered attachment list. Built-in references use /!/<encoded-name> when built-in-skills is advertised. Use one attachment field per request.
         memory_tools:
           type: array
           uniqueItems: true
@@ -4037,7 +4072,7 @@ components:
           description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -4294,6 +4329,11 @@ components:
         disk_skills:
           type: object
           properties:
+            built_in_roots:
+              type: [array, 'null']
+              description: Ordered absolute roots for built-in Skills. An empty list disables discovery. Null restores inheritance.
+              items:
+                type: string
             workspace_roots:
               type: [array, 'null']
               items:
@@ -4681,6 +4721,15 @@ components:
       schema:
         type: string
         pattern: ^[A-Za-z0-9_-]{1,128}$
+
+    includeBuiltInSkills:
+      name: include_built_in
+      in: query
+      required: false
+      description: Includes built-in Skill definitions before pagination. Requires built-in-skills.
+      schema:
+        type: boolean
+        default: false
 
     agentIdPath:
       name: agent_id

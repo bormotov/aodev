@@ -227,6 +227,15 @@ Rules for changing the API contract:
   selected workspace and project roots. Disk Skills are read live and read-only. Among attached
   definitions of the same name, the active project takes precedence over the active workspace,
   followed by managed global definitions. Legacy name selectors retain implicit shadowing.
+  Configured `[disk_skills] built_in_roots` are ordered absolute application-owned roots, defaulting
+  to the installed server's `built_in_skills` directory; an explicit empty list disables them.
+  Built-in sources use the same Markdown layouts and safety checks, remain read-only, and are
+  available in every session. Attached Skill precedence is project, workspace, managed global,
+  then built-in. Their stable qualified reference is `/!/<encoded-name>` and they never enter
+  managed Skill CRUD or installation targets. The disk and contextual Skill catalogs include
+  built-in entries only when clients request `include_built_in=true`; the WebUI requests them when
+  `built-in-skills` is advertised. The startup catalog refreshes after restart, while turns read
+  current installed content live.
   The regular server's optional `[disk_skills] workspace_roots` and `project_roots` arrays add
   absolute roots to the startup read-only catalog. Project paths use the deepest configured
   workspace root that contains the project. Eligible directories of stored projects are also

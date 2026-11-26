@@ -412,7 +412,7 @@ class EffectiveSkill:
     origin: str
 
     def __post_init__(self) -> None:
-        if self.origin not in {"global", "workspace", "project"}:
+        if self.origin not in {"global", "workspace", "project", "built-in"}:
             raise ValueError("invalid Skill origin")
 
 

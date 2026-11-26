@@ -12,7 +12,7 @@ import jsonschema
 import pytest
 from aodev_core.domain import Agent, SkillContext
 from aodev_core.skill_refs import SkillAttachment, SkillRef
-from aodev_server.skill_discovery import DiskSkillMetadata
+from aodev_server.skill_discovery import DiskSkillMetadata, build_disk_skill_catalog
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from referencing import Registry, Resource
 from starlette.testclient import TestClient
@@ -200,6 +200,112 @@ def test_disk_skill_catalog_is_read_only_stable_and_paginated() -> None:
                 ]
                 == "validation_error"
             )
+
+
+def test_built_in_disk_catalog_is_opt_in_and_attachable() -> None:
+    builtin = DiskSkillMetadata(
+        id="builtin-123",
+        name="Guide",
+        description="built-in definition",
+        origin="built-in",
+        scope_id=None,
+        scope_label="Built-in",
+        source_layout="flat",
+        file_path="guide.md",
+        skill_ref="/!/Guide",
+    )
+    snapshot = (builtin,)
+    with TestClient(
+        _build_app(
+            backends={"stub": FakeBackend()},
+            disk_skills_snapshot=snapshot,
+        )
+    ) as client:
+        assert "built-in-skills" in client.get("/v1/info").json()["capabilities"]
+        assert checked(client.get("/v1/disk-skills"), 200, "disk_skill_page")["items"] == []
+        page = checked(
+            client.get("/v1/disk-skills", params={"include_built_in": "true"}),
+            200,
+            "disk_skill_page",
+        )
+        assert page["items"][0]["origin"] == "built-in"
+        assert page["items"][0]["skill_ref"] == "/!/Guide"
+        problem = checked(
+            client.get("/v1/disk-skills", params={"include_built_in": "maybe"}),
+            400,
+            "problem",
+        )
+        assert problem["errors"] == ["include_built_in"]
+        created = checked(
+            client.post(
+                "/v1/agents",
+                json={"name": "Built-in", "backend_id": "stub", "skill_refs": ["/!/Guide"]},
+            ),
+            201,
+            "agent",
+        )
+        assert created["skill_refs"] == ["/!/Guide"]
+        assert created["skill_ids"] == []
+
+
+def test_built_in_restart_refresh_preserves_managed_skills_and_attachments(tmp_path: Path) -> None:
+    root = tmp_path / "application"
+    skill_file = root / ".agents/skills/guide.md"
+    skill_file.parent.mkdir(parents=True)
+    skill_file.write_text("---\nname: Guide\ndescription: First\n---\nFirst body", encoding="utf-8")
+    db_path = tmp_path / "skills.db"
+    store = SqliteSessionStore(db_path)
+    with TestClient(
+        _build_app(
+            backends={"stub": FakeBackend()},
+            store=store,
+            disk_skills_snapshot=build_disk_skill_catalog(None, built_in_roots=(root,)),
+            built_in_skill_roots=(root,),
+        )
+    ) as client:
+        managed = checked(
+            client.post(
+                "/v1/skills",
+                json={"name": "User guide", "description": "Keep me", "body": "User body"},
+            ),
+            201,
+            "skill",
+        )
+        agent = checked(
+            client.post(
+                "/v1/agents",
+                json={"name": "Guide agent", "backend_id": "stub", "skill_refs": ["/!/Guide"]},
+            ),
+            201,
+            "agent",
+        )
+    asyncio.run(store.aclose())
+
+    skill_file.write_text(
+        "---\nname: Guide\ndescription: Updated\n---\nUpdated body", encoding="utf-8"
+    )
+    reopened = SqliteSessionStore(db_path)
+    with TestClient(
+        _build_app(
+            backends={"stub": FakeBackend()},
+            store=reopened,
+            disk_skills_snapshot=build_disk_skill_catalog(None, built_in_roots=(root,)),
+            built_in_skill_roots=(root,),
+        )
+    ) as client:
+        item = checked(
+            client.get("/v1/disk-skills", params={"include_built_in": "true"}),
+            200,
+            "disk_skill_page",
+        )["items"][0]
+        assert item["description"] == "Updated"
+        assert checked(client.get(f"/v1/agents/{agent['id']}"), 200, "agent")["skill_refs"] == [
+            "/!/Guide"
+        ]
+        assert (
+            checked(client.get(f"/v1/skills/{managed['id']}"), 200, "skill")["body"] == "User body"
+        )
+    asyncio.run(reopened.aclose())
 
 
 def test_empty_disk_skill_snapshot_advertises_and_returns_empty_page() -> None:

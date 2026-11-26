@@ -666,6 +666,7 @@ def create_app(
     skill_install_enabled: bool = True,
     skill_context: SkillContext | None = None,
     skill_workspace_roots: tuple[Path, ...] = (),
+    built_in_skill_roots: tuple[Path, ...] = (),
     exec_enabled: bool = False,
     edit_enabled: bool = False,
     write_enabled: bool = False,
@@ -729,6 +730,7 @@ def create_app(
         workspace_root=workspace_root,
         skill_context=resolved_skill_context,
         skill_workspace_roots=skill_workspace_roots,
+        built_in_skill_roots=built_in_skill_roots,
         exec_enabled=exec_enabled,
         edit_enabled=edit_enabled,
         write_enabled=write_enabled,
@@ -810,6 +812,8 @@ def create_app(
             capabilities.append("project-skill-catalog")
         if disk_skills_supported:
             capabilities.append("disk-skills")
+        if disk_skills_snapshot is not None or built_in_skill_roots:
+            capabilities.append("built-in-skills")
         if skill_install_supported:
             capabilities.append("skill-installation")
         if catalog_backend_ids:
@@ -1610,6 +1614,12 @@ def create_app(
         )
 
     async def list_disk_skills(request: Request) -> Response:
+        include_value = request.query_params.get("include_built_in", "false")
+        if include_value not in {"true", "false"}:
+            return _agent_validation_problem(
+                request, "include_built_in must be a boolean", ["include_built_in"]
+            )
+        include_built_in = include_value == "true"
         try:
             limit = int(request.query_params.get("limit", "50"))
         except ValueError:
@@ -1617,7 +1627,10 @@ def create_app(
         if not 1 <= limit <= 200:
             return _agent_validation_problem(request, "limit must be between 1 and 200", ["limit"])
         cursor = request.query_params.get("cursor")
-        ordered = sorted(disk_skills_catalog, key=lambda item: item.id)
+        ordered = sorted(
+            (item for item in disk_skills_catalog if include_built_in or item.origin != "built-in"),
+            key=lambda item: item.id,
+        )
         remaining = [item for item in ordered if cursor is None or item.id > cursor]
         page = remaining[: limit + 1]
         items = [
@@ -1638,6 +1651,12 @@ def create_app(
         project_id = request.query_params.get("project_id")
         agent_id = request.query_params.get("agent_id")
         cursor = request.query_params.get("cursor")
+        include_value = request.query_params.get("include_built_in", "false")
+        if include_value not in {"true", "false"}:
+            return _agent_validation_problem(
+                request, "include_built_in must be a boolean", ["include_built_in"]
+            )
+        include_built_in = include_value == "true"
         for field, value in (
             ("project_id", project_id),
             ("agent_id", agent_id),
@@ -1667,7 +1686,11 @@ def create_app(
                 return _project_problem(request, 404, "project_not_found", "Project not found")
 
         disk = await run_in_threadpool(
-            discover_catalog_skills, active_workspace_id, project_workspace_root, projects
+            discover_catalog_skills,
+            active_workspace_id,
+            project_workspace_root,
+            projects,
+            built_in_roots=built_in_skill_roots if include_built_in else (),
         )
         page = catalog_page(await store.list_skills(), disk, limit=limit, cursor=cursor)
         return _json_response(request, page.model_dump(mode="json", exclude_unset=True))

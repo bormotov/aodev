@@ -448,6 +448,10 @@ def _skill_workspace_roots(config: ResolvedConfiguration) -> tuple[Path, ...]:
     return tuple(Path(path) for path in config.get("disk_skills", "workspace_roots", default=()))
 
 
+def _built_in_skill_roots(config: ResolvedConfiguration) -> tuple[Path, ...]:
+    return tuple(Path(path) for path in config.get("disk_skills", "built_in_roots", default=()))
+
+
 async def _load_graph(
     backend_id: str,
     config: ResolvedConfiguration,
@@ -506,6 +510,7 @@ async def _load_graph(
         title=title,
         workspace_root=workspace_root,
         skill_workspace_roots=_skill_workspace_roots(config),
+        built_in_roots=_built_in_skill_roots(config),
         memory=memory,
         memory_digest_budget_bytes=config_data["memory"]["digest_budget_bytes"],
         exec_enabled=exec_enabled,
@@ -751,6 +756,7 @@ def chat(
                     title=None,
                     workspace_root=workspace_root,
                     skill_workspace_roots=skill_workspace_roots,
+                    built_in_roots=_built_in_skill_roots(resolved),
                     memory=memory,
                     memory_digest_budget_bytes=resolved.values["memory"]["digest_budget_bytes"],
                     exec_enabled=exec_enabled,
@@ -1330,6 +1336,7 @@ def serve(
             workspace_root,
             workspace_roots=skill_workspace_roots,
             project_roots=configured_project_roots,
+            built_in_roots=tuple(Path(path) for path in disk_skills.get("built_in_roots", ())),
             stored_projects=stored_projects,
             workspace_roots_by_id=workspace_roots_by_id,
             context=catalog_context,
@@ -1357,6 +1364,9 @@ def serve(
         else configured_integrations(store),
         workspace_root=runner_workspace_root,
         skill_workspace_roots=skill_workspace_roots,
+        built_in_skill_roots=tuple(
+            Path(path) for path in resolved.get("disk_skills", "built_in_roots", default=())
+        ),
         disk_skills_snapshot=disk_skills_snapshot,
         skill_install_enabled=not conformance,
         exec_enabled=exec_enabled,

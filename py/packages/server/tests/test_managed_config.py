@@ -81,11 +81,52 @@ def test_disk_skill_roots_layer_as_whole_absolute_path_arrays(tmp_path: Path) ->
     assert resolved.source("disk_skills", "workspace_roots") == str(second)
 
 
-def test_disk_skill_roots_require_absolute_paths(tmp_path: Path) -> None:
+def test_built_in_roots_default_is_application_relative(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import aodev_server.managed_config as managed_config
+
+    root = Path(managed_config.__file__).resolve().with_name("built_in_skills")
+    first = resolve_configuration(cwd=tmp_path, environ={})
+    second = resolve_configuration(cwd=tmp_path / "elsewhere", environ={})
+    assert first.get("disk_skills", "built_in_roots") == [str(root)]
+    assert second.get("disk_skills", "built_in_roots") == [str(root)]
+    assert "built_in_roots" not in first.file_values.get("disk_skills", {})
+    save_managed_configuration(first)
+    moved_server = tmp_path / "updated" / "aodev_server"
+    monkeypatch.setattr(managed_config, "__file__", str(moved_server / "managed_config.py"))
+    restarted = resolve_configuration(cwd=tmp_path, environ={})
+    assert restarted.get("disk_skills", "built_in_roots") == [str(moved_server / "built_in_skills")]
+
+
+def test_built_in_roots_override_preserves_order_and_accepts_empty(tmp_path: Path) -> None:
+    first = tmp_path / "first.toml"
+    second = tmp_path / "second.toml"
+    roots = [str(tmp_path / "z"), str(tmp_path / "a")]
+    first.write_text(f"[disk_skills]\nbuilt_in_roots = {roots!r}\n", encoding="utf-8")
+    second.write_text("[disk_skills]\nbuilt_in_roots = []\n", encoding="utf-8")
+    configured = resolve_configuration(config_paths=[first], cwd=tmp_path, environ={})
+    cleared = resolve_configuration(config_paths=[first, second], cwd=tmp_path, environ={})
+    assert configured.get("disk_skills", "built_in_roots") == roots
+    assert configured.source("disk_skills", "built_in_roots") == str(first)
+    assert cleared.get("disk_skills", "built_in_roots") == []
+    assert cleared.source("disk_skills", "built_in_roots") == str(second)
+
+
+@pytest.mark.parametrize("field", ["project_roots", "built_in_roots"])
+def test_disk_skill_roots_require_absolute_paths(tmp_path: Path, field: str) -> None:
     source = tmp_path / "relative.toml"
-    source.write_text('[disk_skills]\nproject_roots = ["relative/project"]\n', encoding="utf-8")
-    with pytest.raises(ConfigOptionError, match="disk_skills.project_roots.0.*absolute"):
+    source.write_text(f'[disk_skills]\n{field} = ["relative/project"]\n', encoding="utf-8")
+    with pytest.raises(ConfigOptionError, match=rf"disk_skills\.{field}\.0.*absolute"):
         resolve_configuration(config_paths=[source], cwd=tmp_path)
+
+
+def test_built_in_roots_environment_override_is_validated(tmp_path: Path) -> None:
+    name = "AODEV_DISK_SKILLS_BUILT_IN_ROOTS"
+    resolved = resolve_configuration(cwd=tmp_path, environ={name: ""})
+    assert resolved.get("disk_skills", "built_in_roots") == []
+    with pytest.raises(ConfigOptionError, match=r"disk_skills\.built_in_roots\.0.*absolute"):
+        resolve_configuration(cwd=tmp_path, environ={name: "relative"})
 
 
 def test_missing_workspace_root_error_includes_value_and_recovery(tmp_path: Path) -> None:
@@ -572,11 +613,26 @@ def test_managed_patch_updates_backend_kind_and_preserves_legacy_keys(tmp_path: 
     assert managed["server"]["port"] == 8181
 
 
+def test_managed_patch_stages_and_removes_built_in_roots(tmp_path: Path) -> None:
+    startup = resolve_configuration(data_dir=tmp_path, environ={})
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    revision, _ = store.read()
+    roots = [str(tmp_path / "first"), str(tmp_path / "second")]
+    for value in (roots, [], None):
+        revision = store.patch(revision, {"disk_skills": {"built_in_roots": value}}).etag
+        restarted = resolve_configuration(data_dir=tmp_path, environ={})
+        expected = startup.get("disk_skills", "built_in_roots") if value is None else value
+        assert restarted.get("disk_skills", "built_in_roots") == expected
+        assert startup.get("disk_skills", "built_in_roots") != roots
+    assert "built_in_roots" not in store.read()[1].get("disk_skills", {})
+
+
 @pytest.mark.parametrize(
     ("patch", "field"),
     [
         ({"server": {"port": -1, "web_palette": "brown"}}, "server.port"),
         ({"server": {"private_extension": None}}, "server.private_extension"),
+        ({"disk_skills": {"built_in_roots": ["relative"]}}, "disk_skills.built_in_roots.0"),
         ({"backends": [{"id": "stub"}, {"id": "stub"}]}, "backends.stub.id"),
         ({"backends": [{"id": "custom", "kind": None}]}, "backends.custom.kind"),
         (

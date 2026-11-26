@@ -709,6 +709,12 @@ On servers advertising skills, Agent create/edit forms SHALL offer labelled mult
 - **THEN** the picker offers project Skills from that workspace and follows the existing workspace eligibility rules for other disk Skills
 - **AND** a global agent can also select eligible project Skills from the active workspace
 
+#### Scenario: Attach and reopen a built-in Skill
+
+- **WHEN** a supporting server offers a built-in Skill to a global or workspace-bound agent
+- **THEN** the picker shows its name, description, and Built-in origin, including when there is a same-name user Skill
+- **AND** saving and reopening the agent preserves the selection and displays its origin
+
 ### Requirement: Session Details show captured Skills
 Conversation Details SHALL display each available captured Skill's name and description and allow disclosure of its Markdown body using the session snapshot. A captured empty array SHALL show an explicit no-Skills state. Missing legacy skill data or a null agent snapshot SHALL be treated as unavailable information. Display SHALL remain based on the capture after live Skill edits or deletion.
 
@@ -865,7 +871,7 @@ The conversation header SHALL show the current project name when the session has
 
 ### Requirement: Show Skill origins in the Skills browser
 
-The Skills page SHALL identify managed Skills as Global and label disk definitions with their Workspace or Project scope. With `project-skill-catalog`, it SHALL show registered project Skills with the current project name. Project Skill browsing SHALL support pagination and retry independently of managed Skill editing.
+The Skills page SHALL identify managed Skills as Global and label disk definitions with their Built-in, Workspace, or Project origin and applicable scope. With `project-skill-catalog`, it SHALL show registered project Skills with the current project name. Project Skill browsing SHALL support pagination and retry independently of managed Skill editing.
 
 #### Scenario: Same-name Skills have different origins
 
@@ -882,6 +888,17 @@ The Skills page SHALL identify managed Skills as Global and label disk definitio
 
 - **WHEN** a server supplies `disk-skills` without the contextual catalog
 - **THEN** disk entries continue to show the scope metadata and source supplied by the server
+
+#### Scenario: Browse built-in Skills
+
+- **WHEN** the server advertises `built-in-skills` and the user opens Skills
+- **THEN** the browser requests built-in entries, shows their Built-in origin and Read-only status, and offers no edit or delete controls for them
+- **AND** same-name user entries retain their own labels and actions
+
+#### Scenario: Use a server without the built-in layer
+
+- **WHEN** the server does not advertise `built-in-skills`
+- **THEN** the browser and picker use the existing catalog requests
 
 ### Requirement: Agent settings offer a scope choice
 

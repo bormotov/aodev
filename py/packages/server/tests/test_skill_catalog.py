@@ -52,6 +52,30 @@ def test_catalog_workspace_gate_and_bearer(tmp_path: Path) -> None:
         assert checked(response, 200, "skill_catalog_page") == {"items": [], "next_cursor": None}
 
 
+def test_contextual_catalog_includes_builtins_only_on_opt_in(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    built_in_root = tmp_path / "application"
+    write_skill(built_in_root, "built-in definition")
+    with TestClient(
+        _build_app(
+            workspace_root=workspace,
+            built_in_skill_roots=(built_in_root,),
+        )
+    ) as client:
+        assert "built-in-skills" in client.get("/v1/info").json()["capabilities"]
+        assert all(item["origin"] != "built-in" for item in catalog(client))
+        builtin = [
+            item
+            for item in catalog(client, include_built_in="true")
+            if item["origin"] == "built-in"
+        ]
+        assert len(builtin) == 1
+        assert builtin[0]["name"] == "Review"
+        assert builtin[0]["scope_label"] == "Built-in"
+        assert "scope_id" not in builtin[0]
+        assert builtin[0]["skill_ref"] == "/!/Review"
+
+
 def test_catalog_live_scopes_selectors_and_pages(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     first_dir = workspace / "first"

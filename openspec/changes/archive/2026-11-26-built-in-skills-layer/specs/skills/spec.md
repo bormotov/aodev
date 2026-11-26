@@ -1,0 +1,186 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: Configuration supplies built-in Skill directories
+
+Regular server and CLI execution SHALL read the ordered built-in Skill directory list from effective configuration. Application defaults SHALL supply the installed content directory independently of the working directory. Missing or unreadable sources SHALL allow discovery to continue. If several configured directories define a name, the first eligible directory SHALL supply its built-in definition.
+
+#### Scenario: The application content directory moves
+
+- **WHEN** the application is launched from a new installation location
+- **THEN** built-in discovery uses the configured installed content location independently of the launch directory
+
+#### Scenario: A source is omitted or unavailable
+
+- **WHEN** an effective configuration supplies an empty list or a configured directory becomes unavailable
+- **THEN** only the remaining eligible sources contribute built-in definitions
+
+### Requirement: Application updates preserve user Skill data
+
+Built-in content SHALL be read from the installation files. Loading or updating the application SHALL leave managed Skill records, workspace and project Skill files, and saved attachments intact. Built-in directories SHALL be read-only through Skill management and SHALL be ineligible as installation targets.
+
+#### Scenario: A release revises or removes a built-in definition
+
+- **WHEN** an updated application starts with revised built-in files
+- **THEN** the catalogs and subsequent turns use the revised built-in content under the same qualified reference if its name is unchanged
+- **AND** a removed definition's reference remains saved and can resolve again if the definition returns
+- **AND** same-name user definitions and their attachments remain available
+
+## MODIFIED Requirements
+
+### Requirement: Skills have durable reusable instruction content
+
+The system SHALL persist each managed Skill with an opaque ID, name, description stating when it applies, Markdown instruction body, and optional project label. The project label SHALL be reserved metadata and MUST NOT affect skill selection or execution.
+
+#### Scenario: Skill survives reopening
+- **WHEN** a skill is created and the store is closed and reopened
+- **THEN** reading the skill returns the same ID, name, description, body, and project label
+
+#### Scenario: Project label does not scope a skill
+- **WHEN** a skill has a project label
+- **THEN** the label is stored as metadata and does not filter where the skill can be attached or used
+
+### Requirement: Disk Skills follow OpenCode local discovery conventions
+
+Disk discovery SHALL use the local OpenCode Skill source directories and Markdown layouts within configured built-in Skill directories and eligible workspace and project scopes. Disk Skills SHALL be read live and SHALL be read-only through Skill CRUD operations. Managed CRUD operations SHALL continue to edit global store records. The dedicated installation flow SHALL write only confirmed installs in the eligible workspace destination.
+
+#### Scenario: Local Skill layouts are recognized
+
+- **WHEN** a local source contains a root-level Markdown Skill or a nested `SKILL.md` in a Skill directory
+- **THEN** discovery reads the frontmatter metadata and the Markdown instruction body from that file
+
+#### Scenario: A disk candidate is invalid or inaccessible
+
+- **WHEN** a candidate cannot be safely read or parsed
+- **THEN** discovery skips it, continues finding other Skills, and permits valid lower-layer definitions to resolve
+
+#### Scenario: A confirmed workspace installation
+- **WHEN** an installation is confirmed for the eligible workspace
+- **THEN** the installed entry uses a discoverable Skill package layout and remains read-only through ordinary Skill CRUD
+
+### Requirement: Skill names resolve by locality
+
+The system SHALL compare Skill names case-sensitively after trimming surrounding whitespace. Among definitions selected by attached references and visible in the active context, it SHALL prefer the active project definition, then the active workspace definition, then the global definition, and finally the built-in definition. It SHALL return at most one effective definition per name, in the order of the earliest attachment that contributes an eligible match for that name.
+
+#### Scenario: All three layers define the same name
+
+- **WHEN** the global, active workspace, and active project definitions of the name are attached
+- **THEN** only the project definition is effective for that name, regardless of reference order
+
+#### Scenario: A local definition is removed
+
+- **WHEN** the winning project definition disappears before the next turn and the workspace and global definitions are attached
+- **THEN** the next turn uses the workspace definition if present and otherwise uses the global definition if present
+
+#### Scenario: A local definition is unattached
+
+- **WHEN** only a qualified global reference is attached and the active project has a namesake
+- **THEN** the global definition is effective
+
+#### Scenario: All four layers define the same name
+
+- **WHEN** a compatible legacy name selector or a set of qualified attachments makes all four definitions eligible
+- **THEN** the first available definition wins in project, workspace, global, built-in order
+
+#### Scenario: Only the built-in definition is attached
+
+- **WHEN** an agent attaches only a qualified built-in reference and user definitions share its name
+- **THEN** the built-in definition is effective
+
+### Requirement: Effective Skills carry origin and description
+
+An effective Skill SHALL supply its name, description, and origin of `global`, `workspace`, `project`, or `built-in` for display.
+
+#### Scenario: Workspace Skill overrides a managed Skill
+
+- **WHEN** a workspace definition wins over a global definition
+- **THEN** the metadata carries the workspace origin and the workspace definition's description
+
+#### Scenario: A built-in Skill is effective
+
+- **WHEN** the system resolves a built-in definition for a turn
+- **THEN** its metadata carries the built-in origin and the discovered description
+
+### Requirement: The regular server discovers configured disk Skills at startup
+
+Before serving requests, the regular server SHALL scan the effective `[workspace].root`, all roots in `[disk_skills].workspace_roots` and `[disk_skills].project_roots`, eligible directories of stored projects, and the configured built-in Skill directories. Configured roots SHALL be absolute. The workspace and project lists SHALL default to empty. Discovery SHALL apply the existing directory trust, containment, file layout and parsing rules to each root.
+
+#### Scenario: Effective configuration supplies several roots
+
+- **WHEN** the effective configuration includes a default workspace, additional workspace roots, project roots, and built-in roots
+- **THEN** startup checks `.claude/skills`, `.agents/skills`, and `.opencode/skills` in each role and root
+- **AND** repeated references to the same canonical root within the same role are scanned once
+
+#### Scenario: Startup has no configured roots
+
+- **WHEN** neither the default workspace nor any disk Skill directories are configured, including the application-supplied built-in entry
+- **THEN** the catalog is empty and the server makes no implicit search from the working directory
+
+#### Scenario: Conformance startup
+
+- **WHEN** the Python server starts in conformance mode
+- **THEN** it performs no disk Skill catalog scan
+
+#### Scenario: A stored project supplies a directory
+
+- **WHEN** a stored project has an eligible directory in a known workspace
+- **THEN** startup catalogs the discovered Skills with qualified references for that workspace and project
+- **AND** a matching configured project root shares the scan and existing qualified references continue to select the same definitions
+
+#### Scenario: Attachment visibility follows the owning workspace
+
+- **WHEN** startup discovers Skills from stored projects in different workspaces
+- **THEN** a workspace-bound agent can attach project Skills from its own workspace only
+- **AND** a global agent can attach project Skills from all discovered workspaces
+
+### Requirement: Startup discovery supplies a read-only snapshot
+
+The startup catalog SHALL include each valid discovered definition with its origin and source. Definitions that share a name SHALL remain visible as individual entries. The catalog SHALL retain startup discovery until restart with changes from confirmed workspace installations applied to their affected entries. Turn resolution SHALL continue to read live definitions from the active scope, with managed global and built-in fallback.
+
+#### Scenario: An inactive or shadowed definition is discovered
+
+- **WHEN** two definitions share a name across sources or roots
+- **THEN** the startup catalog lists both
+- **AND** an attached name in a turn resolves using the existing source and scope precedence
+
+#### Scenario: A disk file changes between turns
+
+- **WHEN** a Skill in the active context is edited or removed outside the installation flow after startup
+- **THEN** the next turn uses the live definition or the existing fallback
+- **AND** the startup catalog retains the result from startup or the last confirmed install until the server restarts
+
+#### Scenario: The installer publishes a workspace Skill
+- **WHEN** the system confirms a workspace Skill installation
+- **THEN** the catalog shows the committed definition and accepts its qualified reference for a new attachment immediately
+- **AND** a replacement removes the superseded catalog entry and keeps the existing qualified workspace reference usable
+
+### Requirement: Skill attachment paths identify a scope and name
+
+Qualified paths SHALL contain an encoded name and zero, one, or two opaque scope ID segments for global, workspace, and project Skills respectively. Built-in Skills SHALL use the reserved `/!/<encoded-name>` form. Workspace and project segments SHALL identify the eligible context. Paths SHALL be canonical and SHALL exclude host filesystem paths. More than one disk source can provide the same qualified reference within a scope, using the existing live source precedence.
+
+#### Scenario: Labels collide or change
+
+- **WHEN** workspaces have the same display label or a workspace label changes without changing its ID
+- **THEN** the distinct IDs give the workspaces distinct paths and relabelling preserves those paths
+
+#### Scenario: A name contains delimiters
+
+- **WHEN** the normalized name contains spaces, Unicode, a slash, or a literal percent sign
+- **THEN** canonical segment encoding preserves the name and the slash does not change the scope depth
+
+#### Scenario: Two disk sources provide the same Skill
+
+- **WHEN** two valid files in the same scope define the same name
+- **THEN** both remain visible in the catalog with the same reference and the existing live source order chooses the definition
+
+#### Scenario: Historical managed names collide
+
+- **WHEN** multiple existing managed records have the same normalized name
+- **THEN** each has a distinct qualified reference and retains its opaque resource ID
+
+#### Scenario: A built-in Skill and a global Skill share a name
+
+- **WHEN** a built-in definition and a managed global record have the same comparison name
+- **THEN** their qualified references are distinct
+- **AND** relocating the built-in Skill directory or changing a definition's content while keeping its name preserves its qualified reference

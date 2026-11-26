@@ -15,7 +15,7 @@ class SkillCandidate:
     project_id: str | None = None
 
     def __post_init__(self) -> None:
-        if self.origin not in {"global", "workspace", "project"}:
+        if self.origin not in {"global", "workspace", "project", "built-in"}:
             raise ValueError("invalid Skill origin")
         if self.origin == "workspace" and self.workspace_id is None:
             raise ValueError("workspace Skills require a workspace identity")
@@ -29,6 +29,8 @@ def agent_can_use_context(agent: Agent, context: SkillContext) -> bool:
 
 
 def visible_in_context(candidate: SkillCandidate, context: SkillContext) -> bool:
+    if candidate.origin == "built-in":
+        return True
     if candidate.origin == "global":
         return True
     if context.workspace_id is None or candidate.workspace_id != context.workspace_id:
@@ -43,7 +45,7 @@ def visible_in_context(candidate: SkillCandidate, context: SkillContext) -> bool
 
 def agent_can_attach_candidate(agent: Agent, candidate: SkillCandidate) -> bool:
     """Whether a candidate can be attached across the agent's eligible contexts."""
-    if candidate.origin == "global" or agent.workspace_id is None:
+    if candidate.origin in {"global", "built-in"} or agent.workspace_id is None:
         return True
     return candidate.workspace_id == agent.workspace_id
 
@@ -59,7 +61,7 @@ def resolve_attached_skills(
         candidate
         for candidate in candidates
         if visible_in_context(candidate, context)
-        and (disk_context_allowed or candidate.origin == "global")
+        and (disk_context_allowed or candidate.origin in {"global", "built-in"})
     )
     attachments = agent.ordered_skill_attachments
     managed = {
@@ -79,7 +81,7 @@ def resolve_attached_skills(
         if candidate.origin != "global" or candidate.skill.id not in exact_only_ids:
             legacy_by_name.setdefault(name, []).append(candidate)
 
-    rank = {"global": 0, "workspace": 1, "project": 2}
+    rank = {"built-in": 0, "global": 1, "workspace": 2, "project": 3}
     winners: dict[str, SkillCandidate] = {}
     for item in attachments:
         if item.managed_id is not None:
@@ -94,8 +96,18 @@ def resolve_attached_skills(
             name = ref.name
             if ref.legacy:
                 matches = legacy_by_name.get(name, [])
+            elif ref.built_in:
+                matches = [
+                    item
+                    for item in disk_by_ref.get((None, None, name), [])
+                    if item.origin == "built-in"
+                ]
             else:
-                matches = disk_by_ref.get((ref.workspace_id, ref.project_id, name), [])
+                matches = [
+                    item
+                    for item in disk_by_ref.get((ref.workspace_id, ref.project_id, name), [])
+                    if item.origin != "built-in"
+                ]
         if not matches:
             continue
         current = winners.get(name)

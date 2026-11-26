@@ -187,6 +187,11 @@
     "disk_skills": {
       "type": "object",
       "properties": {
+        "built_in_roots": {
+          "type": ["array", "null"],
+          "description": "Ordered absolute roots for built-in Skills. An empty list disables discovery. Null restores inheritance.",
+          "items": {"type": "string"}
+        },
         "workspace_roots": {"type": ["array", "null"], "items": {"type": "string"}},
         "project_roots": {"type": ["array", "null"], "items": {"type": "string"}}
       },

@@ -74,8 +74,10 @@ class AgentPatch(BaseModel):
         description=(
             "Requires skill-references. Repla"
             "ces the full ordered attachment "
-            "list. Use one attachment field p"
-            "er request."
+            "list. Built-in references use /!"
+            "/<encoded-name> when built-in-sk"
+            "ills is advertised. Use one atta"
+            "chment field per request."
         ),
     )
     memory_save_on_events: bool | None = Field(

@@ -90,6 +90,15 @@ class DiskSkills(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    built_in_roots: list[str] | None = Field(
+        None,
+        description=(
+            "Ordered absolute roots for built"
+            "-in Skills. An empty list disabl"
+            "es discovery. Null restores inhe"
+            "ritance."
+        ),
+    )
     workspace_roots: list[str] | None = None
     project_roots: list[str] | None = None
 

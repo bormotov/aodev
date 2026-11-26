@@ -21,6 +21,7 @@ class Capability(Enum):
     backend_model_catalog = "backend-model-catalog"
     skills = "skills"
     disk_skills = "disk-skills"
+    built_in_skills = "built-in-skills"
     skill_references = "skill-references"
     skill_installation = "skill-installation"
     projects = "projects"

@@ -51,6 +51,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "skills",
         "backend-model-catalog",
         "disk-skills",
+        "built-in-skills",
         "skill-references",
         "skill-installation",
         "projects",

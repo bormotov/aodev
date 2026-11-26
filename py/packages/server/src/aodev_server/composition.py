@@ -171,8 +171,9 @@ async def resolve_turn_capabilities(
     backend: InferenceBackend,
     tools: ToolRegistry,
     integrations: IntegrationService | None,
+    built_in_roots: tuple[Path, ...] = (),
 ) -> tuple[AgentConfig, ToolRegistry]:
-    agent = resolve_effective_agent(agent, context)
+    agent = resolve_effective_agent(agent, context, built_in_roots)
     if integrations is None or backend.capabilities.tool_mode is ToolMode.none:
         return agent, tools
     return compose_integrations(

@@ -321,3 +321,25 @@ async def test_build_graph_continuation_override_to_different_backend_uses_that_
     assert graph.agent.model is None
     assert isinstance(graph.loop._backend, StubInferenceBackend)
     assert graph.loop._backend.name == "stub"
+
+
+@pytest.mark.asyncio
+async def test_build_graph_resolves_builtin_skill_for_cli_turns(tmp_path: Path) -> None:
+    root = tmp_path / "application"
+    skill_file = root / ".agents/skills/guide.md"
+    skill_file.parent.mkdir(parents=True)
+    skill_file.write_text("---\nname: Guide\n---\nBuilt-in body", encoding="utf-8")
+    store = InMemorySessionStore()
+    agent = Agent(
+        "agent",
+        "Agent",
+        skill_attachments=(SkillAttachment(ref=SkillRef("Guide", built_in=True)),),
+    )
+    saved = await store.create_agent(agent)
+    session = await store.create_for_agent(saved.id)
+    graph = await build_graph(
+        make_loaded_backends(), store, session_id=session.id, built_in_roots=(root,)
+    )
+    assert graph.turn_agent is not None
+    assert [skill.body for skill in graph.turn_agent.skills] == ["Built-in body"]
+    assert graph.turn_agent.skill_origins == ("built-in",)

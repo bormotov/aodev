@@ -71,7 +71,7 @@
         "minLength": 2,
         "pattern": "^/"
       },
-      "description": "Ordered logical Skill attachments. Present when skill-references is advertised."
+      "description": "Ordered logical Skill attachments. Built-in references use /!/<encoded-name>. Present when skill-references is advertised."
     },
     "memory_save_on_events": {
       "type": ["boolean", "null"],

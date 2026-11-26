@@ -38,7 +38,7 @@ KNOWN_SERVER_FIELDS = {
 KNOWN_STORAGE_FIELDS = {"path"}
 
 KNOWN_WORKSPACE_FIELDS = {"root"}
-KNOWN_DISK_SKILLS_FIELDS = {"workspace_roots", "project_roots"}
+KNOWN_DISK_SKILLS_FIELDS = {"built_in_roots", "workspace_roots", "project_roots"}
 
 KNOWN_BACKEND_FIELDS = {
     "id",
