@@ -22,6 +22,14 @@ import { fetchAffectedChats } from "./affectedChats";
 
 type Agent = components["schemas"]["Agent"];
 
+const memoryToolOptions = [
+  ["memory_search", ui.memorySearchTool],
+  ["memory_read", ui.memoryReadTool],
+  ["memory_add", ui.memoryAddTool],
+  ["memory_update", ui.memoryUpdateTool],
+  ["memory_delete", ui.memoryDeleteTool],
+] as const;
+
 function legacyManagedId(ref: string): string | undefined {
   const separator = ref.lastIndexOf("~");
   if (!ref.startsWith("/*/") || separator < 0) return;
@@ -253,7 +261,7 @@ function AgentForm({
     );
   const originalMemoryTools = agent?.memory_tools ?? [];
   const [memoryToolSelection, setMemoryToolSelection] =
-    useState<string[]>(originalMemoryTools);
+    useState(originalMemoryTools);
   const memoryToolsChanged =
     memoryToolSelection.length !== originalMemoryTools.length ||
     memoryToolSelection.some(
@@ -784,13 +792,7 @@ function AgentForm({
         {memoryToolsSupported && (
           <fieldset className="skill-selector">
             <legend>{ui.agentMemoryTools}</legend>
-            {[
-              ["memory_search", ui.memorySearchTool],
-              ["memory_read", ui.memoryReadTool],
-              ["memory_add", ui.memoryAddTool],
-              ["memory_update", ui.memoryUpdateTool],
-              ["memory_delete", ui.memoryDeleteTool],
-            ].map(([tool, label]) => (
+            {memoryToolOptions.map(([tool, label]) => (
               <label key={tool} className="skill-option">
                 <input
                   type="checkbox"

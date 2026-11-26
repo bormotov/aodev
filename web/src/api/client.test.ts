@@ -79,7 +79,9 @@ describe("API boundary", () => {
       "token",
       () => {},
     );
-    await client.POST("/memory/entries", { body: { text: "fact" } });
+    await client.POST("/memory/entries", {
+      body: { text: "fact", metadata: {} },
+    });
     expect(request.mock.calls[0][0].url).toBe(
       "https://example.test/v2/memory/entries",
     );
