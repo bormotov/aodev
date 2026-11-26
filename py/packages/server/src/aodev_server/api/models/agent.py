@@ -61,6 +61,16 @@ class Agent(BaseModel):
             "Ordered logical Skill attachments. Present when skill-references is advertised."
         ),
     )
+    memory_save_on_events: bool | None = Field(
+        None,
+        description=(
+            "Agent override for event-trigger"
+            "ed memory saving. Null inherits "
+            "the system default. Present when"
+            " agent-memory-save-events is adv"
+            "ertised."
+        ),
+    )
     memory_tools: list[MemoryTool] | None = Field(
         None,
         description=(

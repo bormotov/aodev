@@ -526,3 +526,47 @@ def test_patch_system_config_stages_memory_digest_budget(writable_config) -> Non
     )
     assert response.status_code == 200, response.text
     assert response.json()["changes"] == [{**expected, "stored_value": None}]
+
+
+def test_patch_system_config_stages_memory_save_default(writable_config) -> None:
+    if os.environ.get("CONFORMANCE_CONFIG_WRITE") != "1":
+        pytest.skip("set CONFORMANCE_CONFIG_WRITE=1 for a disposable regular server")
+    info = writable_config.get("info").json()
+    if "agent-memory-save-events" not in info["capabilities"]:
+        pytest.skip("server does not advertise agent-memory-save-events")
+
+    path = "system/config"
+    key = ["memory", "save_on_events"]
+    baseline = writable_config.get(path)
+    assert baseline.status_code == 200, baseline.text
+    running = next(row for row in baseline.json()["options"] if row["key"] == key)
+    assert type(running["value"]) is bool
+    tag = baseline.headers["ETag"]
+    for invalid in (1, "true"):
+        response = writable_config.patch(
+            path, json={"memory": {"save_on_events": invalid}}, headers={"If-Match": tag}
+        )
+        assert response.status_code == 400, response.text
+        assert response.json()["code"] == "validation_error"
+        assert writable_config.get(path).headers["ETag"] == tag
+
+    value = not running["value"]
+    response = writable_config.patch(
+        path, json={"memory": {"save_on_events": value}}, headers={"If-Match": tag}
+    )
+    assert response.status_code == 200, response.text
+    change = response.json()["changes"][0]
+    assert change["key"] == key
+    assert change["stored_value"] is value
+    assert change["effective_value"] is running["value"]
+    assert change["restart_required"] is True
+    current = writable_config.get(path)
+    current_row = next(row for row in current.json()["options"] if row["key"] == key)
+    assert current_row == {**running, "pending_value": value}
+    response = writable_config.patch(
+        path,
+        json={"memory": {"save_on_events": None}},
+        headers={"If-Match": current.headers["ETag"]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["changes"][0]["stored_value"] is None

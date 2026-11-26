@@ -459,10 +459,13 @@ class AgentConfig:
     skill_attachments: tuple[SkillAttachment, ...] = ()
     integration_ids: tuple[str, ...] = ()
     memory_tools: tuple[str, ...] = ()
+    memory_save_on_events: bool | None = None
 
     def __post_init__(self) -> None:
         _validate_integration_ids(self.integration_ids)
         _validate_memory_tools(self.memory_tools)
+        if self.memory_save_on_events is not None and type(self.memory_save_on_events) is not bool:
+            raise ValueError("memory_save_on_events must be a boolean or null")
         if not isinstance(self.skills, tuple) or not all(
             isinstance(skill, Skill) for skill in self.skills
         ):
@@ -506,6 +509,7 @@ class Agent:
     skill_attachments: tuple[SkillAttachment, ...] = ()
     integration_ids: tuple[str, ...] = ()
     memory_tools: tuple[str, ...] = ()
+    memory_save_on_events: bool | None = None
 
     def is_eligible_in_workspace(self, workspace_id: str | None) -> bool:
         return self.workspace_id is None or self.workspace_id == workspace_id
@@ -513,6 +517,8 @@ class Agent:
     def __post_init__(self) -> None:
         _validate_integration_ids(self.integration_ids)
         _validate_memory_tools(self.memory_tools)
+        if self.memory_save_on_events is not None and type(self.memory_save_on_events) is not bool:
+            raise ValueError("memory_save_on_events must be a boolean or null")
         if not self.id:
             raise ValueError("agent ID cannot be empty")
         if not isinstance(self.skill_ids, tuple) or not all(
@@ -582,6 +588,7 @@ class Agent:
             skill_attachments=snapshot.skill_attachments,
             integration_ids=snapshot.integration_ids,
             memory_tools=snapshot.memory_tools,
+            memory_save_on_events=snapshot.memory_save_on_events,
         )
 
     def snapshot(
@@ -603,6 +610,7 @@ class Agent:
             skill_attachments=self.skill_attachments,
             integration_ids=self.integration_ids,
             memory_tools=self.memory_tools,
+            memory_save_on_events=self.memory_save_on_events,
         )
 
 
@@ -774,6 +782,14 @@ class Page[T]:
 
     items: tuple[T, ...]
     cursor: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MemorySaveActivity:
+    """Most recent ordinary messages from a claimed session range, in append order."""
+
+    messages: tuple[Message, ...]
+    truncated: bool
 
 
 @dataclass(frozen=True, slots=True)

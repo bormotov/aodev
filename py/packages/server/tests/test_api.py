@@ -622,7 +622,8 @@ def test_agent_memory_tool_selection_is_exposed_and_atomic():
     assert response.json()["memory_tools"] == selected
     assert client.get(path).json()["memory_tools"] == selected
     assert selected == next(
-        item["memory_tools"] for item in client.get("/v1/agents").json()["items"]
+        item["memory_tools"]
+        for item in client.get("/v1/agents").json()["items"]
         if item["id"] == agent_id
     )
 
@@ -2776,9 +2777,7 @@ def test_managed_memory_tool_is_shared_with_cli_on_resumed_session(tmp_path, mon
         cli_calls += 1
         assert "memory_search" in {tool.name for tool in request.tools}
         if cli_calls == 1:
-            yield ToolCallChunk(
-                ToolCall("find", "memory_search", {"query": "simple protocol"})
-            )
+            yield ToolCallChunk(ToolCall("find", "memory_search", {"query": "simple protocol"}))
             yield Done()
             return
         assert fact in request.messages[-1].text
@@ -2802,3 +2801,28 @@ def test_managed_memory_tool_is_shared_with_cli_on_resumed_session(tmp_path, mon
     assert result.exit_code == 0, result.output
     assert "Found the saved decision" in result.stdout
     assert cli_calls == 2
+
+
+def test_agent_memory_save_override_is_unavailable_without_runtime_memory_tools(tmp_path):
+    client = TestClient(
+        _build_app(
+            backends={"stub": FakeBackend()},
+            memory_obj=SqliteMemoryStore(tmp_path / "memory.db"),
+            memory_tools_enabled=False,
+        )
+    )
+    assert "agent-memory-save-events" not in client.get("/v1/info").json()["capabilities"]
+    payload = {"name": "Agent", "backend_id": "stub"}
+    created = client.post("/v1/agents", json=payload)
+    assert created.status_code == 201, created.text
+    assert "memory_save_on_events" not in created.json()
+    assert (
+        client.post("/v1/agents", json={**payload, "memory_save_on_events": True}).status_code
+        == 400
+    )
+    response = client.patch(
+        f"/v1/agents/{created.json()['id']}",
+        headers=MERGE_PATCH,
+        json={"memory_save_on_events": None},
+    )
+    assert response.status_code == 400

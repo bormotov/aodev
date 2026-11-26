@@ -23,6 +23,7 @@ from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
     Author,
+    MemorySaveActivity,
     Message,
     Page,
     Project,
@@ -67,7 +68,7 @@ from aodev_store.message_codec import (
 )
 
 AGENT_SCHEMA_VERSION = 6
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 _PROJECT_SELECT = "SELECT id, workspace_id, name, directory, legacy_scope_id FROM projects "
 
 # The schema version that added message authors. Databases below it are
@@ -289,6 +290,13 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         CREATE INDEX integration_settings_skill_id ON integration_settings(skill_id);
         """,
     ),
+    (
+        15,
+        """
+        ALTER TABLE sessions ADD COLUMN memory_save_seq INTEGER NOT NULL DEFAULT 0;
+        CREATE INDEX messages_session_message_id ON messages(session_id, id);
+        """,
+    ),
 )
 
 _SKILL_SELECT = """
@@ -324,6 +332,8 @@ def _agent_to_json(agent: Agent | AgentConfig) -> str:
         data["integration_ids"] = list(agent.integration_ids)
     if agent.memory_tools:
         data["memory_tools"] = list(agent.memory_tools)
+    if agent.memory_save_on_events is not None:
+        data["memory_save_on_events"] = agent.memory_save_on_events
     if isinstance(agent, AgentConfig):
         data["skill_names"] = list(agent.skill_names)
         if agent.skills:
@@ -356,6 +366,7 @@ def _agent_from_json(text: str | None) -> AgentConfig | None:
         skill_names=tuple(data.get("skill_names", ())),
         integration_ids=tuple(data.get("integration_ids", ())),
         memory_tools=tuple(data.get("memory_tools", ())),
+        memory_save_on_events=data.get("memory_save_on_events"),
     )
 
 
@@ -1545,6 +1556,50 @@ class SqliteSessionStore:
             except BaseException:
                 await conn.rollback()
                 raise
+
+    async def claim_memory_save_activity(
+        self, session_id: str, through_message_id: str, *, limit: int
+    ) -> MemorySaveActivity | None:
+        if limit < 1:
+            raise ValueError("memory save activity limit must be positive")
+        async with self._connect() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await conn.execute(
+                    """
+                    SELECT m.seq, s.memory_save_seq
+                    FROM messages AS m JOIN sessions AS s ON m.session_id = s.id
+                    WHERE s.id = ? AND m.id = ?
+                    LIMIT 2
+                    """,
+                    (session_id, through_message_id),
+                )
+                boundaries = await cursor.fetchall()
+                if len(boundaries) != 1:
+                    return None
+                boundary, previous = boundaries[0]
+                if boundary <= previous:
+                    return None
+                cursor = await conn.execute(
+                    """
+                    SELECT id, seq, role, content_json, generation_json, tool_calls,
+                           tool_call_id, created_at, author_json
+                    FROM messages
+                    WHERE session_id = ? AND seq > ? AND seq <= ? AND role IN ('user', 'assistant')
+                    ORDER BY seq DESC LIMIT ?
+                    """,
+                    (session_id, previous, boundary, limit + 1),
+                )
+                rows = await cursor.fetchall()
+                messages = tuple(row_to_message(row) for row in reversed(rows[:limit]))
+                await conn.execute(
+                    "UPDATE sessions SET memory_save_seq = ? WHERE id = ?", (boundary, session_id)
+                )
+                await conn.commit()
+                return MemorySaveActivity(messages, len(rows) > limit)
+            finally:
+                if conn.in_transaction:
+                    await conn.rollback()
 
     async def list_messages(
         self,

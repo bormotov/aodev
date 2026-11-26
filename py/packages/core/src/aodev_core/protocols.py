@@ -23,6 +23,7 @@ from aodev_core.domain import (
     MemoryPatch,
     MemoryQuery,
     MemoryRecord,
+    MemorySaveActivity,
     Message,
     Page,
     Project,
@@ -223,6 +224,21 @@ class ProjectManagementStore(ProjectStore, Protocol):
     ) -> Project: ...
 
     async def delete_project(self, workspace_id: str, project_id: str) -> None: ...
+
+
+@runtime_checkable
+class MemorySaveStore(Protocol):
+    """Claims ordinary activity once, using committed message IDs as boundaries."""
+
+    async def claim_memory_save_activity(
+        self, session_id: str, through_message_id: str, *, limit: int
+    ) -> MemorySaveActivity | None:
+        """Claim a new range and return its latest user and assistant messages.
+
+        Return None when the boundary is absent, ambiguous, or already covered.
+        The limit bounds the returned messages, independent of the claimed range.
+        """
+        ...
 
 
 @runtime_checkable

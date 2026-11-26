@@ -10,6 +10,7 @@ from aodev_core.domain import (
     Agent,
     AgentConfig,
     Author,
+    MemorySaveActivity,
     Message,
     Page,
     Project,
@@ -53,6 +54,7 @@ class _Record:
     created_at: datetime
     updated_at: datetime
     project_id: str | None
+    memory_save_seq: int = 0
 
 
 class InMemorySessionStore:
@@ -470,6 +472,7 @@ class InMemorySessionStore:
                 skill_attachments=current.skill_attachments,
                 integration_ids=current.integration_ids,
                 memory_tools=current.memory_tools,
+                memory_save_on_events=current.memory_save_on_events,
             )
         return record
 
@@ -554,6 +557,34 @@ class InMemorySessionStore:
         updated = replace(record, messages=record.messages + tuple(stored), updated_at=now)
         self._sessions[session_id] = updated
         return stored
+
+    async def claim_memory_save_activity(
+        self, session_id: str, through_message_id: str, *, limit: int
+    ) -> MemorySaveActivity | None:
+        self._ensure_open()
+        if limit < 1:
+            raise ValueError("memory save activity limit must be positive")
+        record = self._sessions.get(session_id)
+        if record is None:
+            return None
+        boundary = 0
+        for seq, message in enumerate(record.messages, start=1):
+            if message.id == through_message_id:
+                if boundary:
+                    return None
+                boundary = seq
+        if boundary <= record.memory_save_seq:
+            return None
+
+        messages = []
+        for index in range(boundary - 1, record.memory_save_seq - 1, -1):
+            message = record.messages[index]
+            if message.role in {"user", "assistant"}:
+                messages.append(message)
+                if len(messages) > limit:
+                    break
+        self._sessions[session_id] = replace(record, memory_save_seq=boundary)
+        return MemorySaveActivity(tuple(reversed(messages[:limit])), len(messages) > limit)
 
     async def list_messages(
         self,

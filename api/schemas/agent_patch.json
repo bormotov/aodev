@@ -59,6 +59,10 @@
       },
       "description": "Requires skill-references. Replaces the full ordered attachment list. Use one attachment field per request."
     },
+    "memory_save_on_events": {
+      "type": ["boolean", "null"],
+      "description": "Requires agent-memory-save-events. Null inherits the system default. Omission preserves the override."
+    },
     "memory_tools": {
       "type": "array",
       "uniqueItems": true,

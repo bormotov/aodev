@@ -28,6 +28,10 @@
           "type": ["integer", "null"],
           "minimum": 0,
           "description": "Budget for rendered memory in bytes. Zero disables the digest. Null removes the managed setting."
+        },
+        "save_on_events": {
+          "type": ["boolean", "null"],
+          "description": "System default for event-triggered memory saving. Null removes the managed setting."
         }
       },
       "additionalProperties": false

@@ -70,6 +70,7 @@ from aodev_core.protocols import (
     BackendModelCatalog,
     ManagedSkillStore,
     Memory,
+    MemorySaveStore,
     ProjectManagementStore,
     ResolveSkillAttachments,
     SessionStore,
@@ -671,6 +672,7 @@ def create_app(
     memory_obj: Memory | None = None,
     memory_tools_enabled: bool = True,
     memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
+    memory_save_on_events: bool = False,
     config_snapshot: ConfigSnapshot | None = None,
     system_config: SystemConfig | None = None,
     system_config_sources: SystemConfigSources | None = None,
@@ -708,6 +710,12 @@ def create_app(
     memory_service = MemoryService(
         memory_obj if memory_obj is not None else StubMemory(), clock=clock
     )
+    memory_save_supported = (
+        agents_supported
+        and memory_tools_enabled
+        and memory_service.supports_agent_tools
+        and isinstance(store, MemorySaveStore)
+    )
     runner = TurnRunner(
         store=store,
         turn_store=turn_store,
@@ -715,6 +723,7 @@ def create_app(
         memory=memory_service,
         memory_tools_enabled=memory_tools_enabled,
         memory_digest_budget_bytes=memory_digest_budget_bytes,
+        memory_save_on_events=memory_save_on_events,
         tools=tools,
         integrations=integrations,
         workspace_root=workspace_root,
@@ -789,6 +798,8 @@ def create_app(
         if agents_supported:
             capabilities.extend(("agents", "agent-scope"))
             capabilities.append("agent-memory-tools")
+        if memory_save_supported:
+            capabilities.append("agent-memory-save-events")
         if integrations is not None:
             capabilities.append("integrations")
         if projects_supported:
@@ -1481,8 +1492,21 @@ def create_app(
             )
         return None
 
+    def validate_memory_save_override(
+        request: Request, payload: AgentCreate | AgentPatch
+    ) -> JSONResponse | None:
+        if not memory_save_supported and "memory_save_on_events" in payload.model_fields_set:
+            return _agent_validation_problem(
+                request,
+                "memory_save_on_events is unavailable",
+                ["memory_save_on_events"],
+            )
+        return None
+
     async def _agent_json(agents: tuple[Agent, ...]) -> list[dict[str, object]]:
         exclude = {"skill_refs"}
+        if not memory_save_supported:
+            exclude.add("memory_save_on_events")
         if integrations is None:
             exclude.add("integration_ids")
         if not skills_supported:
@@ -1998,6 +2022,8 @@ def create_app(
             return error
         if (error := validate_memory_tool_selection(request, payload)) is not None:
             return error
+        if (error := validate_memory_save_override(request, payload)) is not None:
+            return error
         for field in ("system_prompt", "max_steps", "skill_ids"):
             if field in payload.model_fields_set and getattr(payload, field) is None:
                 return _agent_validation_problem(request, f"{field} must not be null", [field])
@@ -2040,6 +2066,7 @@ def create_app(
             workspace_id=payload.workspace_id,
             integration_ids=tuple(item.root for item in (payload.integration_ids or ())),
             memory_tools=tuple(item.value for item in (payload.memory_tools or ())),
+            memory_save_on_events=payload.memory_save_on_events,
         )
         try:
             if resolve_attachments is None:
@@ -2123,6 +2150,8 @@ def create_app(
         if (error := validate_integration_selection(request, patch)) is not None:
             return error
         if (error := validate_memory_tool_selection(request, patch)) is not None:
+            return error
+        if (error := validate_memory_save_override(request, patch)) is not None:
             return error
         for field in ("name", "backend_id", "system_prompt", "max_steps", "skill_ids"):
             if field in patch.model_fields_set and getattr(patch, field) is None:
@@ -2218,6 +2247,8 @@ def create_app(
                 updates["max_steps"] = patch.max_steps
             if patch.integration_ids is not None:
                 updates["integration_ids"] = tuple(item.root for item in patch.integration_ids)
+            if "memory_save_on_events" in patch.model_fields_set:
+                updates["memory_save_on_events"] = patch.memory_save_on_events
             if patch.memory_tools is not None:
                 updates["memory_tools"] = tuple(item.value for item in patch.memory_tools)
             if patch.skill_ids is not None:

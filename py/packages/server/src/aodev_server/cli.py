@@ -34,6 +34,8 @@ from aodev_core.logging import (
     DEFAULT_LOG_LEVEL,
     setup_logging,
 )
+from aodev_core.memory import MemoryService
+from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger, save_session_memory
 from aodev_core.protocols import BackendHealth, InferenceBackend, ProjectStore
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
@@ -46,6 +48,7 @@ from aodev_server.composition import build_tools
 from aodev_server.config import (
     DEFAULT_BACKEND_ID,
     ConfigError,
+    LoadedBackends,
     ServerSettings,
     load_backends_from_data,
     load_server_settings_from_toml,
@@ -548,6 +551,42 @@ async def _run_turn(
     return "" if reply_written else None
 
 
+async def _save_cli_memory(
+    graph,
+    loaded: LoadedBackends,
+    store: SqliteSessionStore,
+    memory_store: SqliteMemoryStore,
+    *,
+    system_default: bool,
+) -> None:
+    """Offer the final successful persistent CLI boundary to memory saving."""
+    session = await store.get(graph.session_id)
+    if not session.messages:
+        return
+    agent = graph.turn_agent or graph.agent
+    last_message = session.messages[-1]
+    user_message = next((item for item in reversed(session.messages) if item.role == "user"), None)
+    await save_session_memory(
+        MemorySaveRequest(
+            trigger=MemorySaveTrigger.cli_exit,
+            session=session,
+            agent=agent,
+            through_message_id=last_message.id,
+            user_id=(
+                user_message.author.id
+                if user_message is not None and user_message.author is not None
+                else None
+            ),
+            workspace_id=graph.skill_context.workspace_id,
+        ),
+        backend=loaded.select(agent.backend_id),
+        sessions=store,
+        memory=MemoryService(memory_store),
+        ids=Uuid4IdGenerator(),
+        system_default=system_default,
+    )
+
+
 @app.command()
 def run(
     prompt: Annotated[str, typer.Argument(help="The user prompt for a single turn.")],
@@ -609,7 +648,20 @@ def run(
 
     if is_new:
         _echo_service(f"session {graph.session_id}")
-    reply = asyncio.run(_run_turn(graph, prompt, show_events=show_events))
+
+    async def _main() -> str | None:
+        reply = await _run_turn(graph, prompt, show_events=show_events)
+        if reply is not None and not ephemeral and isinstance(_store, SqliteSessionStore):
+            await _save_cli_memory(
+                graph,
+                _loaded,
+                _store,
+                _memory,
+                system_default=resolved.values["memory"]["save_on_events"],
+            )
+        return reply
+
+    reply = asyncio.run(_main())
     raise typer.Exit(0 if reply is not None else 1)
 
 
@@ -681,6 +733,7 @@ def chat(
     write_enabled = load_workspace_write_enabled(resolved.values)
 
     async def _main() -> int:
+        last_successful_graph = None
         for line in sys.stdin:
             text = line.rstrip("\n")
             if not text.strip():
@@ -699,7 +752,7 @@ def chat(
                     workspace_root=workspace_root,
                     skill_workspace_roots=skill_workspace_roots,
                     memory=memory,
-                    memory_digest_budget_bytes=config.values["memory"]["digest_budget_bytes"],
+                    memory_digest_budget_bytes=resolved.values["memory"]["digest_budget_bytes"],
                     exec_enabled=exec_enabled,
                     edit_enabled=edit_enabled,
                     write_enabled=write_enabled,
@@ -707,6 +760,19 @@ def chat(
             reply = await _run_turn(turn_graph, text, show_events=show_events)
             if reply is None:
                 return 1
+            last_successful_graph = turn_graph
+        if (
+            last_successful_graph is not None
+            and not ephemeral
+            and isinstance(store, SqliteSessionStore)
+        ):
+            await _save_cli_memory(
+                last_successful_graph,
+                loaded,
+                store,
+                memory,
+                system_default=resolved.values["memory"]["save_on_events"],
+            )
         return 0
 
     raise typer.Exit(asyncio.run(_main()))
@@ -1298,6 +1364,7 @@ def serve(
         write_enabled=write_enabled,
         memory_obj=memory,
         memory_digest_budget_bytes=resolved.values["memory"]["digest_budget_bytes"],
+        memory_save_on_events=resolved.values["memory"]["save_on_events"],
         memory_tools_enabled=not conformance,
         config_snapshot=config_snapshot,
         system_config=system_config,

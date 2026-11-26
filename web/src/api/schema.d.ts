@@ -1255,6 +1255,8 @@ export interface components {
             skill_refs?: string[];
             /** @description Selected built-in memory tools. Present when agent-memory-tools is advertised. */
             memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
+            /** @description Agent override for event-triggered memory saving. Null inherits the system default. Present when agent-memory-save-events is advertised. */
+            memory_save_on_events?: boolean | null;
             /** @description Ordered selected integration IDs. Present when integrations is advertised. */
             integration_ids?: string[];
         };
@@ -1286,6 +1288,8 @@ export interface components {
             skill_refs?: string[];
             /** @description Requires agent-memory-tools. Omission defaults to an empty array. */
             memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
+            /** @description Requires agent-memory-save-events. Null or omission inherits the system default. */
+            memory_save_on_events?: boolean | null;
             /** @description Requires integrations. Omission defaults to an empty array. */
             integration_ids?: string[];
         };
@@ -1308,6 +1312,8 @@ export interface components {
             skill_refs?: string[];
             /** @description Requires agent-memory-tools. Omission preserves the selection. An empty array clears it. */
             memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
+            /** @description Requires agent-memory-save-events. Null inherits the system default. Omission preserves the override. */
+            memory_save_on_events?: boolean | null;
             /** @description Requires integrations. Omission preserves the selection. An empty array clears it. */
             integration_ids?: string[];
         };
@@ -1685,7 +1691,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -1801,6 +1807,8 @@ export interface components {
                 path?: string | null;
                 /** @description Budget for rendered memory in bytes. Zero disables the digest. Null removes the managed setting. */
                 digest_budget_bytes?: number | null;
+                /** @description System default for event-triggered memory saving. Null removes the managed setting. */
+                save_on_events?: boolean | null;
             };
             logging?: {
                 file?: string | null;

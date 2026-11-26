@@ -43,6 +43,63 @@ def test_token_command_persists_and_rotates(tmp_path, monkeypatch):
     assert f"#token={rotated.stdout.strip()}" in link.stdout
 
 
+@pytest.mark.parametrize(("command", "input_text"), [("run", None), ("chat", "hello\n\n")])
+def test_persistent_cli_success_offers_one_memory_save_at_normal_exit(
+    tmp_path, monkeypatch, command, input_text
+):
+    offered = []
+
+    async def save(*args, **kwargs):
+        offered.append(kwargs)
+
+    monkeypatch.setattr(cli, "_save_cli_memory", save)
+    args = [command, "hello"] if command == "run" else [command]
+    args.extend(["--db", str(tmp_path / "sessions.db"), "--log-file", str(tmp_path / "aodev.log")])
+    result = runner.invoke(cli.app, args, input=input_text)
+    assert result.exit_code == 0, result.output
+    assert len(offered) == 1
+
+
+@pytest.mark.parametrize(("command", "input_text"), [("run", None), ("chat", "hello\n\n")])
+def test_ephemeral_cli_skips_lifecycle_memory_save(tmp_path, monkeypatch, command, input_text):
+    offered = []
+
+    async def save(*args, **kwargs):
+        offered.append(kwargs)
+
+    monkeypatch.setattr(cli, "_save_cli_memory", save)
+    args = [command, "hello"] if command == "run" else [command]
+    args.extend(["--ephemeral", "--log-file", str(tmp_path / "aodev.log")])
+    result = runner.invoke(cli.app, args, input=input_text)
+    assert result.exit_code == 0, result.output
+    assert offered == []
+
+
+@pytest.mark.parametrize(
+    ("command", "input_text", "expected_exit"), [("chat", "", 0), ("run", None, 1)]
+)
+def test_cli_does_not_offer_memory_save_without_successful_activity(
+    tmp_path, monkeypatch, command, input_text, expected_exit
+):
+    offered = []
+
+    async def save(*args, **kwargs):
+        offered.append(kwargs)
+
+    monkeypatch.setattr(cli, "_save_cli_memory", save)
+    if command == "run":
+
+        async def failed_turn(*args, **kwargs):
+            return None
+
+        monkeypatch.setattr(cli, "_run_turn", failed_turn)
+    args = [command, "hello"] if command == "run" else [command]
+    args.extend(["--db", str(tmp_path / "sessions.db"), "--log-file", str(tmp_path / "aodev.log")])
+    result = runner.invoke(cli.app, args, input=input_text)
+    assert result.exit_code == expected_exit
+    assert offered == []
+
+
 def test_serve_rejects_missing_web_directory(tmp_path):
     result = runner.invoke(
         cli.app,
@@ -1340,7 +1397,7 @@ def test_db_info(tmp_path):
     result = _run_cli(tmp_path, db, "db", "info")
     assert result.exit_code == 0
     assert str(db) in result.output
-    assert "schema version: 14" in result.output
+    assert "schema version: 15" in result.output
     assert "sessions: 1" in result.output
     assert "messages: 2" in result.output
 

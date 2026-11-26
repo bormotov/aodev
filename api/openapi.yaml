@@ -3074,6 +3074,9 @@ components:
             type: string
             enum: [memory_search, memory_read, memory_add, memory_update, memory_delete]
           description: Selected built-in memory tools. Present when agent-memory-tools is advertised.
+        memory_save_on_events:
+          type: [boolean, 'null']
+          description: Agent override for event-triggered memory saving. Null inherits the system default. Present when agent-memory-save-events is advertised.
         integration_ids:
           type: array
           uniqueItems: true
@@ -3139,6 +3142,9 @@ components:
             type: string
             enum: [memory_search, memory_read, memory_add, memory_update, memory_delete]
           description: Requires agent-memory-tools. Omission defaults to an empty array.
+        memory_save_on_events:
+          type: [boolean, 'null']
+          description: Requires agent-memory-save-events. Null or omission inherits the system default.
         integration_ids:
           type: array
           uniqueItems: true
@@ -3200,6 +3206,9 @@ components:
             type: string
             enum: [memory_search, memory_read, memory_add, memory_update, memory_delete]
           description: Requires agent-memory-tools. Omission preserves the selection. An empty array clears it.
+        memory_save_on_events:
+          type: [boolean, 'null']
+          description: Requires agent-memory-save-events. Null inherits the system default. Omission preserves the override.
         integration_ids:
           type: array
           uniqueItems: true
@@ -4013,7 +4022,7 @@ components:
           description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -4202,6 +4211,9 @@ components:
               type: [integer, 'null']
               minimum: 0
               description: Budget for rendered memory in bytes. Zero disables the digest. Null removes the managed setting.
+            save_on_events:
+              type: [boolean, 'null']
+              description: System default for event-triggered memory saving. Null removes the managed setting.
           additionalProperties: false
         logging:
           type: object

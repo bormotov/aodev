@@ -702,3 +702,32 @@ def test_managed_store_rotates_most_recent_ten_backups(tmp_path: Path) -> None:
     )
     assert store.patch(tag, {"server": {"port": 8111}}).publication.outcome == "skipped"
     assert backups == sorted(tmp_path.glob("*.bak-*"))
+
+
+def test_memory_save_default_precedence_and_restart(tmp_path: Path) -> None:
+    key = ("memory", "save_on_events")
+    startup = resolve_configuration(data_dir=tmp_path, environ={})
+    assert startup.get(*key) is False
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    store.patch(store.read()[0], {"memory": {"save_on_events": True}})
+    assert startup.get(*key) is False
+    assert resolve_configuration(data_dir=tmp_path, environ={}).get(*key) is True
+
+    explicit = tmp_path / "override.toml"
+    explicit.write_text("[memory]\nsave_on_events = false\n")
+    assert (
+        resolve_configuration(data_dir=tmp_path, config_paths=[explicit], environ={}).get(*key)
+        is False
+    )
+    resolved = resolve_configuration(
+        data_dir=tmp_path,
+        config_paths=[explicit],
+        environ={"AODEV_MEMORY_SAVE_ON_EVENTS": "true"},
+    )
+    assert resolved.get(*key) is True
+    assert resolved.source(*key) == "AODEV_MEMORY_SAVE_ON_EVENTS"
+    with pytest.raises(ConfigError, match="AODEV_MEMORY_SAVE_ON_EVENTS"):
+        resolve_configuration(data_dir=tmp_path, environ={"AODEV_MEMORY_SAVE_ON_EVENTS": "yes"})
+    explicit.write_text("[memory]\nsave_on_events = 1\n")
+    with pytest.raises(ConfigOptionError, match="memory.save_on_events"):
+        resolve_configuration(data_dir=tmp_path, config_paths=[explicit], environ={})

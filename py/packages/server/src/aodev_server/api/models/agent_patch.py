@@ -78,6 +78,15 @@ class AgentPatch(BaseModel):
             "er request."
         ),
     )
+    memory_save_on_events: bool | None = Field(
+        None,
+        description=(
+            "Requires agent-memory-save-event"
+            "s. Null inherits the system defa"
+            "ult. Omission preserves the over"
+            "ride."
+        ),
+    )
     memory_tools: list[MemoryTool] | None = Field(
         None,
         description=(

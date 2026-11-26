@@ -39,6 +39,7 @@ from aodev_core.events import (
 )
 from aodev_core.loop import AgentLoop
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES, MemoryService
+from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger, save_session_memory
 from aodev_core.protocols import (
     InferenceBackend,
     MemoryList,
@@ -47,6 +48,7 @@ from aodev_core.protocols import (
     TurnStore,
 )
 from aodev_store import StubMemory
+from loguru import logger
 
 from aodev_server.api.mappers import event_from_core, turn_to_dto
 from aodev_server.api.models import event as event_models
@@ -129,6 +131,7 @@ class TurnRunner:
         memory: MemoryList | None = None,
         memory_tools_enabled: bool = True,
         memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
+        memory_save_on_events: bool = False,
         workspace_root: Path | None = None,
         skill_context: SkillContext | None = None,
         skill_workspace_roots: tuple[Path, ...] = (),
@@ -149,6 +152,7 @@ class TurnRunner:
             memory if memory_tools_enabled and isinstance(memory, MemoryService) else None
         )
         self._memory_digest_budget_bytes = memory_digest_budget_bytes
+        self._memory_save_on_events = memory_save_on_events
         self._workspace_root = workspace_root
         self._skill_context = resolve_skill_context(workspace_root, skill_context)
         self._skill_workspace_roots = project_workspace_roots(
@@ -165,6 +169,8 @@ class TurnRunner:
         self._lock = asyncio.Lock()
         self._janitor: asyncio.Task | None = None
         self._closed = False
+        self._memory_saves: dict[str, asyncio.Task] = {}
+        self._pending_memory_saves: dict[str, tuple[MemorySaveRequest, InferenceBackend]] = {}
 
     # -- lifecycle -------------------------------------------------------
 
@@ -220,6 +226,12 @@ class TurnRunner:
                     "server shut down during turn",
                     source=runtime_author("turn-runner"),
                 )
+
+        saves = list(self._memory_saves.values())
+        for task in saves:
+            task.cancel()
+        if saves:
+            await asyncio.gather(*saves, return_exceptions=True)
 
     # -- turn operations -------------------------------------------------
 
@@ -433,6 +445,26 @@ class TurnRunner:
                         agent=agent,
                     )
                 )
+                if isinstance(terminal_event, TurnFinished):
+                    final_message_id = terminal_event.message.id
+                    if final_message_id:
+                        latest_session = await self._store.get(session.id)
+                        self._schedule_memory_save(
+                            MemorySaveRequest(
+                                trigger=MemorySaveTrigger.server_idle,
+                                session=latest_session,
+                                agent=agent,
+                                through_message_id=final_message_id,
+                                user_id=(
+                                    user_message.author.id
+                                    if user_message.author is not None
+                                    else None
+                                ),
+                                workspace_id=self._skill_context.workspace_id,
+                                turn_id=state.turn.id,
+                            ),
+                            backend,
+                        )
         except asyncio.CancelledError:
             await self._cancelled(state)
             return
@@ -503,6 +535,41 @@ class TurnRunner:
             if self._active_by_session.get(state.turn.session_id) == state.turn.id:
                 del self._active_by_session[state.turn.session_id]
         return True
+
+    def _schedule_memory_save(self, request: MemorySaveRequest, backend: InferenceBackend) -> None:
+        """Coalesce completed session boundaries into one detached worker."""
+        session_id = request.session.id
+        self._pending_memory_saves[session_id] = (request, backend)
+        task = self._memory_saves.get(session_id)
+        if task is None or task.done():
+            task = asyncio.create_task(self._memory_save_worker(session_id, backend))
+            self._memory_saves[session_id] = task
+
+    async def _memory_save_worker(self, session_id: str, backend: InferenceBackend) -> None:
+        try:
+            while not self._closed:
+                pending = self._pending_memory_saves.pop(session_id, None)
+                if pending is None:
+                    return
+                request, backend = pending
+                try:
+                    await save_session_memory(
+                        request,
+                        backend=backend,
+                        sessions=self._store,
+                        memory=self._memory_tools_service,
+                        ids=self._ids,
+                        system_default=self._memory_save_on_events,
+                    )
+                except Exception as exc:
+                    logger.bind(session_id=session_id, turn_id=request.turn_id).debug(
+                        "memory save worker failed detail={}", exc
+                    )
+        except asyncio.CancelledError:
+            raise
+        finally:
+            if self._memory_saves.get(session_id) is asyncio.current_task():
+                self._memory_saves.pop(session_id, None)
 
     async def _fail(
         self,

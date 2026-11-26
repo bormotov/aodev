@@ -391,3 +391,54 @@ def test_invalid_agent_memory_tools_are_atomic(
         )
     assert assert_json(client.get(path), 200, "agent") == agent
     assert list_agent_ids(client) == existing
+
+
+def test_agent_memory_save_override(agents_client: httpx.Client, backend: dict) -> None:
+    client = agents_client
+    info = assert_json(client.get("/info"), 200, "info")
+    if "agent-memory-save-events" not in info["capabilities"]:
+        pytest.skip("implementation does not advertise agent-memory-save-events")
+
+    field = "memory_save_on_events"
+    inherited = create_agent(client, backend["id"])
+    explicit = create_agent(client, backend["id"], memory_save_on_events=True)
+    assert inherited[field] is None
+    assert explicit[field] is True
+    path = f"/agents/{explicit['id']}"
+
+    for patch, expected in (
+        ({field: False}, False),
+        ({"max_steps": 4}, False),
+        ({field: None}, None),
+    ):
+        updated = assert_json(client.patch(path, json=patch, headers=MERGE_PATCH), 200, "agent")
+        assert updated[field] is expected
+        assert assert_json(client.get(path), 200, "agent") == updated
+
+    existing = list_agent_ids(client)
+    payload = {"name": f"Agent {uuid4().hex}", "backend_id": backend["id"]}
+    for invalid in ("true", 1, []):
+        assert_problem(
+            client.post("/agents", json={**payload, field: invalid}), 400, "validation_error"
+        )
+        assert_problem(
+            client.patch(path, json={field: invalid, "max_steps": 5}, headers=MERGE_PATCH),
+            400,
+            "validation_error",
+        )
+    assert assert_json(client.get(path), 200, "agent") == updated
+    assert list_agent_ids(client) == existing
+
+    params: dict[str, str | int] = {"limit": 2}
+    listed = {}
+    while True:
+        page = assert_json(client.get("/agents", params=params), 200, "agent_page")
+        listed.update(
+            (item["id"], item[field])
+            for item in page["items"]
+            if item["id"] in {inherited["id"], explicit["id"]}
+        )
+        if page["next_cursor"] is None:
+            break
+        params["cursor"] = page["next_cursor"]
+    assert listed == {inherited["id"]: None, explicit["id"]: None}

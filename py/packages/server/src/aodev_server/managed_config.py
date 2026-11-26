@@ -138,6 +138,7 @@ def _defaults(data_dir: Path) -> dict[str, Any]:
         "memory": {
             "path": str(data_dir / "memory.db"),
             "digest_budget_bytes": DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
+            "save_on_events": False,
         },
         "logging": {"file": str(DEFAULT_LOG_FILE), "level": DEFAULT_LOG_LEVEL},
         "server": {
@@ -775,9 +776,13 @@ def resolve_configuration(
         }.get(dotted, "--" + dotted.replace(".", "-"))
         _record_layer(before, values, sources[key], changes)
     # File layers are validated as they are read. Validate the effective value
-    # again here so integer environment and CLI overrides share the contract.
+    # again here so environment and CLI overrides share the contract.
     validate_file_options(
-        {"memory": {"digest_budget_bytes": values["memory"]["digest_budget_bytes"]}}
+        {
+            "memory": {
+                key: values["memory"][key] for key in ("digest_budget_bytes", "save_on_events")
+            }
+        }
     )
     startup_sources.append(StartupSource(kind="env", location=None, used=env_used))
     startup_sources.append(StartupSource(kind="cli", location=None, used=cli_used))

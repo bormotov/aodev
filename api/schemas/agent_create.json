@@ -66,6 +66,10 @@
       },
       "description": "Requires skill-references. Ordered logical Skill attachments. Use one attachment field per request."
     },
+    "memory_save_on_events": {
+      "type": ["boolean", "null"],
+      "description": "Requires agent-memory-save-events. Null or omission inherits the system default."
+    },
     "memory_tools": {
       "type": "array",
       "uniqueItems": true,

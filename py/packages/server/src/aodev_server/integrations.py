@@ -224,11 +224,19 @@ class IntegrationService:
         settings = await self._store.get_integrations(self.ids, include_skills=True)
         return await asyncio.to_thread(
             lambda: [
-                replace(self._view(
-                    entry,
-                    settings.get(entry.id, (IntegrationSettings(entry.default_endpoint), None))[0],
-                ), skill_body=(settings.get(entry.id, (None, None))[1].body
-                               if settings.get(entry.id, (None, None))[1] else None))
+                replace(
+                    self._view(
+                        entry,
+                        settings.get(entry.id, (IntegrationSettings(entry.default_endpoint), None))[
+                            0
+                        ],
+                    ),
+                    skill_body=(
+                        settings.get(entry.id, (None, None))[1].body
+                        if settings.get(entry.id, (None, None))[1]
+                        else None
+                    ),
+                )
                 for entry in self._definitions.values()
             ]
         )

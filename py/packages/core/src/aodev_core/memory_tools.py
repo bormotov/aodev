@@ -1,6 +1,7 @@
 """Context-bound tools for durable agent memory."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from aodev_core.domain import (
@@ -11,13 +12,15 @@ from aodev_core.domain import (
     MemoryToolName,
     Session,
     ToolCall,
+    ToolMode,
     ToolResult,
     ToolSpec,
 )
 from aodev_core.errors import MemoryNotFound, StorageError
 from aodev_core.memory import MEMORY_RECALL_LIMIT, MemoryService, MemoryWriteContext, render_memory
+from aodev_core.tools import ToolRegistry
 
-_GUIDANCE = (
+MEMORY_TOOL_GUIDANCE = (
     "Use durable memory for decisions and their reasons, user preferences and agreements, "
     "project facts unavailable from the repository, pitfalls, and the durable status of "
     "unfinished work. Exclude information available in code or docs, transcripts, secrets, "
@@ -35,7 +38,7 @@ def _spec(
 ) -> ToolSpec:
     return ToolSpec(
         name=name.value,
-        description=f"{description} {_GUIDANCE}",
+        description=f"{description} {MEMORY_TOOL_GUIDANCE}",
         parameters={
             "type": "object",
             "properties": properties,
@@ -82,6 +85,25 @@ _SPECS = {
 }
 
 
+def session_memory_tools(
+    selected: tuple[str, ...],
+    service: MemoryService | None,
+    session: Session,
+    context: MemoryContext,
+    mode: ToolMode,
+) -> ToolRegistry:
+    if service is None or not selected or not service.supports_agent_tools or mode is ToolMode.none:
+        return ToolRegistry()
+    return ToolRegistry(
+        MemoryTool(MemoryToolName(name), service, session, context) for name in selected
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryToolResult(ToolResult):
+    duplicate: bool = False
+
+
 class MemoryTool:
     """Invoke a built-in operation with the turn's captured memory context."""
 
@@ -120,24 +142,24 @@ class MemoryTool:
             ):
                 raise ValueError(f"invalid memory tool argument: {key}")
         try:
-            content = await self._execute(args)
+            content, duplicate = await self._execute(args)
         except MemoryNotFound:
             raise ValueError("memory entry not found") from None
         except StorageError:
             raise StorageError("memory operation failed") from None
-        return ToolResult(tool_call_id=call.id, content=content)
+        return MemoryToolResult(tool_call_id=call.id, content=content, duplicate=duplicate)
 
-    async def _execute(self, args: Mapping[str, Any]) -> str:
+    async def _execute(self, args: Mapping[str, Any]) -> tuple[str, bool]:
         match self._name:
             case MemoryToolName.search:
                 mode = MemoryMode(args.get("mode", MemoryMode.relevant))
                 records = await self._service.search(
                     args["query"], MEMORY_RECALL_LIMIT, query=MemoryQuery(self._context, mode)
                 )
-                return render_memory(records)
+                return render_memory(records), False
             case MemoryToolName.read:
                 record = await self._service.get(args["entry_id"], query=MemoryQuery(self._context))
-                return render_memory((record,))
+                return render_memory((record,)), False
             case MemoryToolName.add:
                 scope = MemoryScopeKind(args["scope"]) if "scope" in args else None
                 result = await self._service.add(
@@ -146,12 +168,12 @@ class MemoryTool:
                 status = (
                     "Memory entry created." if result.created else "Memory entry already exists."
                 )
-                return f"{status}\n{render_memory((result.record,))}"
+                return f"{status}\n{render_memory((result.record,))}", not result.created
             case MemoryToolName.update:
                 record = await self._service.update(
                     args["entry_id"], text=args["text"], context=self._context
                 )
-                return render_memory((record,))
+                return render_memory((record,)), False
             case MemoryToolName.delete:
                 await self._service.delete(args["entry_id"], context=self._context)
-                return "Memory entry marked deleted."
+                return "Memory entry marked deleted.", False

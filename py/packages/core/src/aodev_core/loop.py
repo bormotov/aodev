@@ -26,7 +26,6 @@ from aodev_core.domain import (
     CompletionRequest,
     Done,
     GenerationInfo,
-    MemoryContext,
     MemoryToolName,
     Message,
     ReasoningDelta,
@@ -45,7 +44,6 @@ from aodev_core.domain import (
 from aodev_core.errors import (
     BackendError,
     BackendErrorKind,
-    ProjectNotFound,
     SessionConflict,
     SessionNotFound,
     StorageError,
@@ -70,21 +68,20 @@ from aodev_core.memory import (
     MemoryPromptMessage,
     MemoryService,
     read_memory_digest,
+    resolve_session_memory_context,
 )
-from aodev_core.memory_tools import MemoryTool
+from aodev_core.memory_tools import session_memory_tools
 from aodev_core.protocols import (
     Clock,
     IdGenerator,
     InferenceBackend,
     MemoryList,
-    ProjectStore,
     SessionStore,
     Tool,
     ToolRegistry,
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.tools import LoadSkillTool, NativeToolExecutor
-from aodev_core.tools import ToolRegistry as BuiltinToolRegistry
 
 LOAD_SKILL_AUTHOR = builtin_tool_author(LoadSkillTool.spec.name)
 
@@ -214,24 +211,19 @@ class AgentLoop:
             messages.append(user_message)
             expected_count += 1
 
-        workspace_id = self._workspace_id if session.project_id is None else None
-        if session.project_id is not None and isinstance(self._sessions, ProjectStore):
-            try:
-                project = await self._sessions.get_project(session.project_id)
-                workspace_id = project.workspace_id
-            except ProjectNotFound:
-                pass
-            except StorageError as exc:
-                yield self._failure(
-                    log,
-                    TurnFailureReason.STORAGE_ERROR,
-                    _failure_detail(exc),
-                    source=runtime_author("session-store"),
-                )
-                return
-
         user_id = user_message.author.id if user_message.author is not None else None
-        memory_context = MemoryContext(workspace_id, session.project_id, agent.id, user_id)
+        try:
+            memory_context = await resolve_session_memory_context(
+                self._sessions, session, self._workspace_id, agent.id, user_id
+            )
+        except StorageError as exc:
+            yield self._failure(
+                log,
+                TurnFailureReason.STORAGE_ERROR,
+                _failure_detail(exc),
+                source=runtime_author("session-store"),
+            )
+            return
         digest = ""
         if self._memory_digest_budget_bytes:
             recall_author = self._memory.author
@@ -259,18 +251,13 @@ class AgentLoop:
             log.info("memory recalled records={}", len(records))
 
         system_prompt = agent.system_prompt
-        memory_service = self._memory_tools_service
-        memory_tools = BuiltinToolRegistry()
-        if (
-            agent.memory_tools
-            and memory_service is not None
-            and memory_service.supports_agent_tools
-            and self._backend.capabilities.tool_mode is not ToolMode.none
-        ):
-            memory_tools = BuiltinToolRegistry(
-                MemoryTool(MemoryToolName(name), memory_service, session, memory_context)
-                for name in agent.memory_tools
-            )
+        memory_tools = session_memory_tools(
+            agent.memory_tools,
+            self._memory_tools_service,
+            session,
+            memory_context,
+            self._backend.capabilities.tool_mode,
+        )
         tool_specs = tuple(
             spec for spec in self._tools.specs() if spec.name not in MemoryToolName
         ) + tuple(memory_tools.specs())

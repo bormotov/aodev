@@ -48,6 +48,8 @@ n_gpu_layers = -1
 # [memory]
 # path = "/var/lib/aodev/memory.db"
 # digest_budget_bytes = 2048
+# System default for the agent memory save pass. AODEV_MEMORY_SAVE_ON_EVENTS overrides it.
+# save_on_events = false
 
 # HTTP API server settings. The server binds loopback by default and refuses a
 # non-loopback bind when authentication is disabled.

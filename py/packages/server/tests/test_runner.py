@@ -44,6 +44,8 @@ from aodev_core.errors import (
     StorageError,
 )
 from aodev_core.events import TurnFailureReason
+from aodev_core.memory import MemoryService
+from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger
 from aodev_core.runtime import Uuid4IdGenerator
 from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_core.tools import StubTool, ToolRegistry
@@ -52,7 +54,7 @@ from aodev_server.config import ServerSettings
 from aodev_server.projects import register_project
 from aodev_server.runtime.turn_runner import TurnRunner
 from aodev_server.skill_discovery import discover_skills, resolve_skill_context
-from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
+from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from aodev_store import sqlite as sqlite_store
 
 
@@ -212,6 +214,8 @@ def _build_runner(
     settings=None,
     tools=None,
     workspace_root=None,
+    memory=None,
+    memory_save_on_events=False,
 ) -> TurnRunner:
     return TurnRunner(
         store=store,
@@ -219,6 +223,8 @@ def _build_runner(
         backends=backends or {},
         tools=tools if tools is not None else FakeTools(),
         workspace_root=workspace_root,
+        memory=memory,
+        memory_save_on_events=memory_save_on_events,
         clock=clock or _utc_clock(),
         ids=Uuid4IdGenerator(),
         settings=settings or _settings(),
@@ -249,6 +255,124 @@ async def test_start_turn_returns_running_turn_with_user_message_id():
     )
     turn = await runner.start_turn(session.id, _user_message())
     assert turn.status == "running"
+
+
+@pytest.mark.asyncio
+async def test_successful_turn_publishes_terminal_before_detached_memory_save(tmp_path):
+    store = InMemorySessionStore()
+    session = await store.create(
+        AgentConfig(
+            id="agent-1",
+            name="aodev",
+            backend_id="stub",
+            memory_tools=("memory_add",),
+            memory_save_on_events=True,
+        )
+    )
+    backend = ScriptedBackend(
+        Completion(content="reply"),
+        Completion(content="private"),
+        Completion(content="next reply"),
+    )
+    runner = _build_runner(
+        store=store,
+        backends={"stub": backend},
+        memory=MemoryService(SqliteMemoryStore(tmp_path / "memory.db")),
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
+    first_history = await store.get(session.id)
+    assert len(first_history.messages) == 2
+    events = [event async for _, event in runner.stream_events(turn.id, 0)]
+    assert events[-1].type.value == "turn.finished"
+
+    # Session admission is released at finalization while the save worker runs.
+    later = await runner.start_turn(session.id, _user_message("next", "msg-2"))
+    assert later.status == "running"
+    await _wait_for_terminal(runner, later.id)
+    await asyncio.sleep(0.05)
+    saved_session = await store.get(session.id)
+    assert len(saved_session.messages) == 4
+    assert backend.calls >= 3
+    await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
+async def test_memory_save_worker_coalesces_pending_boundaries_and_shutdown_cancels(monkeypatch):
+    import aodev_server.runtime.turn_runner as runner_module
+
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev"))
+    runner = _build_runner(store=store)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    offered = []
+
+    async def save(request, **kwargs):
+        offered.append(request.through_message_id)
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(runner_module, "save_session_memory", save)
+
+    def request(boundary: str) -> MemorySaveRequest:
+        return MemorySaveRequest(
+            MemorySaveTrigger.server_idle,
+            session,
+            session.agent,
+            boundary,
+            None,
+        )
+
+    backend = ScriptedBackend()
+    runner._schedule_memory_save(request("first"), backend)
+    await started.wait()
+    runner._schedule_memory_save(request("superseded"), backend)
+    runner._schedule_memory_save(request("newest"), backend)
+    release.set()
+    await runner._memory_saves[session.id]
+    assert offered == ["first", "newest"]
+
+    blocked = asyncio.Event()
+
+    async def wait_for_shutdown(request, **kwargs):
+        blocked.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runner_module, "save_session_memory", wait_for_shutdown)
+    runner._schedule_memory_save(request("shutdown"), backend)
+    await blocked.wait()
+    await runner.shutdown(grace_seconds=0)
+    assert not runner._memory_saves
+
+
+@pytest.mark.asyncio
+async def test_memory_save_failure_does_not_change_finished_turn(monkeypatch, tmp_path):
+    import aodev_server.runtime.turn_runner as runner_module
+
+    async def fail_save(*args, **kwargs):
+        raise RuntimeError("save failed")
+
+    monkeypatch.setattr(runner_module, "save_session_memory", fail_save)
+    store = InMemorySessionStore()
+    session = await store.create(
+        AgentConfig(
+            id="agent-1",
+            name="aodev",
+            memory_tools=("memory_add",),
+            memory_save_on_events=True,
+        )
+    )
+    runner = _build_runner(
+        store=store,
+        backends={"stub": ScriptedBackend(Completion(content="reply"))},
+        memory=MemoryService(SqliteMemoryStore(tmp_path / "memory.db")),
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
+    await asyncio.gather(*runner._memory_saves.values())
+    assert (await runner.get_turn(turn.id)).status == "finished"
+    await runner.shutdown(grace_seconds=0)
     assert turn.session_id == session.id
     assert turn.input_message_id
     assert turn.started_at is not None

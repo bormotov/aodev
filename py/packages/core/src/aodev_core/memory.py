@@ -25,8 +25,8 @@ from aodev_core.domain import (
     Session,
     SystemMessage,
 )
-from aodev_core.errors import StorageError
-from aodev_core.protocols import Clock, Memory, MemoryList
+from aodev_core.errors import ProjectNotFound, StorageError
+from aodev_core.protocols import Clock, Memory, MemoryList, ProjectStore, SessionStore
 from aodev_core.runtime import SystemClock
 
 MEMORY_RECALL_LIMIT = 3
@@ -63,7 +63,12 @@ def _render_memory_entry(record: MemoryRecord) -> str:
         "created_at": record.created_at,
         "source": {key: value for key, value in asdict(record.source).items() if value is not None},
     }
-    payload = json.dumps(entry, ensure_ascii=True, separators=(",", ":"))
+    return encode_prompt_data(entry)
+
+
+def encode_prompt_data(data: Mapping[str, Any]) -> str:
+    """Encode prompt data with fixed object keys and escaped string values."""
+    payload = json.dumps(data, ensure_ascii=True, separators=(",", ":"))
 
     def escape_value(match: re.Match[str]) -> str:
         value = match[0]
@@ -105,6 +110,25 @@ async def read_memory_digest(
         entries.append(entry)
         remaining -= size
     return page.items[: len(entries)], _memory_block(entries) if entries else ""
+
+
+async def resolve_session_memory_context(
+    sessions: SessionStore,
+    session: Session,
+    workspace_id: str | None,
+    agent_id: str,
+    user_id: str | None,
+) -> MemoryContext:
+    if session.project_id is not None:
+        workspace_id = None
+        if isinstance(sessions, ProjectStore):
+            try:
+                project = await sessions.get_project(session.project_id)
+            except ProjectNotFound:
+                pass
+            else:
+                workspace_id = project.workspace_id
+    return MemoryContext(workspace_id, session.project_id, agent_id, user_id)
 
 
 @dataclass(frozen=True, slots=True)

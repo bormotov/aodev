@@ -413,6 +413,20 @@ Rules for changing the API contract:
   restore the verified `<database>.bak-10` with matching version 10 code. Restoring discards later
   database writes; confirmed workspace packages remain discoverable Skills.
 
+- Event-triggered memory saving: `[memory] save_on_events` defaults to false and
+  `AODEV_MEMORY_SAVE_ON_EVENTS` overrides file values. Managed changes apply at restart.
+  Supporting servers advertise `agent-memory-save-events` and expose the nullable
+  Agent override `memory_save_on_events`. Null inherits the startup default. SQLite
+  schema version 15 tracks the latest offered session activity. To roll back, stop
+  the service and restore the verified `<database>.bak-14` with matching version 14
+  code, or use the original version's backup and code after an upgrade from an
+  older version. Restoring discards later session database writes. Memory entries
+  live in the separate memory database. The regular server offers a pass after
+  each successful turn; persistent `run` offers one at successful exit and
+  `chat` offers one at EOF or a blank line after successful activity. A future
+  harness-managed context reduction must call the same bounded pass before it
+  removes eligible committed activity.
+
 - Projects: SQLite schema version 12 adds workspace-owned project records and nullable session
   project references. Existing sessions keep their agent references, history, and turns and have no
   project. To roll back, stop the server and restore the verified `<database>.bak-11` with version

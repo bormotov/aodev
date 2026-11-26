@@ -44,7 +44,8 @@
           "memory-scope-filter",
           "memory-write-v2",
           "integrations",
-          "agent-memory-tools"
+          "agent-memory-tools",
+          "agent-memory-save-events"
         ]
       },
       "uniqueItems": true

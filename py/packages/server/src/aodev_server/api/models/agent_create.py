@@ -83,6 +83,12 @@ class AgentCreate(BaseModel):
             "st."
         ),
     )
+    memory_save_on_events: bool | None = Field(
+        None,
+        description=(
+            "Requires agent-memory-save-events. Null or omission inherits the system default."
+        ),
+    )
     memory_tools: list[MemoryTool] | None = Field(
         None, description=("Requires agent-memory-tools. Omission defaults to an empty array.")
     )

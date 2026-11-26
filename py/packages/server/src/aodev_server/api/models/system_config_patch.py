@@ -34,6 +34,12 @@ class Memory(BaseModel):
         ),
         ge=0,
     )
+    save_on_events: bool | None = Field(
+        None,
+        description=(
+            "System default for event-triggered memory saving. Null removes the managed setting."
+        ),
+    )
 
 
 class Logging(BaseModel):

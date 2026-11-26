@@ -30,6 +30,7 @@ class Capability(Enum):
     memory_write_v2 = "memory-write-v2"
     integrations = "integrations"
     agent_memory_tools = "agent-memory-tools"
+    agent_memory_save_events = "agent-memory-save-events"
 
 
 class Info(BaseModel):

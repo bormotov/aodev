@@ -47,6 +47,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "agents",
         "agent-scope",
         "agent-memory-tools",
+        "agent-memory-save-events",
         "skills",
         "backend-model-catalog",
         "disk-skills",
@@ -55,6 +56,9 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "projects",
         "project-skill-catalog",
         "integrations",
+        "memory",
+        "memory-scope-filter",
+        "memory-write-v2",
     }
     for cap in body["capabilities"]:
         assert cap in known, f"unknown capability {cap!r}"
