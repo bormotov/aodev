@@ -104,8 +104,10 @@ it("selects qualified global and project namesakes across catalog pages", async 
   });
   fireEvent.click(await screen.findByLabelText(/Review.*Global/));
   expect(await screen.findByLabelText(/Review.*Workspace · Team/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Project" }));
   fireEvent.click(
-    screen.getByRole("button", { name: "Load more disk Skills" }),
+    await screen.findByRole("button", { name: "Load more disk Skills" }),
   );
   fireEvent.click(
     await screen.findByLabelText(/Review.*Project · Live Service/),
@@ -188,8 +190,117 @@ it("offers built-in references to workspace agents beside managed namesakes", as
   connection.active_workspace_id = null;
 });
 
+it("filters Skill namesakes by source and resets to All", async () => {
+  connection.capabilities = [
+    "agents",
+    "skills",
+    "skill-references",
+    "disk-skills",
+    "built-in-skills",
+  ];
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/skills")
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              id: "m",
+              name: "Guide",
+              description: "",
+              body: "",
+              project_label: null,
+              skill_ref: "/Guide",
+            },
+          ],
+          next_cursor: null,
+        },
+      });
+    if (path === "/disk-skills")
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              id: "b",
+              name: "Guide",
+              description: "",
+              origin: "built-in",
+              scope_label: "Built-in",
+              skill_ref: "/!/Guide",
+            },
+            {
+              id: "w1",
+              name: "Guide",
+              description: "",
+              origin: "workspace",
+              scope_id: "w1",
+              scope_label: "One",
+              skill_ref: "/w1/Guide",
+            },
+            {
+              id: "w2",
+              name: "Guide",
+              description: "",
+              origin: "workspace",
+              scope_id: "w2",
+              scope_label: "Two",
+              skill_ref: "/w2/Guide",
+            },
+            {
+              id: "p",
+              name: "Guide",
+              description: "",
+              origin: "project",
+              scope_id: "p",
+              scope_label: "Project",
+              skill_ref: "/w1/p/Guide",
+            },
+          ],
+          next_cursor: null,
+        },
+      });
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  for (const name of ["Built-in", "System", "Workspace", "Project"]) {
+    expect(
+      (await screen.findByRole("button", { name })).getAttribute(
+        "aria-pressed",
+      ),
+    ).toBe("false");
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Workspace" }));
+  expect(await screen.findByLabelText(/Guide.*Workspace · One/)).toBeTruthy();
+  expect(screen.getByLabelText(/Guide.*Workspace · Two/)).toBeTruthy();
+  expect(screen.queryByLabelText(/Built-in/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Project" }));
+  expect(screen.getByLabelText(/Guide.*Project/)).toBeTruthy();
+  expect(screen.queryByLabelText(/Guide.*Global/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "All" }));
+  expect(screen.getByLabelText(/Guide.*Global/)).toBeTruthy();
+  expect(screen.getByLabelText(/Guide.*Built-in/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "System" }));
+  expect(screen.getByLabelText(/Guide.*Global/)).toBeTruthy();
+  expect(screen.queryByLabelText(/Guide.*Built-in/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "All" }));
+  fireEvent.click(screen.getByRole("button", { name: "Built-in" }));
+  expect(screen.getByLabelText(/Guide.*Built-in/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Built-in" }));
+  expect(screen.getByLabelText(/Guide.*Global/)).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+});
+
 it("retains saved missing paths during an unrelated edit on a managed-only qualified server", async () => {
-  connection.capabilities = ["agents", "skills", "skill-references"];
+  connection.capabilities = [
+    "agents",
+    "skills",
+    "skill-references",
+    "disk-skills",
+  ];
   const agent = {
     id: "saved",
     name: "Saved",
@@ -205,7 +316,9 @@ it("retains saved missing paths during an unrelated edit on a managed-only quali
       data:
         path === "/backends"
           ? { backends: [{ id: "stub" }] }
-          : { items: path === "/agents" ? [agent] : [], next_cursor: null },
+          : path === "/disk-skills"
+            ? { items: [], next_cursor: null }
+            : { items: path === "/agents" ? [agent] : [], next_cursor: null },
     }),
   );
   mocks.patch.mockResolvedValue({ data: agent });
@@ -215,6 +328,7 @@ it("retains saved missing paths during an unrelated edit on a managed-only quali
     name: /missing\/project\/Review/,
   });
   expect(savedRef.checked).toBe(true);
+  fireEvent.click(await screen.findByRole("button", { name: "Workspace" }));
   fireEvent.change(screen.getByLabelText("Name"), {
     target: { value: "Renamed" },
   });
@@ -226,8 +340,66 @@ it("retains saved missing paths during an unrelated edit on a managed-only quali
     ),
   );
   expect(mocks.get.mock.calls.some(([path]) => path === "/disk-skills")).toBe(
-    false,
+    true,
   );
+});
+
+it("loads later disk and project pages while source filters are active", async () => {
+  connection.capabilities = [
+    "agents",
+    "skills",
+    "skill-references",
+    "disk-skills",
+    "project-skill-catalog",
+  ];
+  connection.active_workspace_id = "w";
+  const laterDisk = {
+    id: "late-disk",
+    name: "Late disk",
+    description: "",
+    origin: "project",
+    scope_id: "p",
+    scope_label: "Project",
+    skill_ref: "/w/p/Late-disk",
+  };
+  const laterProject = {
+    id: "late-project",
+    name: "Late project",
+    description: "",
+    origin: "project",
+    scope_id: "p",
+    scope_label: "Project",
+    skill_ref: "/w/p/Late-project",
+  };
+  mocks.get.mockImplementation((path: string, options) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/disk-skills")
+      return Promise.resolve({
+        data: options?.params?.query?.cursor
+          ? { items: [laterDisk], next_cursor: null }
+          : { items: [], next_cursor: "disk-next" },
+      });
+    if (path === "/skill-catalog")
+      return Promise.resolve({
+        data: options?.params?.query?.cursor
+          ? { items: [laterProject], next_cursor: null }
+          : { items: [], next_cursor: "project-next" },
+      });
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.click(screen.getByRole("button", { name: "Project" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Load more disk Skills" }),
+  );
+  expect(await screen.findByLabelText(/Late disk/)).toBeTruthy();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Load more project Skills" }),
+  );
+  expect(await screen.findByLabelText(/Late project/)).toBeTruthy();
+  connection.active_workspace_id = null;
 });
 
 function renderAgents() {

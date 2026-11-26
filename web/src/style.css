@@ -1382,6 +1382,11 @@ a {
   padding: 0.75rem;
   border: 1px solid var(--border);
 }
+.skill-source-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
 .agent-form .skill-selector .skill-option {
   display: flex;
   align-items: flex-start;

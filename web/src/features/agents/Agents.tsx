@@ -269,6 +269,9 @@ function AgentForm({
     (skillRefsSupported ? agent?.skill_refs : agent?.skill_ids) ?? [];
   const [skillSelection, setSkillSelection] =
     useState<string[]>(originalSkills);
+  const [skillSources, setSkillSources] = useState<
+    Set<"built-in" | "system" | "workspace" | "project">
+  >(new Set());
   const selectedManagedIds = skillRefsSupported
     ? [
         ...new Set(
@@ -294,9 +297,15 @@ function AgentForm({
     skillRefsSupported,
   );
   const selectedWorkspace = scope === "workspace" ? workspaceId : null;
+  type SkillSource =
+    | "built-in"
+    | "system"
+    | "workspace"
+    | "project"
+    | "unknown";
   const skillOptions = new Map<
     string,
-    { name: string; description: string; scope?: string }
+    { name: string; description: string; scope?: string; source: SkillSource }
   >();
   for (const skill of skillCatalogue.skills) {
     const key = skillRefsSupported ? skill.skill_ref : skill.id;
@@ -305,6 +314,7 @@ function AgentForm({
         name: skill.name,
         description: skill.description,
         scope: skillRefsSupported ? ui.globalScope : undefined,
+        source: "system",
       });
   }
   for (const skill of diskCatalogue.skills) {
@@ -319,6 +329,7 @@ function AgentForm({
       skillOptions.set(ref, {
         name: skill.name,
         description: skill.description,
+        source: skill.origin === "built-in" ? "built-in" : skill.origin,
         scope:
           skill.origin === "built-in"
             ? ui.builtInScope
@@ -336,6 +347,7 @@ function AgentForm({
       name: skill.name,
       description: skill.description,
       scope: ui.diskSkillScope(ui.projectScope, skill.scope_label),
+      source: "project",
     });
   }
   for (const key of [...originalSkills, ...skillSelection]) {
@@ -350,6 +362,7 @@ function AgentForm({
       name: managed?.name ?? key,
       description: managed?.description ?? (legacy ? "" : ui.skillUnavailable),
       scope: legacy ? ui.legacySkillLookup : undefined,
+      source: managed ? "system" : "unknown",
     });
   }
   const optionLabel = (option: { name: string; scope?: string }) =>
@@ -358,6 +371,19 @@ function AgentForm({
   for (const option of skillOptions.values()) {
     const label = optionLabel(option);
     labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  }
+  const visibleSkillOptions = [...skillOptions].filter(
+    ([, skill]) =>
+      skillSources.size === 0 ||
+      skillSources.has(skill.source as Exclude<SkillSource, "unknown">),
+  );
+  function toggleSkillSource(source: Exclude<SkillSource, "unknown">) {
+    setSkillSources((current) => {
+      const next = new Set(current);
+      if (next.has(source)) next.delete(source);
+      else next.add(source);
+      return next;
+    });
   }
   function refreshSkills() {
     void skillCatalogue.query.refetch();
@@ -562,6 +588,32 @@ function AgentForm({
         {skillsSupported && (
           <fieldset className="skill-selector">
             <legend>{ui.agentSkills}</legend>
+            {skillRefsSupported && (
+              <fieldset className="skill-source-filters">
+                <legend className="sr-only">{ui.skillSourceFilters}</legend>
+                <Button
+                  type="button"
+                  size="sm"
+                  aria-pressed={skillSources.size === 0}
+                  onClick={() => setSkillSources(new Set())}
+                >
+                  {ui.skillSourceAll}
+                </Button>
+                {(["built-in", "system", "workspace", "project"] as const).map(
+                  (source) => (
+                    <Button
+                      key={source}
+                      type="button"
+                      size="sm"
+                      aria-pressed={skillSources.has(source)}
+                      onClick={() => toggleSkillSource(source)}
+                    >
+                      {ui.skillSourceLabels[source]}
+                    </Button>
+                  ),
+                )}
+              </fieldset>
+            )}
             {skillCatalogue.query.isPending && <p>{ui.loadingSkills}</p>}
             {skillCatalogue.query.isError && (
               <p role="alert">
@@ -589,7 +641,7 @@ function AgentForm({
                 </Button>
               </p>
             )}
-            {[...skillOptions].map(([key, skill]) => (
+            {visibleSkillOptions.map(([key, skill]) => (
               <label key={key} className="skill-option">
                 <input
                   type="checkbox"
@@ -663,6 +715,17 @@ function AgentForm({
                 {ui.loadMoreDiskSkills}
               </Button>
             )}
+            {projectCatalogue.supported &&
+              projectCatalogue.query.hasNextPage && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void projectCatalogue.query.fetchNextPage()}
+                  disabled={projectCatalogue.query.isFetchingNextPage}
+                >
+                  {ui.loadMoreProjectSkills}
+                </Button>
+              )}
           </fieldset>
         )}
         {integrationsSupported && (
