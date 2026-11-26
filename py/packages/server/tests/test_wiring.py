@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from aodev_core.domain import (
@@ -15,18 +16,23 @@ from aodev_core.domain import (
     Done,
     MemoryMode,
     Project,
+    Skill,
     SkillContext,
     TextDelta,
     ToolMode,
 )
 from aodev_core.events import TurnFinished
+from aodev_core.integrations import IntegrationContribution
+from aodev_core.memory import MemoryService
 from aodev_core.skill_refs import SkillAttachment, SkillRef
+from aodev_core.tools import ToolRegistry
 from aodev_inference import StubInferenceBackend
+from aodev_server.composition import resolve_turn_capabilities
 from aodev_server.config import LoadedBackends
 from aodev_server.projects import project_workspace_roots, register_project
 from aodev_server.skill_discovery import resolve_effective_agent, resolve_skill_context
 from aodev_server.wiring import DEFAULT_BACKEND_ID, build_graph
-from aodev_store import InMemorySessionStore, SqliteSessionStore, StubMemory
+from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from memory_prompt_helpers import recalled_texts
 
 
@@ -343,3 +349,38 @@ async def test_build_graph_resolves_builtin_skill_for_cli_turns(tmp_path: Path) 
     assert graph.turn_agent is not None
     assert [skill.body for skill in graph.turn_agent.skills] == ["Built-in body"]
     assert graph.turn_agent.skill_origins == ("built-in",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["attachment", "integration"])
+async def test_automatic_memory_skill_preserves_effective_namesake(tmp_path, source):
+    root = tmp_path / "built-in"
+    guide = root / ".agents/skills/using-memory.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("Bundled body", encoding="utf-8")
+    namesake = Skill("custom", "using-memory", "", "Custom body")
+    other = Skill("other", "other", "", "Other body")
+    skills = (other, namesake) if source == "attachment" else (other,)
+    agent = AgentConfig(
+        "agent",
+        "Agent",
+        skills=skills,
+        integration_ids=("integration",) if source == "integration" else (),
+        memory_tools=("memory_search",),
+    )
+
+    async def contributions(ids):
+        assert ids == ("integration",)
+        return (IntegrationContribution("integration", (), namesake),)
+
+    resolved, _ = await resolve_turn_capabilities(
+        agent,
+        SkillContext(),
+        StubInferenceBackend(),
+        ToolRegistry(),
+        SimpleNamespace(contributions=contributions) if source == "integration" else None,
+        (root,),
+        memory_tools_service=MemoryService(SqliteMemoryStore(tmp_path / "memory.db")),
+    )
+    assert resolved.skills == (other, namesake)
+    assert resolved.skill_origins == ("global", "global")

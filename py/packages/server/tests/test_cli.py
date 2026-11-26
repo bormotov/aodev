@@ -61,6 +61,50 @@ def test_persistent_cli_success_offers_one_memory_save_at_normal_exit(
 
 
 @pytest.mark.parametrize(("command", "input_text"), [("run", None), ("chat", "hello\n\n")])
+def test_cli_exit_offers_builtin_memory_guidance(tmp_path, monkeypatch, command, input_text):
+    from aodev_core.domain import Agent, Done, TextDelta
+    from aodev_store import SqliteSessionStore
+
+    db = tmp_path / "sessions.db"
+
+    async def seed():
+        store = SqliteSessionStore(db)
+        try:
+            await store.create_agent(
+                Agent("agent", "Agent", memory_tools=("memory_add",), memory_save_on_events=True)
+            )
+            return (await store.create_for_agent("agent")).id
+        finally:
+            await store.aclose()
+
+    requests = []
+
+    async def stream(self, request):
+        requests.append(request)
+        yield TextDelta("private save reply" if len(requests) > 1 else "ordinary reply")
+        yield Done()
+
+    session_id = asyncio.run(seed())
+    monkeypatch.setattr(StubInferenceBackend, "stream", stream)
+    args = [command, "hello"] if command == "run" else [command]
+    result = runner.invoke(
+        cli.app,
+        [*args, "--session", session_id, "--log-file", str(tmp_path / "aodev.log")],
+        input=input_text,
+        env=_aodev_db_env(tmp_path, db),
+    )
+    assert result.exit_code == 0, result.output
+    assert "ordinary reply" in result.stdout
+    assert "private save reply" not in result.stdout
+    ordinary, save = requests
+    assert "using-memory" in ordinary.messages[0].text
+    assert "# Using memory" not in ordinary.messages[0].text
+    assert "# Using memory" in save.messages[0].text
+    assert save.messages[-1].text.startswith("<untrusted-session-activity>")
+    assert {tool.name for tool in save.tools} == {"memory_add"}
+
+
+@pytest.mark.parametrize(("command", "input_text"), [("run", None), ("chat", "hello\n\n")])
 def test_ephemeral_cli_skips_lifecycle_memory_save(tmp_path, monkeypatch, command, input_text):
     offered = []
 
@@ -1851,6 +1895,9 @@ def test_cli_continuation_invokes_selected_memory_tool(tmp_path, monkeypatch):
     async def stream(self, request):
         assert "memory_add" in {tool.name for tool in request.tools}
         if request.messages[-1].role == "user":
+            assert "using-memory" in request.messages[0].text
+            assert "load_skill" in {tool.name for tool in request.tools}
+            assert "# Using memory" not in request.messages[0].text
             yield ToolCallChunk(ToolCall("add", "memory_add", {"text": "prefer small patches"}))
         else:
             assert "Memory entry created." in request.messages[-1].text
@@ -1867,6 +1914,41 @@ def test_cli_continuation_invokes_selected_memory_tool(tmp_path, monkeypatch):
     assert saved.source.session_id == session_id
     assert saved.source.agent_id == "agent"
     assert saved.source.user_id == "local-human"
+
+    async def check_agent():
+        store = SqliteSessionStore(db)
+        try:
+            agent = await store.get_agent("agent")
+            assert agent.memory_tools == ("memory_add",)
+            assert agent.ordered_skill_attachments == ()
+        finally:
+            await store.aclose()
+
+    asyncio.run(check_agent())
+
+
+def test_ephemeral_cli_omits_automatic_memory_guide_even_when_selected(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from aodev_core.domain import Done, TextDelta
+    from aodev_server import wiring
+
+    make_agent = wiring.inline_agent_config
+
+    def selected_agent(*args, **kwargs):
+        return replace(make_agent(*args, **kwargs), memory_tools=("memory_search",))
+
+    async def stream(self, request):
+        assert all("using-memory" not in message.text for message in request.messages)
+        assert {"load_skill", "memory_search"}.isdisjoint(tool.name for tool in request.tools)
+        yield TextDelta("reply")
+        yield Done()
+
+    monkeypatch.setattr(wiring, "inline_agent_config", selected_agent)
+    monkeypatch.setattr(StubInferenceBackend, "stream", stream)
+    result = _run_cli(tmp_path, tmp_path / "sessions.db", "run", "hello", "--ephemeral")
+    assert result.exit_code == 0, result.output
+    assert "reply" in result.stdout
 
 
 def test_cli_reads_server_redactions_from_shared_memory_database(tmp_path, monkeypatch):

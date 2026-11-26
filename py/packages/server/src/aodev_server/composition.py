@@ -9,7 +9,7 @@ readable by the server and vice versa, and both resolve the same backends.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from aodev_core.domain import (
@@ -21,6 +21,7 @@ from aodev_core.domain import (
 from aodev_core.integrations import compose_integrations
 from aodev_core.loop import AgentLoop
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES, MemoryService
+from aodev_core.memory_tools import MEMORY_SKILL_NAME, memory_tools_available
 from aodev_core.protocols import (
     Clock,
     IdGenerator,
@@ -36,7 +37,7 @@ from aodev_core.tools import ToolRegistry as CoreToolRegistry
 
 from aodev_server.config import LoadedBackends
 from aodev_server.integrations import IntegrationService
-from aodev_server.skill_discovery import resolve_effective_agent
+from aodev_server.skill_discovery import discover_built_in_skills, resolve_effective_agent
 from aodev_server.tools import EchoTool
 from aodev_server.workspace import (
     CdTool,
@@ -172,13 +173,29 @@ async def resolve_turn_capabilities(
     tools: ToolRegistry,
     integrations: IntegrationService | None,
     built_in_roots: tuple[Path, ...] = (),
+    *,
+    memory_tools_service: MemoryService | None = None,
 ) -> tuple[AgentConfig, ToolRegistry]:
-    agent = resolve_effective_agent(agent, context, built_in_roots)
-    if integrations is None or backend.capabilities.tool_mode is ToolMode.none:
-        return agent, tools
-    return compose_integrations(
-        agent, tools, await integrations.contributions(agent.integration_ids)
-    )
+    built_in_skills = discover_built_in_skills(built_in_roots)
+    agent = resolve_effective_agent(agent, context, built_in_skills=built_in_skills)
+    mode = backend.capabilities.tool_mode
+    if integrations is not None and mode is not ToolMode.none:
+        agent, tools = compose_integrations(
+            agent, tools, await integrations.contributions(agent.integration_ids)
+        )
+    if memory_tools_available(agent.memory_tools, memory_tools_service, mode) and not any(
+        skill.name.strip() == MEMORY_SKILL_NAME for skill in agent.skills
+    ):
+        guide = next(
+            (item for item in built_in_skills if item.skill.name == MEMORY_SKILL_NAME), None
+        )
+        if guide is not None:
+            agent = replace(
+                agent,
+                skills=(*agent.skills, guide.skill),
+                skill_origins=(*agent.skill_origins, guide.origin),
+            )
+    return agent, tools
 
 
 def build_loop(

@@ -528,9 +528,15 @@ def publish_workspace_catalog_entry(
 
 
 def resolve_effective_agent(
-    agent: AgentConfig, context: SkillContext, built_in_roots: tuple[Path, ...] = ()
+    agent: AgentConfig,
+    context: SkillContext,
+    built_in_roots: tuple[Path, ...] = (),
+    *,
+    built_in_skills: tuple[SkillCandidate, ...] | None = None,
 ) -> AgentConfig:
     """Capture managed and disk definitions into one immutable turn value."""
+    if built_in_skills is None:
+        built_in_skills = discover_built_in_skills(built_in_roots)
     managed = tuple(SkillCandidate(skill, "global") for skill in agent.skills)
     project_candidates = discover_skills(
         Path(context.project_root) if context.project_root is not None else None,
@@ -552,7 +558,7 @@ def resolve_effective_agent(
             workspace_id=context.workspace_id,
         ),
         *project_candidates,
-        *discover_built_in_skills(built_in_roots),
+        *built_in_skills,
     )
     durable = replace(
         Agent.from_snapshot(agent),

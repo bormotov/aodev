@@ -101,7 +101,13 @@ async def build_graph(
     )
     integrations = configured_integrations(store)
     turn_agent, tools = await resolve_turn_capabilities(
-        agent, context, backend, tools, integrations, built_in_roots
+        agent,
+        context,
+        backend,
+        tools,
+        integrations,
+        built_in_roots,
+        memory_tools_service=services.memory,
     )
     loop = build_loop(
         services,

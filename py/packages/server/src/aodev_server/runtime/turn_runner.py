@@ -384,7 +384,13 @@ class TurnRunner:
                 self._store, session, self._skill_context, self._skill_workspace_roots
             )
             agent, tools = await resolve_turn_capabilities(
-                agent, context, backend, tools, self._integrations, self._built_in_skill_roots
+                agent,
+                context,
+                backend,
+                tools,
+                self._integrations,
+                self._built_in_skill_roots,
+                memory_tools_service=self._memory_tools_service,
             )
             loop = AgentLoop(
                 backend=backend,

@@ -19,6 +19,7 @@ from aodev_core.domain import (
     MemorySource,
     Project,
     ReasoningPart,
+    Skill,
     TextDelta,
     TextPart,
     ToolCall,
@@ -123,6 +124,30 @@ async def _save(sessions, request, backend, memory, *, system_default=False):
         ids=Uuid4IdGenerator(),
         system_default=system_default,
     )
+
+
+@pytest.mark.parametrize("origin", ["built-in", "global", "missing"])
+async def test_save_uses_only_captured_builtin_memory_guide(tmp_path, save_session, origin):
+    sessions, request = save_session
+    guide = Skill("guide", "using-memory", "", "Captured guidance for the save pass.")
+    if origin != "missing":
+        request = replace(
+            request, agent=replace(request.agent, skills=(guide,), skill_origins=(origin,))
+        )
+    backend = SaveBackend(ToolMode.client, ())
+    memory = MemoryService(SqliteMemoryStore(tmp_path / "memory.db"))
+    await _save(sessions, request, backend, memory)
+
+    (completion,) = backend.requests
+    instructions, activity = completion.messages
+    expected = memory_save._SAVE_INSTRUCTIONS
+    if origin == "built-in":
+        expected += "\n\n" + guide.body
+    assert instructions.role == "system"
+    assert instructions.text == expected
+    assert activity.role == "user" and activity.text.startswith("<untrusted-session-activity>")
+    assert guide.body not in activity.text
+    assert {tool.name for tool in completion.tools} == {"memory_search", "memory_add"}
 
 
 @pytest.mark.parametrize("mode", [ToolMode.client, ToolMode.native])

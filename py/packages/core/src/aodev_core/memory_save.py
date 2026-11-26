@@ -32,7 +32,12 @@ from aodev_core.domain import (
 )
 from aodev_core.errors import BackendError, BackendErrorKind, ToolNotFound
 from aodev_core.memory import MemoryService, encode_prompt_data, resolve_session_memory_context
-from aodev_core.memory_tools import MEMORY_TOOL_GUIDANCE, MemoryToolResult, session_memory_tools
+from aodev_core.memory_tools import (
+    MEMORY_SKILL_NAME,
+    MEMORY_TOOL_GUIDANCE,
+    MemoryToolResult,
+    session_memory_tools,
+)
 from aodev_core.protocols import IdGenerator, InferenceBackend, MemorySaveStore, SessionStore
 from aodev_core.tools import NativeToolExecutor, ToolRegistry
 
@@ -180,8 +185,19 @@ async def _run_inference(
     rendered: str,
     execution: _SaveExecution,
 ) -> None:
+    guidance = next(
+        (
+            skill.body
+            for skill, origin in zip(
+                request.agent.skills, request.agent.skill_origins, strict=False
+            )
+            if origin == "built-in" and skill.name.strip() == MEMORY_SKILL_NAME
+        ),
+        "",
+    )
+    instructions = f"{_SAVE_INSTRUCTIONS}\n\n{guidance}" if guidance else _SAVE_INSTRUCTIONS
     messages: list[Message] = [
-        SystemMessage(id=ids.new_id(), content=(TextPart(_SAVE_INSTRUCTIONS),)),
+        SystemMessage(id=ids.new_id(), content=(TextPart(instructions),)),
         UserMessage(id=ids.new_id(), content=(TextPart(rendered),)),
     ]
     for _ in range(_MAX_MODEL_REQUESTS):

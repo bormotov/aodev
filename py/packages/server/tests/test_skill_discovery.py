@@ -1,7 +1,22 @@
+import re
 from pathlib import Path
 
-from aodev_core.domain import Agent, AgentConfig, Project, Skill, SkillContext
+import pytest
+from aodev_core.domain import (
+    Agent,
+    AgentConfig,
+    MemoryContext,
+    MemoryToolName,
+    Project,
+    Session,
+    Skill,
+    SkillContext,
+    ToolMode,
+)
+from aodev_core.memory import MemoryService
+from aodev_core.memory_tools import session_memory_tools
 from aodev_core.skill_refs import SkillAttachment, SkillRef
+from aodev_server import managed_config
 from aodev_server.skill_discovery import (
     DiskSkillMetadata,
     build_disk_skill_catalog,
@@ -11,7 +26,42 @@ from aodev_server.skill_discovery import (
     publish_workspace_catalog_entry,
     resolve_effective_agent,
 )
+from aodev_store.memory_sqlite import SqliteMemoryStore
 from loguru import logger
+
+
+@pytest.mark.parametrize("suffix", ["", " Use `memory_missing`."], ids=["shipped", "unknown-tool"])
+def test_shipped_memory_skill_names_registered_tools(tmp_path, suffix):
+    root = Path(managed_config.__file__).with_name("built_in_skills")
+    (entry,) = (
+        item
+        for item in build_disk_skill_catalog(None, built_in_roots=(root,))
+        if item.name == "using-memory"
+    )
+    assert entry.origin == "built-in"
+    assert entry.skill_ref == "/!/using-memory"
+    (guide,) = (
+        candidate.skill
+        for candidate in discover_built_in_skills((root,))
+        if candidate.skill.id == entry.id
+    )
+    assert guide.description and guide.body.strip()
+
+    registry = session_memory_tools(
+        tuple(MemoryToolName),
+        MemoryService(SqliteMemoryStore(tmp_path / "memory.db")),
+        Session("session"),
+        MemoryContext(),
+        ToolMode.client,
+    )
+    prose = f"{guide.description}\n{guide.body}{suffix}"
+    mentioned = {
+        match.group(1) or match.group(0)
+        for match in re.finditer(r"\bmemory_\w+\b|`([a-z]+(?:_[a-z]+)+)`", prose)
+    }
+    assert mentioned
+    known = {spec.name for spec in registry.specs()}
+    assert mentioned - known == ({"memory_missing"} if suffix else set())
 
 
 def _write(path, text):

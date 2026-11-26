@@ -20,6 +20,7 @@ from aodev_core.errors import MemoryNotFound, StorageError
 from aodev_core.memory import MEMORY_RECALL_LIMIT, MemoryService, MemoryWriteContext, render_memory
 from aodev_core.tools import ToolRegistry
 
+MEMORY_SKILL_NAME = "using-memory"
 MEMORY_TOOL_GUIDANCE = (
     "Use durable memory for decisions and their reasons, user preferences and agreements, "
     "project facts unavailable from the repository, pitfalls, and the durable status of "
@@ -85,6 +86,17 @@ _SPECS = {
 }
 
 
+def memory_tools_available(
+    selected: tuple[str, ...], service: MemoryService | None, mode: ToolMode
+) -> bool:
+    return bool(
+        selected
+        and service is not None
+        and service.supports_agent_tools
+        and mode is not ToolMode.none
+    )
+
+
 def session_memory_tools(
     selected: tuple[str, ...],
     service: MemoryService | None,
@@ -92,7 +104,7 @@ def session_memory_tools(
     context: MemoryContext,
     mode: ToolMode,
 ) -> ToolRegistry:
-    if service is None or not selected or not service.supports_agent_tools or mode is ToolMode.none:
+    if service is None or not memory_tools_available(selected, service, mode):
         return ToolRegistry()
     return ToolRegistry(
         MemoryTool(MemoryToolName(name), service, session, context) for name in selected

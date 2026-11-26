@@ -235,7 +235,9 @@ Rules for changing the API contract:
   managed Skill CRUD or installation targets. The disk and contextual Skill catalogs include
   built-in entries only when clients request `include_built_in=true`; the WebUI requests them when
   `built-in-skills` is advertised. The startup catalog refreshes after restart, while turns read
-  current installed content live.
+  current installed content live. Regular turns with callable memory tools offer the bundled
+  `using-memory` Skill on demand without a saved attachment. An effective same-name Skill keeps
+  its precedence. Lifecycle saves use the originating turn's guide when its origin is built-in.
   The regular server's optional `[disk_skills] workspace_roots` and `project_roots` arrays add
   absolute roots to the startup read-only catalog. Project paths use the deepest configured
   workspace root that contains the project. Eligible directories of stored projects are also

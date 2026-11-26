@@ -13,6 +13,7 @@ import asyncio
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -50,10 +51,15 @@ from aodev_core.runtime import Uuid4IdGenerator
 from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_core.tools import StubTool, ToolRegistry
 from aodev_inference.ollama.backend import OllamaBackend
+from aodev_server import managed_config
 from aodev_server.config import ServerSettings
 from aodev_server.projects import register_project
 from aodev_server.runtime.turn_runner import TurnRunner
-from aodev_server.skill_discovery import discover_skills, resolve_skill_context
+from aodev_server.skill_discovery import (
+    discover_built_in_skills,
+    discover_skills,
+    resolve_skill_context,
+)
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from aodev_store import sqlite as sqlite_store
 
@@ -67,9 +73,11 @@ class ScriptedBackend:
         self._completions = list(completions)
         self._error = error
         self.calls = 0
+        self.requests = []
 
     async def stream(self, request):
         self.calls += 1
+        self.requests.append(request)
         if self._error is not None:
             raise self._error
         if not self._completions:
@@ -216,6 +224,8 @@ def _build_runner(
     workspace_root=None,
     memory=None,
     memory_save_on_events=False,
+    memory_tools_enabled=True,
+    built_in_skill_roots=(),
 ) -> TurnRunner:
     return TurnRunner(
         store=store,
@@ -225,6 +235,8 @@ def _build_runner(
         workspace_root=workspace_root,
         memory=memory,
         memory_save_on_events=memory_save_on_events,
+        memory_tools_enabled=memory_tools_enabled,
+        built_in_skill_roots=built_in_skill_roots,
         clock=clock or _utc_clock(),
         ids=Uuid4IdGenerator(),
         settings=settings or _settings(),
@@ -258,6 +270,78 @@ async def test_start_turn_returns_running_turn_with_user_message_id():
 
 
 @pytest.mark.asyncio
+async def test_server_advertises_memory_guide_and_loads_body_on_demand(tmp_path):
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    agent = await store.create_agent(Agent("agent", "Agent", memory_tools=("memory_search",)))
+    session = await store.create_for_agent(agent.id)
+    roots = (Path(managed_config.__file__).with_name("built_in_skills"),)
+    guide = next(
+        item.skill for item in discover_built_in_skills(roots) if item.skill.name == "using-memory"
+    )
+    backend = GatedSkillBackend(guide.id)
+    backend.released.set()
+    runner = _build_runner(
+        store=store,
+        backends={"stub": backend},
+        memory=MemoryService(SqliteMemoryStore(tmp_path / "memory.db")),
+        built_in_skill_roots=roots,
+    )
+    try:
+        turn = await runner.start_turn(session.id, _user_message())
+        assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
+        first, second = backend.requests
+        summary = json.loads(first.messages[0].text.splitlines()[-1])
+        assert summary == [
+            {
+                "skill_id": guide.id,
+                "name": guide.name,
+                "description": guide.description,
+                "origin": "built-in",
+            }
+        ]
+        assert all(guide.body not in message.text for message in first.messages)
+        assert second.messages[-1].text == guide.body
+        assert await store.get_agent(agent.id) == agent
+    finally:
+        await runner.shutdown(grace_seconds=0)
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["conformance", "no-tool-backend", "unavailable-guide", "unselected"]
+)
+async def test_server_omits_automatic_memory_guide_when_ineligible(tmp_path, case):
+    store = InMemorySessionStore()
+    selected = () if case == "unselected" else ("memory_search",)
+    session = await store.create(AgentConfig("agent", "Agent", memory_tools=selected))
+    backend = ScriptedBackend(Completion(content="reply"))
+    if case == "no-tool-backend":
+        backend.capabilities = replace(backend.capabilities, tool_mode=ToolMode.none)
+    runner = _build_runner(
+        store=store,
+        backends={"stub": backend},
+        memory=MemoryService(SqliteMemoryStore(tmp_path / "memory.db")),
+        memory_tools_enabled=case != "conformance",
+        built_in_skill_roots=(
+            ()
+            if case == "unavailable-guide"
+            else (Path(managed_config.__file__).with_name("built_in_skills"),)
+        ),
+    )
+    try:
+        turn = await runner.start_turn(session.id, _user_message())
+        assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
+        (request,) = backend.requests
+        assert all("using-memory" not in message.text for message in request.messages)
+        names = {tool.name for tool in request.tools}
+        assert "load_skill" not in names
+        assert ("memory_search" in names) == (case == "unavailable-guide")
+    finally:
+        await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
 async def test_successful_turn_publishes_terminal_before_detached_memory_save(tmp_path):
     store = InMemorySessionStore()
     session = await store.create(
@@ -278,6 +362,7 @@ async def test_successful_turn_publishes_terminal_before_detached_memory_save(tm
         store=store,
         backends={"stub": backend},
         memory=MemoryService(SqliteMemoryStore(tmp_path / "memory.db")),
+        built_in_skill_roots=(Path(managed_config.__file__).with_name("built_in_skills"),),
     )
     turn = await runner.start_turn(session.id, _user_message())
     assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
@@ -294,6 +379,15 @@ async def test_successful_turn_publishes_terminal_before_detached_memory_save(tm
     saved_session = await store.get(session.id)
     assert len(saved_session.messages) == 4
     assert backend.calls >= 3
+    save_requests = [
+        request
+        for request in backend.requests
+        if request.messages[-1].text.startswith("<untrusted-session-activity>")
+    ]
+    assert save_requests
+    for request in save_requests:
+        assert "# Using memory" in request.messages[0].text
+        assert {tool.name for tool in request.tools} == {"memory_add"}
     await runner.shutdown(grace_seconds=0)
 
 
