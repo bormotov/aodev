@@ -43,10 +43,7 @@ test("wrong login token is rejected by a protected request", async ({
 test("System navigation works", async ({ page }) => {
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-  await page
-    .getByRole("navigation", { name: "Primary navigation" })
-    .getByRole("link", { name: /System/ })
-    .click();
+  await page.getByRole("link", { name: /System/ }).click();
   await expect(page.getByRole("heading", { name: "System" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
 });
