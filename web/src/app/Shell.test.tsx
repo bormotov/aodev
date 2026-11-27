@@ -133,3 +133,30 @@ it("closes the drawer on overlay activation and on navigation", () => {
   fireEvent.click(screen.getByRole("button", { name: "Navigate" }));
   expect(menu.getAttribute("aria-expanded")).toBe("false");
 });
+
+it("closes the drawer when the route changes", () => {
+  type ShellProps = Parameters<typeof Shell>[0];
+  const shell = (route: ShellProps["route"]) => (
+    <Shell
+      onSignOut={() => {}}
+      sidebar={(close) => (
+        <button type="button" onClick={close}>
+          New chat
+        </button>
+      )}
+      route={route}
+    >
+      <p>Page content</p>
+    </Shell>
+  );
+  const view = render(shell({ name: "agents" }));
+  const menu = screen.getByRole("button", { name: "Sessions" });
+  fireEvent.click(menu);
+  expect(menu.getAttribute("aria-expanded")).toBe("true");
+  // A destination chosen outside the drawer dismisses it.
+  view.rerender(shell({ name: "skills" }));
+  expect(menu.getAttribute("aria-expanded")).toBe("false");
+  expect(
+    screen.getByRole("navigation", { name: "Sessions" }).className,
+  ).not.toContain("open");
+});

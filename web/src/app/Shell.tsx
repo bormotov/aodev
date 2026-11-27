@@ -75,6 +75,15 @@ export function Shell({
   const navigation = useRef<HTMLElement>(null);
   const closeNavigation = useCallback(() => setDrawerOpen(false), []);
   useEffect(() => saveCollapsed(collapsed), [collapsed]);
+  // Any route change is a navigation action, including destinations chosen
+  // outside the drawer (the top bar), so the overlay never covers the page it
+  // just navigated to.
+  const lastRoute = useRef(route);
+  useEffect(() => {
+    if (lastRoute.current === route) return;
+    lastRoute.current = route;
+    setDrawerOpen(false);
+  }, [route]);
   useEffect(() => {
     if (!drawerOpen) return;
     navigation.current
