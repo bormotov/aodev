@@ -1310,19 +1310,20 @@ def serve(
         )
         runner_workspace_root = workspace_root
 
-    disk_skills_snapshot = None
-    skill_workspace_roots = ()
+    # Disk skills are part of every deployment shape, including the
+    # conformance profile: build the same snapshot for both so the profile
+    # advertises `disk-skills` and exercises the production read path.
+    disk_skills = resolved.get("disk_skills", default={})
+    skill_workspace_roots = _skill_workspace_roots(resolved)
+    configured_project_roots = tuple(Path(path) for path in disk_skills.get("project_roots", ()))
+    catalog_context = resolve_skill_context(workspace_root)
+    workspace_roots_by_id = project_workspace_roots(catalog_context, skill_workspace_roots)
+    stored_projects = ()
     if not conformance:
+        # Workspace publication recovery and legacy scope binding mutate
+        # durable state; the conformance profile stays out of both.
         if workspace_root is not None:
             recover_workspace_publications(workspace_root)
-        disk_skills = resolved.get("disk_skills", default={})
-        skill_workspace_roots = _skill_workspace_roots(resolved)
-        configured_project_roots = tuple(
-            Path(path) for path in disk_skills.get("project_roots", ())
-        )
-        catalog_context = resolve_skill_context(workspace_root)
-        workspace_roots_by_id = project_workspace_roots(catalog_context, skill_workspace_roots)
-        stored_projects = ()
         if isinstance(store, ProjectStore):
             stored_projects = asyncio.run(
                 bind_legacy_project_scopes(
@@ -1332,15 +1333,15 @@ def serve(
                     configured_project_roots,
                 )
             )
-        disk_skills_snapshot = build_disk_skill_catalog(
-            workspace_root,
-            workspace_roots=skill_workspace_roots,
-            project_roots=configured_project_roots,
-            built_in_roots=tuple(Path(path) for path in disk_skills.get("built_in_roots", ())),
-            stored_projects=stored_projects,
-            workspace_roots_by_id=workspace_roots_by_id,
-            context=catalog_context,
-        )
+    disk_skills_snapshot = build_disk_skill_catalog(
+        workspace_root,
+        workspace_roots=skill_workspace_roots,
+        project_roots=configured_project_roots,
+        built_in_roots=tuple(Path(path) for path in disk_skills.get("built_in_roots", ())),
+        stored_projects=stored_projects,
+        workspace_roots_by_id=workspace_roots_by_id,
+        context=catalog_context,
+    )
 
     if resolved.file_snapshots:
         snapshot_source, snapshot_text = resolved.file_snapshots[-1]

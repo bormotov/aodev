@@ -1809,9 +1809,7 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
 
 
 @pytest.mark.parametrize("profile", ["regular", "conformance"])
-def test_serve_disk_skill_catalog_startup_snapshot_and_conformance_skip(
-    tmp_path, monkeypatch, profile
-):
+def test_serve_disk_skill_catalog_startup_snapshot(tmp_path, monkeypatch, profile):
     monkeypatch.setenv("AODEV_DATA_DIR", str(tmp_path / "managed-data"))
     applications = []
 
@@ -1855,13 +1853,6 @@ def test_serve_disk_skill_catalog_startup_snapshot_and_conformance_skip(
     result = runner.invoke(cli.app, args)
     assert result.exit_code == 0, result.output
     log = log_file.read_text(encoding="utf-8")
-    if profile == "conformance":
-        assert "Disk Skill source" not in log
-        with TestClient(applications[0], base_url="http://127.0.0.1") as client:
-            assert "disk-skills" not in client.get("/v1/info").json()["capabilities"]
-            assert client.get("/v1/disk-skills").status_code == 404
-        return
-
     assert log.count("Disk Skill source") == 9
     assert log.count("Disk Skill discovered") == 3
     assert f"Disk Skill discovered path={str(built_in_skill.resolve())!r}" in log
