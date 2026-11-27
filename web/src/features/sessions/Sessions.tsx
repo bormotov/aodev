@@ -31,12 +31,15 @@ function sessionAccessibleName(item: {
   title: string;
   message_count: number;
   updated_at: string;
+  waiting_for_user?: boolean;
 }): string {
   const parts = [
     item.title || ui.untitled,
     formatMessageCount(item.message_count),
   ];
-  const activity = formatLastActivity(item.updated_at);
+  const activity = item.waiting_for_user
+    ? ui.waitingForUserLabel
+    : formatLastActivity(item.updated_at);
   if (activity) parts.push(activity);
   return parts.join(", ");
 }
@@ -272,7 +275,13 @@ export function Sessions({
                       {item.title || ui.dash}
                     </span>
                     <span className="session-meta">
-                      {formatLastActivity(item.updated_at)}
+                      {item.waiting_for_user ? (
+                        <span className="waiting-label">
+                          {ui.waitingForUserLabel}
+                        </span>
+                      ) : (
+                        formatLastActivity(item.updated_at)
+                      )}
                       {sessionAgentLabel(item) && (
                         <>
                           {" · "}
@@ -285,7 +294,7 @@ export function Sessions({
                           {formatCompactMessageCount(item.message_count)}
                         </>
                       )}
-                      {item.active_turn_id && (
+                      {item.active_turn_id && !item.waiting_for_user && (
                         <>
                           {" · "}
                           <span className="running" aria-hidden="true" />

@@ -1,7 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUp, Copy } from "lucide-react";
 import {
+  Fragment,
   forwardRef,
+  type ReactNode,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -23,12 +25,20 @@ import {
   formatLastActivity,
   formatMessageCount,
 } from "../sessions/sessionFormat";
+import { QuestionFormCard, QuestionHistoryCard } from "./QuestionCard";
+import { buildQuestionPlan, type MessageQuestions } from "./questionPlan";
 import {
   type Event,
   emptyTurn,
   reduceTurn,
   type TurnState,
 } from "./turnReducer";
+import {
+  ASK_USER_TOOL_NAME,
+  parseAskUserArguments,
+  parseAskUserResult,
+} from "./userInput";
+import { useUserInput } from "./useUserInput";
 
 type Message = components["schemas"]["Message"];
 type Author = components["schemas"]["Author"];
@@ -51,6 +61,13 @@ type ContentBlock =
   | { key: string; kind: "text"; text: string }
   | { key: string; kind: "reasoning"; text: string }
   | { key: string; kind: "unknown"; type: string };
+
+/** Where the one actionable question card renders in the transcript. */
+type Placement =
+  | { kind: "message"; messageId: string; callId: string }
+  | { kind: "draft"; id: string }
+  | { kind: "tail" }
+  | null;
 
 /**
  * Group message content into renderable blocks.
@@ -96,7 +113,26 @@ function contentBlocks(content: Message["content"]): ContentBlock[] {
   return blocks;
 }
 
-export function TranscriptMessage({ message }: { message: Message }) {
+export function TranscriptMessage({
+  message,
+  questions,
+  questionNodes,
+  sourceLabel,
+}: {
+  message: Message;
+  /** Question classification for this message, when it carries any. */
+  questions?: MessageQuestions;
+  /**
+   * Nodes rendered in place of a recognized call's generic details, keyed by
+   * call id. Resolved calls render their own history card; this map supplies
+   * the slot for an unresolved call. A present key with a `null` value renders
+   * nothing, so a pending call never shows raw arguments next to its form.
+   */
+  questionNodes?: Map<string, ReactNode | null>;
+  /** Participant label attributed on rendered question cards. */
+  sourceLabel?: string;
+}) {
+  if (questions?.hideResult) return null;
   const text = message.content
     .filter((p) => p.type === "text" && typeof p.text === "string")
     .map((p) => p.text as string)
@@ -178,15 +214,32 @@ export function TranscriptMessage({ message }: { message: Message }) {
         )
       )}
       {message.role === "assistant" &&
-        message.tool_calls?.map((call) => (
-          <details
-            key={call.id}
-            className="transcript-block transcript-block-auxiliary"
-          >
-            <summary>{ui.toolName(call.name)}</summary>
-            <pre>{JSON.stringify(call.arguments, null, 2)}</pre>
-          </details>
-        ))}
+        message.tool_calls?.map((call) => {
+          const card = questions?.cards.get(call.id);
+          if (card)
+            return (
+              <Fragment key={call.id}>
+                <QuestionHistoryCard
+                  questions={card.questions}
+                  outcome={card.outcome}
+                  sourceLabel={sourceLabel}
+                />
+              </Fragment>
+            );
+          if (questionNodes?.has(call.id))
+            return (
+              <Fragment key={call.id}>{questionNodes.get(call.id)}</Fragment>
+            );
+          return (
+            <details
+              key={call.id}
+              className="transcript-block transcript-block-auxiliary"
+            >
+              <summary>{ui.toolName(call.name)}</summary>
+              <pre>{JSON.stringify(call.arguments, null, 2)}</pre>
+            </details>
+          );
+        })}
       {generation && (
         <small className="transcript-block transcript-block-auxiliary">
           {[
@@ -478,6 +531,15 @@ export function Chat({
       return r.data?.backends || [];
     },
   });
+  const userInputEnabled = connection.capabilities.includes("user-input");
+  const userInput = useUserInput({
+    api,
+    sessionId,
+    enabled: userInputEnabled,
+    turnId,
+  });
+  // Stable callbacks, safe to depend on from the stream effect below.
+  const { onEvent: onUserInputEvent, discover: discoverUserInput } = userInput;
   useEffect(() => {
     if (detailsOpen) detailsCloseRef.current?.focus();
   }, [detailsOpen]);
@@ -501,6 +563,7 @@ export function Chat({
     if (!turnId) return;
     const controller = new AbortController();
     const path = { session_id: sessionId, turn_id: turnId };
+    let expiredAttempts = 0;
     async function finish(outcome: string) {
       await Promise.all([
         cache.invalidateQueries({ queryKey: ["messages", sessionId] }),
@@ -513,6 +576,36 @@ export function Chat({
         outcome === "finished" ? ui.completed : ui.turnOutcome(outcome),
       );
     }
+    /** Poll the turn until it leaves `running`, then redraw it as terminal. */
+    async function pollUntilTerminal(refreshPending: boolean) {
+      while (!controller.signal.aborted) {
+        try {
+          const result = await api.GET(
+            "/sessions/{session_id}/turns/{turn_id}",
+            { params: { path } },
+          );
+          if (result.data && result.data.status !== "running") {
+            setDraft((old) => ({ ...old, terminal: result.data }));
+            await finish(result.data.status);
+            return;
+          }
+          if (!result.response.ok && result.response.status !== 401) {
+            if (result.error) setProblem(result.error);
+            return;
+          }
+        } catch {
+          setError(ui.reconnecting);
+        }
+        if (refreshPending) {
+          await Promise.all([
+            discoverUserInput(),
+            cache.invalidateQueries({ queryKey: ["messages", sessionId] }),
+            cache.invalidateQueries({ queryKey: ["session", sessionId] }),
+          ]);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
     void streamTurn({
       url: `${connection.baseUrl}/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/events`,
       token: connection.token,
@@ -523,6 +616,7 @@ export function Chat({
       onFrame: (frame) => {
         const event = JSON.parse(frame.data) as Event;
         setError("");
+        onUserInputEvent(event);
         setDraft((old) => reduceTurn(old, Number(frame.id), event));
         const terminal = [
           "turn.finished",
@@ -533,26 +627,27 @@ export function Chat({
         return terminal;
       },
       onExpired: async () => {
-        while (!controller.signal.aborted) {
-          try {
-            const result = await api.GET(
-              "/sessions/{session_id}/turns/{turn_id}",
-              { params: { path } },
-            );
-            if (result.data && result.data.status !== "running") {
-              setDraft((old) => ({ ...old, terminal: result.data }));
-              await finish(result.data.status);
-              return;
-            }
-            if (!result.response.ok && result.response.status !== 401) {
-              if (result.error) setProblem(result.error);
-              return;
-            }
-          } catch {
-            setError(ui.reconnecting);
-          }
-          await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (!userInputEnabled) {
+          // Servers without structured input keep the terminal polling path.
+          await pollUntilTerminal(false);
+          return "stop";
         }
+        expiredAttempts += 1;
+        // Recover persisted state and the pending request first, then reopen
+        // the stream without the expired cursor so replay rebuilds the draft.
+        await Promise.all([
+          cache.invalidateQueries({ queryKey: ["messages", sessionId] }),
+          cache.invalidateQueries({ queryKey: ["session", sessionId] }),
+          discoverUserInput(),
+        ]);
+        if (expiredAttempts === 1) {
+          setDraft(emptyTurn);
+          return "reconnect";
+        }
+        // Fresh streaming is unavailable: poll, refreshing pending input and
+        // the transcript while the turn stays active.
+        await pollUntilTerminal(true);
+        return "stop";
       },
     });
     return () => controller.abort();
@@ -564,6 +659,9 @@ export function Chat({
     connection.baseUrl,
     connection.token,
     onUnauthorized,
+    userInputEnabled,
+    onUserInputEvent,
+    discoverUserInput,
   ]);
   async function removeSession(id: string) {
     setError("");
@@ -656,6 +754,7 @@ export function Chat({
     }
   }
   const shown = messages.data || [];
+  const persistedIds = new Set(shown.map((message) => message.id));
   const sessionData = session.data;
   const backendId = sessionData?.agent?.backend_id;
   const agentParticipant = sessionData?.participants?.find(
@@ -665,11 +764,83 @@ export function Chat({
   const agentLabel = sessionData?.agent_id
     ? agentParticipant?.label || sessionData.agent_id
     : "";
+  const storedMessages = messages.data;
+  const questionPlan = useMemo(
+    () => buildQuestionPlan(storedMessages ?? []),
+    [storedMessages],
+  );
+  const interactiveRequest = userInput.pendingRequest;
+  const waitingForUser =
+    userInputEnabled &&
+    Boolean(interactiveRequest || sessionData?.waiting_for_user);
+  const closureKnown =
+    Boolean(sessionData) && !sessionData?.active_turn_id && !turnId;
+  const interactiveNode = interactiveRequest ? (
+    <QuestionFormCard
+      request={interactiveRequest}
+      drafts={userInput.drafts}
+      onDraftChange={userInput.setDraft}
+      onSubmit={(answers) => void userInput.submit(interactiveRequest, answers)}
+      onDismiss={() => void userInput.dismiss(interactiveRequest)}
+      busy={userInput.busy}
+      error={userInput.error}
+      sourceLabel={agentLabel || undefined}
+    />
+  ) : null;
+  // One actionable card per request, placed at the original call position
+  // when it is identifiable and inline during recovery when it is not.
+  const placement = ((): Placement => {
+    if (!interactiveRequest) return null;
+    const boundary = questionPlan.boundaries[0];
+    if (boundary)
+      return {
+        kind: "message",
+        messageId: boundary.messageId,
+        callId: boundary.callId,
+      };
+    const draftBoundary = draft.tools.find(
+      (tool) =>
+        tool.result === undefined &&
+        tool.name === ASK_USER_TOOL_NAME &&
+        !questionPlan.knownCallIds.has(tool.id) &&
+        parseAskUserArguments(tool.arguments) !== null,
+    );
+    if (draftBoundary) return { kind: "draft", id: draftBoundary.id };
+    return { kind: "tail" };
+  })();
+  /** Card slots for one stored message's unresolved calls. */
+  function questionNodes(
+    message: Message,
+  ): Map<string, ReactNode | null> | undefined {
+    const info = questionPlan.byMessage.get(message.id);
+    if (!info || info.boundaries.length === 0) return undefined;
+    const nodes = new Map<string, ReactNode | null>();
+    for (const boundary of info.boundaries) {
+      const chosen =
+        placement?.kind === "message" && placement.callId === boundary.callId;
+      if (chosen) nodes.set(boundary.callId, interactiveNode);
+      else if (interactiveRequest) nodes.set(boundary.callId, null);
+      else if (closureKnown)
+        nodes.set(
+          boundary.callId,
+          <QuestionHistoryCard
+            key={boundary.callId}
+            questions={boundary.questions}
+            outcome={{ kind: "unanswered" }}
+            sourceLabel={agentLabel || undefined}
+          />,
+        );
+      else if (userInputEnabled) nodes.set(boundary.callId, null);
+      // Servers without structured input keep the generic call rendering.
+    }
+    return nodes;
+  }
   // Track rendered transcript growth so auto-scroll follows a live reply as its
   // text accumulates within a step, not only when new blocks appear.
   const transcriptSize =
     shown.length +
     (pending ? 1 : 0) +
+    (interactiveRequest ? 1 : 0) +
     draft.order.length +
     draft.steps.reduce((n, s) => n + s.text.length + s.reasoning.length, 0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Scrolling depends on rendered transcript content, not on the ref.
@@ -890,7 +1061,7 @@ export function Chat({
       }
     >
       <span className="sr-only" aria-live="polite">
-        {announcement}
+        {[announcement, userInput.announcement].filter(Boolean).join(" ")}
       </span>
       {problem && <ProblemNotice problem={problem} />}
       {error && (
@@ -901,11 +1072,43 @@ export function Chat({
             onClick={() => {
               messages.refetch();
               session.refetch();
+              void userInput.discover();
             }}
           >
             {ui.retry}
           </button>
         </p>
+      )}
+      {!interactiveRequest && userInput.error && (
+        <p role="alert">
+          {userInput.error}{" "}
+          <button
+            type="button"
+            onClick={() => {
+              messages.refetch();
+              session.refetch();
+            }}
+          >
+            {ui.retry}
+          </button>
+        </p>
+      )}
+      {userInput.loadError && (
+        <p role="alert">
+          {userInput.loadError}{" "}
+          <button
+            type="button"
+            onClick={() => {
+              void userInput.discover();
+              session.refetch();
+            }}
+          >
+            {ui.retry}
+          </button>
+        </p>
+      )}
+      {waitingForUser && (
+        <output className="waiting-for-user">{ui.waitingForUser}</output>
       )}
       <div className="transcript">
         {messages.isError && (
@@ -922,7 +1125,13 @@ export function Chat({
           <p>{ui.noMessages}</p>
         ) : null}
         {shown.map((m) => (
-          <TranscriptMessage key={m.id} message={m} />
+          <TranscriptMessage
+            key={m.id}
+            message={m}
+            questions={questionPlan.byMessage.get(m.id)}
+            questionNodes={questionNodes(m)}
+            sourceLabel={agentLabel || undefined}
+          />
         ))}
         {pending && !shown.some((m) => m.id === pending.id) && (
           <TranscriptMessage message={pending} />
@@ -933,6 +1142,9 @@ export function Chat({
               ? (() => {
                   const step = draft.steps[block.index];
                   if (!step) return null;
+                  // A persisted message already shows this completed step.
+                  if (step.message?.id && persistedIds.has(step.message.id))
+                    return null;
                   return (
                     <article
                       className="transcript-message transcript-message-assistant"
@@ -955,6 +1167,37 @@ export function Chat({
               : (() => {
                   const tool = draft.tools.find((item) => item.id === block.id);
                   if (!tool) return null;
+                  // The stored transcript already shows this call.
+                  if (questionPlan.knownCallIds.has(tool.id)) return null;
+                  if (tool.name === ASK_USER_TOOL_NAME) {
+                    const questions = parseAskUserArguments(tool.arguments);
+                    if (questions) {
+                      if (tool.result !== undefined) {
+                        const outcome = parseAskUserResult(tool.result);
+                        if (outcome)
+                          return (
+                            <QuestionHistoryCard
+                              key={`tool-${tool.id}`}
+                              questions={questions}
+                              outcome={outcome}
+                              sourceLabel={agentLabel || undefined}
+                            />
+                          );
+                      } else if (
+                        placement?.kind === "draft" &&
+                        placement.id === tool.id
+                      ) {
+                        return (
+                          <Fragment key={`tool-${tool.id}`}>
+                            {interactiveNode}
+                          </Fragment>
+                        );
+                      } else {
+                        // Pending without its form: keep raw arguments hidden.
+                        return null;
+                      }
+                    }
+                  }
                   return (
                     <details
                       key={`tool-${tool.id}`}
@@ -971,6 +1214,7 @@ export function Chat({
                   );
                 })(),
           )}
+        {placement?.kind === "tail" && interactiveNode}
         {draft.terminal?.status === "failed" && (
           <p role="alert">
             {draft.terminal.reason}: {draft.terminal.detail}

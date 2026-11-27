@@ -7,7 +7,12 @@ export interface StreamOptions {
   token: string;
   signal: AbortSignal;
   onFrame: (frame: SSEFrame) => boolean;
-  onExpired: () => Promise<void>;
+  /**
+   * Called when replay fails with `410 events_expired`. Returning
+   * `"reconnect"` reopens the stream without the expired cursor so the server
+   * replays from its start; anything else stops the stream.
+   */
+  onExpired: () => Promise<"reconnect" | "stop" | undefined>;
   onUnauthorized: () => void;
   onDisconnect: () => void;
   onError?: (error: Error) => void;
@@ -46,7 +51,14 @@ export async function streamTurn(options: StreamOptions): Promise<void> {
         return;
       }
       if (response.status === 410) {
-        await options.onExpired();
+        const action = await options.onExpired();
+        if (action === "reconnect") {
+          // Reopen without the expired cursor: the server replays from the
+          // start of its retained log.
+          lastId = "";
+          attempt = 0;
+          continue;
+        }
         return;
       }
       if (!response.ok) throw await responseError(response);

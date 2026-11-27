@@ -388,4 +388,27 @@ export const text = {
   copied: "Copied",
   cancel: "Cancel",
   deleteConversation: "This will remove the conversation.",
+  // Structured questions from an agent (user-input capability).
+  waitingForUser: "Waiting for your answer…",
+  waitingForUserLabel: "waiting for answer",
+  questionFrom: (who: string) => `Questions from ${who}`,
+  questionFromAgent: "Questions from the agent",
+  questionUseFreeText: "Answer with your own text",
+  questionYourAnswer: "Your answer",
+  submitAnswers: "Submit answers",
+  submittingAnswers: "Submitting…",
+  dismissQuestion: "Dismiss",
+  questionIncomplete: "Answer every question before submitting.",
+  questionSubmitFailed:
+    "Could not submit the answers. Your entries were kept; try again.",
+  questionDismissFailed: "Could not dismiss the question. Try again.",
+  questionAlreadyResolved:
+    "This question was already resolved. The conversation was refreshed.",
+  questionLoadFailed: "Could not check for a pending question.",
+  questionOutcomeAnswered: "Answered",
+  questionOutcomeDismissed: "Dismissed",
+  questionOutcomeCancelled: "Cancelled",
+  questionOutcomeUnanswered: "No answer recorded",
+  questionAnswerSent: "Your answers were sent.",
+  questionDismissedSent: "The question was dismissed.",
 } as const;

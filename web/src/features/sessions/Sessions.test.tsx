@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -381,6 +382,81 @@ it("shows a running indicator for a session with an active turn", async () => {
   }));
   renderSessions();
   expect(await screen.findByText(ui.running)).toBeTruthy();
+});
+
+it("shows a waiting label in the activity position and the row name", async () => {
+  mocks.get.mockImplementation(async () => ({
+    data: {
+      items: [
+        {
+          ...session,
+          id: "waiting",
+          waiting_for_user: true,
+          active_turn_id: "t1",
+        },
+      ],
+      next_cursor: null,
+    },
+  }));
+  renderSessions();
+  const link = await screen.findByRole("link", { name: /waiting for answer/ });
+  const meta = link.querySelector(".session-meta");
+  expect(meta).toHaveTextContent("waiting for answer");
+  // The active-turn indicator is replaced by the more specific wait state.
+  expect(meta?.querySelector(".running")).toBeNull();
+  expect(screen.queryByText(ui.running)).toBeNull();
+});
+
+it("returns to the running indicator and then idle when the wait ends", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  let waiting = true;
+  mocks.get.mockImplementation(async () => ({
+    data: {
+      items: [
+        {
+          ...session,
+          id: "turn",
+          waiting_for_user: waiting,
+          active_turn_id: "t1",
+        },
+      ],
+      next_cursor: null,
+    },
+  }));
+  render(
+    <QueryClientProvider client={client}>
+      <Sessions
+        connection={connection}
+        selected=""
+        onSelect={() => {}}
+        onUnauthorized={() => {}}
+      />
+    </QueryClientProvider>,
+  );
+  await screen.findByText("waiting for answer");
+
+  // The wait ends but the turn keeps running: the running indicator returns.
+  waiting = false;
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["sessions"] });
+  });
+  await screen.findByText(ui.running);
+  expect(screen.queryByText("waiting for answer")).toBeNull();
+
+  // The turn ends too: the row goes idle.
+  mocks.get.mockImplementation(async () => ({
+    data: {
+      items: [{ ...session, id: "turn", waiting_for_user: false }],
+      next_cursor: null,
+    },
+  }));
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["sessions"] });
+  });
+  await waitFor(() => expect(screen.queryByText(ui.running)).toBeNull());
+  expect(screen.queryByText("waiting for answer")).toBeNull();
 });
 
 it("marks the selected session as active", async () => {

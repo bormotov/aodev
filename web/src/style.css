@@ -712,6 +712,11 @@ a {
   background: var(--warning);
   flex: none;
 }
+/* Waiting-for-answer state in a session row's activity position. */
+.session-meta .waiting-label {
+  color: var(--warning);
+  font-weight: var(--weight-title);
+}
 .hint {
   margin: 0.25rem 0 0.75rem;
   color: var(--muted);
@@ -875,6 +880,147 @@ a {
 .transcript table {
   display: block;
   overflow-x: auto;
+}
+/* Waiting-for-user indication shown above the open conversation. */
+.waiting-for-user {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--selected-bg);
+  color: var(--ink);
+  font-size: var(--text-secondary);
+}
+/* Structured question cards: one inline card per agent question request. */
+.question-card {
+  display: block;
+  max-width: var(--measure);
+  margin: var(--space-2) 0;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--chat-assistant-bg);
+  color: var(--chat-ink);
+  font-size: var(--text-ui);
+  line-height: var(--leading-ui);
+}
+.question-card-source {
+  margin: 0 0 var(--space-3);
+  color: var(--chat-muted);
+  font-size: var(--text-secondary);
+  font-weight: var(--weight-title);
+}
+.question-card-outcome {
+  margin: 0 0 var(--space-2);
+  color: var(--chat-muted);
+  font-size: var(--text-secondary);
+}
+.question-card .question {
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.question-card .question-list .question {
+  margin: 0;
+}
+.question-card legend {
+  padding: 0;
+  margin-block-end: var(--space-2);
+  color: inherit;
+  font-weight: var(--weight-title);
+}
+.question-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-block-end: var(--space-2);
+}
+.question-option {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--space-1) var(--space-2);
+  align-items: start;
+  cursor: pointer;
+}
+.question-option input {
+  margin: 0.2rem 0 0;
+}
+.question-option-description {
+  grid-column: 2;
+  color: var(--chat-muted);
+  font-size: var(--text-secondary);
+}
+.question-free-text-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block-end: var(--space-2);
+  color: var(--chat-muted);
+  cursor: pointer;
+  font-size: var(--text-secondary);
+}
+.question-text-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--chat-muted);
+  font-size: var(--text-secondary);
+}
+.question-text-field input {
+  max-width: 100%;
+  min-width: 0;
+  padding: 0.35rem var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--chat-ink);
+  font: inherit;
+  font-size: var(--text-ui);
+}
+.question-text-field input:disabled {
+  background: var(--panel-muted);
+  color: var(--muted);
+}
+.question-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.question-error {
+  margin: var(--space-2) 0 0;
+  color: var(--danger);
+  font-size: var(--text-secondary);
+}
+.question-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.question-list .question-text,
+.question-answer-text,
+.question-answer-empty {
+  margin: 0;
+}
+.question-list .question-text {
+  font-weight: var(--weight-title);
+}
+.question-answer-options {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: var(--space-5);
+}
+.question-answer-text {
+  white-space: pre-wrap;
+}
+.question-answer-empty {
+  color: var(--chat-muted);
+  font-size: var(--text-secondary);
 }
 .composer {
   width: 100%;

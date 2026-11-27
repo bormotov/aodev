@@ -35,7 +35,7 @@ describe("stream recovery", () => {
         frames.push(frame.id);
         return frame.id === "2";
       },
-      onExpired: async () => {},
+      onExpired: async () => undefined,
       onUnauthorized: () => {},
       onDisconnect: () => {},
     });
@@ -67,6 +67,36 @@ describe("stream recovery", () => {
     expect(expired).toHaveBeenCalledOnce();
     expect(fetch).toHaveBeenCalledOnce();
   });
+  it("reopens without the expired cursor when a fresh stream is requested", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("", { status: 410 }))
+      .mockResolvedValueOnce(
+        response(
+          'id: 1\nevent: turn.finished\ndata: {"type":"turn.finished"}\n\n',
+        ),
+      );
+    vi.stubGlobal("fetch", fetcher);
+    const expired = vi.fn().mockResolvedValue("reconnect");
+    const frames: string[] = [];
+    await streamTurn({
+      url: "https://example.test/events",
+      token: "secret",
+      signal: new AbortController().signal,
+      onFrame: (frame) => {
+        frames.push(frame.id);
+        return frame.id === "1";
+      },
+      onExpired: expired,
+      onUnauthorized: () => {},
+      onDisconnect: () => {},
+    });
+    expect(expired).toHaveBeenCalledOnce();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    // The fresh connection carries no Last-Event-ID cursor.
+    expect(fetcher.mock.calls[1][1].headers["Last-Event-ID"]).toBeUndefined();
+    expect(frames).toEqual(["1"]);
+  });
   it("stops retries when detached", async () => {
     vi.useFakeTimers();
     const fetcher = vi.fn().mockRejectedValue(new TypeError("offline"));
@@ -77,7 +107,7 @@ describe("stream recovery", () => {
       token: "",
       signal: controller.signal,
       onFrame: () => false,
-      onExpired: async () => {},
+      onExpired: async () => undefined,
       onUnauthorized: () => {},
       onDisconnect: () => controller.abort(),
     });

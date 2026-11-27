@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { components } from "../../api/schema";
 import { TranscriptMessage } from "./Chat";
+import { buildQuestionPlan } from "./questionPlan";
 
 afterEach(() => {
   cleanup();
@@ -150,4 +152,219 @@ it("does not join text across a reasoning boundary", () => {
   expect(paras[0].textContent).toBe("Before");
   expect(paras[1].textContent).toBe("After");
   expect(container.querySelector("details")?.open).toBe(false);
+});
+
+type Message = components["schemas"]["Message"];
+
+const QUESTIONS = [
+  {
+    text: "Which environment should I deploy to?",
+    mode: "single",
+    options: [
+      { label: "Staging", description: "Pre-production environment" },
+      { label: "Production" },
+    ],
+  },
+  {
+    text: "Which checks should run before the deploy?",
+    mode: "multiple",
+    options: [{ label: "Unit tests" }, { label: "Integration tests" }],
+  },
+];
+
+function callMessage(
+  id: string,
+  callId = "call-ask",
+  questions: unknown = QUESTIONS,
+): Message {
+  return {
+    id,
+    role: "assistant",
+    author: { kind: "agent", id: "agent-1" },
+    content: [{ type: "text", text: "Before the call." }],
+    tool_calls: [
+      { id: callId, name: "ask_user", arguments: { questions } as never },
+    ],
+  };
+}
+
+function resultMessage(id: string, callId: string, text: string): Message {
+  return {
+    id,
+    role: "tool",
+    author: { kind: "tool", id: "ask_user" },
+    tool_call_id: callId,
+    content: [{ type: "text", text }],
+  };
+}
+
+function renderTranscript(messages: Message[], sourceLabel = "Writer") {
+  const plan = buildQuestionPlan(messages);
+  return render(
+    <div>
+      {messages.map((message) => (
+        <TranscriptMessage
+          key={message.id}
+          message={message}
+          questions={plan.byMessage.get(message.id)}
+          sourceLabel={sourceLabel}
+        />
+      ))}
+    </div>,
+  );
+}
+
+const ANSWERED_RESULT = JSON.stringify([
+  {
+    question_id: "q1",
+    question: "Which environment should I deploy to?",
+    selected: ["Staging"],
+  },
+  {
+    question_id: "q2",
+    question: "Which checks should run before the deploy?",
+    selected: ["Unit tests", "Integration tests"],
+  },
+]);
+
+it("renders accepted option labels as a read-only card at the call position", () => {
+  const { container } = renderTranscript([
+    callMessage("m1"),
+    resultMessage("m2", "call-ask", ANSWERED_RESULT),
+  ]);
+  expect(screen.getByText("Answered")).toBeTruthy();
+  expect(screen.getByText("Questions from Writer")).toBeTruthy();
+  expect(
+    screen.getByText("Which environment should I deploy to?"),
+  ).toBeTruthy();
+  expect(screen.getByText("Staging")).toBeTruthy();
+  expect(screen.getByText("Unit tests")).toBeTruthy();
+  expect(screen.getByText("Integration tests")).toBeTruthy();
+  // The call and its result no longer render as generic transcript blocks.
+  expect(screen.queryByText("Tool: ask_user")).toBeNull();
+  expect(screen.queryByText("Tool result")).toBeNull();
+  expect(container.querySelectorAll("details")).toHaveLength(0);
+  // Read-only: no answer controls.
+  expect(container.querySelector("input, button")).toBeNull();
+  // The card sits where the call was authored, after the assistant text.
+  const card = screen.getByText("Questions from Writer").closest("section");
+  const text = screen.getByText("Before the call.");
+  expect(
+    text.compareDocumentPosition(card as Node) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+it("renders a free-text answer literally", () => {
+  renderTranscript([
+    callMessage("m1"),
+    resultMessage(
+      "m2",
+      "call-ask",
+      JSON.stringify([
+        {
+          question_id: "q1",
+          question: "Which environment should I deploy to?",
+          answer: "staging <b>now</b>",
+        },
+        {
+          question_id: "q2",
+          question: "Which checks should run before the deploy?",
+          selected: ["Unit tests"],
+        },
+      ]),
+    ),
+  ]);
+  expect(screen.getByText("staging <b>now</b>")).toBeTruthy();
+  expect(document.querySelector("b")).toBeNull();
+  expect(screen.getByText("Answered")).toBeTruthy();
+});
+
+it("marks a declined request as dismissed", () => {
+  renderTranscript([
+    callMessage("m1"),
+    resultMessage("m2", "call-ask", '{"declined": true}'),
+  ]);
+  expect(screen.getByText("Dismissed")).toBeTruthy();
+  expect(
+    screen.getByText("Which environment should I deploy to?"),
+  ).toBeTruthy();
+  expect(screen.queryByText("Staging")).toBeNull();
+});
+
+it("keeps a question closed by cancellation visible without answer controls", () => {
+  const { container } = renderTranscript([
+    callMessage("m1"),
+    resultMessage(
+      "m2",
+      "call-ask",
+      "[tool error] Cancelled while waiting for user input.",
+    ),
+  ]);
+  expect(screen.getByText("Cancelled")).toBeTruthy();
+  expect(
+    screen.getByText("Which environment should I deploy to?"),
+  ).toBeTruthy();
+  expect(container.querySelector("input")).toBeNull();
+  expect(screen.queryByText("Tool result")).toBeNull();
+});
+
+it("links a call and its result across messages and pages", () => {
+  renderTranscript([
+    callMessage("m-page-1"),
+    {
+      id: "filler",
+      role: "user",
+      author: { kind: "human", id: "local-human" },
+      content: [{ type: "text", text: "A later page message" }],
+    },
+    resultMessage("m-page-2", "call-ask", ANSWERED_RESULT),
+  ]);
+  expect(screen.getByText("Answered")).toBeTruthy();
+  expect(screen.getByText("Staging")).toBeTruthy();
+  expect(screen.getByText("A later page message")).toBeTruthy();
+});
+
+it("pairs repeated call ids with their own results in transcript order", () => {
+  renderTranscript([
+    callMessage("m-first", "call-dup"),
+    resultMessage("r-first", "call-dup", ANSWERED_RESULT),
+    callMessage("m-second", "call-dup"),
+    resultMessage("r-second", "call-dup", '{"declined": true}'),
+  ]);
+  expect(screen.getByText("Answered")).toBeTruthy();
+  expect(screen.getByText("Dismissed")).toBeTruthy();
+  expect(screen.getAllByText("Questions from Writer")).toHaveLength(2);
+  // Both linked results are consumed by their own card.
+  expect(screen.queryByText("Tool result")).toBeNull();
+});
+
+it("falls back to generic rendering for unrelated or malformed tool output", () => {
+  renderTranscript([
+    {
+      id: "other",
+      role: "assistant",
+      author: { kind: "agent", id: "agent-1" },
+      content: [],
+      tool_calls: [
+        { id: "call-search", name: "search", arguments: { q: "tests" } },
+      ],
+    },
+    resultMessage("other-result", "call-search", "[tool result]search"),
+    callMessage("m-bad-args", "call-bad", [{ text: "no mode" }]),
+    callMessage("m-bad-result-call", "call-ask"),
+    resultMessage(
+      "m-bad-result",
+      "call-ask",
+      JSON.stringify({ not: "a list" }),
+    ),
+    callMessage("m-no-result", "call-open"),
+  ]);
+  // Unrelated tool call and result keep their generic blocks.
+  expect(screen.getByText("Tool: search")).toBeTruthy();
+  expect(screen.getAllByText("Tool result")).toHaveLength(2);
+  // Malformed ask_user arguments, an unrecognized result shape and an
+  // unresolved call all keep their generic rendering.
+  expect(screen.getAllByText("Tool: ask_user")).toHaveLength(3);
+  expect(screen.queryByText("Answered")).toBeNull();
 });
