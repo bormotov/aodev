@@ -32,6 +32,7 @@ from aodev_core.protocols import (
     ToolRegistry,
     TurnStore,
 )
+from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.tools import ToolRegistry as CoreToolRegistry
 
@@ -209,6 +210,8 @@ def build_loop(
     edit_enabled: bool = False,
     workspace_id: str | None = None,
     memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
+    repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
+    repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
 ) -> AgentLoop:
     """Build an :class:`aodev_core.loop.AgentLoop` over the shared services.
 
@@ -229,4 +232,6 @@ def build_loop(
         workspace_id=workspace_id,
         memory_tools_service=services.memory,
         memory_digest_budget_bytes=memory_digest_budget_bytes,
+        repetition_min_fragment_length=repetition_min_fragment_length,
+        repetition_repeat_count=repetition_repeat_count,
     )

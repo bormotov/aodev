@@ -106,6 +106,19 @@ async def test_streams_line_by_line_and_ends_with_one_done() -> None:
     assert "".join(chunk.text for chunk in chunks[:-1]) == (await collect(backend, request)).text
 
 
+async def test_batched_reply_deltas_bypass_repetition_detection() -> None:
+    """The stub's reply is computed up front: its deltas stay non-incremental
+    so the repetition detector never sees batch output wrapped as deltas."""
+    backend = StubInferenceBackend()
+    request = request_with(UserMessage(id="m1", content=(TextPart("hello"),)))
+
+    chunks = [chunk async for chunk in backend.stream(request)]
+
+    deltas = [chunk for chunk in chunks if isinstance(chunk, TextDelta)]
+    assert deltas
+    assert all(delta.incremental is False for delta in deltas)
+
+
 async def test_tool_directive_streams_one_tool_call_then_done() -> None:
     backend = StubInferenceBackend()
     request = request_with(UserMessage(id="m1", content=(TextPart("/tool echo hi"),)))

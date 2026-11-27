@@ -14,6 +14,7 @@
         "model.requested",
         "model.delta",
         "model.responded",
+        "model.interrupted",
         "tool.called",
         "tool.returned",
         "turn.finished",
@@ -32,7 +33,7 @@
     "step": {
       "type": "integer",
       "minimum": 1,
-      "description": "Backend step number (model.requested, model.delta, model.responded)."
+      "description": "Backend step number (model.requested, model.delta, model.responded, model.interrupted)."
     },
     "part": {
       "type": "string",
@@ -58,6 +59,15 @@
     "message": {
       "$ref": "message.json",
       "description": "Assistant or tool message for the event."
+    },
+    "message_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Id of the preserved partial assistant message (model.interrupted only)."
+    },
+    "interruption": {
+      "$ref": "message.json#/$defs/Interruption",
+      "description": "Structured interruption record (model.interrupted only)."
     },
     "tool_call": {
       "type": "object",
@@ -107,7 +117,8 @@
     }
   },
   "allOf": [
-    {"if": {"properties": {"type": {"enum": ["memory.recalled", "model.requested", "model.delta", "model.responded", "tool.called", "tool.returned"]}}}, "then": {"required": ["author"]}, "else": {"properties": {"author": false}}},
+    {"if": {"properties": {"type": {"enum": ["memory.recalled", "model.requested", "model.delta", "model.responded", "model.interrupted", "tool.called", "tool.returned"]}}}, "then": {"required": ["author"]}, "else": {"properties": {"author": false}}},
+    {"if": {"properties": {"type": {"const": "model.interrupted"}}, "required": ["type"]}, "then": {"required": ["turn_id", "step", "author", "message_id", "interruption"]}, "else": {"properties": {"message_id": false, "interruption": false}}},
     {"if": {"properties": {"type": {"const": "memory.recalled"}}}, "then": {"properties": {"author": {"properties": {"kind": {"const": "memory"}}}}}},
     {"if": {"properties": {"type": {"const": "tool.called"}}}, "else": {"properties": {"tool_author": false}}},
     {"if": {"properties": {"type": {"const": "turn.failed"}}}, "else": {"properties": {"source": false}}},

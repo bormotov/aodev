@@ -9,6 +9,7 @@ from aodev_core.domain import (
     AssistantMessage,
     Author,
     GenerationInfo,
+    Interruption,
     Message,
     ReasoningPart,
     SystemMessage,
@@ -56,7 +57,12 @@ def parts_to_json(message: Message) -> str:
 
 def generation_to_json(message: Message) -> str | None:
     if isinstance(message, AssistantMessage) and message.generation is not None:
-        return json.dumps(asdict(message.generation), ensure_ascii=False)
+        data = asdict(message.generation)
+        # Ordinary generations keep their legacy shape: the optional
+        # interruption key is written only when an interruption is recorded.
+        if data.get("interruption") is None:
+            data.pop("interruption", None)
+        return json.dumps(data, ensure_ascii=False)
     return None
 
 
@@ -87,6 +93,10 @@ def row_to_message(row) -> Message:
         data = json.loads(row["generation_json"]) if row["generation_json"] else None
         if data is not None and data.get("usage") is not None:
             data["usage"] = Usage(**data["usage"])
+        # Legacy rows carry no interruption key; interrupted rows decode it
+        # back into the structured record.
+        if data is not None and data.get("interruption") is not None:
+            data["interruption"] = Interruption(**data["interruption"])
         return AssistantMessage(
             **kwargs, tool_calls=calls, generation=GenerationInfo(**data) if data else None
         )

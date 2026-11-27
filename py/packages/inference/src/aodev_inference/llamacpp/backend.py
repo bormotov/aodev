@@ -295,11 +295,11 @@ class LlamaCppBackend:
                     content = delta.get("content")
                     if isinstance(content, str) and content:
                         if decoder is None:
-                            _enqueue(TextDelta(content))
+                            _enqueue(TextDelta(content, incremental=True))
                         else:
                             visible = decoder.feed(content)
                             if visible:
-                                _enqueue(TextDelta(visible))
+                                _enqueue(TextDelta(visible, incremental=True))
                     raw_calls = delta.get("tool_calls")
                     if raw_calls:
                         for raw_call in raw_calls:
@@ -313,7 +313,7 @@ class LlamaCppBackend:
                         if decoder is not None:
                             tail, framed = decoder.complete()
                             if tail:
-                                _enqueue(TextDelta(tail))
+                                _enqueue(TextDelta(tail, incremental=True))
                         for call in reconcile_calls(structured, framed):
                             _enqueue(ToolCallChunk(call))
                         _enqueue(

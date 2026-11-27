@@ -21,6 +21,7 @@ from aodev_core.domain import (
     CompletionChunk,
     CompletionRequest,
     Done,
+    Interruption,
     MemoryAddResult,
     MemoryContext,
     MemoryInput,
@@ -29,6 +30,7 @@ from aodev_core.domain import (
     Message,
     Page,
     ReasoningDelta,
+    ReasoningPart,
     Session,
     SessionSummary,
     Skill,
@@ -51,6 +53,7 @@ from aodev_core.errors import (
 from aodev_core.events import (
     MemoryRecalled,
     ModelDelta,
+    ModelInterrupted,
     ModelRequested,
     ModelResponded,
     ToolCalled,
@@ -96,7 +99,14 @@ def build_loop(
     memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
     memory_tools_service: MemoryService | None = None,
     workspace_id: str | None = None,
+    repetition_min_fragment_length: int | None = None,
+    repetition_repeat_count: int | None = None,
 ) -> AgentLoop:
+    thresholds: dict = {}
+    if repetition_min_fragment_length is not None:
+        thresholds["repetition_min_fragment_length"] = repetition_min_fragment_length
+    if repetition_repeat_count is not None:
+        thresholds["repetition_repeat_count"] = repetition_repeat_count
     return AgentLoop(
         backend=backend,
         sessions=store or FakeStore(),
@@ -107,6 +117,7 @@ def build_loop(
         memory_digest_budget_bytes=memory_digest_budget_bytes,
         memory_tools_service=memory_tools_service,
         workspace_id=workspace_id,
+        **thresholds,
     )
 
 
@@ -1889,3 +1900,333 @@ async def test_turn_without_human_input_fails_ask_user_immediately() -> None:
     failed = [event for event in events if isinstance(event, TurnFailed)][0]
     assert failed.reason == TurnFailureReason.TOOL_ERROR
     assert "unavailable" in failed.detail
+
+
+# -- streamed repetition detection -----------------------------------------
+
+# 16 code points with no shorter period, so only a full copy can match.
+REPETITION_UNIT = "abcdefghijklmnop"
+
+
+class StepChunkBackend:
+    """Streams one scripted chunk sequence per request."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
+    def __init__(self, *steps: Sequence[CompletionChunk]) -> None:
+        self._steps = [list(step) for step in steps]
+        self.requests: list[CompletionRequest] = []
+
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        self.requests.append(request)
+        if not self._steps:
+            raise AssertionError("scripted backend ran out of steps")
+        for chunk in self._steps.pop(0):
+            yield chunk
+
+
+def repetition_loop(
+    backend: InferenceBackend,
+    *,
+    store: FakeStore | None = None,
+    tools: ToolRegistryProtocol | None = None,
+    repeat_count: int = 3,
+) -> AgentLoop:
+    return build_loop(
+        backend,
+        store=store,
+        tools=tools,
+        repetition_min_fragment_length=8,
+        repetition_repeat_count=repeat_count,
+    )
+
+
+def terminal_failures(events) -> list[TurnFailed]:
+    return [event for event in events if isinstance(event, TurnFailed)]
+
+
+async def test_repetition_interrupts_the_client_stream_and_keeps_the_prefix() -> None:
+    unit = REPETITION_UNIT
+    backend = ChunkBackend(
+        TextDelta("intro ", incremental=True),
+        TextDelta(unit, incremental=True),
+        TextDelta(unit + unit + "EXTRA TEXT", incremental=True),
+        Done(),
+    )
+    store = FakeStore()
+    loop = repetition_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    # Exactly one terminal outcome, attributed to the turn agent.
+    failures = terminal_failures(events)
+    assert len(failures) == 1
+    assert not any(isinstance(event, TurnFinished) for event in events)
+    assert failures[0].reason is TurnFailureReason.REPETITION_DETECTED
+    assert failures[0].error_kind is None
+    assert failures[0].source == agent_author("agent-1")
+
+    # Published deltas end at the confirming character.
+    deltas = [event.text for event in events if isinstance(event, ModelDelta)]
+    assert deltas == ["intro ", unit, unit + unit]
+
+    interrupted = next(event for event in events if isinstance(event, ModelInterrupted))
+    message = interrupted.message
+    assert interrupted.step == 1
+    assert interrupted.expected_count == 1
+    assert message.text == "intro " + unit * 3
+    assert [type(part) for part in message.content] == [TextPart]
+    assert message.author == agent_author("agent-1")
+    generation = message.generation
+    assert generation is not None
+    assert generation.finish_reason == "interrupted"
+    # Final provider metadata is unavailable at interruption.
+    assert generation.model is None
+    assert generation.usage is None
+    assert generation.duration_ms is not None
+    assert generation.interruption == Interruption(
+        kind="repetition_detected", part="text", sample=unit
+    )
+
+    # No backend call after detection; the loop leaves the append to its
+    # consumer so a runtime can commit message and turn together.
+    assert len(backend.requests) == 1
+    assert sum(isinstance(event, ModelRequested) for event in events) == 1
+    session = await store.get(session_id)
+    assert [item.role for item in session.messages] == ["user"]
+
+    stored = await store.append(session_id, [message], expected_count=interrupted.expected_count)
+    session = await store.get(session_id)
+    assert [item.role for item in session.messages] == ["user", "assistant"]
+    assert stored[0].id == message.id
+
+
+async def test_repetition_interrupts_reasoning_and_preserves_typed_parts() -> None:
+    unit = REPETITION_UNIT
+    backend = ChunkBackend(
+        TextDelta("answer text", incremental=True),
+        ReasoningDelta(unit, incremental=True),
+        ReasoningDelta(unit + unit + "trailing", incremental=True),
+        Done(),
+    )
+    store = FakeStore()
+    loop = repetition_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    deltas = [(event.part, event.text) for event in events if isinstance(event, ModelDelta)]
+    assert deltas == [
+        ("text", "answer text"),
+        ("reasoning", unit),
+        ("reasoning", unit + unit),
+    ]
+    interrupted = next(event for event in events if isinstance(event, ModelInterrupted))
+    assert interrupted.message.content == (TextPart("answer text"), ReasoningPart(unit * 3))
+    assert interrupted.interruption == Interruption(
+        kind="repetition_detected", part="reasoning", sample=unit
+    )
+    assert len(terminal_failures(events)) == 1
+
+
+async def test_non_incremental_deltas_bypass_the_detector() -> None:
+    unit = REPETITION_UNIT
+    backend = ChunkBackend(
+        TextDelta(unit, incremental=False),
+        TextDelta(unit + unit, incremental=False),
+        Done(),
+    )
+    store = FakeStore()
+    loop = repetition_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert not any(isinstance(event, ModelInterrupted) for event in events)
+    assert terminal_failures(events) == []
+    assert isinstance(events[-1], TurnFinished)
+    session = await store.get(session_id)
+    assert session.messages[-1].text == unit * 3
+
+
+async def test_tool_call_resets_the_repetition_run() -> None:
+    unit = REPETITION_UNIT
+    call = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
+    backend = StepChunkBackend(
+        [
+            TextDelta(unit, incremental=True),
+            TextDelta(unit, incremental=True),
+            ToolCallChunk(call),
+            TextDelta(unit, incremental=True),
+            Done(),
+        ],
+        [TextDelta("all done", incremental=True), Done()],
+    )
+    store = FakeStore()
+    loop = repetition_loop(backend, store=store, tools=FakeToolRegistry(RecordingTool("echo")))
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    # Three copies exist overall, but the tool call ends the run.
+    assert not any(isinstance(event, ModelInterrupted) for event in events)
+    assert isinstance(events[-1], TurnFinished)
+    assert any(isinstance(event, ToolCalled) for event in events)
+    assert len(backend.requests) == 2
+    session = await store.get(session_id)
+    assert [item.role for item in session.messages] == ["user", "assistant", "tool", "assistant"]
+
+
+async def test_part_switch_resets_the_repetition_run() -> None:
+    unit = REPETITION_UNIT
+    backend = ChunkBackend(
+        TextDelta(unit, incremental=True),
+        TextDelta(unit, incremental=True),
+        ReasoningDelta(unit, incremental=True),
+        Done(),
+    )
+    store = FakeStore()
+    loop = repetition_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert not any(isinstance(event, ModelInterrupted) for event in events)
+    assert isinstance(events[-1], TurnFinished)
+
+
+async def test_interrupted_segment_discards_pending_client_tool_calls() -> None:
+    unit = REPETITION_UNIT
+    call = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
+    backend = ChunkBackend(
+        ToolCallChunk(call),
+        TextDelta(unit, incremental=True),
+        TextDelta(unit + unit + "tail", incremental=True),
+        Done(),
+    )
+    store = FakeStore()
+    loop = repetition_loop(backend, store=store, tools=FakeToolRegistry(RecordingTool("echo")))
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    interrupted = next(event for event in events if isinstance(event, ModelInterrupted))
+    # The buffered call belongs to the incomplete segment and is discarded.
+    assert interrupted.message.tool_calls == ()
+    assert not any(isinstance(event, ToolCalled) for event in events)
+    assert not any(isinstance(event, ToolReturned) for event in events)
+    assert len(terminal_failures(events)) == 1
+    assert terminal_failures(events)[0].reason is TurnFailureReason.REPETITION_DETECTED
+
+
+async def test_interrupted_turn_retains_earlier_tool_history() -> None:
+    unit = REPETITION_UNIT
+    call = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
+    backend = StepChunkBackend(
+        [TextDelta("checking ", incremental=True), ToolCallChunk(call), Done()],
+        [TextDelta(unit, incremental=True), TextDelta(unit + unit + "tail", incremental=True)],
+    )
+    store = FakeStore()
+    loop = repetition_loop(backend, store=store, tools=FakeToolRegistry(RecordingTool("echo")))
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    interrupted = next(event for event in events if isinstance(event, ModelInterrupted))
+    assert interrupted.expected_count == 3
+    assert any(isinstance(event, ModelResponded) for event in events)
+    assert any(isinstance(event, ToolCalled) for event in events)
+    assert any(isinstance(event, ToolReturned) for event in events)
+    # The committed tool records are untouched and the partial follows them.
+    session = await store.get(session_id)
+    assert [item.role for item in session.messages] == ["user", "assistant", "tool"]
+    await store.append(session_id, [interrupted.message], expected_count=interrupted.expected_count)
+    session = await store.get(session_id)
+    assert [item.role for item in session.messages] == ["user", "assistant", "tool", "assistant"]
+    assert session.messages[1].tool_calls
+    assert session.messages[2].tool_call_id == call.id
+    # No backend call after detection.
+    assert len(backend.requests) == 2
+
+
+async def test_repetition_interrupts_the_native_stream() -> None:
+    unit = REPETITION_UNIT
+    backend = NativeChunkBackend(
+        TextDelta("thinking ", incremental=True),
+        ReasoningDelta(unit, incremental=True),
+        ReasoningDelta(unit + unit + "extra", incremental=True),
+        Done(),
+    )
+    store = FakeStore()
+    loop = repetition_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    interrupted = next(event for event in events if isinstance(event, ModelInterrupted))
+    # The native path keeps its segment entries in order, truncated at the
+    # confirming character.
+    assert interrupted.message.content == (
+        TextPart("thinking "),
+        ReasoningPart(unit),
+        ReasoningPart(unit + unit),
+    )
+    assert interrupted.interruption == Interruption(
+        kind="repetition_detected", part="reasoning", sample=unit
+    )
+    assert interrupted.message.generation is not None
+    assert interrupted.message.generation.finish_reason == "interrupted"
+    assert interrupted.message.generation.model is None
+    failures = terminal_failures(events)
+    assert len(failures) == 1
+    assert failures[0].reason is TurnFailureReason.REPETITION_DETECTED
+    assert failures[0].source == agent_author("agent-1")
+    assert len(backend.requests) == 1
+    session = await store.get(session_id)
+    assert [item.role for item in session.messages] == ["user"]
+
+
+async def test_native_interruption_releases_blocked_callbacks() -> None:
+    unit = REPETITION_UNIT
+    call = ToolCall(id="call-1", name="echo")
+    results: list[ToolResult] = []
+    threads: list[threading.Thread] = []
+
+    class BlockingSubmitBackend:
+        capabilities = Capabilities(tool_mode=ToolMode.native, stateful=False, reports_usage=False)
+
+        async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+            executor = request.tool_executor
+            assert executor is not None
+            thread = threading.Thread(target=lambda: results.append(executor.submit(call)))
+            thread.start()
+            threads.append(thread)
+            await asyncio.sleep(0)  # let the worker reach submit
+            yield TextDelta(unit, incremental=True)
+            yield TextDelta(unit + unit + "x", incremental=True)
+            yield Done()
+
+    store = FakeStore()
+    loop = repetition_loop(BlockingSubmitBackend(), store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    for thread in threads:
+        thread.join(timeout=1.0)
+    assert isinstance(events[-1], TurnFailed)
+    assert events[-1].reason is TurnFailureReason.REPETITION_DETECTED
+    # The blocked callback is released instead of being executed.
+    assert len(results) == 1
+    assert results[0].content.startswith("[aborted]")
+    assert not any(isinstance(event, ToolCalled) for event in events)

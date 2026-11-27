@@ -686,9 +686,22 @@ async def test_closing_the_stream_discards_the_session() -> None:
     stream = backend.stream(request)
     first = await stream.__anext__()
     assert isinstance(first, TextDelta)
+    assert first.incremental is True
     await stream.aclose()
 
     assert sdk.sessions[0].closed is True
+
+
+async def test_completed_stream_deltas_stay_incremental() -> None:
+    sdk = _FakeSdk(scripts=[[("text", "hello "), ("text", "world")]])
+    backend = AppleFmBackend(backend_id="apple-1", sdk=sdk)
+
+    chunks = [chunk async for chunk in backend.stream(_user_request())]
+
+    deltas = [chunk for chunk in chunks if isinstance(chunk, TextDelta)]
+    assert deltas
+    assert all(delta.incremental for delta in deltas)
+    assert isinstance(chunks[-1], Done)
 
 
 async def test_no_conversation_id_uses_uncached_sessions() -> None:

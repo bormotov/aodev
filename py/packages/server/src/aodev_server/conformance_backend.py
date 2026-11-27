@@ -8,6 +8,8 @@ real model, matching the profile documented in ``api/CONVENTIONS.md``:
 - ``/fail`` makes the backend fail.
 - ``/tool fail <rest>`` resolves a tool whose invocation fails.
 - ``/slow`` keeps the turn running until it is cancelled.
+- ``/repeat`` streams an exact reasoning loop long enough for the default
+  repetition thresholds, so capability-gated interruption tests can trigger it.
 - ``/ask-user`` suspends the turn on a deterministic structured input request
   with single- and multiple-choice questions; the turn finishes after the
   request is answered or dismissed.
@@ -50,8 +52,18 @@ TOOL_PREFIX = "/tool "
 FAIL_MESSAGE = "/fail"
 SLOW_MESSAGE = "/slow"
 ASK_USER_MESSAGE = "/ask-user"
+REPEAT_MESSAGE = "/repeat"
 TOOL_RESULT_PREFIX = "[tool result]"
 _INTEGRATION_TOOL_NAME = "conformance_integration"
+
+# Reserved repetition fixture: 130 code points with no shorter repeating unit,
+# so only full copies qualify under the default thresholds (128 code points,
+# 8 consecutive copies). The loop is streamed in 64-code-point deltas so
+# detection spans chunk boundaries.
+REPEAT_UNIT = "".join(str(index) for index in range(70))
+REPEAT_COPIES = 8
+REPEAT_CHUNK = 64
+REPEAT_TAIL = "\ncontinuing after the loop."
 
 # Deterministic structured input fixture: one single-choice and one
 # multiple-choice question with stable text and labels. The harness allocates
@@ -113,6 +125,17 @@ class ConformanceBackend:
         if text == SLOW_MESSAGE:
             # Run until the task is cancelled; never emit Done on our own.
             await asyncio.Event().wait()
+
+        if text == REPEAT_MESSAGE:
+            # Reserved fixture: an exact reasoning loop long enough for the
+            # default thresholds, streamed incrementally. Output after the
+            # loop is only seen if consumption continues.
+            loop_text = REPEAT_UNIT * REPEAT_COPIES
+            for index in range(0, len(loop_text), REPEAT_CHUNK):
+                yield ReasoningDelta(loop_text[index : index + REPEAT_CHUNK], incremental=True)
+            yield ReasoningDelta(REPEAT_TAIL, incremental=True)
+            yield _done()
+            return
 
         if text.startswith("/think "):
             yield ReasoningDelta(text[len("/think ") :])

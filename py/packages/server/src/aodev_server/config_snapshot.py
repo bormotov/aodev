@@ -37,6 +37,8 @@ KNOWN_SERVER_FIELDS = {
 
 KNOWN_STORAGE_FIELDS = {"path"}
 
+KNOWN_REPETITION_DETECTION_FIELDS = {"min_fragment_length", "repeat_count"}
+
 KNOWN_WORKSPACE_FIELDS = {"root"}
 KNOWN_DISK_SKILLS_FIELDS = {"built_in_roots", "workspace_roots", "project_roots"}
 
@@ -59,6 +61,7 @@ KNOWN_BACKEND_FIELDS = {
 _TABLE_ALLOWLISTS = {
     "server": KNOWN_SERVER_FIELDS,
     "storage": KNOWN_STORAGE_FIELDS,
+    "repetition_detection": KNOWN_REPETITION_DETECTION_FIELDS,
     "workspace": KNOWN_WORKSPACE_FIELDS,
     "disk_skills": KNOWN_DISK_SKILLS_FIELDS,
 }

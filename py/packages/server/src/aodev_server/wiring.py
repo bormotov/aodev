@@ -9,6 +9,7 @@ from aodev_core.domain import AgentConfig, SkillContext
 from aodev_core.loop import AgentLoop
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES
 from aodev_core.protocols import Memory
+from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from aodev_store import StubMemory
 
 from aodev_server.composition import (
@@ -59,6 +60,8 @@ async def build_graph(
     built_in_roots: tuple[Path, ...] = (),
     memory: Memory | None = None,
     memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
+    repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
+    repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
 ) -> Graph:
     """Build the agent graph from a resolved backend configuration.
 
@@ -117,6 +120,8 @@ async def build_graph(
         max_steps=max_steps,
         workspace_id=default.workspace_id,
         memory_digest_budget_bytes=memory_digest_budget_bytes,
+        repetition_min_fragment_length=repetition_min_fragment_length,
+        repetition_repeat_count=repetition_repeat_count,
     )
     return Graph(
         loop=loop,

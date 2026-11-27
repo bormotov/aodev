@@ -668,6 +668,49 @@ class InMemorySessionStore:
     async def get_turn(self, turn_id: str) -> Turn | None:
         return self._turns.get(turn_id)
 
+    async def finalize_interruption(
+        self,
+        turn_id: str,
+        *,
+        session_id: str,
+        message: AssistantMessage,
+        expected_count: int,
+        detail: str,
+        finished_at: str | None = None,
+        source: Author | None = None,
+    ) -> bool:
+        self._ensure_open()
+        turn = self._turns.get(turn_id)
+        if turn is None or turn.status != "running" or turn.session_id != session_id:
+            return False
+        record = self._sessions.get(session_id)
+        if record is None:
+            raise SessionNotFound(session_id)
+        if len(record.messages) != expected_count:
+            raise SessionConflict(session_id, expected_count, len(record.messages))
+        now = self._clock.now()
+        stored = stored_message(message, now.isoformat())
+        updated_turn = Turn(
+            id=turn.id,
+            session_id=turn.session_id,
+            status="failed",
+            reason="repetition_detected",
+            detail=detail,
+            backend_id=turn.backend_id,
+            input_message_id=turn.input_message_id,
+            started_at=turn.started_at,
+            finished_at=finished_at,
+            source=source,
+        )
+        # One non-yielding section: both mutations become visible together.
+        self._sessions[session_id] = replace(
+            record,
+            messages=record.messages + (stored,),
+            updated_at=now,
+        )
+        self._turns[turn_id] = updated_turn
+        return True
+
     async def active_turn_for_session(self, session_id: str) -> Turn | None:
         for turn in self._turns.values():
             if turn.session_id == session_id and turn.status == "running":

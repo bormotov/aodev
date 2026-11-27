@@ -33,6 +33,7 @@ class Capability(Enum):
     agent_memory_tools = "agent-memory-tools"
     agent_memory_save_events = "agent-memory-save-events"
     user_input = "user-input"
+    stream_repetition_detection = "stream-repetition-detection"
 
 
 class Info(BaseModel):
@@ -65,7 +66,11 @@ class Info(BaseModel):
             "gent selection of built-in memor"
             "y tools. User-input enables stru"
             "ctured user input discovery, ans"
-            "wer and dismissal."
+            "wer and dismissal. Stream-repeti"
+            "tion-detection enables streamed "
+            "repetition detection, the model."
+            "interrupted event, and the reser"
+            "ved /repeat conformance fixture."
         ),
     )
     active_workspace_id: str | None = Field(

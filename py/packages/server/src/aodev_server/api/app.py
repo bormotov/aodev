@@ -68,6 +68,7 @@ from aodev_core.memory import (
 from aodev_core.protocols import (
     AgentStore,
     BackendModelCatalog,
+    InterruptionStore,
     ManagedSkillStore,
     Memory,
     MemorySaveStore,
@@ -78,6 +79,7 @@ from aodev_core.protocols import (
     TurnStore,
     UserInputStore,
 )
+from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from aodev_core.skill_refs import SkillRef, managed_skill_paths
 from aodev_core.user_input import UserInputPhase, parse_user_input_submission
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
@@ -677,6 +679,8 @@ def create_app(
     memory_tools_enabled: bool = True,
     memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
     memory_save_on_events: bool = False,
+    repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
+    repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
     config_snapshot: ConfigSnapshot | None = None,
     system_config: SystemConfig | None = None,
     system_config_sources: SystemConfigSources | None = None,
@@ -729,6 +733,8 @@ def create_app(
         memory_tools_enabled=memory_tools_enabled,
         memory_digest_budget_bytes=memory_digest_budget_bytes,
         memory_save_on_events=memory_save_on_events,
+        repetition_min_fragment_length=repetition_min_fragment_length,
+        repetition_repeat_count=repetition_repeat_count,
         tools=tools,
         integrations=integrations,
         workspace_root=workspace_root,
@@ -833,6 +839,8 @@ def create_app(
             capabilities.append("memory-scope-filter")
         if user_input_supported:
             capabilities.append("user-input")
+        if isinstance(store, InterruptionStore):
+            capabilities.append("stream-repetition-detection")
         return _json_response(
             request,
             info_dto(

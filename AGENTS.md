@@ -441,6 +441,21 @@ Rules for changing the API contract:
   harness-managed context reduction must call the same bounded pass before it
   removes eligible committed activity.
 
+- Streamed repetition detection: `[repetition_detection] min_fragment_length`
+  (default 128, range 1-4096) and `[repetition_detection] repeat_count`
+  (default 8, range 2-32) bound the exact-match detector that stops a generation
+  repeating one fragment. `AODEV_REPETITION_DETECTION_MIN_FRAGMENT_LENGTH` and
+  `AODEV_REPETITION_DETECTION_REPEAT_COUNT` override file values under normal
+  precedence, and managed changes apply at restart. Servers whose store supports
+  atomic interruption finalization advertise `stream-repetition-detection` and
+  serve the reserved `/repeat` conformance fixture: the loop commits the partial
+  message and the failed turn together, then publishes `model.interrupted`
+  before `turn.failed` with reason `repetition_detected` and the turn agent as
+  the failure source. The interrupted message keeps `finish_reason: interrupted`
+  plus the structured interruption, including its originating turn id, in
+  generation metadata; explicit `cancelTurn` still discards uncommitted partial
+  text instead.
+
 - User-input continuations: SQLite schema version 16 adds durable pending and ready
   user-input continuations keyed by their turn. Existing sessions, messages and turns
   are unchanged. To roll back, stop the service and restore the verified

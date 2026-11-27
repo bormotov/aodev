@@ -66,16 +66,22 @@ def tools_to_ollama(tools: Sequence[ToolSpec]) -> list[dict[str, Any]]:
 def chunks_from_message(
     message: Mapping[str, Any],
     ids: IdGenerator,
+    *,
+    incremental: bool = False,
 ) -> list[CompletionChunk]:
-    """Convert one Ollama response message to text and tool-call chunks."""
+    """Convert one Ollama response message to text and tool-call chunks.
+
+    ``incremental`` marks fragments that arrived while generation was still
+    in progress; completed-response callers leave it unset.
+    """
 
     chunks: list[CompletionChunk] = []
     thinking = message.get("thinking")
     if isinstance(thinking, str) and thinking:
-        chunks.append(ReasoningDelta(thinking))
+        chunks.append(ReasoningDelta(thinking, incremental=incremental))
     content = message.get("content")
     if isinstance(content, str) and content:
-        chunks.append(TextDelta(content))
+        chunks.append(TextDelta(content, incremental=incremental))
     raw_calls = message.get("tool_calls")
     if raw_calls is not None:
         if not isinstance(raw_calls, list):

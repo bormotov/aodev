@@ -8,6 +8,8 @@ import pytest
 from aodev_core.domain import (
     CompletionRequest,
     Done,
+    ReasoningDelta,
+    TextDelta,
     TextPart,
     ToolCallChunk,
     UserMessage,
@@ -315,6 +317,57 @@ async def test_cancellation_closes_the_stream() -> None:
     first = await anext(stream)
     assert first.text == "delta-1"
     await stream.aclose()
+
+
+async def test_streamed_deltas_are_marked_incremental() -> None:
+    backend = OllamaBackend(
+        backend_id="ollama",
+        base_url="http://localhost:11434",
+        model="llama3",
+        transport=streaming_response(TEXT_LINES),
+    )
+    chunks = await collect(backend, text_request())
+
+    deltas = [chunk for chunk in chunks if isinstance(chunk, (TextDelta, ReasoningDelta))]
+    assert deltas
+    assert all(delta.incremental for delta in deltas)
+
+
+class _TrackingStream(httpx.AsyncByteStream):
+    """A response body that records whether httpx released it."""
+
+    def __init__(self, lines: list[str]) -> None:
+        self._lines = lines
+        self.closed = False
+
+    async def __aiter__(self):
+        for line in self._lines:
+            yield line.encode("utf-8")
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def test_early_close_releases_the_http_response() -> None:
+    tracker = _TrackingStream([TEXT_LINES[0] + "\n", TEXT_LINES[1] + "\n"])
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, stream=tracker, request=request)
+    )
+    backend = OllamaBackend(
+        backend_id="ollama",
+        base_url="http://localhost:11434",
+        model="llama3",
+        transport=transport,
+    )
+    stream = backend.stream(text_request())
+    first = await anext(stream)
+    assert isinstance(first, TextDelta)
+    assert first.incremental is True
+    assert tracker.closed is False
+
+    await stream.aclose()
+
+    assert tracker.closed is True
 
 
 async def test_check_reports_ready_when_model_present() -> None:

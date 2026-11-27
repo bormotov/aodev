@@ -1879,6 +1879,107 @@ class SqliteSessionStore:
             await conn.commit()
             return cursor.rowcount > 0
 
+    async def finalize_interruption(
+        self,
+        turn_id: str,
+        *,
+        session_id: str,
+        message: AssistantMessage,
+        expected_count: int,
+        detail: str,
+        finished_at: str | None = None,
+        source: Author | None = None,
+    ) -> bool:
+        """Append the interrupted message and fail the turn in one transaction.
+
+        Guards the running turn in the same session and the expected history
+        position first, so a competing terminal transition or a stale append
+        applies neither write.
+        """
+        async with self._connect() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await conn.execute(
+                    "SELECT session_id, status FROM turns WHERE id = ?", (turn_id,)
+                )
+                turn_row = await cursor.fetchone()
+                if (
+                    turn_row is None
+                    or turn_row["status"] != "running"
+                    or turn_row["session_id"] != session_id
+                ):
+                    await conn.rollback()
+                    return False
+                cursor = await conn.execute(
+                    "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?",
+                    (session_id,),
+                )
+                row = await cursor.fetchone()
+                current_count = int(row["n"]) if row is not None else 0
+                if current_count != expected_count:
+                    await conn.rollback()
+                    raise SessionConflict(session_id, expected_count, current_count)
+                cursor = await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+                if await cursor.fetchone() is None:
+                    await conn.rollback()
+                    raise SessionNotFound(session_id)
+                if isinstance(message, SystemMessage):
+                    raise ValueError("system messages cannot be stored in sessions")
+                now = self._clock.now().isoformat()
+                cursor = await conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE session_id = ?",
+                    (session_id,),
+                )
+                row = await cursor.fetchone()
+                next_seq = int(row["m"]) if row is not None else 0
+                await conn.execute(
+                    """
+                    INSERT INTO messages
+                        (session_id, seq, id, role, content_json, tool_calls,
+                         tool_call_id, created_at, generation_json, author_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        session_id,
+                        next_seq + 1,
+                        message.id,
+                        message.role,
+                        parts_to_json(message),
+                        _tool_calls_to_json(message.tool_calls),
+                        None,
+                        message.created_at or now,
+                        generation_to_json(message),
+                        author_to_json(message.author),
+                    ),
+                )
+                cursor = await conn.execute(
+                    """
+                    UPDATE turns
+                    SET status = 'failed', reason = 'repetition_detected',
+                        error_kind = NULL, detail = ?, finished_at = ?,
+                        source_kind = ?, source_id = ?
+                    WHERE id = ? AND status = 'running'
+                    """,
+                    (
+                        detail,
+                        finished_at,
+                        source.kind if source else None,
+                        source.id if source else None,
+                        turn_id,
+                    ),
+                )
+                if cursor.rowcount == 0:
+                    await conn.rollback()
+                    return False
+                await conn.execute(
+                    "UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id)
+                )
+                await conn.commit()
+                return True
+            except BaseException:
+                await conn.rollback()
+                raise
+
     async def get_turn(self, turn_id: str) -> Turn | None:
         async with self._connect() as conn:
             cursor = await conn.execute(

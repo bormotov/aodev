@@ -62,6 +62,15 @@ class CompletionAccumulator:
             model=self._done.model,
         )
 
+    def partial(self) -> tuple[tuple[TextPart | ReasoningPart, ...], tuple[ToolCall, ...]]:
+        """Return what has been accumulated so far without requiring ``Done``.
+
+        Used to finalize an interrupted generation: the parts are preserved
+        and any tool call still buffered for the incomplete segment is
+        reported separately so the caller can discard it.
+        """
+        return tuple(self._parts), tuple(self._tool_calls)
+
 
 async def collect_completion(chunks: AsyncIterable[CompletionChunk]) -> Completion:
     """Consume a chunk stream and return its aggregated completion."""

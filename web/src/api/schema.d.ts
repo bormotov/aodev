@@ -842,7 +842,10 @@ export interface paths {
         };
         /**
          * List messages in a session
-         * @description Returns messages in ascending order, cursor-paginated.
+         * @description Returns messages in ascending order, cursor-paginated. This is also the
+         *     transcript-recovery path for an interrupted generation: after SSE
+         *     retention expires, the interrupted assistant message is read here with
+         *     generation.finish_reason `interrupted` and its interruption object.
          */
         get: operations["listMessages"];
         put?: never;
@@ -916,6 +919,13 @@ export interface paths {
          *     Implementations advertising user-input stream user_input.requested and
          *     user_input.resolved here and keep the stream open with heartbeats while
          *     waiting.
+         *     Implementations advertising stream-repetition-detection publish one
+         *     model.interrupted event immediately followed by the terminal turn.failed
+         *     when repetition stops generation; both take sequence ids and replay in
+         *     order after reconnection. After SSE retention expires the interruption
+         *     remains recoverable from transcript history: listMessages returns the
+         *     interrupted assistant message with generation.finish_reason `interrupted`
+         *     and the same interruption object, including its originating turn id.
          */
         get: operations["streamTurnEvents"];
         put?: never;
@@ -939,6 +949,11 @@ export interface paths {
          * Cancel a turn
          * @description Idempotent cancellation. Returns the turn. Partial assistant text is
          *     not stored; the user message stays.
+         *     Cancellation is the only client-driven way to drop uncommitted partial
+         *     text. When instead the harness itself stops generation on a detected
+         *     repetition, the partial assistant message is committed as an
+         *     interrupted message and the turn ends failed with reason
+         *     repetition_detected; see model.interrupted on the event stream.
          */
         post: operations["cancelTurn"];
         delete?: never;
@@ -1616,9 +1631,29 @@ export interface components {
         GenerationInfo: {
             backend_id: string;
             model?: string | null;
+            /** @description Finish reason of the generation. `interrupted` marks a generation stopped by the harness. */
             finish_reason?: string | null;
             usage?: components["schemas"]["Usage"] | null;
             duration_ms?: number | null;
+            /** @description Structured interruption record (finish_reason `interrupted` only); omitted for ordinary generations. */
+            interruption?: components["schemas"]["Interruption"] | null;
+        };
+        /** @description Why and where a harness-detected interruption stopped generation. Survives in session history after SSE retention expires, with the same access controls as transcript content. */
+        Interruption: {
+            /**
+             * @description Why generation was interrupted.
+             * @enum {string}
+             */
+            kind: "repetition_detected";
+            /**
+             * @description Content part the detection triggered on.
+             * @enum {string}
+             */
+            part: "text" | "reasoning";
+            /** @description Nonempty sample of one copy of the repeating fragment, at most 80 Unicode code points, preserving its original text. */
+            sample: string;
+            /** @description Id of the originating turn, when known. Embedded by the HTTP runtime; absent or null elsewhere. */
+            turn_id?: string | null;
         };
         UserMessage: {
             author: components["schemas"]["Author"];
@@ -1675,7 +1710,10 @@ export interface components {
              * @description Machine-readable failure reason (failed turns only). Known reasons:
              *     backend_error, tool_error, session_not_found, max_steps_exceeded,
              *     session_conflict, storage_error, event_limit_exceeded,
-             *     server_shutdown, server_restarted. Tolerate unknown reasons.
+             *     repetition_detected, server_shutdown, server_restarted. Tolerate unknown
+             *     reasons. `repetition_detected` reports generation stopped by stream
+             *     repetition detection; `detail` carries human-readable context with no
+             *     backend error kind.
              */
             reason?: string | null;
             /** @description Machine-readable backend error kind (failed turns only). */
@@ -1685,7 +1723,7 @@ export interface components {
             /**
              * @description Producer responsible for this failed turn. Reason-to-source mapping:
              *     memory recall errors -> configured memory implementation;
-             *     backend_error and max_steps_exceeded -> turn agent;
+             *     backend_error, max_steps_exceeded, and repetition_detected -> turn agent;
              *     tool_error invocation -> resolved tool; tool_error lookup -> runtime
              *     `tool-registry`; session_not_found and session_conflict -> runtime
              *     `session-store`; storage_error -> runtime `session-store` or
@@ -1728,10 +1766,10 @@ export interface components {
              * @description Event type.
              * @enum {string}
              */
-            type: "turn.started" | "memory.recalled" | "model.requested" | "model.delta" | "model.responded" | "tool.called" | "tool.returned" | "turn.finished" | "turn.failed" | "turn.cancelled" | "user_input.requested" | "user_input.resolved";
+            type: "turn.started" | "memory.recalled" | "model.requested" | "model.delta" | "model.responded" | "model.interrupted" | "tool.called" | "tool.returned" | "turn.finished" | "turn.failed" | "turn.cancelled" | "user_input.requested" | "user_input.resolved";
             /** @description Id of the turn this event belongs to. */
             turn_id?: string;
-            /** @description Backend step number (model.requested, model.delta, model.responded). */
+            /** @description Backend step number (model.requested, model.delta, model.responded, model.interrupted). */
             step?: number;
             /**
              * @description Content part type (model.delta only).
@@ -1748,6 +1786,10 @@ export interface components {
             source?: components["schemas"]["Author"];
             /** @description Assistant or tool message for the event. */
             message?: components["schemas"]["Message"];
+            /** @description Id of the preserved partial assistant message (model.interrupted only). */
+            message_id?: string;
+            /** @description Structured interruption record (model.interrupted only). */
+            interruption?: components["schemas"]["Interruption"];
             /** @description The tool call (tool.called only). */
             tool_call?: {
                 /** @description Opaque tool call identifier. */
@@ -1773,7 +1815,7 @@ export interface components {
             outcome?: "answered" | "dismissed";
             /** @description The Turn resource (terminal events only). */
             turn?: components["schemas"]["Turn"];
-        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
         UserInputOption: {
             /** @description Opaque option identifier. */
             id: string;
@@ -1834,8 +1876,8 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input")[];
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -1979,6 +2021,12 @@ export interface components {
                 exec_enabled?: boolean | null;
                 edit_enabled?: boolean | null;
                 write_enabled?: boolean | null;
+            };
+            repetition_detection?: {
+                /** @description Minimum length in Unicode code points of the shortest repeating unit. Default 128; range 1-4096. Null removes the managed setting. */
+                min_fragment_length?: number | null;
+                /** @description Number of consecutive exact copies that trigger an interruption. Default 8; range 2-32. Null removes the managed setting. */
+                repeat_count?: number | null;
             };
             disk_skills?: {
                 /** @description Ordered absolute roots for built-in Skills. An empty list disables discovery. Null restores inheritance. */

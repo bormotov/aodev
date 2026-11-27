@@ -1,11 +1,14 @@
 """Unit tests for the LlamaCppBackend using a fake model factory."""
 
+import asyncio
+import threading
 from typing import Any
 
 import pytest
 from aodev_core.domain import (
     CompletionRequest,
     Done,
+    ReasoningDelta,
     TextDelta,
     TextPart,
     ToolCallChunk,
@@ -163,6 +166,70 @@ async def test_cancellation_stops_stream() -> None:
     first = await anext(stream)
     assert first.text == "delta-1"
     await stream.aclose()
+
+
+async def test_streamed_deltas_are_marked_incremental() -> None:
+    model = FakeModel(text_chunks("hello world"))
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model_path="/models/llama.gguf",
+        model_factory=lambda: model,
+    )
+    chunks = await collect(backend, text_request())
+
+    deltas = [chunk for chunk in chunks if isinstance(chunk, (TextDelta, ReasoningDelta))]
+    assert deltas
+    assert all(delta.incremental for delta in deltas)
+
+
+class GatedFakeModel(FakeModel):
+    """A fake model whose stream pauses after the first yielded chunk."""
+
+    def __init__(self, chunks: list[dict[str, Any]]) -> None:
+        super().__init__(chunks)
+        self.gate = threading.Event()
+        self.consumed = 0
+
+    def create_chat_completion(self, **kwargs: Any):
+        self.created = True
+
+        def generate():
+            for index, chunk in enumerate(self._chunks):
+                if index >= 1:
+                    self.gate.wait(timeout=5.0)
+                self.consumed += 1
+                yield chunk
+
+        return generate()
+
+
+async def test_early_close_stops_the_worker_at_a_token_boundary() -> None:
+    chunks = [
+        {"choices": [{"delta": {"content": f"delta-{index}"}, "finish_reason": None}]}
+        for index in range(8)
+    ]
+    chunks.append({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+    model = GatedFakeModel(chunks)
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model_path="/models/llama.gguf",
+        model_factory=lambda: model,
+    )
+
+    stream = backend.stream(text_request())
+    first = await anext(stream)
+    assert isinstance(first, TextDelta)
+    assert first.incremental is True
+    assert model.consumed == 1
+
+    # Closing sets the cancellation flag first, then waits for the worker;
+    # release the gate so the worker observes it at the next token boundary.
+    closing = asyncio.create_task(stream.aclose())
+    await asyncio.sleep(0)
+    model.gate.set()
+    await closing
+
+    assert model.consumed == 2
 
 
 async def test_aclose_releases_model() -> None:

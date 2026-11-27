@@ -343,7 +343,7 @@ class AppleFmBackend:
                         )
                     if content:
                         segment_text += content
-                        yield TextDelta(content)
+                        yield TextDelta(content, incremental=True)
                     if chunk.finish_reason is not None:
                         finish_reason = chunk.finish_reason
             bridge.produced.append(_render_assistant(segment_text, ()))

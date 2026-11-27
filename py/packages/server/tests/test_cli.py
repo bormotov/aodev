@@ -527,6 +527,67 @@ def test_chat_stops_at_end_of_input(tmp_path, monkeypatch):
     assert result.stdout.count("hello back") == 1
 
 
+@pytest.mark.parametrize(("command", "input_text"), [("run", None), ("chat", "hello\n\n")])
+def test_cli_retains_interrupted_output_and_reports_repetition(
+    tmp_path, monkeypatch, command, input_text
+):
+    from aodev_core.domain import Done, ReasoningDelta, ReasoningPart
+    from aodev_store import SqliteSessionStore
+
+    # 130 code points, so eight consecutive copies trip the default thresholds.
+    unit = "".join(str(index) for index in range(70))
+
+    async def stream(self, request):
+        text = unit * 8
+        for index in range(0, len(text), 64):
+            yield ReasoningDelta(text[index : index + 64], incremental=True)
+        yield Done()
+
+    monkeypatch.setattr(StubInferenceBackend, "stream", stream)
+    db = str(tmp_path / "sessions.db")
+    args = [command, "hello"] if command == "run" else [command]
+    result = runner.invoke(
+        cli.app,
+        [*args, "--log-file", str(tmp_path / "aodev.log")],
+        input=input_text,
+        env=_aodev_db_env(tmp_path, db),
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "repetition_detected" in result.stderr
+
+    # The repeating sample stays out of the failure channel and the log file.
+    sample = unit[:80]
+    assert sample not in result.stdout
+    assert sample not in result.stderr
+    assert sample not in (tmp_path / "aodev.log").read_text(encoding="utf-8")
+
+    # The partial assistant message is retained in the session.
+
+    async def read_session():
+        store = SqliteSessionStore(db)
+        try:
+            page = await store.list(limit=1)
+            return await store.get(page.items[0].id)
+        finally:
+            await store.aclose()
+
+    session = asyncio.run(read_session())
+    assert [message.role for message in session.messages] == ["user", "assistant"]
+    assistant = session.messages[1]
+    generation = assistant.generation
+    assert generation is not None
+    assert generation.finish_reason == "interrupted"
+    interruption = generation.interruption
+    assert interruption is not None
+    assert interruption.kind == "repetition_detected"
+    assert interruption.part == "reasoning"
+    assert interruption.sample == sample
+    reasoning = "".join(part.text for part in assistant.content if isinstance(part, ReasoningPart))
+    assert reasoning == unit * 8
+    assert assistant.text == ""
+
+
 def test_option_overrides_environment(tmp_path, monkeypatch):
     recorded = {}
 

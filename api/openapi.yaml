@@ -2088,7 +2088,11 @@ paths:
       tags: [sessions]
       operationId: listMessages
       summary: List messages in a session
-      description: Returns messages in ascending order, cursor-paginated.
+      description: |
+        Returns messages in ascending order, cursor-paginated. This is also the
+        transcript-recovery path for an interrupted generation: after SSE
+        retention expires, the interrupted assistant message is read here with
+        generation.finish_reason `interrupted` and its interruption object.
       security:
         - bearerAuth: []
       parameters:
@@ -2244,6 +2248,13 @@ paths:
         Implementations advertising user-input stream user_input.requested and
         user_input.resolved here and keep the stream open with heartbeats while
         waiting.
+        Implementations advertising stream-repetition-detection publish one
+        model.interrupted event immediately followed by the terminal turn.failed
+        when repetition stops generation; both take sequence ids and replay in
+        order after reconnection. After SSE retention expires the interruption
+        remains recoverable from transcript history: listMessages returns the
+        interrupted assistant message with generation.finish_reason `interrupted`
+        and the same interruption object, including its originating turn id.
       security:
         - bearerAuth: []
       parameters:
@@ -2294,6 +2305,20 @@ paths:
                     id: 3
                     data: {"type":"turn.finished","turn_id":"turn-3d8e","turn":{"id":"turn-3d8e","session_id":"sess-9f2c","status":"finished","started_at":"2026-11-11T15:35:00Z","finished_at":"2026-11-11T15:36:00Z"}}
 
+                repetition interruption:
+                  value: |
+                    event: model.delta
+                    id: 7
+                    data: {"type":"model.delta","turn_id":"turn-9c41","step":1,"part":"reasoning","text":"Let me compare the rows.","author":{"kind":"agent","id":"agent-1"}}
+
+                    event: model.interrupted
+                    id: 8
+                    data: {"type":"model.interrupted","turn_id":"turn-9c41","step":1,"author":{"kind":"agent","id":"agent-1"},"message_id":"msg-3f6a","interruption":{"kind":"repetition_detected","part":"reasoning","sample":"| row | value |","turn_id":"turn-9c41"}}
+
+                    event: turn.failed
+                    id: 9
+                    data: {"type":"turn.failed","turn_id":"turn-9c41","source":{"kind":"agent","id":"agent-1"},"turn":{"id":"turn-9c41","session_id":"sess-9f2c","status":"failed","reason":"repetition_detected","detail":"Generation stopped after the response repeated the same fragment.","source":{"kind":"agent","id":"agent-1"},"started_at":"2026-11-11T15:35:00Z","finished_at":"2026-11-11T15:35:04Z"}}
+
         '404':
           description: Session or turn not found
           content:
@@ -2322,6 +2347,11 @@ paths:
       description: |
         Idempotent cancellation. Returns the turn. Partial assistant text is
         not stored; the user message stays.
+        Cancellation is the only client-driven way to drop uncommitted partial
+        text. When instead the harness itself stops generation on a detected
+        repetition, the partial assistant message is committed as an
+        interrupted message and the turn ends failed with reason
+        repetition_detected; see model.interrupted on the event stream.
       security:
         - bearerAuth: []
       parameters:
@@ -3955,6 +3985,8 @@ components:
           type:
           - string
           - 'null'
+          description: Finish reason of the generation. `interrupted` marks a generation
+            stopped by the harness.
         usage:
           anyOf:
           - $ref: '#/components/schemas/Usage'
@@ -3964,6 +3996,46 @@ components:
           - integer
           - 'null'
           minimum: 0
+        interruption:
+          anyOf:
+          - $ref: '#/components/schemas/Interruption'
+          - type: 'null'
+          description: Structured interruption record (finish_reason `interrupted`
+            only); omitted for ordinary generations.
+      additionalProperties: false
+    Interruption:
+      type: object
+      description: Why and where a harness-detected interruption stopped generation.
+        Survives in session history after SSE retention expires, with the same access
+        controls as transcript content.
+      required:
+      - kind
+      - part
+      - sample
+      properties:
+        kind:
+          type: string
+          enum:
+          - repetition_detected
+          description: Why generation was interrupted.
+        part:
+          type: string
+          enum:
+          - text
+          - reasoning
+          description: Content part the detection triggered on.
+        sample:
+          type: string
+          minLength: 1
+          description: Nonempty sample of one copy of the repeating fragment, at most
+            80 Unicode code points, preserving its original text.
+        turn_id:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Id of the originating turn, when known. Embedded by the HTTP
+            runtime; absent or null elsewhere.
       additionalProperties: false
     UserMessage:
       type: object
@@ -4098,7 +4170,10 @@ components:
             Machine-readable failure reason (failed turns only). Known reasons:
             backend_error, tool_error, session_not_found, max_steps_exceeded,
             session_conflict, storage_error, event_limit_exceeded,
-            server_shutdown, server_restarted. Tolerate unknown reasons.
+            repetition_detected, server_shutdown, server_restarted. Tolerate unknown
+            reasons. `repetition_detected` reports generation stopped by stream
+            repetition detection; `detail` carries human-readable context with no
+            backend error kind.
         error_kind:
           type: ["string", "null"]
           description: Machine-readable backend error kind (failed turns only).
@@ -4110,7 +4185,7 @@ components:
           description: |
             Producer responsible for this failed turn. Reason-to-source mapping:
             memory recall errors -> configured memory implementation;
-            backend_error and max_steps_exceeded -> turn agent;
+            backend_error, max_steps_exceeded, and repetition_detected -> turn agent;
             tool_error invocation -> resolved tool; tool_error lookup -> runtime
             `tool-registry`; session_not_found and session_conflict -> runtime
             `session-store`; storage_error -> runtime `session-store` or
@@ -4160,11 +4235,18 @@ components:
       allOf:
         - if:
             properties:
-              type: {enum: [memory.recalled, model.requested, model.delta, model.responded, tool.called, tool.returned]}
+              type: {enum: [memory.recalled, model.requested, model.delta, model.responded, model.interrupted, tool.called, tool.returned]}
           then:
             required: [author]
           else:
             properties: {author: false}
+        - if:
+            properties: {type: {const: model.interrupted}}
+            required: [type]
+          then:
+            required: [turn_id, step, author, message_id, interruption]
+          else:
+            properties: {message_id: false, interruption: false}
         - if:
             properties: {type: {const: memory.recalled}}
           then:
@@ -4210,6 +4292,7 @@ components:
             - model.requested
             - model.delta
             - model.responded
+            - model.interrupted
             - tool.called
             - tool.returned
             - turn.finished
@@ -4225,7 +4308,7 @@ components:
         step:
           type: integer
           minimum: 1
-          description: Backend step number (model.requested, model.delta, model.responded).
+          description: Backend step number (model.requested, model.delta, model.responded, model.interrupted).
         part:
           type: string
           enum: [text, reasoning]
@@ -4245,6 +4328,13 @@ components:
         message:
           $ref: '#/components/schemas/Message'
           description: Assistant or tool message for the event.
+        message_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Id of the preserved partial assistant message (model.interrupted only).
+        interruption:
+          $ref: '#/components/schemas/Interruption'
+          description: Structured interruption record (model.interrupted only).
         tool_call:
           type: object
           required: [id, name]
@@ -4423,10 +4513,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal.
+          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -4679,6 +4769,22 @@ components:
               type: [boolean, 'null']
             write_enabled:
               type: [boolean, 'null']
+          additionalProperties: false
+        repetition_detection:
+          type: object
+          properties:
+            min_fragment_length:
+              type: [integer, 'null']
+              minimum: 1
+              maximum: 4096
+              description: Minimum length in Unicode code points of the shortest repeating
+                unit. Default 128; range 1-4096. Null removes the managed setting.
+            repeat_count:
+              type: [integer, 'null']
+              minimum: 2
+              maximum: 32
+              description: Number of consecutive exact copies that trigger an interruption.
+                Default 8; range 2-32. Null removes the managed setting.
           additionalProperties: false
         disk_skills:
           type: object

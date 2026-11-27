@@ -978,6 +978,7 @@ def test_get_info(client_and_store):
         "skills",
         "skill-references",
         "skill-installation",
+        "stream-repetition-detection",
         "user-input",
     }
     assert body["active_workspace_id"] is None
@@ -3255,6 +3256,58 @@ def test_restarted_replay_expires_before_opening_the_stream(tmp_path: Path) -> N
             ids = [int(line[4:]) for line in fresh.iter_lines() if line.startswith("id: ")]
         assert ids and ids == sorted(ids)
         assert min(ids) > cursor
+
+
+def test_conformance_repeat_interruption_is_visible_over_http() -> None:
+    """The conformance profile advertises detection and serves the fixture."""
+    from aodev_server.conformance_backend import ConformanceBackend
+
+    client = TestClient(_build_app(backends={"conformance": ConformanceBackend()}))
+    assert "stream-repetition-detection" in client.get("/v1/info").json()["capabilities"]
+
+    session_id = _create_session(client, backend_id="conformance")
+    started = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "/repeat"})
+    assert started.status_code == 202, started.text
+    turn_id = started.json()["id"]
+    _wait_for_turn_status(client, session_id, turn_id, "failed")
+
+    # The ordered pair is published after the commit.
+    stream = client.get(f"/v1/sessions/{session_id}/turns/{turn_id}/events")
+    assert stream.status_code == 200, stream.text
+    events = [
+        json.loads(line[5:].strip())
+        for line in stream.text.splitlines()
+        if line.startswith("data:")
+    ]
+    kinds = [event["type"] for event in events]
+    assert kinds.count("model.interrupted") == 1
+    assert kinds.count("turn.failed") == 1
+    assert kinds.index("model.interrupted") < kinds.index("turn.failed")
+    record = next(event for event in events if event["type"] == "model.interrupted")
+    assert record["interruption"]["kind"] == "repetition_detected"
+    assert record["interruption"]["turn_id"] == turn_id
+
+    # The failed turn and the durable message are readable after the commit.
+    turn = client.get(f"/v1/sessions/{session_id}/turns/{turn_id}").json()
+    assert turn["status"] == "failed"
+    assert turn["reason"] == "repetition_detected"
+    assert turn["error_kind"] is None
+    assert turn["detail"]
+    assert turn["source"]["kind"] == "agent"
+
+    messages = client.get(f"/v1/sessions/{session_id}/messages").json()["items"]
+    assistant = next(message for message in messages if message["role"] == "assistant")
+    assert assistant["id"] == record["message_id"]
+    generation = assistant["generation"]
+    assert generation["finish_reason"] == "interrupted"
+    assert generation["interruption"] == record["interruption"]
+    assert generation.get("model") is None
+    assert generation.get("usage") is None
+
+    # The session is released for a subsequent user turn.
+    follow_up = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "hello"})
+    assert follow_up.status_code == 202, follow_up.text
+    _wait_for_turn_status(client, session_id, follow_up.json()["id"], "finished")
 
 
 def test_conformance_ask_user_resolves_through_either_path() -> None:

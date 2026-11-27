@@ -632,6 +632,11 @@ def test_managed_patch_stages_and_removes_built_in_roots(tmp_path: Path) -> None
     [
         ({"server": {"port": -1, "web_palette": "brown"}}, "server.port"),
         ({"server": {"private_extension": None}}, "server.private_extension"),
+        ({"repetition_detection": {"repeat_count": 64}}, "repetition_detection.repeat_count"),
+        (
+            {"repetition_detection": {"min_fragment_length": True}},
+            "repetition_detection.min_fragment_length",
+        ),
         ({"disk_skills": {"built_in_roots": ["relative"]}}, "disk_skills.built_in_roots.0"),
         ({"backends": [{"id": "stub"}, {"id": "stub"}]}, "backends.stub.id"),
         ({"backends": [{"id": "custom", "kind": None}]}, "backends.custom.kind"),
@@ -787,3 +792,63 @@ def test_memory_save_default_precedence_and_restart(tmp_path: Path) -> None:
     explicit.write_text("[memory]\nsave_on_events = 1\n")
     with pytest.raises(ConfigOptionError, match="memory.save_on_events"):
         resolve_configuration(data_dir=tmp_path, config_paths=[explicit], environ={})
+
+
+def test_repetition_detection_defaults_precedence_and_validation(tmp_path: Path) -> None:
+    minimum = ("repetition_detection", "min_fragment_length")
+    count = ("repetition_detection", "repeat_count")
+
+    # Built-in defaults match the detector's thresholds.
+    startup = resolve_configuration(data_dir=tmp_path, environ={})
+    assert startup.get(*minimum) == 128
+    assert startup.get(*count) == 8
+    assert startup.source(*minimum) == "built-in default"
+
+    # A staged managed change applies at restart, not to the running startup.
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    store.patch(store.read()[0], {"repetition_detection": {"min_fragment_length": 256}})
+    assert startup.get(*minimum) == 128
+    restarted = resolve_configuration(data_dir=tmp_path, environ={})
+    assert restarted.get(*minimum) == 256
+
+    # Environment overrides the managed file under normal precedence.
+    resolved = resolve_configuration(
+        data_dir=tmp_path, environ={"AODEV_REPETITION_DETECTION_REPEAT_COUNT": "4"}
+    )
+    assert resolved.get(*count) == 4
+    assert resolved.source(*count) == "AODEV_REPETITION_DETECTION_REPEAT_COUNT"
+
+    # Strict validation rejects malformed and out-of-range values.
+    with pytest.raises(ConfigError, match="AODEV_REPETITION_DETECTION_REPEAT_COUNT"):
+        resolve_configuration(
+            data_dir=tmp_path, environ={"AODEV_REPETITION_DETECTION_REPEAT_COUNT": "yes"}
+        )
+    explicit = tmp_path / "override.toml"
+    for contents, field in (
+        (
+            "[repetition_detection]\nmin_fragment_length = true\n",
+            "repetition_detection.min_fragment_length",
+        ),
+        (
+            "[repetition_detection]\nmin_fragment_length = 0\n",
+            "repetition_detection.min_fragment_length",
+        ),
+        ("[repetition_detection]\nrepeat_count = 64\n", "repetition_detection.repeat_count"),
+        ("[repetition_detection]\nrepeat_count = 1.5\n", "repetition_detection.repeat_count"),
+    ):
+        explicit.write_text(contents)
+        with pytest.raises(ConfigError, match=field):
+            resolve_configuration(data_dir=tmp_path, config_paths=[explicit], environ={})
+
+
+def test_managed_patch_stages_and_removes_repetition_thresholds(tmp_path: Path) -> None:
+    startup = resolve_configuration(data_dir=tmp_path, environ={})
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    revision, _ = store.read()
+    for value in (16, 32, None):
+        revision = store.patch(revision, {"repetition_detection": {"repeat_count": value}}).etag
+        restarted = resolve_configuration(data_dir=tmp_path, environ={})
+        expected = 8 if value is None else value
+        assert restarted.get("repetition_detection", "repeat_count") == expected
+        assert startup.get("repetition_detection", "repeat_count") == 8
+    assert "repeat_count" not in store.read()[1].get("repetition_detection", {})

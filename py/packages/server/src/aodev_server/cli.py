@@ -22,10 +22,11 @@ import typer
 import uvicorn
 from aodev_core.authors import AGENT_KIND
 from aodev_core.domain import BackendConfig, ReasoningPart, SkillContext, TextPart
-from aodev_core.errors import AmbiguousSessionId, SessionNotFound, StorageError
+from aodev_core.errors import AmbiguousSessionId, SessionConflict, SessionNotFound, StorageError
 from aodev_core.events import (
     AgentEvent,
     ModelDelta,
+    ModelInterrupted,
     TurnFailed,
     TurnFinished,
 )
@@ -513,6 +514,8 @@ async def _load_graph(
         built_in_roots=_built_in_skill_roots(config),
         memory=memory,
         memory_digest_budget_bytes=config_data["memory"]["digest_budget_bytes"],
+        repetition_min_fragment_length=config_data["repetition_detection"]["min_fragment_length"],
+        repetition_repeat_count=config_data["repetition_detection"]["repeat_count"],
         exec_enabled=exec_enabled,
         edit_enabled=edit_enabled,
         write_enabled=write_enabled,
@@ -525,6 +528,7 @@ async def _run_turn(
     user_input: str,
     *,
     show_events: bool,
+    store=None,
 ) -> str | None:
     """Consume one turn, stream the reply to stdout, and return it (or None on failure)."""
 
@@ -537,6 +541,16 @@ async def _run_turn(
     async for event in graph.loop.run(agent, graph.session_id, user_input=user_input):
         if show_events:
             _echo_service(_format_event(event))
+        if isinstance(event, ModelInterrupted):
+            # Standalone loop use persists the partial message through the
+            # ordinary guarded append; the loop owns no write of its own.
+            try:
+                await store.append(
+                    graph.session_id, [event.message], expected_count=event.expected_count
+                )
+            except (SessionConflict, StorageError) as exc:
+                _echo_error(f"failed to persist interrupted output: {exc}")
+            continue
         if isinstance(event, ModelDelta) and event.part == "text":
             if not reply_written:
                 reply_written = True
@@ -546,6 +560,8 @@ async def _run_turn(
                 typer.echo(event.message.text)
             reply_written = True
         elif isinstance(event, TurnFailed):
+            if reply_written:
+                typer.echo("", color=_color_mode())
             _echo_error(
                 f"{event.reason.value}: {event.detail}"
                 + (f" (kind={event.error_kind.value})" if event.error_kind is not None else "")
@@ -655,7 +671,7 @@ def run(
         _echo_service(f"session {graph.session_id}")
 
     async def _main() -> str | None:
-        reply = await _run_turn(graph, prompt, show_events=show_events)
+        reply = await _run_turn(graph, prompt, show_events=show_events, store=_store)
         if reply is not None and not ephemeral and isinstance(_store, SqliteSessionStore):
             await _save_cli_memory(
                 graph,
@@ -759,11 +775,15 @@ def chat(
                     built_in_roots=_built_in_skill_roots(resolved),
                     memory=memory,
                     memory_digest_budget_bytes=resolved.values["memory"]["digest_budget_bytes"],
+                    repetition_min_fragment_length=resolved.values["repetition_detection"][
+                        "min_fragment_length"
+                    ],
+                    repetition_repeat_count=resolved.values["repetition_detection"]["repeat_count"],
                     exec_enabled=exec_enabled,
                     edit_enabled=edit_enabled,
                     write_enabled=write_enabled,
                 )
-            reply = await _run_turn(turn_graph, text, show_events=show_events)
+            reply = await _run_turn(turn_graph, text, show_events=show_events, store=store)
             if reply is None:
                 return 1
             last_successful_graph = turn_graph
@@ -1376,6 +1396,10 @@ def serve(
         memory_obj=memory,
         memory_digest_budget_bytes=resolved.values["memory"]["digest_budget_bytes"],
         memory_save_on_events=resolved.values["memory"]["save_on_events"],
+        repetition_min_fragment_length=resolved.values["repetition_detection"][
+            "min_fragment_length"
+        ],
+        repetition_repeat_count=resolved.values["repetition_detection"]["repeat_count"],
         memory_tools_enabled=not conformance,
         config_snapshot=config_snapshot,
         system_config=system_config,

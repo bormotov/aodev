@@ -149,7 +149,9 @@ class OllamaBackend:
                             done = done_from_response(data)
                         message = data.get("message")
                         if isinstance(message, Mapping):
-                            for chunk in chunks_from_message(message, self._ids):
+                            # Every NDJSON line arrives while generation is
+                            # still running, including the final fragment.
+                            for chunk in chunks_from_message(message, self._ids, incremental=True):
                                 yield chunk
                         if seen_done:
                             usage = done.usage

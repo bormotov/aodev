@@ -54,6 +54,24 @@
       },
       "additionalProperties": false
     },
+    "repetition_detection": {
+      "type": "object",
+      "properties": {
+        "min_fragment_length": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 4096,
+          "description": "Minimum length in Unicode code points of the shortest repeating unit. Default 128; range 1-4096. Null removes the managed setting."
+        },
+        "repeat_count": {
+          "type": ["integer", "null"],
+          "minimum": 2,
+          "maximum": 32,
+          "description": "Number of consecutive exact copies that trigger an interruption. Default 8; range 2-32. Null removes the managed setting."
+        }
+      },
+      "additionalProperties": false
+    },
     "server": {
       "type": "object",
       "properties": {

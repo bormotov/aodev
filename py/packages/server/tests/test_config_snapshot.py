@@ -80,6 +80,17 @@ def test_disk_skill_roots_are_preserved_in_sanitized_config(tmp_path) -> None:
     assert f'built_in_roots = ["{root / "built-in"}"]' in snapshot.contents
 
 
+def test_repetition_detection_table_is_preserved_in_sanitized_config(tmp_path) -> None:
+    snapshot = capture_config_snapshot_from_text(
+        "settings.toml",
+        "[repetition_detection]\nmin_fragment_length = 256\nrepeat_count = 4\n",
+    )
+    assert snapshot.contents is not None
+    assert "[repetition_detection]" in snapshot.contents
+    assert "min_fragment_length = 256" in snapshot.contents
+    assert "repeat_count = 4" in snapshot.contents
+
+
 def test_nested_unknown_fields_are_redacted(tmp_path) -> None:
     path = write_config(
         tmp_path,

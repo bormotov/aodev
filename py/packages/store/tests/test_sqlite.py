@@ -3,12 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import shutil
 import sqlite3
 from dataclasses import replace
 
 import pytest
-from aodev_core.domain import Agent, AgentConfig, Author, Session, TextPart, UserMessage
+from aodev_core.domain import (
+    Agent,
+    AgentConfig,
+    AssistantMessage,
+    Author,
+    GenerationInfo,
+    Interruption,
+    Session,
+    TextPart,
+    Turn,
+    UserMessage,
+)
 from aodev_core.errors import (
     AgentArchived,
     AgentConflict,
@@ -40,6 +53,201 @@ async def test_data_survives_close_and_reopen(db_path: str) -> None:
     assert [m.text for m in got.messages] == ["hello"]
     assert got.title == "T"
     await reopened.aclose()
+
+
+async def test_ordinary_generation_json_keeps_the_legacy_shape(db_path: str) -> None:
+    store = SqliteSessionStore(db_path)
+    session = await store.create(AGENT, title="T")
+    await store.append(
+        session.id,
+        [
+            AssistantMessage(
+                id="m1",
+                content=(TextPart("plain"),),
+                generation=GenerationInfo(backend_id="stub"),
+            )
+        ],
+        expected_count=0,
+    )
+    await store.aclose()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        [(raw,)] = conn.execute(
+            "SELECT generation_json FROM messages WHERE role = 'assistant'"
+        ).fetchall()
+    finally:
+        conn.close()
+    data = json.loads(raw)
+    assert "interruption" not in data
+    # The pre-change decoder accepts the row exactly as written.
+    assert GenerationInfo(**data) == GenerationInfo(backend_id="stub")
+
+
+async def test_interrupted_generation_survives_close_and_reopen(db_path: str) -> None:
+    interruption = Interruption(
+        kind="repetition_detected", part="text", sample="abcd", turn_id="turn-9"
+    )
+    content = (TextPart("abcd" * 32),)
+    store = SqliteSessionStore(db_path)
+    session = await store.create(AGENT, title="T")
+    await store.append(
+        session.id,
+        [
+            AssistantMessage(
+                id="m1",
+                content=content,
+                generation=GenerationInfo(
+                    backend_id="stub",
+                    finish_reason="interrupted",
+                    interruption=interruption,
+                ),
+            )
+        ],
+        expected_count=0,
+    )
+    await store.aclose()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        [(raw,)] = conn.execute(
+            "SELECT generation_json FROM messages WHERE role = 'assistant'"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert json.loads(raw)["interruption"] == {
+        "kind": "repetition_detected",
+        "part": "text",
+        "sample": "abcd",
+        "turn_id": "turn-9",
+    }
+
+    reopened = SqliteSessionStore(db_path)
+    assistant = (await reopened.get(session.id)).messages[0]
+    assert assistant.content == content
+    assert assistant.generation == GenerationInfo(
+        backend_id="stub",
+        finish_reason="interrupted",
+        interruption=interruption,
+    )
+    await reopened.aclose()
+
+
+async def test_finalize_interruption_rolls_back_when_the_turn_update_fails(
+    db_path: str,
+) -> None:
+    """A failure after the message insert leaves neither write committed."""
+    store = SqliteSessionStore(db_path)
+    session = await store.create(AGENT, title="T")
+    await store.append(
+        session.id, [UserMessage(id="m1", content=(TextPart("go"),))], expected_count=0
+    )
+    await store.create_turn(
+        Turn(
+            id="turn-1", session_id=session.id, status="running", started_at="2026-11-11T15:30:00Z"
+        )
+    )
+    await store.aclose()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "CREATE TRIGGER fail_interruption_turn BEFORE UPDATE ON turns "
+            "WHEN NEW.status = 'failed' AND NEW.reason = 'repetition_detected' "
+            "BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = SqliteSessionStore(db_path)
+    with pytest.raises(sqlite3.IntegrityError):
+        await store.finalize_interruption(
+            "turn-1",
+            session_id=session.id,
+            message=AssistantMessage(
+                id="m2",
+                content=(TextPart("partial"),),
+                generation=GenerationInfo(
+                    backend_id="stub",
+                    finish_reason="interrupted",
+                    interruption=Interruption(
+                        kind="repetition_detected", part="text", sample="abcd"
+                    ),
+                ),
+            ),
+            expected_count=1,
+            detail="repetition detected",
+            source=Author(kind="agent", id="agent-1"),
+        )
+
+    stored = await store.get(session.id)
+    assert [item.id for item in stored.messages] == ["m1"]
+    turn = await store.get_turn("turn-1")
+    assert turn is not None and turn.status == "running"
+    await store.aclose()
+
+
+async def test_rollback_strips_the_interruption_key_from_a_copy(db_path: str, tmp_path) -> None:
+    """The documented rollback edits a copy: strip only the new key."""
+    content = (TextPart("abcd" * 32),)
+    store = SqliteSessionStore(db_path)
+    session = await store.create(AGENT, title="T")
+    await store.append(
+        session.id,
+        [
+            AssistantMessage(
+                id="m1",
+                content=content,
+                generation=GenerationInfo(
+                    backend_id="stub",
+                    finish_reason="interrupted",
+                    interruption=Interruption(
+                        kind="repetition_detected", part="text", sample="abcd"
+                    ),
+                ),
+            )
+        ],
+        expected_count=0,
+    )
+    await store.aclose()
+
+    copy_path = os.path.join(str(tmp_path), "rolled-back.db")
+    shutil.copy(db_path, copy_path)
+
+    conn = sqlite3.connect(copy_path)
+    try:
+        rows = conn.execute(
+            "SELECT rowid, generation_json FROM messages WHERE generation_json IS NOT NULL "
+            "AND json_extract(generation_json, '$.interruption') IS NOT NULL"
+        ).fetchall()
+        assert rows
+        for rowid, raw in rows:
+            data = json.loads(raw)
+            data.pop("interruption", None)
+            conn.execute(
+                "UPDATE messages SET generation_json = ? WHERE rowid = ?",
+                (json.dumps(data, ensure_ascii=False), rowid),
+            )
+        conn.commit()
+        [(stripped,)] = conn.execute(
+            "SELECT generation_json FROM messages WHERE role = 'assistant'"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    # The stripped row is what the previous build's decoder consumes.
+    assert GenerationInfo(**json.loads(stripped)) == GenerationInfo(
+        backend_id="stub", finish_reason="interrupted"
+    )
+
+    restored = SqliteSessionStore(copy_path)
+    assistant = (await restored.get(session.id)).messages[0]
+    assert assistant.content == content
+    assert assistant.generation is not None
+    assert assistant.generation.finish_reason == "interrupted"
+    assert assistant.generation.interruption is None
+    await restored.aclose()
 
 
 async def test_fresh_database_gets_current_version(db_path: str) -> None:

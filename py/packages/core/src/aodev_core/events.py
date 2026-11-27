@@ -6,8 +6,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from aodev_core.domain import (
+    AssistantMessage,
     Author,
     Completion,
+    Interruption,
     MemoryRecord,
     Message,
     ToolCall,
@@ -27,6 +29,7 @@ class TurnFailureReason(StrEnum):
     SESSION_CONFLICT = "session_conflict"
     STORAGE_ERROR = "storage_error"
     EVENT_LIMIT_EXCEEDED = "event_limit_exceeded"
+    REPETITION_DETECTED = "repetition_detected"
     SERVER_SHUTDOWN = "server_shutdown"
     SERVER_RESTARTED = "server_restarted"
 
@@ -69,6 +72,30 @@ class ModelResponded:
     @property
     def author(self) -> Author | None:
         return self.message.author
+
+
+@dataclass(frozen=True, slots=True)
+class ModelInterrupted:
+    """Repetition stopped generation before the model finished.
+
+    ``message`` is the uncommitted partial assistant message: the consumer
+    persists it at ``expected_count`` (the guarded append position) so a
+    runtime can commit it together with the turn outcome. The loop ends the
+    turn with ``TurnFailed(REPETITION_DETECTED)`` immediately afterwards.
+    """
+
+    step: int
+    message: AssistantMessage
+    expected_count: int
+
+    @property
+    def author(self) -> Author | None:
+        return self.message.author
+
+    @property
+    def interruption(self) -> Interruption | None:
+        generation = self.message.generation
+        return generation.interruption if generation is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +154,7 @@ AgentEvent = (
     | ModelRequested
     | ModelDelta
     | ModelResponded
+    | ModelInterrupted
     | ToolCalled
     | ToolReturned
     | TurnFinished

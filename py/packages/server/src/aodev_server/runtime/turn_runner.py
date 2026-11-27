@@ -41,6 +41,7 @@ from aodev_core.errors import (
     StorageError,
 )
 from aodev_core.events import (
+    ModelInterrupted,
     TurnFailed,
     TurnFailureReason,
     TurnFinished,
@@ -51,12 +52,14 @@ from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES, MemoryService
 from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger, save_session_memory
 from aodev_core.protocols import (
     InferenceBackend,
+    InterruptionStore,
     MemoryList,
     SessionStore,
     ToolRegistry,
     TurnStore,
     UserInputStore,
 )
+from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from aodev_core.user_input import (
     UserInputAnswer,
     UserInputCheckpoint,
@@ -76,6 +79,10 @@ from aodev_server.skill_discovery import resolve_skill_context
 
 AGENT_ID = "agent-1"
 AGENT_NAME = "aodev"
+
+# The committed interruption's turn detail: no repeating sample, which must
+# stay out of logs and terminal error details.
+INTERRUPTION_DETAIL = "generation stopped after detecting consecutive repetition"
 
 
 class _RunnerHumanInput:
@@ -168,6 +175,11 @@ class _TurnState:
     terminal: bool = False
     event_count: int = 0
     finished_at: str | None = None
+    # A committed interruption owes its ordered publication: the wire event is
+    # kept so the pair can finish even if a cancellation lands mid-publish.
+    interruption_event: event_models.TurnEvent | None = None
+    interruption_published: bool = False
+    interruption_terminal_published: bool = False
 
 
 class TurnRunner:
@@ -192,6 +204,8 @@ class TurnRunner:
         exec_enabled: bool = False,
         edit_enabled: bool = False,
         write_enabled: bool = False,
+        repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
+        repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
         clock,
         ids,
         settings: ServerSettings,
@@ -216,6 +230,8 @@ class TurnRunner:
         self._exec_enabled = exec_enabled
         self._edit_enabled = edit_enabled
         self._write_enabled = write_enabled
+        self._repetition_min_fragment_length = repetition_min_fragment_length
+        self._repetition_repeat_count = repetition_repeat_count
         self._clock = clock
         self._ids = ids
         self._settings = settings
@@ -535,6 +551,8 @@ class TurnRunner:
                 workspace_id=self._skill_context.workspace_id,
                 memory_tools_service=self._memory_tools_service,
                 memory_digest_budget_bytes=self._memory_digest_budget_bytes,
+                repetition_min_fragment_length=self._repetition_min_fragment_length,
+                repetition_repeat_count=self._repetition_repeat_count,
             )
             terminal_event = None
             async for core_event in loop.run(
@@ -548,6 +566,13 @@ class TurnRunner:
             ):
                 if state.terminal:
                     return
+                if isinstance(core_event, ModelInterrupted):
+                    # Commit message and turn together, then publish the
+                    # ordered terminal pair. A competing terminal transition
+                    # that already won the guard publishes nothing here.
+                    if not await self._commit_interruption(state, core_event, agent):
+                        return
+                    continue
                 if isinstance(core_event, TurnSuspended):
                     # The turn is now waiting for user input: persist the
                     # checkpoint, publish its request event and keep the turn
@@ -661,6 +686,100 @@ class TurnRunner:
             )
             return
 
+    def _interruption_store(self) -> InterruptionStore | None:
+        if isinstance(self._store, InterruptionStore):
+            return self._store
+        return None
+
+    async def _commit_interruption(
+        self,
+        state: _TurnState,
+        event: ModelInterrupted,
+        agent: AgentConfig,
+    ) -> bool:
+        """Commit message and turn together, then publish the ordered pair.
+
+        Returns False when a competing terminal transition already won the
+        guard, in which case nothing about the interruption is published.
+        """
+        finalizer = self._interruption_store()
+        if finalizer is None:
+            await self._fail(
+                state,
+                TurnFailureReason.STORAGE_ERROR,
+                "interruption finalization is unavailable",
+                source=runtime_author("turn-runner"),
+            )
+            return False
+        generation = event.message.generation
+        assert generation is not None and generation.interruption is not None
+        # The runtime embeds its turn id in the durable interruption record.
+        message = replace(
+            event.message,
+            generation=replace(
+                generation,
+                interruption=replace(generation.interruption, turn_id=state.turn.id),
+            ),
+        )
+        state.interruption_event = event_from_core(
+            replace(event, message=message), state.turn.id, agent=agent
+        )
+        finished_at = self._clock.now().isoformat()
+        try:
+            committed = await finalizer.finalize_interruption(
+                state.turn.id,
+                session_id=state.turn.session_id,
+                message=message,
+                expected_count=event.expected_count,
+                detail=INTERRUPTION_DETAIL,
+                finished_at=finished_at,
+                source=event.author,
+            )
+        except Exception:
+            # The commit did not land; a cancellation stays unwrapped so the
+            # terminal handling can decide from the store record.
+            state.interruption_event = None
+            raise
+        if not committed:
+            state.interruption_event = None
+            return False
+        await self._finalize_state(
+            state,
+            status="failed",
+            reason=TurnFailureReason.REPETITION_DETECTED.value,
+            error_kind=None,
+            detail=INTERRUPTION_DETAIL,
+            finished_at=finished_at,
+            source=event.author,
+        )
+        # Post-commit publication: even if explicit cancellation arrives now,
+        # terminal handling completes the pair through the same idempotent path.
+        await self._publish_interruption_pair(state)
+        return True
+
+    async def _publish_interruption_pair(self, state: _TurnState) -> None:
+        """Publish ``model.interrupted`` then ``turn.failed``, exactly once each."""
+        if state.interruption_event is None:
+            return
+        if not state.interruption_published:
+            await state.log.append(state.interruption_event)
+            state.interruption_published = True
+            state.event_count += 1
+        if not state.interruption_terminal_published:
+            await state.log.append(
+                event_from_core(
+                    TurnFailed(
+                        reason=TurnFailureReason.REPETITION_DETECTED,
+                        detail=state.turn.detail or INTERRUPTION_DETAIL,
+                        source=state.turn.source,
+                    ),
+                    state.turn.id,
+                    turn=turn_to_dto(state.turn),
+                )
+            )
+            state.interruption_terminal_published = True
+            state.event_count += 1
+
     async def _finish(
         self,
         state: _TurnState,
@@ -673,6 +792,8 @@ class TurnRunner:
         source: Author | None = None,
     ) -> bool:
         if state.terminal:
+            # A committed interruption always completes its published pair.
+            await self._publish_interruption_pair(state)
             return False
         ok = await self._turn_store.finish_turn(
             state.turn.id,
@@ -684,7 +805,28 @@ class TurnRunner:
             source=source,
         )
         if not ok:
+            # The store already recorded a competing outcome. When it is the
+            # interruption, sync state and finish publishing its pair.
+            if state.interruption_event is not None:
+                stored = await self._turn_store.get_turn(state.turn.id)
+                if (
+                    stored is not None
+                    and stored.status == "failed"
+                    and stored.reason == TurnFailureReason.REPETITION_DETECTED.value
+                ):
+                    await self._finalize_state(
+                        state,
+                        status=stored.status,
+                        reason=stored.reason,
+                        error_kind=stored.error_kind,
+                        detail=stored.detail,
+                        finished_at=stored.finished_at,
+                        source=stored.source,
+                    )
+                    await self._publish_interruption_pair(state)
             return False
+        # A competing terminal outcome won; drop any pending interruption.
+        state.interruption_event = None
         await self._finalize_state(
             state,
             status=status,
@@ -1060,6 +1202,8 @@ class TurnRunner:
 
     async def _cancelled(self, state: _TurnState) -> None:
         if state.terminal:
+            # A committed interruption still owes its published pair.
+            await self._publish_interruption_pair(state)
             return
         # A parked turn's durable wait survives cancellation: shutdown
         # preserves it for restart recovery, and cancelTurn routes parked

@@ -21,6 +21,7 @@ from typing import Any
 
 from aodev_core.logging import DEFAULT_LOG_FILE, DEFAULT_LOG_LEVEL, setup_logging
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES
+from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from loguru import logger
 
 from aodev_server.config import (
@@ -141,6 +142,10 @@ def _defaults(data_dir: Path) -> dict[str, Any]:
             "save_on_events": False,
         },
         "logging": {"file": str(DEFAULT_LOG_FILE), "level": DEFAULT_LOG_LEVEL},
+        "repetition_detection": {
+            "min_fragment_length": DEFAULT_MIN_FRAGMENT_LENGTH,
+            "repeat_count": DEFAULT_REPEAT_COUNT,
+        },
         "server": {
             "host": DEFAULT_SERVER_HOST,
             "port": DEFAULT_SERVER_PORT,
@@ -787,6 +792,7 @@ def resolve_configuration(
             "memory": {
                 key: values["memory"][key] for key in ("digest_budget_bytes", "save_on_events")
             },
+            "repetition_detection": values["repetition_detection"],
             "disk_skills": values["disk_skills"],
         }
     )

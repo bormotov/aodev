@@ -21,6 +21,7 @@ from aodev_server.api.models.system_config_patch import (
     DiskSkills,
     Logging,
     Memory,
+    RepetitionDetection,
     Server,
     Storage,
     SystemConfigPatch,
@@ -34,6 +35,7 @@ _FILE_FIELDS = {
     "storage": Storage.model_fields,
     "memory": Memory.model_fields,
     "logging": Logging.model_fields,
+    "repetition_detection": RepetitionDetection.model_fields,
     "server": Server.model_fields,
     "workspace": Workspace.model_fields,
     "disk_skills": DiskSkills.model_fields,
@@ -189,7 +191,15 @@ def validate_file_options(data: Any, *, patch: bool = False, verify_paths: bool 
             logger.level(level)
         except ValueError:
             raise ConfigOptionError(("logging", "level"), "unknown log level") from None
-    for section in ("storage", "memory", "logging", "server", "workspace", "disk_skills"):
+    for section in (
+        "storage",
+        "memory",
+        "logging",
+        "repetition_detection",
+        "server",
+        "workspace",
+        "disk_skills",
+    ):
         for key, value in known.get(section, {}).items():
             if value is None:
                 continue

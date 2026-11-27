@@ -27,6 +27,7 @@ from aodev_core.domain import (
     Done,
     MemoryMode,
     Project,
+    ReasoningDelta,
     Skill,
     TextDelta,
     TextPart,
@@ -1817,3 +1818,229 @@ async def test_restarted_wait_expires_old_replay_and_streams_fresh_events(tmp_pa
     types = [event.type.value for _seq, event in post]
     assert "user_input.resolved" in types
     await reopened.aclose()
+
+
+# -- repetition interruption -----------------------------------------------
+
+# 130 code points with no shorter repeating unit: only full copies qualify
+# under the loop's default thresholds (128 code points, 8 consecutive copies).
+REPETITION_UNIT = "".join(str(index) for index in range(70))
+
+
+class RepetitionBackend:
+    """Streams an exact reasoning loop as incremental deltas, then more output."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def stream(self, request):
+        self.calls += 1
+        text = REPETITION_UNIT * 8
+        for index in range(0, len(text), 64):
+            yield ReasoningDelta(text[index : index + 64], incremental=True)
+        yield TextDelta("output after the loop", incremental=True)
+        yield Done()
+
+
+class RacingFinalizerStore(InMemorySessionStore):
+    """Delays the commit so a cancellation can race before it lands."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.finalizing = asyncio.Event()
+
+    async def finalize_interruption(self, *args, **kwargs):
+        self.finalizing.set()
+        await asyncio.sleep(0.05)
+        return await super().finalize_interruption(*args, **kwargs)
+
+
+class PostCommitCancelStore(InMemorySessionStore):
+    """Keeps the runner inside finalization after the commit landed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.committed = asyncio.Event()
+
+    async def finalize_interruption(self, *args, **kwargs):
+        result = await super().finalize_interruption(*args, **kwargs)
+        self.committed.set()
+        await asyncio.sleep(0.05)
+        return result
+
+
+async def _interrupted_turn(store, backends=None, **runner_kwargs):
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(
+        store=store, backends=backends or {"stub": RepetitionBackend()}, **runner_kwargs
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    fetched = await _wait_for_terminal(runner, turn.id)
+    return runner, session, turn, fetched
+
+
+def _event_types(events):
+    return [event.type.value for _seq, event in events]
+
+
+@pytest.mark.asyncio
+async def test_repetition_interruption_commits_then_publishes_the_pair():
+    store = InMemorySessionStore()
+    runner, session, turn, fetched = await _interrupted_turn(store)
+
+    # The durable outcome is visible right after the commit.
+    assert fetched.status == "failed"
+    assert fetched.reason == TurnFailureReason.REPETITION_DETECTED.value
+    assert fetched.error_kind is None
+    assert fetched.detail
+    assert fetched.source == agent_author("agent-1")
+    assert fetched.finished_at is not None
+
+    # The committed partial message carries the durable interruption record.
+    stored = await store.get(session.id)
+    assert [message.role for message in stored.messages] == ["user", "assistant"]
+    assistant = stored.messages[1]
+    generation = assistant.generation
+    assert generation is not None and generation.finish_reason == "interrupted"
+    assert generation.model is None and generation.usage is None
+    interruption = generation.interruption
+    assert interruption is not None
+    assert interruption.kind == "repetition_detected"
+    assert interruption.part == "reasoning"
+    assert interruption.turn_id == turn.id
+    assert interruption.sample
+
+    # model.interrupted precedes turn.failed, each exactly once.
+    events = await _collect(runner, turn.id)
+    kinds = _event_types(events)
+    assert kinds.count("model.interrupted") == 1
+    assert kinds.count("turn.failed") == 1
+    assert kinds.index("model.interrupted") < kinds.index("turn.failed")
+    record = next(event for _seq, event in events if event.type.value == "model.interrupted")
+    assert record.step >= 1
+    assert record.author.id == "agent-1"
+    assert record.message_id == assistant.id
+    assert record.interruption.kind.value == "repetition_detected"
+    assert record.interruption.turn_id == turn.id
+    assert record.interruption.sample == interruption.sample
+
+    # Replaying from the last model delta yields the pair in sequence.
+    last_delta = max(seq for seq, event in events if event.type.value == "model.delta")
+    replay = await _collect(runner, turn.id, after=last_delta)
+    assert _event_types(replay) == ["model.interrupted", "turn.failed"]
+
+
+async def _collect(runner, turn_id, after: int = 0):
+    return [(seq, event) async for seq, event in runner.stream_events(turn_id, after)]
+
+
+@pytest.mark.asyncio
+async def test_interrupted_history_survives_retention_and_restart():
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    clock = FakeClock(base)
+    store = InMemorySessionStore()
+    runner, session, turn, fetched = await _interrupted_turn(
+        store, clock=clock, settings=_settings(event_retention_seconds=60)
+    )
+
+    clock.set(base + timedelta(minutes=10))
+    runner._sweep()
+    assert turn.id not in runner._turns
+    with pytest.raises(KeyError):
+        await _collect(runner, turn.id)
+
+    # Retention expiry only drops the live log; the transcript stays readable.
+    stored_turn = await store.get_turn(turn.id)
+    assert stored_turn is not None
+    assert stored_turn.status == "failed"
+    assert stored_turn.reason == TurnFailureReason.REPETITION_DETECTED.value
+    stored = await store.get(session.id)
+    assistant = stored.messages[1]
+    assert assistant.generation is not None
+    assert assistant.generation.interruption is not None
+    assert assistant.generation.interruption.turn_id == turn.id
+
+    # A restarted runner reads the same durable state and releases the session.
+    restarted = _build_runner(
+        store=store, backends={"stub": ScriptedBackend(Completion(content="again"))}
+    )
+    await restarted.start()
+    # Startup reconciliation leaves the terminal interruption untouched.
+    assert (await store.get_turn(turn.id)).status == "failed"
+    follow_up = await restarted.start_turn(session.id, _user_message(message_id="msg-2"))
+    assert (await _wait_for_terminal(restarted, follow_up.id)).status == "finished"
+    await restarted.shutdown(grace_seconds=1.0)
+
+
+@pytest.mark.asyncio
+async def test_event_limit_wins_before_the_interruption_commit():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(
+        store=store,
+        backends={"stub": RepetitionBackend()},
+        settings=_settings(max_events_per_turn=2),
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    fetched = await _wait_for_terminal(runner, turn.id)
+
+    assert fetched.reason == TurnFailureReason.EVENT_LIMIT_EXCEEDED.value
+    events = await _collect(runner, turn.id)
+    kinds = _event_types(events)
+    assert "model.interrupted" not in kinds
+    assert kinds[-1] == "turn.failed"
+    stored = await store.get(session.id)
+    assert [message.role for message in stored.messages] == ["user"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_wins_before_the_interruption_commit():
+    store = RacingFinalizerStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(store=store, backends={"stub": RepetitionBackend()})
+    turn = await runner.start_turn(session.id, _user_message())
+    await store.finalizing.wait()
+    await runner.cancel_turn(turn.id)
+    await asyncio.sleep(0.2)
+
+    fetched = await runner.get_turn(turn.id)
+    assert fetched is not None
+    assert fetched.status == "cancelled"
+    assert fetched.reason is None
+    events = await _collect(runner, turn.id)
+    kinds = _event_types(events)
+    assert "model.interrupted" not in kinds
+    assert kinds[-1] == "turn.cancelled"
+    stored = await store.get(session.id)
+    assert [message.role for message in stored.messages] == ["user"]
+
+
+@pytest.mark.asyncio
+async def test_late_cancel_after_commit_completes_the_published_pair():
+    store = PostCommitCancelStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(store=store, backends={"stub": RepetitionBackend()})
+    turn = await runner.start_turn(session.id, _user_message())
+    await store.committed.wait()
+    # The cancellation lands after the commit: the interruption still wins and
+    # the published pair is completed exactly once, without a split.
+    await runner.cancel_turn(turn.id)
+    fetched = await _wait_for_terminal(runner, turn.id)
+
+    assert fetched.status == "failed"
+    assert fetched.reason == TurnFailureReason.REPETITION_DETECTED.value
+    events = await _collect(runner, turn.id)
+    kinds = _event_types(events)
+    assert kinds.count("model.interrupted") == 1
+    assert kinds.count("turn.failed") == 1
+    assert kinds.count("turn.cancelled") == 0
+    assert kinds.index("model.interrupted") < kinds.index("turn.failed")
+    assert kinds[-1] == "turn.failed"
+    stored = await store.get(session.id)
+    assert [message.role for message in stored.messages] == ["user", "assistant"]
+    assistant = stored.messages[1]
+    assert assistant.generation is not None
+    assert assistant.generation.interruption is not None
+    assert assistant.generation.interruption.turn_id == turn.id

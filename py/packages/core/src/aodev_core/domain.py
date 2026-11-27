@@ -130,12 +130,36 @@ class _MessageText:
 
 
 @dataclass(frozen=True, slots=True)
+class Interruption:
+    """Structured record of a harness-detected interruption.
+
+    ``kind`` names why generation stopped, ``part`` the content part the
+    detection triggered on, and ``sample`` a short verbatim excerpt of one
+    repeating copy. ``turn_id`` is filled in by runtimes that own the turn.
+    """
+
+    kind: str
+    part: str
+    sample: str
+    turn_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.kind:
+            raise ValueError("interruption kind is required")
+        if self.part not in ("text", "reasoning"):
+            raise ValueError("interruption part must be text or reasoning")
+        if not self.sample:
+            raise ValueError("interruption sample is required")
+
+
+@dataclass(frozen=True, slots=True)
 class GenerationInfo:
     backend_id: str
     model: str | None = None
     finish_reason: str | None = None
     usage: Usage | None = None
     duration_ms: int | None = None
+    interruption: Interruption | None = None
 
     def __post_init__(self) -> None:
         if not self.backend_id:
@@ -290,16 +314,27 @@ class CompletionRequest:
 
 @dataclass(frozen=True, slots=True)
 class TextDelta:
-    """A fragment of assistant text produced by a backend."""
+    """A fragment of assistant text produced by a backend.
+
+    ``incremental`` marks output the backend produced while generation was
+    still in progress. Completed-response output that is merely wrapped in
+    deltas leaves it unset so consumers can tell streamed fragments apart
+    from a batched reply.
+    """
 
     text: str
+    incremental: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class ReasoningDelta:
-    """A fragment of model reasoning, not replayed in prompts."""
+    """A fragment of model reasoning, not replayed in prompts.
+
+    See :class:`TextDelta` for the meaning of ``incremental``.
+    """
 
     text: str
+    incremental: bool = False
 
 
 @dataclass(frozen=True, slots=True)

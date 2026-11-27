@@ -29,6 +29,7 @@ from aodev_core.domain import (
     Author,
     BackendConfig,
     GenerationInfo,
+    Interruption,
     Message,
     Project,
     ReasoningPart,
@@ -302,7 +303,11 @@ def message_to_dto(message: Message, *, agent: AgentConfig | None = None) -> mes
     if isinstance(message, AssistantMessage):
         data["tool_calls"] = [asdict(call) for call in message.tool_calls]
         if message.generation:
-            data["generation"] = asdict(message.generation)
+            generation = asdict(message.generation)
+            # Ordinary messages keep the interruption object absent.
+            if generation.get("interruption") is None:
+                generation.pop("interruption", None)
+            data["generation"] = generation
     elif isinstance(message, ToolMessage):
         data["tool_call_id"] = message.tool_call_id
     return message_models.Message.model_validate(data)
@@ -328,6 +333,8 @@ def message_dto_to_domain(message: message_models.Message) -> Message:
     generation = data.get("generation")
     if generation and generation.get("usage"):
         generation["usage"] = Usage(**generation["usage"])
+    if generation and generation.get("interruption"):
+        generation["interruption"] = Interruption(**generation["interruption"])
     return AssistantMessage(
         **common,
         tool_calls=tuple(ToolCall(**call) for call in data.get("tool_calls", [])),
@@ -392,6 +399,7 @@ def event_from_core(
     from aodev_core.events import (
         MemoryRecalled,
         ModelDelta,
+        ModelInterrupted,
         ModelRequested,
         ModelResponded,
         ToolCalled,
@@ -456,6 +464,24 @@ def event_from_core(
             tool_result=core_event.result.content,
             message=message,
             author=message.root.author,
+        )
+    if isinstance(core_event, ModelInterrupted):
+        interruption = core_event.interruption
+        assert interruption is not None  # the loop always records one
+        author = message_author(core_event.message, agent=agent)
+        return event_models.TurnEvent(
+            type=event_models.Type.model_interrupted,
+            turn_id=turn_id,
+            step=core_event.step,
+            author=event_models.Author(kind=author.kind, id=author.id),
+            message_id=core_event.message.id,
+            interruption=event_models.Interruption(
+                kind=interruption.kind,
+                part=interruption.part,
+                sample=interruption.sample,
+                # The runtime embeds its turn id in the durable record.
+                turn_id=turn_id,
+            ),
         )
     if isinstance(core_event, ToolCalled):
         return event_models.TurnEvent(

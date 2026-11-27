@@ -62,6 +62,28 @@ def test_memory_digest_budget_defaults_and_environment_source(tmp_path: Path) ->
     assert (option.value, option.source) == (2048, "default")
 
 
+def test_repetition_detection_options_report_sources(tmp_path: Path) -> None:
+    managed = tmp_path / "aodev.toml"
+    managed.write_text("[repetition_detection]\nmin_fragment_length = 64\n", encoding="utf-8")
+    for env, expected, source in (
+        ({}, 64, "managed"),
+        ({"AODEV_REPETITION_DETECTION_MIN_FRAGMENT_LENGTH": "192"}, 192, "env"),
+    ):
+        resolved = resolve_configuration(data_dir=tmp_path, environ=env, cwd=tmp_path)
+        option = next(
+            o
+            for o in build_system_config(resolved).options
+            if o.key == ["repetition_detection", "min_fragment_length"]
+        )
+        assert (option.value, option.source) == (expected, source)
+
+    managed.unlink()
+    resolved = resolve_configuration(data_dir=tmp_path, environ={}, cwd=tmp_path)
+    options = {tuple(o.key): (o.value, o.source) for o in build_system_config(resolved).options}
+    assert options[("repetition_detection", "min_fragment_length")] == (128, "default")
+    assert options[("repetition_detection", "repeat_count")] == (8, "default")
+
+
 def test_forced_unsupported_platform_reports_disabled_component(tmp_path: Path) -> None:
     """A forced unsupported-platform outcome reports a disabled component."""
     backend = apple_fm_factory(

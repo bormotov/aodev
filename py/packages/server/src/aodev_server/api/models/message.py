@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from enum import Enum
 from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
@@ -48,15 +49,40 @@ class Usage(BaseModel):
     completion_tokens: int | None = Field(None, ge=0)
 
 
-class GenerationInfo(BaseModel):
+class Kind(Enum):
+    repetition_detected = "repetition_detected"
+
+
+class Part(Enum):
+    text = "text"
+    reasoning = "reasoning"
+
+
+class Interruption(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    backend_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    model: str | None = None
-    finish_reason: str | None = None
-    usage: Usage | None = None
-    duration_ms: int | None = Field(None, ge=0)
+    kind: Kind = Field(..., description="Why generation was interrupted.")
+    part: Part = Field(..., description="Content part the detection triggered on.")
+    sample: str = Field(
+        ...,
+        description=(
+            "Nonempty sample of one copy of t"
+            "he repeating fragment, at most 8"
+            "0 Unicode code points, preservin"
+            "g its original text."
+        ),
+        min_length=1,
+    )
+    turn_id: str | None = Field(
+        None,
+        description=(
+            "Id of the originating turn, when"
+            " known. Embedded by the HTTP run"
+            "time; absent or null elsewhere."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class Author(BaseModel):
@@ -65,6 +91,33 @@ class Author(BaseModel):
     )
     kind: str = Field(..., min_length=1)
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class GenerationInfo(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    backend_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    model: str | None = None
+    finish_reason: str | None = Field(
+        None,
+        description=(
+            "Finish reason of the generation."
+            " `interrupted` marks a generatio"
+            "n stopped by the harness."
+        ),
+    )
+    usage: Usage | None = None
+    duration_ms: int | None = Field(None, ge=0)
+    interruption: Interruption | None = Field(
+        None,
+        description=(
+            "Structured interruption record ("
+            "finish_reason `interrupted` only"
+            "); omitted for ordinary generati"
+            "ons."
+        ),
+    )
 
 
 class UserMessage(BaseModel):

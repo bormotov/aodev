@@ -14,6 +14,7 @@ from aodev_core.domain import (
     DEFAULT_MEMORY_QUERY,
     Agent,
     AgentConfig,
+    AssistantMessage,
     Author,
     BackendStatus,
     Capabilities,
@@ -425,6 +426,37 @@ class TurnStore(Protocol):
 
         Terminal turns are unchanged, and durably suspended turns — waiting for
         an answer or holding one until resumption — remain active."""
+        ...
+
+
+@runtime_checkable
+class InterruptionStore(Protocol):
+    """Atomically commits a repetition-interrupted turn.
+
+    One guarded operation appends the interrupted partial message and records
+    the turn as failed, so a committed interruption is observed exactly once
+    and a competing terminal transition can never split the two writes.
+    """
+
+    async def finalize_interruption(
+        self,
+        turn_id: str,
+        *,
+        session_id: str,
+        message: AssistantMessage,
+        expected_count: int,
+        detail: str,
+        finished_at: str | None = None,
+        source: Author | None = None,
+    ) -> bool:
+        """Append ``message`` and fail the turn in one guarded commit.
+
+        Returns True when this call committed both writes. Returns False when
+        the turn is unknown, belongs to another session, or is already
+        terminal — no write is applied in that case. A message position that
+        is not ``expected_count`` raises the documented conflict error, and a
+        storage failure rolls both writes back.
+        """
         ...
 
 

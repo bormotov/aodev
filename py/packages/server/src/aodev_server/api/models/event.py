@@ -15,6 +15,7 @@ class Type(Enum):
     model_requested = "model.requested"
     model_delta = "model.delta"
     model_responded = "model.responded"
+    model_interrupted = "model.interrupted"
     tool_called = "tool.called"
     tool_returned = "tool.returned"
     turn_finished = "turn.finished"
@@ -93,15 +94,35 @@ class Usage(BaseModel):
     completion_tokens: int | None = Field(None, ge=0)
 
 
-class GenerationInfo(BaseModel):
+class Kind(Enum):
+    repetition_detected = "repetition_detected"
+
+
+class Interruption(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    backend_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    model: str | None = None
-    finish_reason: str | None = None
-    usage: Usage | None = None
-    duration_ms: int | None = Field(None, ge=0)
+    kind: Kind = Field(..., description="Why generation was interrupted.")
+    part: Part = Field(..., description="Content part the detection triggered on.")
+    sample: str = Field(
+        ...,
+        description=(
+            "Nonempty sample of one copy of t"
+            "he repeating fragment, at most 8"
+            "0 Unicode code points, preservin"
+            "g its original text."
+        ),
+        min_length=1,
+    )
+    turn_id: str | None = Field(
+        None,
+        description=(
+            "Id of the originating turn, when"
+            " known. Embedded by the HTTP run"
+            "time; absent or null elsewhere."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class UserMessage(BaseModel):
@@ -115,19 +136,6 @@ class UserMessage(BaseModel):
     author: Author
 
 
-class AssistantMessage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    role: Literal["assistant"]
-    content: list[TextPart | ReasoningPart | UnknownPart]
-    created_at: AwareDatetime | None = None
-    tool_calls: list[ToolCall1] | None = None
-    generation: GenerationInfo | None = None
-    author: Author
-
-
 class ToolMessage(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -138,10 +146,6 @@ class ToolMessage(BaseModel):
     created_at: AwareDatetime | None = None
     tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     author: Author
-
-
-class Message(RootModel[UserMessage | AssistantMessage | ToolMessage]):
-    root: UserMessage | AssistantMessage | ToolMessage = Field(..., title="Message")
 
 
 class Mode(Enum):
@@ -198,7 +202,23 @@ class Turn(BaseModel):
         ..., description=("Turn status. Exactly one terminal status when not running.")
     )
     reason: str | None = Field(
-        None, description=("Machine-readable failure reason (failed turns only).")
+        None,
+        description=(
+            "Machine-readable failure reason "
+            "(failed turns only). Known reaso"
+            "ns: backend_error, tool_error, s"
+            "ession_not_found, max_steps_exce"
+            "eded, session_conflict, storage_"
+            "error, event_limit_exceeded, rep"
+            "etition_detected, server_shutdow"
+            "n, server_restarted. `repetition"
+            "_detected` reports generation st"
+            "opped by stream repetition detec"
+            "tion; `detail` carries human-rea"
+            "dable context with no backend er"
+            "ror kind. Tolerate unknown reaso"
+            "ns."
+        ),
     )
     error_kind: str | None = Field(
         None, description=("Machine-readable backend error kind (failed turns only).")
@@ -213,22 +233,23 @@ class Turn(BaseModel):
             "eason mapping: configured memory"
             " implementation for errors raise"
             "d by recall; the turn agent for "
-            "backend_error and max_steps_exce"
-            "eded; the resolved tool for invo"
-            "cation tool_error; runtime tool-"
-            "registry for lookup tool_error; "
-            "runtime session-store for sessio"
-            "n_not_found, session_conflict, a"
-            "nd session-store storage_error; "
-            "runtime turn-store for turn-stor"
-            "e storage_error; and runtime tur"
-            "n-runner for general storage_err"
-            "or, event_limit_exceeded, server"
-            "_shutdown, and server_restarted."
-            " Runtime ids are stable across p"
-            "rocesses and deployments. Older "
-            "failed turns may omit source; ot"
-            "her statuses omit it."
+            "backend_error, max_steps_exceede"
+            "d, and repetition_detected; the "
+            "resolved tool for invocation too"
+            "l_error; runtime tool-registry f"
+            "or lookup tool_error; runtime se"
+            "ssion-store for session_not_foun"
+            "d, session_conflict, and session"
+            "-store storage_error; runtime tu"
+            "rn-store for turn-store storage_"
+            "error; and runtime turn-runner f"
+            "or general storage_error, event_"
+            "limit_exceeded, server_shutdown,"
+            " and server_restarted. Runtime i"
+            "ds are stable across processes a"
+            "nd deployments. Older failed tur"
+            "ns may omit source; other status"
+            "es omit it."
         ),
     )
     started_at: AwareDatetime = Field(..., description="Turn start time, RFC 3339 UTC.")
@@ -241,6 +262,50 @@ class Turn(BaseModel):
     overrides: Overrides | None = Field(
         None, description=("Per-turn overrides applied to this turn only.")
     )
+
+
+class GenerationInfo(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    backend_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    model: str | None = None
+    finish_reason: str | None = Field(
+        None,
+        description=(
+            "Finish reason of the generation."
+            " `interrupted` marks a generatio"
+            "n stopped by the harness."
+        ),
+    )
+    usage: Usage | None = None
+    duration_ms: int | None = Field(None, ge=0)
+    interruption: Interruption | None = Field(
+        None,
+        description=(
+            "Structured interruption record ("
+            "finish_reason `interrupted` only"
+            "); omitted for ordinary generati"
+            "ons."
+        ),
+    )
+
+
+class AssistantMessage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["assistant"]
+    content: list[TextPart | ReasoningPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+    tool_calls: list[ToolCall1] | None = None
+    generation: GenerationInfo | None = None
+    author: Author
+
+
+class Message(RootModel[UserMessage | AssistantMessage | ToolMessage]):
+    root: UserMessage | AssistantMessage | ToolMessage = Field(..., title="Message")
 
 
 class Question(BaseModel):
@@ -303,7 +368,11 @@ class TurnEvent(BaseModel):
     )
     step: int | None = Field(
         None,
-        description=("Backend step number (model.requested, model.delta, model.responded)."),
+        description=(
+            "Backend step number (model.reque"
+            "sted, model.delta, model.respond"
+            "ed, model.interrupted)."
+        ),
         ge=1,
     )
     part: Part | None = Field(None, description="Content part type (model.delta only).")
@@ -319,6 +388,14 @@ class TurnEvent(BaseModel):
         None, description=("Attributable failure source (turn.failed only), equal to turn.source.")
     )
     message: Message | None = Field(None, description="Assistant or tool message for the event.")
+    message_id: str | None = Field(
+        None,
+        description=("Id of the preserved partial assistant message (model.interrupted only)."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    interruption: Interruption | None = Field(
+        None, description=("Structured interruption record (model.interrupted only).")
+    )
     tool_call: ToolCall | None = Field(None, description="The tool call (tool.called only).")
     tool_call_id: str | None = Field(
         None,

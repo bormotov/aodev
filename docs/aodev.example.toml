@@ -51,6 +51,17 @@ n_gpu_layers = -1
 # System default for the agent memory save pass. AODEV_MEMORY_SAVE_ON_EVENTS overrides it.
 # save_on_events = false
 
+# Streamed repetition detection thresholds. The harness stops a generation that
+# repeats one exact fragment of at least min_fragment_length Unicode code points
+# for repeat_count consecutive copies, keeps the partial message and publishes
+# model.interrupted. Defaults are 128 and 8; valid ranges are 1-4096 and 2-32.
+# AODEV_REPETITION_DETECTION_MIN_FRAGMENT_LENGTH and
+# AODEV_REPETITION_DETECTION_REPEAT_COUNT override file settings, and managed
+# edits take effect after restart.
+# [repetition_detection]
+# min_fragment_length = 128
+# repeat_count = 8
+
 # HTTP API server settings. The server binds loopback by default and refuses a
 # non-loopback bind when authentication is disabled.
 [server]

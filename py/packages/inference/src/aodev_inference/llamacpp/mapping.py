@@ -81,7 +81,12 @@ def chunks_from_message(
     message: Mapping[str, Any],
     ids: IdGenerator,
 ) -> list[CompletionChunk]:
-    """Convert one llama.cpp response message to text and tool-call chunks."""
+    """Convert one completed llama.cpp response message to chunks.
+
+    The input is a finished response rather than a live stream, so the text
+    delta it produces leaves ``incremental`` unset and repetition detection
+    skips it.
+    """
 
     chunks: list[CompletionChunk] = []
     content = message.get("content")

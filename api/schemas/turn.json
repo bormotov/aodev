@@ -23,7 +23,7 @@
     },
     "reason": {
       "type": ["string", "null"],
-      "description": "Machine-readable failure reason (failed turns only)."
+      "description": "Machine-readable failure reason (failed turns only). Known reasons: backend_error, tool_error, session_not_found, max_steps_exceeded, session_conflict, storage_error, event_limit_exceeded, repetition_detected, server_shutdown, server_restarted. `repetition_detected` reports generation stopped by stream repetition detection; `detail` carries human-readable context with no backend error kind. Tolerate unknown reasons."
     },
     "error_kind": {
       "type": ["string", "null"],
@@ -35,7 +35,7 @@
     },
     "source": {
       "$ref": "message.json#/$defs/Author",
-      "description": "Source follows the API failure reason mapping: configured memory implementation for errors raised by recall; the turn agent for backend_error and max_steps_exceeded; the resolved tool for invocation tool_error; runtime tool-registry for lookup tool_error; runtime session-store for session_not_found, session_conflict, and session-store storage_error; runtime turn-store for turn-store storage_error; and runtime turn-runner for general storage_error, event_limit_exceeded, server_shutdown, and server_restarted. Runtime ids are stable across processes and deployments. Older failed turns may omit source; other statuses omit it."
+      "description": "Source follows the API failure reason mapping: configured memory implementation for errors raised by recall; the turn agent for backend_error, max_steps_exceeded, and repetition_detected; the resolved tool for invocation tool_error; runtime tool-registry for lookup tool_error; runtime session-store for session_not_found, session_conflict, and session-store storage_error; runtime turn-store for turn-store storage_error; and runtime turn-runner for general storage_error, event_limit_exceeded, server_shutdown, and server_restarted. Runtime ids are stable across processes and deployments. Older failed turns may omit source; other statuses omit it."
     },
     "started_at": {
       "type": "string",

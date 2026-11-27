@@ -8,6 +8,8 @@ import pytest
 from aodev_core.domain import (
     CompletionRequest,
     Done,
+    ReasoningDelta,
+    TextDelta,
     TextPart,
     ToolCall,
     ToolMessage,
@@ -34,6 +36,19 @@ def test_conformance_echo_is_at_least_two_deltas() -> None:
     assert len(deltas) >= 2
     assert "".join(c.text for c in deltas) == "hello world"
     assert any(type(c).__name__ == "Done" for c in chunks)
+
+
+def test_conformance_echo_deltas_bypass_repetition_detection() -> None:
+    """The echo reply is computed up front, so it never reaches the detector."""
+    chunks = asyncio.run(_chunks(ConformanceBackend(), "hello world"))
+    deltas = [c for c in chunks if isinstance(c, TextDelta)]
+    assert deltas
+    assert all(delta.incremental is False for delta in deltas)
+
+    thinking = asyncio.run(_chunks(ConformanceBackend(), "/think private"))
+    reasoning = [c for c in thinking if isinstance(c, ReasoningDelta)]
+    assert reasoning
+    assert all(delta.incremental is False for delta in reasoning)
 
 
 def test_conformance_thinking_precedes_reply() -> None:

@@ -26,6 +26,7 @@ from aodev_core.domain import (
     CompletionRequest,
     Done,
     GenerationInfo,
+    Interruption,
     MemoryToolName,
     Message,
     ReasoningDelta,
@@ -53,6 +54,7 @@ from aodev_core.events import (
     AgentEvent,
     MemoryRecalled,
     ModelDelta,
+    ModelInterrupted,
     ModelRequested,
     ModelResponded,
     ToolCalled,
@@ -80,6 +82,13 @@ from aodev_core.protocols import (
     SessionStore,
     Tool,
     ToolRegistry,
+)
+from aodev_core.repetition import (
+    DEFAULT_MIN_FRAGMENT_LENGTH,
+    DEFAULT_REPEAT_COUNT,
+    RepetitionDetection,
+    RepetitionDetector,
+    validate_repetition_settings,
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.tools import LoadSkillTool, NativeToolExecutor
@@ -115,16 +124,29 @@ class AgentLoop:
         memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
         workspace_id: str | None = None,
         memory_tools_service: MemoryService | None = None,
+        repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
+        repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
     ) -> None:
+        validate_repetition_settings(repetition_min_fragment_length, repetition_repeat_count)
         self._backend = backend
         self._sessions = sessions
         self._memory = memory
         self._memory_digest_budget_bytes = memory_digest_budget_bytes
         self._workspace_id = workspace_id
         self._memory_tools_service = memory_tools_service
+        self._repetition_min_fragment_length = int(repetition_min_fragment_length)
+        self._repetition_repeat_count = int(repetition_repeat_count)
         self._tools = tools
         self._clock = clock or SystemClock()
         self._ids = ids or Uuid4IdGenerator()
+
+    def _new_detector(self) -> RepetitionDetector:
+        """A fresh detector for one model request (a new completion never
+        continues a run from the previous one)."""
+        return RepetitionDetector(
+            min_fragment_length=self._repetition_min_fragment_length,
+            repeat_count=self._repetition_repeat_count,
+        )
 
     async def run(
         self,
@@ -369,6 +391,7 @@ class AgentLoop:
                 return
 
             accumulator = CompletionAccumulator()
+            detector = self._new_detector()
             try:
                 async with aclosing(
                     self._backend.stream(
@@ -382,12 +405,53 @@ class AgentLoop:
                 ) as chunks:
                     async for chunk in chunks:
                         if isinstance(chunk, (TextDelta, ReasoningDelta)):
+                            part = "reasoning" if isinstance(chunk, ReasoningDelta) else "text"
+                            detection = (
+                                detector.feed(part, chunk.text) if chunk.incremental else None
+                            )
+                            if not chunk.incremental:
+                                # Completed output wrapped in deltas starts a
+                                # fresh run instead of extending one.
+                                detector.reset()
+                            if detection is not None:
+                                # Keep only the prefix through the confirming
+                                # character; the rest of the delta is dropped.
+                                kept = chunk.text[: detection.end - detector.consumed]
+                                if kept:
+                                    yield ModelDelta(
+                                        step=steps, text=kept, author=author, part=part
+                                    )
+                                    accumulator.add(
+                                        ReasoningDelta(kept)
+                                        if part == "reasoning"
+                                        else TextDelta(kept)
+                                    )
+                                partial_parts, _ = accumulator.partial()
+                                interrupted, failed = self._interruption_events(
+                                    log=log,
+                                    agent=agent,
+                                    author=author,
+                                    steps=steps,
+                                    started=started,
+                                    expected_count=expected_count,
+                                    detection=detection,
+                                    content=partial_parts,
+                                )
+                                yield interrupted
+                                yield failed
+                                return
                             yield ModelDelta(
                                 step=steps,
                                 text=chunk.text,
                                 author=author,
-                                part="reasoning" if isinstance(chunk, ReasoningDelta) else "text",
+                                part=part,
                             )
+                            accumulator.add(chunk)
+                            continue
+                        if isinstance(chunk, ToolCallChunk):
+                            # A tool call ends the current run: buffered calls
+                            # and earlier text never combine across it.
+                            detector.reset()
                         accumulator.add(chunk)
                 completion = accumulator.completion()
             except BackendError as exc:
@@ -617,6 +681,7 @@ class AgentLoop:
         executor = NativeToolExecutor()
         done: Done | None = None
         segment: list[TextPart | ReasoningPart] = []
+        detector = self._new_detector()
         try:
             async with aclosing(
                 self._backend.stream(
@@ -641,6 +706,36 @@ class AgentLoop:
                             continue
                         if isinstance(chunk, (TextDelta, ReasoningDelta)):
                             is_reasoning = isinstance(chunk, ReasoningDelta)
+                            part = "reasoning" if is_reasoning else "text"
+                            detection = (
+                                detector.feed(part, chunk.text) if chunk.incremental else None
+                            )
+                            if not chunk.incremental:
+                                detector.reset()
+                            if detection is not None:
+                                kept = chunk.text[: detection.end - detector.consumed]
+                                if kept:
+                                    segment.append(
+                                        ReasoningPart(kept) if is_reasoning else TextPart(kept)
+                                    )
+                                    yield ModelDelta(
+                                        step=steps, text=kept, author=author, part=part
+                                    )
+                                interrupted, failed = self._interruption_events(
+                                    log=log,
+                                    agent=agent,
+                                    author=author,
+                                    steps=steps,
+                                    started=started,
+                                    expected_count=expected_count,
+                                    detection=detection,
+                                    content=segment,
+                                )
+                                # Returning runs the finally below: blocked SDK
+                                # callbacks are released before the stream closes.
+                                yield interrupted
+                                yield failed
+                                return
                             segment.append(
                                 ReasoningPart(chunk.text) if is_reasoning else TextPart(chunk.text)
                             )
@@ -648,7 +743,7 @@ class AgentLoop:
                                 step=steps,
                                 text=chunk.text,
                                 author=author,
-                                part="reasoning" if is_reasoning else "text",
+                                part=part,
                             )
                             continue
                         if not isinstance(chunk, ToolCallChunk):
@@ -656,6 +751,7 @@ class AgentLoop:
                                 BackendErrorKind.BAD_RESPONSE,
                                 f"unexpected chunk type {type(chunk).__name__}",
                             )
+                        detector.reset()
                         call = chunk.call
                         assistant = AssistantMessage(
                             id=self._ids.new_id(),
@@ -859,3 +955,52 @@ class AgentLoop:
             error_kind.value if error_kind else None,
         )
         return TurnFailed(reason=reason, detail=detail, error_kind=error_kind, source=source)
+
+    def _interruption_events(
+        self,
+        *,
+        log,
+        agent: AgentConfig,
+        author: Author,
+        steps: int,
+        started: datetime,
+        expected_count: int,
+        detection: RepetitionDetection,
+        content: Sequence[TextPart | ReasoningPart],
+    ) -> tuple[ModelInterrupted, TurnFailed]:
+        """Build the interruption result and the single terminal failure.
+
+        The partial message is not appended: the consumer persists it at the
+        guarded ``expected_count`` position, so a runtime can commit it
+        together with the turn outcome. The sample stays out of logs and out
+        of the failure detail.
+        """
+        message = AssistantMessage(
+            id=self._ids.new_id(),
+            content=tuple(content),
+            author=author,
+            generation=GenerationInfo(
+                backend_id=agent.backend_id,
+                finish_reason="interrupted",
+                duration_ms=self._elapsed_ms(started),
+                interruption=Interruption(
+                    kind="repetition_detected",
+                    part=detection.part,
+                    sample=detection.sample,
+                ),
+            ),
+        )
+        detail = (
+            f"stopped after {self._repetition_repeat_count} consecutive copies of a "
+            f"{detection.unit_length}-character fragment"
+        )
+        log.info(
+            "generation interrupted reason=repetition_detected step={} part={} unit_length={}",
+            steps,
+            detection.part,
+            detection.unit_length,
+        )
+        return (
+            ModelInterrupted(step=steps, message=message, expected_count=expected_count),
+            self._failure(log, TurnFailureReason.REPETITION_DETECTED, detail, source=author),
+        )

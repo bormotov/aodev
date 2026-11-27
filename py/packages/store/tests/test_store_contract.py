@@ -19,8 +19,10 @@ from aodev_core.domain import (
     AssistantMessage,
     Author,
     GenerationInfo,
+    Interruption,
     ReasoningPart,
     SessionSummary,
+    SystemMessage,
     TextPart,
     ToolCall,
     ToolMessage,
@@ -685,6 +687,202 @@ async def test_author_survives_alongside_typed_content_and_linkage(
     assert assistant.generation == GenerationInfo(backend_id="stub", model="stub-model")
     assert tool.author == TOOL_AUTHOR
     assert tool.tool_call_id == "call-1"
+
+
+async def test_interrupted_assistant_message_round_trips(session_store: SessionStore) -> None:
+    session = await _create(session_store)
+    interruption = Interruption(
+        kind="repetition_detected", part="reasoning", sample="| row | value |"
+    )
+    partial = (ReasoningPart("| row | value |" * 9), TextPart("stopped"))
+    await session_store.append(
+        session.id,
+        [
+            UserMessage(id="m-1", content=(TextPart("go"),), author=HUMAN_AUTHOR),
+            AssistantMessage(
+                id="m-2",
+                content=partial,
+                generation=GenerationInfo(
+                    backend_id="stub",
+                    finish_reason="interrupted",
+                    interruption=interruption,
+                ),
+                author=AGENT_AUTHOR,
+            ),
+        ],
+        expected_count=0,
+    )
+
+    stored = await session_store.get(session.id)
+    assistant = stored.messages[1]
+    assert assistant.content == partial
+    generation = assistant.generation
+    assert generation is not None
+    assert generation.finish_reason == "interrupted"
+    assert generation.interruption == interruption
+    assert generation.model is None
+    assert generation.usage is None
+
+    # The same record is served through paginated reads.
+    first = await session_store.list_messages(session.id, limit=1)
+    assert first.items[0].id == "m-1"
+    second = await session_store.list_messages(session.id, limit=10, cursor=first.cursor)
+    assert second.items[0].id == "m-2"
+    assert second.items[0].generation == generation
+
+
+def _interrupted_partial(message_id: str = "m-2") -> AssistantMessage:
+    return AssistantMessage(
+        id=message_id,
+        content=(TextPart("partial answer"),),
+        generation=GenerationInfo(
+            backend_id="stub",
+            finish_reason="interrupted",
+            interruption=Interruption(kind="repetition_detected", part="text", sample="abcd"),
+        ),
+        author=AGENT_AUTHOR,
+    )
+
+
+async def _prepared_store(session_store, *, turn_id: str = "turn-1"):
+    session = await _create(session_store)
+    await session_store.append(
+        session.id,
+        [UserMessage(id="m-1", content=(TextPart("go"),), author=HUMAN_AUTHOR)],
+        expected_count=0,
+    )
+    await session_store.create_turn(
+        Turn(id=turn_id, session_id=session.id, status="running", started_at="2026-11-11T15:30:00Z")
+    )
+    return session
+
+
+async def test_finalize_interruption_commits_both_writes_once(session_store) -> None:
+    session = await _prepared_store(session_store)
+
+    committed = await session_store.finalize_interruption(
+        "turn-1",
+        session_id=session.id,
+        message=_interrupted_partial(),
+        expected_count=1,
+        detail="stopped after 8 copies of a 128-character fragment",
+        finished_at="2026-11-11T15:31:00Z",
+        source=AGENT_AUTHOR,
+    )
+    assert committed is True
+
+    stored = await session_store.get(session.id)
+    assert [item.id for item in stored.messages] == ["m-1", "m-2"]
+    assert stored.messages[1].generation == GenerationInfo(
+        backend_id="stub",
+        finish_reason="interrupted",
+        interruption=Interruption(kind="repetition_detected", part="text", sample="abcd"),
+    )
+    turn = await session_store.get_turn("turn-1")
+    assert turn is not None
+    assert turn.status == "failed"
+    assert turn.reason == "repetition_detected"
+    assert turn.error_kind is None
+    assert turn.detail == "stopped after 8 copies of a 128-character fragment"
+    assert turn.finished_at == "2026-11-11T15:31:00Z"
+    assert turn.source == AGENT_AUTHOR
+
+    # A retried finalization is observed once: no second message, no new outcome.
+    retried = await session_store.finalize_interruption(
+        "turn-1",
+        session_id=session.id,
+        message=_interrupted_partial(),
+        expected_count=1,
+        detail="stopped after 8 copies of a 128-character fragment",
+        finished_at="2026-11-11T15:32:00Z",
+        source=AGENT_AUTHOR,
+    )
+    assert retried is False
+    stored = await session_store.get(session.id)
+    assert [item.id for item in stored.messages] == ["m-1", "m-2"]
+    turn = await session_store.get_turn("turn-1")
+    assert turn.finished_at == "2026-11-11T15:31:00Z"
+    # A competing terminal transition cannot overwrite the outcome either.
+    assert not await session_store.finish_turn("turn-1", status="cancelled")
+
+
+async def test_finalize_interruption_rejects_a_stale_position(session_store) -> None:
+    session = await _prepared_store(session_store)
+
+    with pytest.raises(SessionConflict):
+        await session_store.finalize_interruption(
+            "turn-1",
+            session_id=session.id,
+            message=_interrupted_partial(),
+            expected_count=7,
+            detail="stale",
+            source=AGENT_AUTHOR,
+        )
+
+    stored = await session_store.get(session.id)
+    assert [item.id for item in stored.messages] == ["m-1"]
+    turn = await session_store.get_turn("turn-1")
+    assert turn is not None and turn.status == "running"
+
+
+async def test_finalize_interruption_yields_to_a_committed_terminal_turn(
+    session_store,
+) -> None:
+    session = await _prepared_store(session_store)
+    assert await session_store.finish_turn(
+        "turn-1", status="cancelled", finished_at="2026-11-11T15:31:00Z"
+    )
+
+    committed = await session_store.finalize_interruption(
+        "turn-1",
+        session_id=session.id,
+        message=_interrupted_partial(),
+        expected_count=1,
+        detail="repetition detected",
+        source=AGENT_AUTHOR,
+    )
+
+    assert committed is False
+    stored = await session_store.get(session.id)
+    assert [item.id for item in stored.messages] == ["m-1"]
+    turn = await session_store.get_turn("turn-1")
+    assert turn is not None and turn.status == "cancelled"
+
+
+async def test_finalize_interruption_requires_the_turns_own_session(session_store) -> None:
+    await _prepared_store(session_store)
+
+    committed = await session_store.finalize_interruption(
+        "turn-1",
+        session_id="some-other-session",
+        message=_interrupted_partial(),
+        expected_count=1,
+        detail="repetition detected",
+        source=AGENT_AUTHOR,
+    )
+
+    assert committed is False
+    turn = await session_store.get_turn("turn-1")
+    assert turn is not None and turn.status == "running"
+
+
+async def test_finalize_interruption_rolls_back_a_rejected_message(session_store) -> None:
+    session = await _prepared_store(session_store)
+
+    with pytest.raises(ValueError):
+        await session_store.finalize_interruption(
+            "turn-1",
+            session_id=session.id,
+            message=SystemMessage(id="m-2", content=(TextPart("nope"),)),  # type: ignore[arg-type]
+            expected_count=1,
+            detail="repetition detected",
+            source=AGENT_AUTHOR,
+        )
+
+    stored = await session_store.get(session.id)
+    assert [item.id for item in stored.messages] == ["m-1"]
+    turn = await session_store.get_turn("turn-1")
+    assert turn is not None and turn.status == "running"
 
 
 async def test_messages_without_an_author_stay_without_one(

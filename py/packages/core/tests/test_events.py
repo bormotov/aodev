@@ -109,6 +109,7 @@ def test_failure_reasons_are_exact() -> None:
         "session_conflict",
         "storage_error",
         "event_limit_exceeded",
+        "repetition_detected",
         "server_shutdown",
         "server_restarted",
     }

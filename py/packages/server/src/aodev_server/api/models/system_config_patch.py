@@ -50,6 +50,35 @@ class Logging(BaseModel):
     level: str | None = None
 
 
+class RepetitionDetection(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    min_fragment_length: int | None = Field(
+        None,
+        description=(
+            "Minimum length in Unicode code p"
+            "oints of the shortest repeating "
+            "unit. Default 128; range 1-4096."
+            " Null removes the managed settin"
+            "g."
+        ),
+        ge=1,
+        le=4096,
+    )
+    repeat_count: int | None = Field(
+        None,
+        description=(
+            "Number of consecutive exact copi"
+            "es that trigger an interruption."
+            " Default 8; range 2-32. Null rem"
+            "oves the managed setting."
+        ),
+        ge=2,
+        le=32,
+    )
+
+
 class WebPalette(Enum):
     blue = "blue"
     brown = "brown"
@@ -151,6 +180,7 @@ class SystemConfigPatch(BaseModel):
     storage: Storage | None = None
     memory: Memory | None = None
     logging: Logging | None = None
+    repetition_detection: RepetitionDetection | None = None
     server: Server | None = None
     workspace: Workspace | None = None
     disk_skills: DiskSkills | None = None

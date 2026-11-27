@@ -60,6 +60,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "memory",
         "memory-scope-filter",
         "memory-write-v2",
+        "stream-repetition-detection",
         "user-input",
     }
     for cap in body["capabilities"]:

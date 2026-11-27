@@ -125,7 +125,8 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "Finish reason of the generation. `interrupted` marks a generation stopped by the harness."
         },
         "usage": {
           "anyOf": [
@@ -143,6 +144,56 @@
             "null"
           ],
           "minimum": 0
+        },
+        "interruption": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Interruption"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Structured interruption record (finish_reason `interrupted` only); omitted for ordinary generations."
+        }
+      },
+      "additionalProperties": false
+    },
+    "Interruption": {
+      "type": "object",
+      "required": [
+        "kind",
+        "part",
+        "sample"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "repetition_detected"
+          ],
+          "description": "Why generation was interrupted."
+        },
+        "part": {
+          "type": "string",
+          "enum": [
+            "text",
+            "reasoning"
+          ],
+          "description": "Content part the detection triggered on."
+        },
+        "sample": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Nonempty sample of one copy of the repeating fragment, at most 80 Unicode code points, preserving its original text."
+        },
+        "turn_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Id of the originating turn, when known. Embedded by the HTTP runtime; absent or null elsewhere."
         }
       },
       "additionalProperties": false
