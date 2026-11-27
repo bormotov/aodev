@@ -1518,3 +1518,302 @@ async def test_duplicate_wakeups_accept_exactly_one_result(tmp_path):
 
     await runner2.shutdown(grace_seconds=0)
     await reopened.aclose()
+
+
+# -- user input publication and parked-turn cancellation ------------------
+
+
+class ScriptedAskBackend:
+    """Yields each scripted completion in order, tool calls included."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
+    def __init__(self, *completions: Completion) -> None:
+        self._completions = list(completions)
+        self.calls = 0
+
+    async def stream(self, request):
+        self.calls += 1
+        if not self._completions:
+            yield Done()
+            return
+        completion = self._completions.pop(0)
+        for call in completion.tool_calls:
+            yield ToolCallChunk(call)
+        if completion.content:
+            yield TextDelta(completion.content)
+        yield Done()
+
+
+def _answer_for(checkpoint) -> UserInputAnswer:
+    return UserInputAnswer(
+        request_id=checkpoint.request.id,
+        answers=tuple(
+            TextAnswer(question_id=question.id, text="staging")
+            for question in checkpoint.request.questions
+        ),
+    )
+
+
+async def _read_events(runner, turn_id: str) -> list:
+    events = []
+    async for item in runner.stream_events(turn_id, None):
+        if item is None:
+            continue
+        _seq, event = item
+        events.append(event)
+    return events
+
+
+async def _read_until(runner, turn_id: str, predicate, heartbeat: float = 15.0) -> list:
+    """Collect (seq, event) pairs up to and including the first match."""
+    items = []
+    stream = runner.stream_events(turn_id, None, heartbeat=heartbeat)
+    try:
+        while True:
+            item = await asyncio.wait_for(stream.__anext__(), timeout=5)
+            if item is None:
+                continue
+            items.append(item)
+            if predicate(item[1]):
+                return items
+    finally:
+        await stream.aclose()
+
+
+async def _wait_for_other_request(
+    runner, session_id: str, known_id: str, wait_timeout: float = 5.0
+):
+    """Wait until a pending request other than ``known_id`` is visible."""
+    deadline = asyncio.get_event_loop().time() + wait_timeout
+    while True:
+        checkpoint = await runner.get_user_input(session_id)
+        if checkpoint is not None and checkpoint.request.id != known_id:
+            return checkpoint
+        if asyncio.get_event_loop().time() > deadline:
+            raise AssertionError("the later wait did not become visible")
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_user_input_publication_order_identity_and_budget() -> None:
+    """Resolved turns publish requested/resolved in order across repeated waits."""
+    ask_first = ToolCall(id="ask-1", name="ask_user", arguments={"questions": [ASK_QUESTION]})
+    ask_second = ToolCall(id="ask-2", name="ask_user", arguments={"questions": [ASK_QUESTION]})
+    store = InMemorySessionStore()
+    backend = ScriptedAskBackend(
+        Completion(tool_calls=(ask_first,)),
+        Completion(tool_calls=(ask_second,)),
+        Completion(content="done"),
+    )
+    runner = _build_runner(store=store, backends={"stub": backend})
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    turn = await runner.start_turn(session.id, _user_message())
+
+    # First wait: publication then resolution.
+    first = await _wait_for_wait(runner, session.id)
+    assert await runner.submit_user_input(
+        session.id, turn.id, first.request.id, _answer_for(first), local_human_author()
+    )
+
+    # The same turn asks again: the later wait is addressable by its own id.
+    second = await _wait_for_other_request(runner, session.id, first.request.id)
+    assert second.request.id != first.request.id
+    assert await runner.submit_user_input(
+        session.id, turn.id, second.request.id, _answer_for(second), local_human_author()
+    )
+
+    final = await _wait_for_terminal(runner, turn.id)
+    assert final.status == "finished"
+    assert await runner.get_user_input(session.id) is None
+
+    events = await _read_events(runner, turn.id)
+    types = [event.type.value for event in events]
+    requested = [i for i, t in enumerate(types) if t == "user_input.requested"]
+    resolved = [i for i, t in enumerate(types) if t == "user_input.resolved"]
+    assert len(requested) == len(resolved) == 2
+    finished = [i for i, t in enumerate(types) if t == "turn.finished"]
+    assert len(finished) == 1
+    # Publication precedes its resolution, which precedes the next wait and
+    # the terminal event of the resumed turn.
+    assert requested[0] < resolved[0] < requested[1] < resolved[1] < finished[0]
+
+    # Each wait carries its own request id; the resolution names the outcome.
+    assert [events[i].request.id for i in requested] == [first.request.id, second.request.id]
+    assert [events[i].outcome.value for i in resolved] == ["answered", "answered"]
+
+    # The resumed turn keeps its identity and remaining step budget: the
+    # model requests continue at 3 and 5 rather than restarting at 1.
+    steps = [event.step for event in events if event.type.value == "model.requested"]
+    assert steps == [1, 3, 5]
+    assert all(event.turn_id == turn.id for event in events)
+
+
+@pytest.mark.asyncio
+async def test_cancel_turn_releases_a_parked_wait_with_terminal_event() -> None:
+    """cancelTurn on a waiting turn cancels durably and closes the stream."""
+    store = InMemorySessionStore()
+    backend = AskUserBackend(ASK_QUESTION)
+    runner = _build_runner(store=store, backends={"stub": backend})
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    turn = await runner.start_turn(session.id, _user_message())
+    checkpoint = await _wait_for_wait(runner, session.id)
+
+    cancelled = await runner.cancel_turn(turn.id)
+    assert cancelled is not None
+    assert cancelled.status == "cancelled"
+
+    # The session is released and the pending request invalidated.
+    assert await runner.active_turn_for_session(session.id) is None
+    assert await runner.get_user_input(session.id) is None
+    assert (
+        await runner.submit_user_input(
+            session.id,
+            turn.id,
+            checkpoint.request.id,
+            _answer_for(checkpoint),
+            local_human_author(),
+        )
+        is None
+    )
+
+    # The turn stream closes following turn.cancelled, after the request event.
+    events = await _read_events(runner, turn.id)
+    types = [event.type.value for event in events]
+    assert types[-1] == "turn.cancelled"
+    assert types.index("user_input.requested") < len(types) - 1
+    assert events[-1].turn.status.value == "cancelled"
+
+    # The recorded question stays in history with one closing result.
+    stored = await store.get(session.id)
+    ask_calls = [
+        call.id
+        for message in stored.messages
+        if message.role == "assistant"
+        for call in message.tool_calls
+        if call.name == "ask_user"
+    ]
+    linked = [
+        message
+        for message in stored.messages
+        if message.role == "tool" and message.tool_call_id in ask_calls
+    ]
+    assert len(ask_calls) == len(linked) == 1
+
+
+@pytest.mark.asyncio
+async def test_suspended_stream_stays_open_with_heartbeats() -> None:
+    """The event stream idles with heartbeats instead of closing while parked."""
+    store = InMemorySessionStore()
+    runner = _build_runner(store=store, backends={"stub": AskUserBackend(ASK_QUESTION)})
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    turn = await runner.start_turn(session.id, _user_message())
+    checkpoint = await _wait_for_wait(runner, session.id)
+
+    stream = runner.stream_events(turn.id, None, heartbeat=0.05)
+    parked = []
+    while True:
+        item = await asyncio.wait_for(stream.__anext__(), timeout=2)
+        if item is None:
+            break  # heartbeat: the stream stayed open during the wait
+        parked.append(item)
+    assert parked[-1][1].type.value == "user_input.requested"
+
+    # The same connection continues with the resolution and terminal event.
+    assert await runner.submit_user_input(
+        session.id, turn.id, checkpoint.request.id, _answer_for(checkpoint), local_human_author()
+    )
+    after = []
+    while True:
+        item = await asyncio.wait_for(stream.__anext__(), timeout=2)
+        if item is None:
+            continue
+        after.append(item[1])
+        if after[-1].type.value in {"turn.finished", "turn.failed", "turn.cancelled"}:
+            break
+    types = [event.type.value for event in after]
+    assert types[0] == "user_input.resolved"
+    assert types[-1] == "turn.finished"
+    await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_restarted_wait_expires_old_replay_and_streams_fresh_events(tmp_path) -> None:
+    """A restart discards old replay but keeps recovery and increasing ids."""
+    path = tmp_path / "sessions.db"
+    store = SqliteSessionStore(path)
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    runner = _build_runner(store=store, backends={"stub": AskUserBackend(ASK_QUESTION)})
+    turn = await runner.start_turn(session.id, _user_message())
+    checkpoint = await _wait_for_wait(runner, session.id)
+
+    # Capture the pre-restart cursor: the seq of the request event, which is
+    # the high-water mark reserved before it became available.
+    pre = await _read_until(
+        runner, turn.id, lambda event: event.type.value == "user_input.requested"
+    )
+    old_cursor = pre[-1][0]
+    assert old_cursor >= 1
+
+    # Restart with SQLite: pending checkpoint and session reservation recover.
+    await runner.shutdown(grace_seconds=0)
+    await store.aclose()
+    reopened = SqliteSessionStore(path)
+    runner2 = _build_runner(
+        store=reopened,
+        backends={"stub": ScriptedAskBackend(Completion(content="understood"))},
+    )
+    await runner2.start()
+
+    still = await runner2.get_user_input(session.id)
+    assert still is not None
+    assert still.phase is UserInputPhase.pending
+    assert still.request.id == checkpoint.request.id
+    active = await runner2.active_turn_for_session(session.id)
+    assert active is not None and active.id == turn.id
+
+    # Old replay expires: cursors inside the discarded range are refused
+    # before the response opens; the boundary cursor itself continues.
+    assert await runner2.expired_replay(turn.id, old_cursor - 1) is True
+    assert await runner2.expired_replay(turn.id, old_cursor) is False
+    assert await runner2.expired_replay(turn.id, 0) is False
+
+    # A fresh stream has nothing to replay from the old range: it waits on
+    # heartbeats until the next event.
+    fresh = []
+    stream = runner2.stream_events(turn.id, None, heartbeat=0.05)
+    try:
+        while True:
+            item = await asyncio.wait_for(stream.__anext__(), timeout=2)
+            if item is None:
+                break
+            fresh.append(item)
+    finally:
+        await stream.aclose()
+    assert fresh == []
+
+    # Resolving on the restarted process streams subsequent events with
+    # increasing ids above the persisted mark.
+    assert await runner2.submit_user_input(
+        session.id, turn.id, still.request.id, _answer_for(still), local_human_author()
+    )
+    final = await _wait_for_terminal(runner2, turn.id)
+    assert final.status == "finished"
+    post = []
+    stream = runner2.stream_events(turn.id, None, heartbeat=0.05)
+    try:
+        while True:
+            item = await asyncio.wait_for(stream.__anext__(), timeout=2)
+            if item is None:
+                continue
+            post.append(item)
+            if item[1].type.value in {"turn.finished", "turn.failed", "turn.cancelled"}:
+                break
+    finally:
+        await stream.aclose()
+    seqs = [seq for seq, _event in post]
+    assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
+    assert min(seqs) > old_cursor
+    types = [event.type.value for _seq, event in post]
+    assert "user_input.resolved" in types
+    await reopened.aclose()

@@ -96,6 +96,16 @@ class Session(BaseModel):
         description=("Id of the currently active turn, if any."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
+    waiting_for_user: bool | None = Field(
+        None,
+        description=(
+            "True while a structured input re"
+            "quest awaits the intended user o"
+            "n the active turn. Present when "
+            "the user-input capability is adv"
+            "ertised."
+        ),
+    )
     created_at: AwareDatetime = Field(..., description="Session creation time, RFC 3339 UTC.")
     updated_at: AwareDatetime = Field(..., description="Last update time, RFC 3339 UTC.")
     message_count: int = Field(..., description="Number of messages in the session history.", ge=0)

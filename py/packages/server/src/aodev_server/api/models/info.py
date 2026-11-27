@@ -32,6 +32,7 @@ class Capability(Enum):
     integrations = "integrations"
     agent_memory_tools = "agent-memory-tools"
     agent_memory_save_events = "agent-memory-save-events"
+    user_input = "user-input"
 
 
 class Info(BaseModel):
@@ -62,7 +63,9 @@ class Info(BaseModel):
             "sioned Memory write operations. "
             "Agent-memory-tools enables per-a"
             "gent selection of built-in memor"
-            "y tools."
+            "y tools. User-input enables stru"
+            "ctured user input discovery, ans"
+            "wer and dismissal."
         ),
     )
     active_workspace_id: str | None = Field(

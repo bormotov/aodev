@@ -1,5 +1,6 @@
 """Persistence and migration for durable user-input continuations."""
 
+import json
 import sqlite3
 
 import pytest
@@ -14,6 +15,7 @@ from aodev_core.domain import (
     UserMessage,
 )
 from aodev_core.user_input import (
+    UserInputOutcome,
     UserInputPhase,
     build_user_input_request,
     parse_user_input_submission,
@@ -61,9 +63,9 @@ def _answer(request):
     )
 
 
-async def _seed_turn(store):
+async def _seed_turn(store, turn_id: str = "turn-1", *, agent_name: str = "agent"):
     """Create a session whose running turn has committed the ask_user call."""
-    agent = await store.create_agent(Agent("agent", "Agent"))
+    agent = await store.create_agent(Agent(agent_name, agent_name))
     session = await store.create_for_agent(agent.id)
     await store.append(
         session.id,
@@ -83,7 +85,7 @@ async def _seed_turn(store):
     )
     await store.create_turn(
         Turn(
-            id="turn-1",
+            id=turn_id,
             session_id=session.id,
             status="running",
             backend_id="stub",
@@ -108,7 +110,7 @@ async def test_user_input_migration_preserves_transcript_and_turns(tmp_path, mon
         await store.aclose()
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 16
+    assert await store.schema_version() == 17
 
     stored = await store.get(session.id)
     assert [(message.id, message.role) for message in stored.messages] == [
@@ -207,3 +209,119 @@ async def test_continuation_stores_the_resume_payload(tmp_path, persistent):
         store = SqliteSessionStore(tmp_path / "sessions.db")
         assert (await store.get_user_input("turn-1")).continuation == {"version": 1, "step": 3}
         await store.aclose()
+
+
+async def test_resolution_records_migrate_and_survive_restart(tmp_path, monkeypatch):
+    path = tmp_path / "sessions.db"
+    pending_request = _request("req-1")
+    ready_request = _request("req-2")
+    with monkeypatch.context() as legacy:
+        legacy.setattr(sqlite_store, "SCHEMA_VERSION", 16)
+        legacy.setattr(
+            sqlite_store,
+            "MIGRATIONS",
+            tuple(item for item in sqlite_store.MIGRATIONS if item[0] < 17),
+        )
+        store = SqliteSessionStore(path)
+        pending_session, pending_call = await _seed_turn(
+            store, turn_id="turn-1", agent_name="pending-agent"
+        )
+        await store.publish_user_input(
+            "turn-1",
+            session_id=pending_session.id,
+            request=pending_request,
+            call_id=pending_call.id,
+            actor=local_human_author(),
+            history_position=2,
+        )
+        ready_session, ready_call = await _seed_turn(
+            store, turn_id="turn-2", agent_name="ready-agent"
+        )
+        await store.publish_user_input(
+            "turn-2",
+            session_id=ready_session.id,
+            request=ready_request,
+            call_id=ready_call.id,
+            actor=local_human_author(),
+            history_position=2,
+        )
+        # Complete the ready state exactly as the v16 layout stored it.
+        await store.aclose()
+        conn = sqlite3.connect(path)
+        conn.execute(
+            "UPDATE user_input_checkpoints SET phase = 'ready', answer_json = ? "
+            "WHERE turn_id = 'turn-2'",
+            (
+                json.dumps(
+                    {
+                        "request_id": ready_request.id,
+                        "answers": [
+                            {"question_id": ready_request.questions[0].id, "text": "staging"}
+                        ],
+                    }
+                ),
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+    store = SqliteSessionStore(path)
+    assert await store.schema_version() == 17
+
+    # Existing pending and ready checkpoints migrate intact.
+    pending = await store.get_user_input("turn-1")
+    assert pending.phase is UserInputPhase.pending
+    assert pending.request == pending_request
+    assert pending.outcome is None
+    ready = await store.get_user_input("turn-2")
+    assert ready.phase is UserInputPhase.ready
+    assert ready.request == ready_request
+    assert ready.outcome is UserInputOutcome.answered
+
+    # The ready checkpoint seeds resolution identity from its stored outcome.
+    seeded = await store.get_user_input_resolution(ready_session.id, ready_request.id)
+    assert seeded is not None
+    assert seeded.turn_id == "turn-2"
+    assert seeded.outcome is UserInputOutcome.answered
+    assert seeded.actor == local_human_author()
+    # An unknown request stays distinguishable from a resolved one.
+    assert await store.get_user_input_resolution(ready_session.id, "req-unknown") is None
+    await store.aclose()
+
+    # Resolved requests remain identifiable after restart, including a
+    # resolution written after the upgrade.
+    reopened = SqliteSessionStore(path)
+    reopened_record = await reopened.get_user_input_resolution(ready_session.id, ready_request.id)
+    assert reopened_record is not None
+    assert reopened_record.outcome is UserInputOutcome.answered
+    assert (
+        await reopened.dismiss_user_input(
+            "turn-1",
+            request_id=pending_request.id,
+            actor=local_human_author(),
+            producer=builtin_tool_author("ask_user"),
+        )
+        is not None
+    )
+    await reopened.aclose()
+
+    restarted = SqliteSessionStore(path)
+    record = await restarted.get_user_input_resolution(pending_session.id, pending_request.id)
+    assert record is not None
+    assert record.outcome is UserInputOutcome.dismissed
+    assert record.turn_id == "turn-1"
+    await restarted.aclose()
+
+    # The verified pre-upgrade backup carries both checkpoints and has no
+    # resolution records yet.
+    with sqlite3.connect(tmp_path / "sessions.db.bak-16") as backup:
+        assert backup.execute("PRAGMA user_version").fetchone() == (16,)
+        assert backup.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert backup.execute("SELECT COUNT(*) FROM user_input_checkpoints").fetchone() == (2,)
+        assert (
+            backup.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'user_input_resolutions'"
+            ).fetchone()
+            is None
+        )

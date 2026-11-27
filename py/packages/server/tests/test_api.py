@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 import tomllib
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -977,6 +978,7 @@ def test_get_info(client_and_store):
         "skills",
         "skill-references",
         "skill-installation",
+        "user-input",
     }
     assert body["active_workspace_id"] is None
 
@@ -2849,3 +2851,451 @@ def test_agent_memory_save_override_is_unavailable_without_runtime_memory_tools(
         json={"memory_save_on_events": None},
     )
     assert response.status_code == 400
+
+
+# -- user input (durable waits) ------------------------------------------
+
+ASK_QUESTIONS = [
+    {
+        "text": "Which environment?",
+        "mode": "single",
+        "options": [{"label": "Staging"}, {"label": "Production"}],
+    },
+    {
+        "text": "Which checks should run?",
+        "mode": "multiple",
+        "options": [{"label": "Unit"}, {"label": "Integration"}],
+    },
+]
+
+
+class AskUserBackend(FakeBackend):
+    """Yields an ask_user call for fresh turns, then plain text on resumes."""
+
+    async def stream(self, request):
+        self.calls += 1
+        if request.messages and request.messages[-1].role == "user":
+            yield ToolCallChunk(
+                ToolCall(
+                    id="ask-1",
+                    name="ask_user",
+                    arguments={"questions": ASK_QUESTIONS},
+                )
+            )
+            yield Done()
+            return
+        yield TextDelta("understood")
+        yield Done()
+
+
+def _user_input_client(**kwargs) -> TestClient:
+    return TestClient(_build_app(backends={"stub": AskUserBackend()}, **kwargs))
+
+
+def _start_ask_turn(client: TestClient, session_id: str, text: str = "go") -> str:
+    response = client.post(f"/v1/sessions/{session_id}/turns", json={"text": text})
+    assert response.status_code == 202, response.text
+    return response.json()["id"]
+
+
+def _wait_for_pending(client: TestClient, session_id: str, timeout: float = 5.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while True:
+        response = client.get(f"/v1/sessions/{session_id}/user-input")
+        assert response.status_code == 200, response.text
+        items = response.json()["items"]
+        if items:
+            return items[0]
+        if time.monotonic() > deadline:
+            raise AssertionError("pending wait did not become visible")
+        time.sleep(0.01)
+
+
+def _wait_for_turn_status(
+    client: TestClient, session_id: str, turn_id: str, status: str, timeout: float = 5.0
+) -> dict:
+    deadline = time.monotonic() + timeout
+    while True:
+        response = client.get(f"/v1/sessions/{session_id}/turns/{turn_id}")
+        assert response.status_code == 200, response.text
+        turn = response.json()
+        if turn["status"] == status:
+            return turn
+        if time.monotonic() > deadline:
+            raise AssertionError(f"turn did not reach {status}; last status {turn['status']!r}")
+        time.sleep(0.01)
+
+
+def test_user_input_capability_and_waiting_indicator() -> None:
+    client = _user_input_client()
+    assert "user-input" in client.get("/v1/info").json()["capabilities"]
+
+    session_id = _create_session(client)
+    # No wait yet: the indicator is false and the pending list is empty.
+    assert client.get(f"/v1/sessions/{session_id}").json()["waiting_for_user"] is False
+    listed = client.get("/v1/sessions").json()["items"][0]
+    assert listed["waiting_for_user"] is False
+    assert client.get(f"/v1/sessions/{session_id}/user-input").json()["items"] == []
+
+    turn_id = _start_ask_turn(client, session_id)
+    pending = _wait_for_pending(client, session_id)
+    assert pending["turn_id"] == turn_id
+    assert [question["mode"] for question in pending["questions"]] == ["single", "multiple"]
+    assert pending["questions"][0]["options"][0]["label"] == "Staging"
+
+    # Reload during the wait keeps the turn and flags the session.
+    detail = client.get(f"/v1/sessions/{session_id}").json()
+    assert detail["waiting_for_user"] is True
+    assert detail["active_turn_id"] == turn_id
+    listed = client.get("/v1/sessions").json()["items"][0]
+    assert listed["waiting_for_user"] is True
+    assert listed["active_turn_id"] == turn_id
+
+
+def test_user_input_answer_commits_and_resumes_the_turn() -> None:
+    client = _user_input_client()
+    session_id = _create_session(client)
+    turn_id = _start_ask_turn(client, session_id)
+    pending = _wait_for_pending(client, session_id)
+
+    response = client.post(
+        f"/v1/sessions/{session_id}/user-input/{pending['id']}/answer",
+        json={
+            "answers": [
+                {
+                    "question_id": pending["questions"][0]["id"],
+                    "option_ids": [pending["questions"][0]["options"][0]["id"]],
+                },
+                {"question_id": pending["questions"][1]["id"], "text": "unit only"},
+            ]
+        },
+    )
+    assert response.status_code == 202, response.text
+    assert response.json() == {
+        "request_id": pending["id"],
+        "turn_id": turn_id,
+        "outcome": "answered",
+    }
+
+    # The request disappears and the session stops waiting.
+    assert client.get(f"/v1/sessions/{session_id}/user-input").json()["items"] == []
+    assert client.get(f"/v1/sessions/{session_id}").json()["waiting_for_user"] is False
+
+    # The original turn resumes and finishes with exactly one linked result.
+    _wait_for_turn_status(client, session_id, turn_id, "finished")
+    messages = client.get(f"/v1/sessions/{session_id}/messages").json()["items"]
+    ask_calls = [
+        call["id"]
+        for message in messages
+        if message["role"] == "assistant"
+        for call in message.get("tool_calls") or []
+        if call["name"] == "ask_user"
+    ]
+    assert len(ask_calls) == 1
+    linked = [
+        message
+        for message in messages
+        if message["role"] == "tool" and message["tool_call_id"] == ask_calls[0]
+    ]
+    assert len(linked) == 1
+    entries = json.loads(linked[0]["content"][0]["text"])
+    assert entries[0]["selected"] == ["Staging"]
+    assert entries[1]["answer"] == "unit only"
+
+
+def test_user_input_dismissal_commits_and_resumes_the_turn() -> None:
+    client = _user_input_client()
+    session_id = _create_session(client)
+    turn_id = _start_ask_turn(client, session_id)
+    pending = _wait_for_pending(client, session_id)
+
+    response = client.post(f"/v1/sessions/{session_id}/user-input/{pending['id']}/dismiss")
+    assert response.status_code == 202, response.text
+    assert response.json() == {
+        "request_id": pending["id"],
+        "turn_id": turn_id,
+        "outcome": "dismissed",
+    }
+
+    assert client.get(f"/v1/sessions/{session_id}/user-input").json()["items"] == []
+    assert client.get(f"/v1/sessions/{session_id}").json()["waiting_for_user"] is False
+
+    _wait_for_turn_status(client, session_id, turn_id, "finished")
+    messages = client.get(f"/v1/sessions/{session_id}/messages").json()["items"]
+    ask_calls = [
+        call["id"]
+        for message in messages
+        if message["role"] == "assistant"
+        for call in message.get("tool_calls") or []
+        if call["name"] == "ask_user"
+    ]
+    linked = [
+        message
+        for message in messages
+        if message["role"] == "tool" and message["tool_call_id"] == ask_calls[0]
+    ]
+    assert len(linked) == 1
+    assert json.loads(linked[0]["content"][0]["text"]) == {"declined": True}
+
+
+def test_user_input_validation_stale_and_unknown_identifiers() -> None:
+    client = _user_input_client()
+    session_id = _create_session(client)
+    turn_id = _start_ask_turn(client, session_id)
+    pending = _wait_for_pending(client, session_id)
+    base = f"/v1/sessions/{session_id}/user-input/{pending['id']}"
+    first = pending["questions"][0]
+    last = pending["questions"][1]
+
+    invalid = [
+        # Omitted question.
+        {"answers": [{"question_id": first["id"], "text": "x"}]},
+        # Options and text combined in one entry.
+        {
+            "answers": [
+                {
+                    "question_id": first["id"],
+                    "text": "x",
+                    "option_ids": [first["options"][0]["id"]],
+                },
+                {"question_id": last["id"], "text": "y"},
+            ]
+        },
+        # Unknown body field.
+        {"answers": [], "extra": 1},
+        # Foreign option identifier.
+        {
+            "answers": [
+                {"question_id": first["id"], "option_ids": ["opt-foreign"]},
+                {"question_id": last["id"], "text": "y"},
+            ]
+        },
+    ]
+    for body in invalid:
+        response = client.post(f"{base}/answer", json=body)
+        assert response.status_code == 400, response.text
+        assert response.json()["code"] == "validation_error"
+        # The wait is unchanged.
+        assert client.get(f"/v1/sessions/{session_id}/user-input").json()["items"] == [pending]
+
+    # Unknown session.
+    missing = client.post(
+        "/v1/sessions/sess-does-not-exist/user-input/uir-1/answer",
+        json={"answers": [{"question_id": first["id"], "text": "x"}]},
+    )
+    assert missing.status_code == 404 and missing.json()["code"] == "session_not_found"
+
+    # Resolve, then exercise stale and unknown identifiers.
+    assert client.post(f"{base}/dismiss").status_code == 202
+
+    stale = client.post(f"{base}/answer", json={"answers": []})
+    assert stale.status_code == 409 and stale.json()["code"] == "user_input_not_pending"
+    stale_dismiss = client.post(f"{base}/dismiss")
+    assert stale_dismiss.status_code == 409
+    assert stale_dismiss.json()["code"] == "user_input_not_pending"
+    unknown = client.post(
+        f"/v1/sessions/{session_id}/user-input/uir-does-not-exist/answer",
+        json={"answers": []},
+    )
+    assert unknown.status_code == 404 and unknown.json()["code"] == "user_input_not_found"
+
+    # A request outside this session is unknown to the caller.
+    other_session = _create_session(client)
+    other_turn = _start_ask_turn(client, other_session)
+    other_pending = _wait_for_pending(client, other_session)
+    foreign = client.post(
+        f"/v1/sessions/{session_id}/user-input/{other_pending['id']}/answer",
+        json={"answers": []},
+    )
+    assert foreign.status_code == 404 and foreign.json()["code"] == "user_input_not_found"
+    assert (
+        client.post(
+            f"/v1/sessions/{other_session}/user-input/{other_pending['id']}/dismiss"
+        ).status_code
+        == 202
+    )
+    _wait_for_turn_status(client, other_session, other_turn, "finished")
+    _wait_for_turn_status(client, session_id, turn_id, "finished")
+
+
+def test_user_input_binds_to_the_initiating_viewer(monkeypatch) -> None:
+    from aodev_server.api import app as app_module
+
+    client = _user_input_client()
+    session_id = _create_session(client)
+    turn_id = _start_ask_turn(client, session_id)
+    pending = _wait_for_pending(client, session_id)
+    original = app_module._viewer_author
+
+    monkeypatch.setattr(
+        "aodev_server.api.app._viewer_author",
+        lambda: Author(kind="human", id="other-user"),
+    )
+
+    # A different viewer discloses nothing and cannot resolve the wait.
+    assert client.get(f"/v1/sessions/{session_id}/user-input").json()["items"] == []
+    assert client.get(f"/v1/sessions/{session_id}").json()["waiting_for_user"] is False
+    answer = client.post(
+        f"/v1/sessions/{session_id}/user-input/{pending['id']}/answer",
+        json={"answers": [{"question_id": pending["questions"][0]["id"], "text": "x"}]},
+    )
+    assert answer.status_code == 404 and answer.json()["code"] == "user_input_not_found"
+    dismiss = client.post(f"/v1/sessions/{session_id}/user-input/{pending['id']}/dismiss")
+    assert dismiss.status_code == 404 and dismiss.json()["code"] == "user_input_not_found"
+
+    # The bound viewer still sees its wait untouched.
+    monkeypatch.setattr("aodev_server.api.app._viewer_author", original)
+    assert client.get(f"/v1/sessions/{session_id}/user-input").json()["items"] == [pending]
+    assert client.get(f"/v1/sessions/{session_id}").json()["waiting_for_user"] is True
+    assert (
+        client.post(f"/v1/sessions/{session_id}/user-input/{pending['id']}/dismiss").status_code
+        == 202
+    )
+    _wait_for_turn_status(client, session_id, turn_id, "finished")
+
+
+def test_user_input_operations_require_a_bearer_token() -> None:
+    app = TestClient(
+        _build_app(
+            backends={"stub": AskUserBackend()},
+            settings=_settings(auth_enabled=True, token="secret-token"),
+        )
+    )
+    headers = {"Authorization": "Bearer secret-token"}
+
+    assert app.get("/v1/sessions/sess-1/user-input").status_code == 401
+    assert (
+        app.post("/v1/sessions/sess-1/user-input/uir-1/answer", json={"answers": []}).status_code
+        == 401
+    )
+    assert app.post("/v1/sessions/sess-1/user-input/uir-1/dismiss").status_code == 401
+
+    # With the token the operations reach the handler.
+    found = app.get("/v1/sessions/sess-1/user-input", headers=headers)
+    assert found.status_code == 404 and found.json()["code"] == "session_not_found"
+
+
+def test_restarted_replay_expires_before_opening_the_stream(tmp_path: Path) -> None:
+    """A cursor from before a restart fails with 410 before the SSE opens."""
+    db = tmp_path / "sessions.db"
+
+    # First process: suspend the turn and capture the request event cursor.
+    app1 = _build_app(backends={"stub": AskUserBackend()}, store=SqliteSessionStore(db))
+    with TestClient(app1) as client:
+        session_id = _create_session(client)
+        turn_id = _start_ask_turn(client, session_id)
+        _wait_for_pending(client, session_id)
+        cursor = 0
+        seen = None
+        with client.stream(
+            "GET",
+            f"/v1/sessions/{session_id}/turns/{turn_id}/events",
+            headers={"Accept": "text/event-stream"},
+        ) as response:
+            assert response.status_code == 200
+            for line in response.iter_lines():
+                if line.startswith("event: "):
+                    seen = line[7:]
+                elif line.startswith("id: ") and seen == "user_input.requested":
+                    cursor = int(line[4:])
+                    break
+        assert cursor > 0
+
+    # Second process on the same database: lifespan startup recovers the wait.
+    app2 = _build_app(
+        backends={"stub": FakeBackend(completions=[Completion(content="understood")])},
+        store=SqliteSessionStore(db),
+    )
+    with TestClient(app2) as client2:
+        pending = client2.get(f"/v1/sessions/{session_id}/user-input").json()["items"]
+        assert pending and pending[0]["turn_id"] == turn_id
+
+        # Old replay fails with a problem document before the stream opens.
+        expired = client2.get(
+            f"/v1/sessions/{session_id}/turns/{turn_id}/events",
+            headers={"Last-Event-ID": str(cursor - 1)},
+        )
+        assert expired.status_code == 410
+        assert expired.headers["content-type"].split(";")[0] == "application/problem+json"
+        assert expired.json()["code"] == "events_expired"
+
+        # The boundary cursor still opens the stream normally.
+        with client2.stream(
+            "GET",
+            f"/v1/sessions/{session_id}/turns/{turn_id}/events",
+            headers={"Last-Event-ID": str(cursor)},
+        ) as at_mark:
+            assert at_mark.status_code == 200
+            assert "text/event-stream" in at_mark.headers["content-type"]
+
+        # Resolve over HTTP; a fresh stream then carries increasing ids above
+        # the persisted mark.
+        request = pending[0]
+        body = {
+            "answers": [
+                {
+                    "question_id": request["questions"][0]["id"],
+                    "option_ids": [request["questions"][0]["options"][0]["id"]],
+                },
+                {"question_id": request["questions"][1]["id"], "text": "unit only"},
+            ]
+        }
+        resolved = client2.post(
+            f"/v1/sessions/{session_id}/user-input/{request['id']}/answer", json=body
+        )
+        assert resolved.status_code == 202, resolved.text
+        _wait_for_turn_status(client2, session_id, turn_id, "finished")
+
+        with client2.stream(
+            "GET",
+            f"/v1/sessions/{session_id}/turns/{turn_id}/events",
+            headers={"Accept": "text/event-stream"},
+        ) as fresh:
+            assert fresh.status_code == 200
+            ids = [int(line[4:]) for line in fresh.iter_lines() if line.startswith("id: ")]
+        assert ids and ids == sorted(ids)
+        assert min(ids) > cursor
+
+
+def test_conformance_ask_user_resolves_through_either_path() -> None:
+    """The conformance profile advertises user-input and serves the fixture."""
+    from aodev_server.conformance_backend import ASK_USER_QUESTIONS, ConformanceBackend
+
+    client = TestClient(_build_app(backends={"conformance": ConformanceBackend()}))
+    assert "user-input" in client.get("/v1/info").json()["capabilities"]
+
+    # Answer path: the fixture's deterministic questions drive one turn.
+    session_id = _create_session(client, backend_id="conformance")
+    turn_id = _start_ask_turn(client, session_id, "/ask-user")
+    pending = _wait_for_pending(client, session_id)
+    assert [q["mode"] for q in pending["questions"]] == ["single", "multiple"]
+    assert [q["text"] for q in pending["questions"]] == [q["text"] for q in ASK_USER_QUESTIONS]
+    assert [o["label"] for o in pending["questions"][0]["options"]] == [
+        "Staging",
+        "Production",
+    ]
+    response = client.post(
+        f"/v1/sessions/{session_id}/user-input/{pending['id']}/answer",
+        json={
+            "answers": [
+                {
+                    "question_id": pending["questions"][0]["id"],
+                    "option_ids": [pending["questions"][0]["options"][0]["id"]],
+                },
+                {"question_id": pending["questions"][1]["id"], "text": "unit only"},
+            ]
+        },
+    )
+    assert response.status_code == 202, response.text
+    assert response.json()["outcome"] == "answered"
+    _wait_for_turn_status(client, session_id, turn_id, "finished")
+
+    # Dismissal path: a second turn finishes the same way.
+    second_id = _start_ask_turn(client, session_id, "/ask-user")
+    second_pending = _wait_for_pending(client, session_id)
+    dismissed = client.post(f"/v1/sessions/{session_id}/user-input/{second_pending['id']}/dismiss")
+    assert dismissed.status_code == 202, dismissed.text
+    assert dismissed.json()["outcome"] == "dismissed"
+    _wait_for_turn_status(client, session_id, second_id, "finished")
+    assert client.get(f"/v1/sessions/{session_id}/user-input").json()["items"] == []
+    assert client.get(f"/v1/sessions/{session_id}").json()["waiting_for_user"] is False

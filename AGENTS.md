@@ -447,6 +447,15 @@ Rules for changing the API contract:
   `<database>.bak-15` with matching version 15 code, or use the original version's
   backup and code after an upgrade from an older version. Restoring discards later
   session database writes.
+- User-input resolution records: SQLite schema version 17 adds compact per-session
+  resolution identity (request, turn, bound viewer, outcome) written atomically with
+  an answer, dismissal or cancellation, plus a per-turn event sequence high-water
+  mark for recoverable replay. Ready checkpoints from the prior version seed their
+  resolution identity during the upgrade; resolutions whose checkpoints were consumed
+  before upgrade have no public request history. To roll back, stop the service and
+  restore the verified `<database>.bak-16` with matching version 16 code, or use the
+  original version's backup and code after an upgrade from an older version.
+  Restoring discards later session database writes.
 
 - Projects: SQLite schema version 12 adds workspace-owned project records and nullable session
   project references. Existing sessions keep their agent references, history, and turns and have no

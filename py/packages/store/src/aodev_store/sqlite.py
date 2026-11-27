@@ -67,10 +67,13 @@ from aodev_core.user_input import (
     TextAnswer,
     UserInputAnswer,
     UserInputCheckpoint,
+    UserInputOutcome,
     UserInputPhase,
     UserInputRequest,
+    UserInputResolutionRecord,
     UserQuestion,
     render_user_input_answer,
+    render_user_input_declined,
 )
 from loguru import logger
 
@@ -83,7 +86,7 @@ from aodev_store.message_codec import (
 )
 
 AGENT_SCHEMA_VERSION = 6
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 _PROJECT_SELECT = "SELECT id, workspace_id, name, directory, legacy_scope_id FROM projects "
 
 # The schema version that added message authors. Databases below it are
@@ -333,6 +336,36 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         CREATE INDEX user_input_checkpoints_session ON user_input_checkpoints(session_id);
         """,
     ),
+    (
+        17,
+        """
+        CREATE TABLE user_input_resolutions (
+            session_id TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL,
+            actor_kind TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (session_id, request_id),
+            FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+        );
+        CREATE INDEX user_input_resolutions_turn ON user_input_resolutions(turn_id);
+        CREATE TABLE user_input_event_marks (
+            turn_id TEXT PRIMARY KEY NOT NULL,
+            session_id TEXT NOT NULL,
+            last_event_id INTEGER NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+        );
+        INSERT INTO user_input_resolutions
+            (session_id, request_id, turn_id, actor_kind, actor_id, outcome, created_at)
+        SELECT session_id, request_id, turn_id, actor_kind, actor_id,
+               CASE WHEN answer_json IS NULL THEN 'dismissed' ELSE 'answered' END,
+               updated_at
+        FROM user_input_checkpoints WHERE phase = 'ready';
+        """,
+    ),
 )
 
 _SKILL_SELECT = """
@@ -517,16 +550,24 @@ _USER_INPUT_COLUMNS = (
 
 
 def _row_to_user_input(row) -> UserInputCheckpoint:
+    phase = UserInputPhase(row["phase"])
+    answer = _answer_from_json(row["answer_json"])
+    # A ready continuation records its typed outcome; a dismissal carries no
+    # answer text, so the row derives the outcome from the accepted answer.
+    outcome = None
+    if phase is UserInputPhase.ready:
+        outcome = UserInputOutcome.answered if answer is not None else UserInputOutcome.dismissed
     return UserInputCheckpoint(
         turn_id=row["turn_id"],
         session_id=row["session_id"],
         request_id=row["request_id"],
         call_id=row["call_id"],
         request=_request_from_json(row["request_json"]),
-        phase=UserInputPhase(row["phase"]),
+        phase=phase,
         actor=Author(kind=row["actor_kind"], id=row["actor_id"]),
         history_position=int(row["history_position"]),
-        answer=_answer_from_json(row["answer_json"]),
+        answer=answer,
+        outcome=outcome,
         continuation=json.loads(row["continuation_json"]) if row["continuation_json"] else None,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
@@ -1974,6 +2015,49 @@ class SqliteSessionStore:
         actor: Author,
         producer: Author,
     ) -> ToolMessage | None:
+        def content_for(checkpoint: UserInputCheckpoint) -> str:
+            # Validate the whole answer before any state change.
+            return render_user_input_answer(checkpoint.request, answer)
+
+        return await self._commit_user_input_resolution(
+            turn_id,
+            request_id=request_id,
+            actor=actor,
+            producer=producer,
+            answer=answer,
+            outcome=UserInputOutcome.answered,
+            content_for=content_for,
+        )
+
+    async def dismiss_user_input(
+        self,
+        turn_id: str,
+        *,
+        request_id: str,
+        actor: Author,
+        producer: Author,
+    ) -> ToolMessage | None:
+        return await self._commit_user_input_resolution(
+            turn_id,
+            request_id=request_id,
+            actor=actor,
+            producer=producer,
+            answer=None,
+            outcome=UserInputOutcome.dismissed,
+            content_for=lambda checkpoint: render_user_input_declined(),
+        )
+
+    async def _commit_user_input_resolution(
+        self,
+        turn_id: str,
+        *,
+        request_id: str,
+        actor: Author,
+        producer: Author,
+        answer: UserInputAnswer | None,
+        outcome: UserInputOutcome,
+        content_for: Callable[[UserInputCheckpoint], str],
+    ) -> ToolMessage | None:
         async with self._connect() as conn:
             await conn.execute("BEGIN IMMEDIATE")
             try:
@@ -1990,7 +2074,7 @@ class SqliteSessionStore:
                     or row["actor_id"] != actor.id
                 ):
                     # Stale, foreign or duplicate submissions cannot add a
-                    # second result or change the accepted answer.
+                    # second result or change the accepted resolution.
                     return None
                 checkpoint = _row_to_user_input(row)
                 cursor = await conn.execute("SELECT status FROM turns WHERE id = ?", (turn_id,))
@@ -2004,8 +2088,7 @@ class SqliteSessionStore:
                 row = await cursor.fetchone()
                 if int(row["n"]) != checkpoint.history_position:
                     return None
-                # Validate the whole answer before any state change.
-                content = render_user_input_answer(checkpoint.request, answer)
+                content = content_for(checkpoint)
                 now = self._clock.now().isoformat()
                 message = ToolMessage(
                     id=self._ids.new_id(),
@@ -2039,10 +2122,27 @@ class SqliteSessionStore:
                     "WHERE turn_id = ? AND phase = ?",
                     (
                         UserInputPhase.ready.value,
-                        _answer_to_json(answer),
+                        _answer_to_json(answer) if answer is not None else None,
                         now,
                         turn_id,
                         UserInputPhase.pending.value,
+                    ),
+                )
+                # Compact resolution identity is written atomically with the
+                # transition; the first committed transition owns it.
+                await conn.execute(
+                    "INSERT OR IGNORE INTO user_input_resolutions "
+                    "(session_id, request_id, turn_id, actor_kind, actor_id, "
+                    "outcome, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        checkpoint.session_id,
+                        checkpoint.request_id,
+                        checkpoint.turn_id,
+                        checkpoint.actor.kind,
+                        checkpoint.actor.id,
+                        outcome.value,
+                        now,
                     ),
                 )
                 await conn.execute(
@@ -2089,12 +2189,14 @@ class SqliteSessionStore:
             await conn.execute("BEGIN IMMEDIATE")
             try:
                 cursor = await conn.execute(
-                    "SELECT session_id FROM user_input_checkpoints WHERE turn_id = ?", (turn_id,)
+                    f"SELECT {_USER_INPUT_COLUMNS} FROM user_input_checkpoints WHERE turn_id = ?",
+                    (turn_id,),
                 )
                 row = await cursor.fetchone()
                 if row is None:
                     return False
                 session_id = row["session_id"]
+                now = self._clock.now().isoformat()
                 # Finalize the turn and invalidate its continuation together.
                 await conn.execute(
                     """
@@ -2107,6 +2209,23 @@ class SqliteSessionStore:
                 await conn.execute(
                     "DELETE FROM user_input_checkpoints WHERE turn_id = ?", (turn_id,)
                 )
+                # Compact resolution identity is written atomically with the
+                # transition; a resolution committed first keeps its record.
+                await conn.execute(
+                    "INSERT OR IGNORE INTO user_input_resolutions "
+                    "(session_id, request_id, turn_id, actor_kind, actor_id, "
+                    "outcome, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        row["session_id"],
+                        row["request_id"],
+                        row["turn_id"],
+                        row["actor_kind"],
+                        row["actor_id"],
+                        UserInputOutcome.cancelled.value,
+                        now,
+                    ),
+                )
                 if closing:
                     # Close unresolved calls in the suspended batch so a later
                     # turn receives coherent tool history.
@@ -2115,7 +2234,6 @@ class SqliteSessionStore:
                     )
                     count_row = await cursor.fetchone()
                     seq = int(count_row["n"])
-                    now = self._clock.now().isoformat()
                     for offset, message in enumerate(closing, start=1):
                         await conn.execute(
                             """
@@ -2145,6 +2263,52 @@ class SqliteSessionStore:
             except BaseException:
                 await conn.rollback()
                 raise
+
+    async def get_user_input_resolution(
+        self, session_id: str, request_id: str
+    ) -> UserInputResolutionRecord | None:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                "SELECT session_id, request_id, turn_id, actor_kind, actor_id, outcome, "
+                "created_at FROM user_input_resolutions "
+                "WHERE session_id = ? AND request_id = ?",
+                (session_id, request_id),
+            )
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        return UserInputResolutionRecord(
+            session_id=row["session_id"],
+            request_id=row["request_id"],
+            turn_id=row["turn_id"],
+            actor=Author(kind=row["actor_kind"], id=row["actor_id"]),
+            outcome=UserInputOutcome(row["outcome"]),
+            created_at=row["created_at"],
+        )
+
+    async def record_user_input_event_mark(
+        self, turn_id: str, session_id: str, last_event_id: int
+    ) -> None:
+        if last_event_id < 0:
+            raise ValueError("event mark must be a nonnegative sequence id")
+        async with self._connect() as conn:
+            await conn.execute(
+                "INSERT INTO user_input_event_marks (turn_id, session_id, last_event_id, "
+                "updated_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(turn_id) DO UPDATE SET last_event_id = excluded.last_event_id, "
+                "updated_at = excluded.updated_at",
+                (turn_id, session_id, last_event_id, self._clock.now().isoformat()),
+            )
+            await conn.commit()
+
+    async def get_user_input_event_mark(self, turn_id: str) -> int | None:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                "SELECT last_event_id FROM user_input_event_marks WHERE turn_id = ?",
+                (turn_id,),
+            )
+            row = await cursor.fetchone()
+        return int(row["last_event_id"]) if row is not None else None
 
     async def active_turn_for_session(self, session_id: str) -> Turn | None:
         async with self._connect() as conn:

@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/user_input_request.json",
+  "title": "UserInputRequest",
+  "description": "A pending structured input request: ordered questions with stable identifiers and literal display data. The transport conveys no permission or approval.",
+  "type": "object",
+  "required": [
+    "id",
+    "turn_id",
+    "questions"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Opaque request identifier."
+    },
+    "turn_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Id of the suspended turn awaiting the response."
+    },
+    "questions": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Ordered, nonempty questions. Free-text answers are offered for every question independently of the supplied options.",
+      "items": {
+        "$ref": "#/$defs/Question"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Question": {
+      "type": "object",
+      "required": [
+        "id",
+        "text",
+        "mode",
+        "options"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Opaque question identifier."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Question text. Literal untrusted display data."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "single",
+            "multiple"
+          ],
+          "description": "Selection cardinality: exactly one option in single mode, one or more in multiple mode."
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Ordered, nonempty answer options.",
+          "items": {
+            "$ref": "#/$defs/Option"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Option": {
+      "type": "object",
+      "required": [
+        "id",
+        "label"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Opaque option identifier."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Short option label. Literal untrusted display data."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional option detail. Literal untrusted display data."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

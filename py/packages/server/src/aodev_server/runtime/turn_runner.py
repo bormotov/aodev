@@ -57,11 +57,16 @@ from aodev_core.protocols import (
     TurnStore,
     UserInputStore,
 )
-from aodev_core.user_input import UserInputAnswer, UserInputPhase
+from aodev_core.user_input import (
+    UserInputAnswer,
+    UserInputCheckpoint,
+    UserInputOutcome,
+    UserInputPhase,
+)
 from aodev_store import StubMemory
 from loguru import logger
 
-from aodev_server.api.mappers import event_from_core, turn_to_dto
+from aodev_server.api.mappers import event_from_core, turn_to_dto, user_input_request_to_json
 from aodev_server.api.models import event as event_models
 from aodev_server.composition import build_tools, resolve_turn_capabilities
 from aodev_server.config import ServerSettings
@@ -92,14 +97,34 @@ _HUMAN_INPUT = _RunnerHumanInput()
 
 @dataclass(slots=True)
 class TurnEventLog:
-    """Append-only event log for one turn, with sequence ids from 1."""
+    """Append-only event log for one turn, with sequence ids from 1.
+
+    ``_lost_below`` records that events at or below that sequence were
+    discarded by a restart: restored logs continue above the persisted
+    high-water mark, and a cursor inside the discarded range is expired.
+    """
 
     _events: list[tuple[int, event_models.TurnEvent]] = field(default_factory=list)
     _condition: asyncio.Condition = field(default_factory=asyncio.Condition, compare=False)
     _terminal_seq: int | None = None
+    _lost_below: int = 0
+
+    def next_seq(self) -> int:
+        """The sequence the next appended event receives."""
+        if self._events:
+            return self._events[-1][0] + 1
+        return self._lost_below + 1
+
+    def mark_lost_below(self, seq: int) -> None:
+        """Record that events at or below ``seq`` are no longer replayable."""
+        self._lost_below = max(self._lost_below, seq)
+
+    @property
+    def lost_below(self) -> int:
+        return self._lost_below
 
     async def append(self, event: event_models.TurnEvent) -> int:
-        seq = (self._events[-1][0] + 1) if self._events else 1
+        seq = self.next_seq()
         self._events.append((seq, event))
         async with self._condition:
             self._condition.notify_all()
@@ -196,6 +221,7 @@ class TurnRunner:
         self._settings = settings
         self._turns: dict[str, _TurnState] = {}
         self._active_by_session: dict[str, str] = {}
+        self._input_locks: dict[str, asyncio.Lock] = {}
         self._lock = asyncio.Lock()
         self._janitor: asyncio.Task | None = None
         self._closed = False
@@ -294,6 +320,11 @@ class TurnRunner:
             if state is None:
                 state = _TurnState(turn=turn, log=TurnEventLog())
                 self._turns[checkpoint.turn_id] = state
+            # Restored logs continue above the persisted high-water mark and
+            # identify the discarded replay range for expired cursors.
+            mark = await user_input.get_user_input_event_mark(checkpoint.turn_id)
+            if mark is not None:
+                state.log.mark_lost_below(mark)
             self._active_by_session[checkpoint.session_id] = checkpoint.turn_id
             if checkpoint.phase is UserInputPhase.ready:
                 claimed = await user_input.claim_user_input(checkpoint.turn_id)
@@ -398,6 +429,19 @@ class TurnRunner:
             return None
         if state.terminal:
             return state.turn
+        # A parked (waiting) turn cancels through the durable path so its
+        # pending input is invalidated atomically and the stream closes
+        # following turn.cancelled.
+        user_input = self._user_input_store()
+        if user_input is not None and (await user_input.get_user_input(turn_id) is not None):
+            if await self.cancel_user_input(
+                state.turn.session_id,
+                turn_id,
+                finished_at=self._clock.now().isoformat(),
+            ):
+                state = self._turns.get(turn_id)
+                return state.turn if state is not None else None
+            # Raced away: fall through to the executing-turn path.
         if state.task is not None:
             state.task.cancel()
         return state.turn
@@ -406,7 +450,7 @@ class TurnRunner:
 
     async def stream_events(
         self, turn_id: str, last_event_id: int | None, heartbeat: float = 15.0
-    ) -> AsyncIterator[event_models.TurnEvent]:
+    ) -> AsyncIterator[event_models.TurnEvent | tuple[int, event_models.TurnEvent] | None]:
         state = self._turns.get(turn_id)
         if state is None:
             raise KeyError(f"unknown turn {turn_id!r}")
@@ -417,14 +461,32 @@ class TurnRunner:
             position = seq
             yield seq, event
 
-        # Wait for growth until the log is terminal.
+        # Wait for growth until the log is terminal. While the turn is parked
+        # waiting for user input the stream stays open, emitting heartbeat
+        # comments (None) instead of closing.
         while not state.log.terminal:
             grew = await state.log.wait_for_growth(position, heartbeat)
             if not grew:
-                break
+                if state.log.terminal:
+                    break
+                yield None
+                continue
             for seq, event in state.log.read_from(position):
                 position = seq
                 yield seq, event
+
+    async def expired_replay(self, turn_id: str, last_event_id: int) -> bool:
+        """True when the requested cursor sits inside a discarded replay range.
+
+        A restart discards the process-local log; the persisted high-water
+        mark of the recoverable boundary records how far the old sequence ran.
+        A cursor below that range can never be replayed and must fail with
+        ``410 events_expired`` before the response is opened.
+        """
+        state = self._turns.get(turn_id)
+        if state is None or last_event_id <= 0:
+            return False
+        return last_event_id < state.log.lost_below
 
     # -- internal --------------------------------------------------------
 
@@ -488,10 +550,25 @@ class TurnRunner:
                     return
                 if isinstance(core_event, TurnSuspended):
                     # The turn is now waiting for user input: persist the
-                    # checkpoint and keep the turn running (session reserved)
-                    # without emitting a terminal event. Wait discovery is
-                    # store-backed, independent of this event buffer.
+                    # checkpoint, publish its request event and keep the turn
+                    # running (session reserved) without a terminal event.
+                    # Wait discovery is store-backed, independent of this
+                    # event buffer.
                     await self._publish_checkpoint(state, core_event)
+                    if state.terminal:
+                        return
+                    state.event_count += 1
+                    if state.event_count > self._settings.max_events_per_turn:
+                        # The event limit terminates the parked turn; its
+                        # pending input is invalidated during finalization.
+                        await self._fail(
+                            state,
+                            TurnFailureReason.EVENT_LIMIT_EXCEEDED,
+                            ("turn produced more events than the per-turn cap"),
+                            None,
+                            source=runtime_author("turn-runner"),
+                        )
+                        return
                     continue
                 if isinstance(core_event, (TurnFinished, TurnFailed)):
                     terminal_event = core_event
@@ -653,11 +730,21 @@ class TurnRunner:
             return self._store
         return None
 
+    def _input_lock(self, turn_id: str) -> asyncio.Lock:
+        """Serialize request and resolution publication for one live turn."""
+        lock = self._input_locks.get(turn_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._input_locks[turn_id] = lock
+        return lock
+
     async def _publish_checkpoint(self, state: _TurnState, event: TurnSuspended) -> None:
         """Persist the pending checkpoint after a committed tool boundary.
 
         The waiting state is store-backed so wait discovery is independent of
-        this runner's in-memory event buffer and survives event retention.
+        this runner's in-memory event buffer and survives event retention. The
+        request event is published under the per-turn lock so a racing
+        resolution can never precede it.
         """
         user_input = self._user_input_store()
         if user_input is None:
@@ -668,19 +755,32 @@ class TurnRunner:
                 source=runtime_author("turn-runner"),
             )
             return
-        await user_input.publish_user_input(
-            event.turn_id,
-            session_id=event.session_id,
-            request=event.request,
-            call_id=event.call_id,
-            actor=local_human_author(),
-            history_position=event.history_position,
-            continuation={
-                "version": 1,
-                "steps_consumed": event.steps_consumed,
-                "max_steps": event.max_steps,
-            },
-        )
+        async with self._input_lock(event.turn_id):
+            checkpoint = await user_input.publish_user_input(
+                event.turn_id,
+                session_id=event.session_id,
+                request=event.request,
+                call_id=event.call_id,
+                actor=local_human_author(),
+                history_position=event.history_position,
+                continuation={
+                    "version": 1,
+                    "steps_consumed": event.steps_consumed,
+                    "max_steps": event.max_steps,
+                },
+            )
+            # Reserve the sequence high-water mark before making the event
+            # available, so a restart can identify the discarded replay range.
+            await user_input.record_user_input_event_mark(
+                event.turn_id, event.session_id, state.log.next_seq()
+            )
+            await state.log.append(
+                event_models.TurnEvent(
+                    type=event_models.Type.user_input_requested,
+                    turn_id=checkpoint.turn_id,
+                    request=user_input_request_to_json(checkpoint),
+                )
+            )
 
     async def get_user_input(self, session_id: str):
         """Discover the session's pending wait, if any (store-backed)."""
@@ -700,7 +800,7 @@ class TurnRunner:
         answer: UserInputAnswer,
         actor: Author,
     ) -> Message | None:
-        """Commit the accepted answer, claim the ready continuation once, resume."""
+        """Commit the accepted answer, publish its resolution, claim once, resume."""
         user_input = self._user_input_store()
         if user_input is None:
             return None
@@ -708,18 +808,99 @@ class TurnRunner:
         if turn is None or turn.session_id != session_id or turn.status != "running":
             return None
         producer = builtin_tool_author("ask_user")
-        result = await user_input.commit_user_input_answer(
-            turn_id, request_id=request_id, answer=answer, actor=actor, producer=producer
-        )
-        if result is None:
+        async with self._input_lock(turn_id):
+            checkpoint = await user_input.get_user_input(turn_id)
+            if checkpoint is None or checkpoint.request_id != request_id:
+                return None
+            result = await user_input.commit_user_input_answer(
+                turn_id, request_id=request_id, answer=answer, actor=actor, producer=producer
+            )
+            if result is None:
+                return None
+            # The resolution event precedes the resumed execution.
+            await self._publish_resolution(turn_id, checkpoint, UserInputOutcome.answered)
+        await self._claim_and_resume(user_input, session_id, turn_id)
+        return result
+
+    async def dismiss_user_input(
+        self,
+        session_id: str,
+        turn_id: str,
+        request_id: str,
+        actor: Author,
+    ) -> Message | None:
+        """Commit the declined result, publish its resolution, claim once, resume."""
+        user_input = self._user_input_store()
+        if user_input is None:
             return None
+        turn = await user_input.get_turn(turn_id)
+        if turn is None or turn.session_id != session_id or turn.status != "running":
+            return None
+        async with self._input_lock(turn_id):
+            checkpoint = await user_input.get_user_input(turn_id)
+            if checkpoint is None or checkpoint.request_id != request_id:
+                return None
+            result = await user_input.dismiss_user_input(
+                turn_id,
+                request_id=request_id,
+                actor=actor,
+                producer=builtin_tool_author("ask_user"),
+            )
+            if result is None:
+                return None
+            await self._publish_resolution(turn_id, checkpoint, UserInputOutcome.dismissed)
+        await self._claim_and_resume(user_input, session_id, turn_id)
+        return result
+
+    async def _publish_resolution(
+        self,
+        turn_id: str,
+        checkpoint: UserInputCheckpoint,
+        outcome: UserInputOutcome,
+    ) -> None:
+        """Append the resolution event after its commit, before resuming.
+
+        Called with the per-turn publication lock held so request and
+        resolution events serialize, and applying the per-turn event limit.
+        """
+        state = self._turns.get(turn_id)
+        if state is None or state.terminal:
+            return
+        user_input = self._user_input_store()
+        if user_input is not None:
+            # Reserve the sequence high-water mark before making the event
+            # available, so a restart can identify the discarded replay range.
+            await user_input.record_user_input_event_mark(
+                turn_id, checkpoint.session_id, state.log.next_seq()
+            )
+        await state.log.append(
+            event_models.TurnEvent(
+                type=event_models.Type.user_input_resolved,
+                turn_id=turn_id,
+                request=user_input_request_to_json(checkpoint),
+                outcome=outcome.value,
+            )
+        )
+        state.event_count += 1
+        if state.event_count > self._settings.max_events_per_turn:
+            await self._fail(
+                state,
+                TurnFailureReason.EVENT_LIMIT_EXCEEDED,
+                ("turn produced more events than the per-turn cap"),
+                None,
+                source=runtime_author("turn-runner"),
+            )
+
+    async def _claim_and_resume(
+        self, user_input: UserInputStore, session_id: str, turn_id: str
+    ) -> None:
+        """Consume the ready continuation once and schedule the resumed turn."""
         checkpoint = await user_input.claim_user_input(turn_id)
         resume_steps: int | None = None
         if checkpoint is not None and checkpoint.continuation is not None:
             value = checkpoint.continuation.get("steps_consumed")
             resume_steps = value if isinstance(value, int) else None
         await self._resume_turn(session_id, turn_id, resume_steps)
-        return result
 
     async def _resume_turn(self, session_id: str, turn_id: str, resume_steps: int | None) -> None:
         """Relaunch the loop for the same turn, restoring its step budget."""
@@ -752,38 +933,52 @@ class TurnRunner:
         turn = await user_input.get_turn(turn_id)
         if turn is None or turn.session_id != session_id or turn.status != "running":
             return False
-        checkpoint = await user_input.get_user_input(turn_id)
-        closing: list[ToolMessage] = []
-        if checkpoint is not None:
-            closing.append(
-                ToolMessage(
-                    id=self._ids.new_id(),
-                    content=(TextPart("[tool error] Cancelled while waiting for user input."),),
-                    tool_call_id=checkpoint.call_id,
-                    author=client_executor_author(),
+        async with self._input_lock(turn_id):
+            checkpoint = await user_input.get_user_input(turn_id)
+            closing: list[ToolMessage] = []
+            if checkpoint is not None and checkpoint.phase is UserInputPhase.pending:
+                # Only an unresolved wait closes the suspended call; a ready
+                # checkpoint already carries its resolution result for that call.
+                closing.append(
+                    ToolMessage(
+                        id=self._ids.new_id(),
+                        content=(TextPart("[tool error] Cancelled while waiting for user input."),),
+                        tool_call_id=checkpoint.call_id,
+                        author=client_executor_author(),
+                    )
                 )
-            )
-        cancelled = await user_input.cancel_user_input(
-            turn_id,
-            finished_at=finished_at,
-            reason=reason,
-            detail=detail,
-            closing=closing,
-        )
-        if not cancelled:
-            return False
-        state = self._turns.get(turn_id)
-        if state is not None and not state.terminal:
-            # The store already finalized the turn; sync the in-memory state.
-            await self._finalize_state(
-                state,
-                status="cancelled",
-                reason=reason,
-                error_kind=None,
-                detail=detail,
+            cancelled = await user_input.cancel_user_input(
+                turn_id,
                 finished_at=finished_at,
-                source=None,
+                reason=reason,
+                detail=detail,
+                closing=closing,
             )
+            if not cancelled:
+                return False
+            state = self._turns.get(turn_id)
+            if state is not None and not state.terminal:
+                # The store already finalized the turn; sync the in-memory state.
+                await self._finalize_state(
+                    state,
+                    status="cancelled",
+                    reason=reason,
+                    error_kind=None,
+                    detail=detail,
+                    finished_at=finished_at,
+                    source=None,
+                )
+                # The turn stream closes following turn.cancelled.
+                event_turn = event_models.Turn.model_validate(
+                    turn_to_dto(state.turn).model_dump(mode="json")
+                )
+                await state.log.append(
+                    event_models.TurnEvent(
+                        type=event_models.Type.turn_cancelled,
+                        turn_id=state.turn.id,
+                        turn=event_turn,
+                    )
+                )
         return True
 
     def _schedule_memory_save(self, request: MemorySaveRequest, backend: InferenceBackend) -> None:
@@ -841,6 +1036,15 @@ class TurnRunner:
         )
         if not finalized:
             return
+        # A failed turn cannot keep a live wait: invalidate any continuation
+        # as part of finalization — for example the event limit terminating a
+        # parked turn — recording the cancelled outcome.
+        user_input = self._user_input_store()
+        if user_input is not None:
+            await user_input.cancel_user_input(
+                state.turn.id,
+                finished_at=state.finished_at or self._clock.now().isoformat(),
+            )
         await state.log.append(
             event_from_core(
                 TurnFailed(
@@ -856,6 +1060,12 @@ class TurnRunner:
 
     async def _cancelled(self, state: _TurnState) -> None:
         if state.terminal:
+            return
+        # A parked turn's durable wait survives cancellation: shutdown
+        # preserves it for restart recovery, and cancelTurn routes parked
+        # turns through cancel_user_input instead of the task path.
+        user_input = self._user_input_store()
+        if user_input is not None and (await user_input.get_user_input(state.turn.id) is not None):
             return
         if self._closed:
             await self._fail(

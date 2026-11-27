@@ -60,6 +60,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "memory",
         "memory-scope-filter",
         "memory-write-v2",
+        "user-input",
     }
     for cap in body["capabilities"]:
         assert cap in known, f"unknown capability {cap!r}"

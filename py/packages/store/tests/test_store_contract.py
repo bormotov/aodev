@@ -38,10 +38,12 @@ from aodev_core.errors import (
 )
 from aodev_core.protocols import AgentStore, SessionStore, TurnStore
 from aodev_core.user_input import (
+    UserInputOutcome,
     UserInputPhase,
     build_user_input_request,
     parse_user_input_submission,
     render_user_input_answer,
+    render_user_input_declined,
 )
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 
@@ -957,6 +959,7 @@ async def test_answer_commit_records_exactly_one_linked_result(user_input_store)
     ready = await user_input_store.get_user_input("turn-1")
     assert ready.phase is UserInputPhase.ready
     assert ready.answer == answer
+    assert ready.outcome is UserInputOutcome.answered
 
 
 async def test_stale_and_foreign_submissions_add_no_result(user_input_store) -> None:
@@ -1246,3 +1249,292 @@ def test_agent_settings_reject_invalid_memory_tool_selections(invalid) -> None:
     for agent in (AGENT, Agent.from_snapshot(AGENT)):
         with pytest.raises(ValueError, match="memory tool"):
             replace(agent, memory_tools=invalid)
+
+
+async def test_dismissal_records_a_declined_result_with_dismissed_outcome(
+    user_input_store,
+) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+    await _publish(user_input_store, session, call, request)
+
+    declined = await user_input_store.dismiss_user_input(
+        "turn-1", request_id=request.id, actor=ACTOR, producer=PRODUCER
+    )
+
+    assert declined is not None
+    assert declined.tool_call_id == call.id
+    assert declined.author == PRODUCER
+    assert declined.text == render_user_input_declined()
+    results = await _tool_results(user_input_store, session)
+    assert [message.id for message in results] == [declined.id]
+
+    ready = await user_input_store.get_user_input("turn-1")
+    assert ready.phase is UserInputPhase.ready
+    assert ready.outcome is UserInputOutcome.dismissed
+    assert ready.answer is None
+
+    claimed = await user_input_store.claim_user_input("turn-1")
+    assert claimed.outcome is UserInputOutcome.dismissed
+    assert await user_input_store.get_user_input("turn-1") is None
+
+
+async def test_competing_answer_and_dismissal_commit_once(user_input_store) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+    await _publish(user_input_store, session, call, request)
+
+    answer_result, dismissal_result = await asyncio.gather(
+        user_input_store.commit_user_input_answer(
+            "turn-1",
+            request_id=request.id,
+            answer=_answer(request),
+            actor=ACTOR,
+            producer=PRODUCER,
+        ),
+        user_input_store.dismiss_user_input(
+            "turn-1", request_id=request.id, actor=ACTOR, producer=PRODUCER
+        ),
+    )
+
+    winners = [result for result in (answer_result, dismissal_result) if result is not None]
+    assert len(winners) == 1
+    stored = await _tool_results(user_input_store, session)
+    assert [message.id for message in stored] == [winners[0].id]
+
+    ready = await user_input_store.get_user_input("turn-1")
+    assert ready.phase is UserInputPhase.ready
+    if answer_result is not None:
+        assert ready.outcome is UserInputOutcome.answered
+        assert ready.answer == _answer(request)
+        assert stored[0].text == render_user_input_answer(request, ready.answer)
+    else:
+        assert ready.outcome is UserInputOutcome.dismissed
+        assert ready.answer is None
+        assert stored[0].text == render_user_input_declined()
+
+
+async def test_competing_dismissals_commit_once(user_input_store) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+    await _publish(user_input_store, session, call, request)
+
+    first, second = await asyncio.gather(
+        user_input_store.dismiss_user_input(
+            "turn-1", request_id=request.id, actor=ACTOR, producer=PRODUCER
+        ),
+        user_input_store.dismiss_user_input(
+            "turn-1", request_id=request.id, actor=ACTOR, producer=PRODUCER
+        ),
+    )
+
+    winners = [result for result in (first, second) if result is not None]
+    assert len(winners) == 1
+    stored = await _tool_results(user_input_store, session)
+    assert [message.id for message in stored] == [winners[0].id]
+    ready = await user_input_store.get_user_input("turn-1")
+    assert ready.outcome is UserInputOutcome.dismissed
+
+
+async def test_dismissal_races_with_cancellation(user_input_store) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+    await _publish(user_input_store, session, call, request)
+
+    dismissed, cancelled = await asyncio.gather(
+        user_input_store.dismiss_user_input(
+            "turn-1", request_id=request.id, actor=ACTOR, producer=PRODUCER
+        ),
+        user_input_store.cancel_user_input("turn-1", finished_at="2026-11-27T10:05:00Z"),
+    )
+
+    assert cancelled is True
+    turn = await user_input_store.get_turn("turn-1")
+    assert turn.status == "cancelled"
+    assert await user_input_store.get_user_input("turn-1") is None
+
+    stored = await _tool_results(user_input_store, session)
+    if dismissed is not None:
+        # The dismissed result committed first and is preserved by the cancel.
+        assert [message.id for message in stored] == [dismissed.id]
+        assert stored[0].text == render_user_input_declined()
+    else:
+        # Cancellation won: no resolution result was recorded.
+        assert stored == ()
+
+
+async def test_stale_request_targets_a_later_wait_in_the_same_turn(user_input_store) -> None:
+    session, first_call, first_request = await _seed_ask(user_input_store)
+    await _publish(user_input_store, session, first_call, first_request)
+    first = await user_input_store.commit_user_input_answer(
+        "turn-1",
+        request_id=first_request.id,
+        answer=_answer(first_request),
+        actor=ACTOR,
+        producer=PRODUCER,
+    )
+    assert first is not None
+    claimed = await user_input_store.claim_user_input("turn-1")
+    assert claimed is not None and claimed.outcome is UserInputOutcome.answered
+    assert await user_input_store.get_user_input("turn-1") is None
+
+    # The same turn asks again: a second assistant batch with a new call.
+    second_call = ToolCall(id="call-2", name="ask_user", arguments=ASK_USER_QUESTIONS)
+    await user_input_store.append(
+        session.id,
+        [
+            AssistantMessage(
+                id="a-2",
+                content=(),
+                tool_calls=(second_call,),
+                generation=GenerationInfo(backend_id="stub"),
+            )
+        ],
+    )
+    second_request = build_user_input_request(
+        ASK_USER_QUESTIONS, request_id="req-2", ids=_FixedIds()
+    )
+    await user_input_store.publish_user_input(
+        "turn-1",
+        session_id=session.id,
+        request=second_request,
+        call_id=second_call.id,
+        actor=ACTOR,
+        history_position=4,
+    )
+
+    # Stale attempts for the resolved first wait cannot touch the later wait.
+    stale_answer = await user_input_store.commit_user_input_answer(
+        "turn-1",
+        request_id=first_request.id,
+        answer=_answer(first_request),
+        actor=ACTOR,
+        producer=PRODUCER,
+    )
+    stale_dismiss = await user_input_store.dismiss_user_input(
+        "turn-1", request_id=first_request.id, actor=ACTOR, producer=PRODUCER
+    )
+    assert stale_answer is None
+    assert stale_dismiss is None
+
+    live = await user_input_store.get_user_input("turn-1")
+    assert live.phase is UserInputPhase.pending
+    assert live.request_id == second_request.id
+
+    # The live wait still resolves normally.
+    resolved = await user_input_store.commit_user_input_answer(
+        "turn-1",
+        request_id=second_request.id,
+        answer=_answer(second_request),
+        actor=ACTOR,
+        producer=PRODUCER,
+    )
+    assert resolved is not None
+    assert len(await _tool_results(user_input_store, session)) == 2
+    first_results = [
+        message
+        for message in await _tool_results(user_input_store, session)
+        if message.tool_call_id == first_call.id
+    ]
+    assert [message.id for message in first_results] == [first.id]
+
+
+async def test_resolution_identity_distinguishes_resolutions_from_misses(
+    user_input_store,
+) -> None:
+    # answered
+    answered_session, answered_call, answered_request = await _seed_ask(
+        user_input_store, turn_id="turn-a"
+    )
+    await _publish(
+        user_input_store, answered_session, answered_call, answered_request, turn_id="turn-a"
+    )
+    assert (
+        await user_input_store.commit_user_input_answer(
+            "turn-a",
+            request_id=answered_request.id,
+            answer=_answer(answered_request),
+            actor=ACTOR,
+            producer=PRODUCER,
+        )
+        is not None
+    )
+    answered = await user_input_store.get_user_input_resolution(
+        answered_session.id, answered_request.id
+    )
+    assert answered is not None
+    assert answered.outcome is UserInputOutcome.answered
+    assert answered.turn_id == "turn-a"
+    assert answered.actor == ACTOR
+
+    # dismissed
+    dismissed_session, dismissed_call, dismissed_request = await _seed_ask(
+        user_input_store, turn_id="turn-b"
+    )
+    await _publish(
+        user_input_store, dismissed_session, dismissed_call, dismissed_request, turn_id="turn-b"
+    )
+    assert (
+        await user_input_store.dismiss_user_input(
+            "turn-b", request_id=dismissed_request.id, actor=ACTOR, producer=PRODUCER
+        )
+        is not None
+    )
+    dismissed = await user_input_store.get_user_input_resolution(
+        dismissed_session.id, dismissed_request.id
+    )
+    assert dismissed is not None
+    assert dismissed.outcome is UserInputOutcome.dismissed
+
+    # cancelled
+    cancelled_session, cancelled_call, cancelled_request = await _seed_ask(
+        user_input_store, turn_id="turn-c"
+    )
+    await _publish(
+        user_input_store, cancelled_session, cancelled_call, cancelled_request, turn_id="turn-c"
+    )
+    assert await user_input_store.cancel_user_input("turn-c", finished_at="2026-11-27T10:05:00Z")
+    cancelled = await user_input_store.get_user_input_resolution(
+        cancelled_session.id, cancelled_request.id
+    )
+    assert cancelled is not None
+    assert cancelled.outcome is UserInputOutcome.cancelled
+
+    # An unknown request stays a miss even after the checkpoint is consumed.
+    assert (
+        await user_input_store.get_user_input_resolution(answered_session.id, "req-unknown") is None
+    )
+    assert await user_input_store.claim_user_input("turn-a") is not None
+    assert (
+        await user_input_store.get_user_input_resolution(answered_session.id, answered_request.id)
+        is not None
+    )
+
+
+async def test_resolution_records_follow_session_deletion(user_input_store) -> None:
+    session, call, request = await _seed_ask(user_input_store)
+    await _publish(user_input_store, session, call, request)
+    assert (
+        await user_input_store.dismiss_user_input(
+            "turn-1", request_id=request.id, actor=ACTOR, producer=PRODUCER
+        )
+        is not None
+    )
+    await user_input_store.record_user_input_event_mark("turn-1", session.id, 4)
+    assert await user_input_store.get_user_input_resolution(session.id, request.id) is not None
+
+    await user_input_store.delete(session.id)
+
+    assert await user_input_store.get_user_input_resolution(session.id, request.id) is None
+    assert await user_input_store.get_user_input_event_mark("turn-1") is None
+
+
+async def test_user_input_event_marks_round_trip(user_input_store) -> None:
+    session, _call, _request = await _seed_ask(user_input_store)
+
+    assert await user_input_store.get_user_input_event_mark("turn-1") is None
+    await user_input_store.record_user_input_event_mark("turn-1", session.id, 7)
+    assert await user_input_store.get_user_input_event_mark("turn-1") == 7
+
+    # A later recoverable boundary raises the mark.
+    await user_input_store.record_user_input_event_mark("turn-1", session.id, 12)
+    assert await user_input_store.get_user_input_event_mark("turn-1") == 12
+
+    with pytest.raises(ValueError):
+        await user_input_store.record_user_input_event_mark("turn-1", session.id, -1)

@@ -76,8 +76,10 @@ from aodev_core.protocols import (
     SessionStore,
     ToolRegistry,
     TurnStore,
+    UserInputStore,
 )
 from aodev_core.skill_refs import SkillRef, managed_skill_paths
+from aodev_core.user_input import UserInputPhase, parse_user_input_submission
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from loguru import logger
 from pydantic import ValidationError
@@ -103,6 +105,7 @@ from aodev_server.api.mappers import (
     project_to_dto,
     session_to_json,
     turn_to_dto,
+    user_input_request_to_json,
 )
 from aodev_server.api.models import inventory as inventory_models
 from aodev_server.api.models import session as session_models
@@ -707,6 +710,7 @@ def create_app(
     )
     agents_supported = isinstance(store, AgentStore)
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
+    user_input_supported = isinstance(store, UserInputStore)
     integrations = integrations if skills_supported and integrations and integrations.ids else None
     memory_service = MemoryService(
         memory_obj if memory_obj is not None else StubMemory(), clock=clock
@@ -827,6 +831,8 @@ def create_app(
             capabilities.append("memory-write-v2")
         if memory_scope_filter_supported:
             capabilities.append("memory-scope-filter")
+        if user_input_supported:
+            capabilities.append("user-input")
         return _json_response(
             request,
             info_dto(
@@ -2619,7 +2625,12 @@ def create_app(
             updated_at=session.updated_at or "",
             message_count=len(session.messages),
         )
-        payload = session_to_json(session, summary, include_project_id=projects_supported)
+        payload = session_to_json(
+            session,
+            summary,
+            include_project_id=projects_supported,
+            waiting_for_user=await _waiting_for_user(session.id),
+        )
         headers = {"location": f"/v1/sessions/{session.id}"}
         return _json_response(request, payload, status=201, headers=headers)
 
@@ -2654,6 +2665,7 @@ def create_app(
                     summary,
                     active_turn_id=active.id if active else None,
                     include_project_id=projects_supported,
+                    waiting_for_user=await _waiting_for_user(session.id),
                 )
             )
         return _json_response(request, {"items": items, "next_cursor": page.cursor})
@@ -2687,6 +2699,7 @@ def create_app(
                 summary,
                 active_turn_id=active.id if active else None,
                 include_project_id=projects_supported,
+                waiting_for_user=await _waiting_for_user(session_id),
             ),
         )
 
@@ -2738,6 +2751,7 @@ def create_app(
                 summary,
                 active_turn_id=active.id if active else None,
                 include_project_id=projects_supported,
+                waiting_for_user=await _waiting_for_user(session_id),
             ),
         )
 
@@ -2766,6 +2780,153 @@ def create_app(
                 detail=f"No session exists with id {session_id!r}.",
             )
         return Response(status_code=204, headers={"x-request-id": _request_id(request)})
+
+    # -- user input --------------------------------------------------------
+
+    def _session_not_found_problem(request: Request, session_id: str) -> JSONResponse:
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/session-not-found",
+            title="Session not found",
+            status=404,
+            code="session_not_found",
+            detail=f"No session exists with id {session_id!r}.",
+        )
+
+    def _user_input_validation_problem(request: Request, detail: str) -> JSONResponse:
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/validation-error",
+            title="Validation error",
+            status=400,
+            code="validation_error",
+            detail=detail,
+            errors=["answers"],
+        )
+
+    async def _user_input_unavailable_problem(
+        request: Request, session_id: str, request_id: str
+    ) -> JSONResponse:
+        """409 for a request this caller could act on that is resolved, 404 otherwise."""
+        record = (
+            await store.get_user_input_resolution(session_id, request_id)
+            if user_input_supported
+            else None
+        )
+        if record is not None and record.actor == _viewer_author():
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/user-input-not-pending",
+                title="User input not pending",
+                status=409,
+                code="user_input_not_pending",
+                detail="The request was already answered, dismissed or cancelled.",
+            )
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/user-input-not-found",
+            title="User input request not found",
+            status=404,
+            code="user_input_not_found",
+            detail=f"No pending request {request_id!r} is visible to this caller.",
+        )
+
+    async def _pending_for_caller(session_id: str):
+        """The pending wait the caller may act on, or None.
+
+        The pending request is disclosed only to the viewer bound to the wait;
+        other callers see no question or option data.
+        """
+        if not user_input_supported:
+            return None
+        checkpoint = await runner.get_user_input(session_id)
+        if checkpoint is None or checkpoint.phase is not UserInputPhase.pending:
+            return None
+        if checkpoint.actor != _viewer_author():
+            return None
+        return checkpoint
+
+    async def _waiting_for_user(session_id: str) -> bool | None:
+        """True while a pending wait is visible to the caller.
+
+        Returns None when the user-input capability is unsupported, so the
+        session representation omits the field entirely.
+        """
+        if not user_input_supported:
+            return None
+        checkpoint = await runner.get_user_input(session_id)
+        if checkpoint is None or checkpoint.phase is not UserInputPhase.pending:
+            return False
+        return checkpoint.actor == _viewer_author()
+
+    async def list_pending_user_input(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        try:
+            await store.get(session_id)
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        checkpoint = await _pending_for_caller(session_id)
+        items = [] if checkpoint is None else [user_input_request_to_json(checkpoint)]
+        return _json_response(request, {"items": items})
+
+    async def answer_user_input(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        request_id = request.path_params["request_id"]
+        try:
+            await store.get(session_id)
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        checkpoint = await _pending_for_caller(session_id)
+        if checkpoint is None or checkpoint.request.id != request_id:
+            return await _user_input_unavailable_problem(request, session_id, request_id)
+        try:
+            body = await request.json()
+        except Exception:
+            return _user_input_validation_problem(request, "invalid JSON body")
+        if not isinstance(body, dict) or set(body) != {"answers"}:
+            return _user_input_validation_problem(
+                request, "answer body must carry exactly an answers array"
+            )
+        try:
+            answer = parse_user_input_submission(
+                checkpoint.request,
+                {"request_id": request_id, "answers": body["answers"]},
+            )
+        except ValueError as exc:
+            return _user_input_validation_problem(request, str(exc))
+        result = await runner.submit_user_input(
+            session_id, checkpoint.turn_id, request_id, answer, _viewer_author()
+        )
+        if result is None:
+            # Raced with a competing resolution.
+            return await _user_input_unavailable_problem(request, session_id, request_id)
+        return _json_response(
+            request,
+            {"request_id": request_id, "turn_id": checkpoint.turn_id, "outcome": "answered"},
+            status=202,
+        )
+
+    async def dismiss_user_input(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        request_id = request.path_params["request_id"]
+        try:
+            await store.get(session_id)
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        checkpoint = await _pending_for_caller(session_id)
+        if checkpoint is None or checkpoint.request.id != request_id:
+            return await _user_input_unavailable_problem(request, session_id, request_id)
+        result = await runner.dismiss_user_input(
+            session_id, checkpoint.turn_id, request_id, _viewer_author()
+        )
+        if result is None:
+            # Raced with a competing resolution.
+            return await _user_input_unavailable_problem(request, session_id, request_id)
+        return _json_response(
+            request,
+            {"request_id": request_id, "turn_id": checkpoint.turn_id, "outcome": "dismissed"},
+            status=202,
+        )
 
     async def list_messages(request: Request) -> Response:
         session_id = request.path_params["session_id"]
@@ -2952,10 +3113,30 @@ def create_app(
                 code="events_expired",
                 detail="invalid Last-Event-ID",
             )
+        # Validate the cursor before opening the response: a replay range
+        # discarded by a restart can never be served.
+        if last_event_id > 0 and await runner.expired_replay(turn_id, last_event_id):
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/events-expired",
+                title="Events Expired",
+                status=410,
+                code="events_expired",
+                detail=(
+                    "The requested event history is no longer retained. "
+                    "Open a fresh stream and read pending input."
+                ),
+            )
 
         async def event_generator() -> AsyncIterator[bytes]:
             try:
-                async for seq, event in runner.stream_events(turn_id, last_event_id):
+                async for item in runner.stream_events(turn_id, last_event_id):
+                    if item is None:
+                        # Keep the stream open with heartbeats while the turn
+                        # waits for user input.
+                        yield _heartbeat_frame().encode()
+                        continue
+                    seq, event = item
                     yield _sse_frame(event.type.value, seq, event).encode()
             except KeyError:
                 yield _sse_frame(
@@ -3023,6 +3204,21 @@ def create_app(
         Route("/v1/sessions/{session_id}", get_session, methods=["GET"]),
         Route("/v1/sessions/{session_id}", update_session, methods=["PATCH"]),
         Route("/v1/sessions/{session_id}", delete_session, methods=["DELETE"]),
+        Route(
+            "/v1/sessions/{session_id}/user-input",
+            list_pending_user_input,
+            methods=["GET"],
+        ),
+        Route(
+            "/v1/sessions/{session_id}/user-input/{request_id}/answer",
+            answer_user_input,
+            methods=["POST"],
+        ),
+        Route(
+            "/v1/sessions/{session_id}/user-input/{request_id}/dismiss",
+            dismiss_user_input,
+            methods=["POST"],
+        ),
         Route("/v1/sessions/{session_id}/messages", list_messages, methods=["GET"]),
         Route("/v1/sessions/{session_id}/turns", create_turn, methods=["POST"]),
         Route("/v1/sessions/{session_id}/turns/{turn_id}", get_turn, methods=["GET"]),

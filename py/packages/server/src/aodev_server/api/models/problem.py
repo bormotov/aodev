@@ -51,6 +51,8 @@ class Code(Enum):
     project_in_use = "project_in_use"
     memory_not_found = "memory_not_found"
     memory_write_version_retired = "memory_write_version_retired"
+    user_input_not_found = "user_input_not_found"
+    user_input_not_pending = "user_input_not_pending"
 
 
 class Problem(BaseModel):

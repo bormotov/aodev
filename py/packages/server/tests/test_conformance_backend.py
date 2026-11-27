@@ -10,6 +10,7 @@ from aodev_core.domain import (
     Done,
     TextPart,
     ToolCall,
+    ToolMessage,
     Usage,
     UserMessage,
 )
@@ -121,3 +122,36 @@ def test_conformance_reports_deterministic_generation_metadata() -> None:
         assert (first.model, first.finish_reason, first.usage) == expected
         second = terminal(text)
         assert (second.model, second.finish_reason, second.usage) == expected
+
+
+def test_conformance_ask_user_emits_deterministic_questions() -> None:
+    from aodev_server.conformance_backend import ASK_USER_QUESTIONS
+
+    chunks = asyncio.run(_chunks(ConformanceBackend(), "/ask-user"))
+    calls = [c for c in chunks if type(c).__name__ == "ToolCallChunk"]
+    assert len(calls) == 1
+    call = calls[0].call
+    assert call.name == "ask_user"
+    questions = call.arguments["questions"]
+    assert questions == ASK_USER_QUESTIONS
+    # One single-choice and one multiple-choice question with stable display data.
+    assert [question["mode"] for question in questions] == ["single", "multiple"]
+    assert questions[0]["options"][0]["label"] == "Staging"
+    assert questions[1]["options"][1]["label"] == "Integration tests"
+    assert any(type(c).__name__ == "Done" for c in chunks)
+
+    # After resolution the loop re-enters with the committed result as the
+    # last message; the backend finishes the turn instead of asking again.
+    async def resume_chunks():
+        result = ToolMessage(
+            id="m-2",
+            content=(TextPart("staging"),),
+            tool_call_id="conformance-ask-1",
+        )
+        return [
+            chunk
+            async for chunk in ConformanceBackend().stream(CompletionRequest(messages=(result,)))
+        ]
+
+    resumed = asyncio.run(resume_chunks())
+    assert resumed and all(type(c).__name__ == "Done" for c in resumed)

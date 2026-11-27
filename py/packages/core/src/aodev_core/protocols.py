@@ -42,6 +42,7 @@ if TYPE_CHECKING:
         UserInputAnswer,
         UserInputCheckpoint,
         UserInputRequest,
+        UserInputResolutionRecord,
     )
 
 
@@ -479,11 +480,30 @@ class UserInputStore(Protocol):
         producer: Author,
     ) -> ToolMessage | None:
         """Atomically append the accepted answer as the tool result linked to
-        the original call and mark the continuation ready.
+        the original call and mark the continuation ready with the ``answered``
+        outcome.
 
         Guards the request, actor and expected history position, so a stale,
         foreign or duplicate submission returns None and cannot append another
         result. The returned message is the committed result.
+        """
+        ...
+
+    async def dismiss_user_input(
+        self,
+        turn_id: str,
+        *,
+        request_id: str,
+        actor: Author,
+        producer: Author,
+    ) -> ToolMessage | None:
+        """Atomically append the machine-readable declined result for the
+        original call and mark the continuation ready with the ``dismissed``
+        outcome.
+
+        Uses the same guards as :meth:`commit_user_input_answer`; a stale,
+        foreign or duplicate attempt returns None and cannot append another
+        result. The returned message is the committed declined result.
         """
         ...
 
@@ -512,4 +532,31 @@ class UserInputStore(Protocol):
         False when no live continuation exists; an answer can never commit
         after cancellation or revive a terminal turn.
         """
+        ...
+
+    async def get_user_input_resolution(
+        self, session_id: str, request_id: str
+    ) -> UserInputResolutionRecord | None:
+        """Return the compact resolution record for a request answered,
+        dismissed or cancelled in this session, or None when unknown.
+
+        The record survives checkpoint consumption and process restarts, so a
+        retry stays distinguishable from a miss while the session exists.
+        """
+        ...
+
+    async def record_user_input_event_mark(
+        self, turn_id: str, session_id: str, last_event_id: int
+    ) -> None:
+        """Persist the event-sequence high-water mark for the turn.
+
+        Recorded at the recoverable checkpoint and resolution boundaries
+        before those events become available, so a restored stream can tell
+        expired replay from fresh delivery.
+        """
+        ...
+
+    async def get_user_input_event_mark(self, turn_id: str) -> int | None:
+        """Return the persisted event-sequence high-water mark for the turn,
+        or None when the turn has not crossed a recoverable boundary."""
         ...

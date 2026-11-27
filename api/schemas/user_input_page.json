@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/user_input_page.json",
+  "title": "UserInputPage",
+  "description": "Pending structured input visible to the caller: zero or one request per session, independent of event stream retention.",
+  "type": "object",
+  "required": [
+    "items"
+  ],
+  "properties": {
+    "items": {
+      "type": "array",
+      "description": "The pending request visible to the caller, or an empty array.",
+      "items": {
+        "$ref": "user_input_request.json"
+      }
+    }
+  },
+  "additionalProperties": false
+}

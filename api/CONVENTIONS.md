@@ -67,6 +67,8 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `agent_archived` | 409 | An archived agent cannot be updated or selected for a new session |
 | `session_busy` | 409 | A turn is already running on the session |
 | `session_conflict` | 409 | Concurrent write conflict on the session |
+| `user_input_not_found` | 404 | Structured input request does not exist in the session or is not visible to the caller |
+| `user_input_not_pending` | 409 | Structured input request was already answered, dismissed or cancelled |
 | `events_expired` | 410 | Requested event stream events are no longer retained |
 | `invalid_host` | 400 | `Host` header not accepted on this bind |
 | `internal_error` | 500 | Unexpected server failure |
@@ -119,6 +121,33 @@ or bind addresses.
   `server_restarted` (a running turn was left behind by a previous process).
   Clients MUST tolerate unknown reasons.
 
+## Structured User Input
+
+Implementations that can pause a turn for structured questions advertise
+`user-input` in `getInfo` and include `waiting_for_user` in every Session
+representation.
+
+- `listPendingUserInput` at `GET /v1/sessions/{session_id}/user-input` returns
+  the pending request visible to the caller in an `items` array with zero or one
+  item, independent of event stream retention. The existing active turn stays
+  reserved while waiting; `createTurn` and `deleteSession` fail with
+  `409 session_busy`.
+- `answerUserInput` at
+  `POST /v1/sessions/{session_id}/user-input/{request_id}/answer` submits one
+  entry per question: either distinct selected option identifiers or nonblank
+  free text, never both. `dismissUserInput` at `.../dismiss` declines the entire
+  request and takes no body. Both return `202` with a `request_id`, `turn_id`
+  and `outcome` receipt and resume the original turn asynchronously; the
+  outcome reaches the model as one tool result linked to the original call.
+- Invalid submissions return `400 validation_error` and leave the request
+  pending. An unknown request (or one outside the session or unavailable to the
+  caller) returns `404 user_input_not_found`; a request the caller could act on
+  that is already answered, dismissed or cancelled returns
+  `409 user_input_not_pending`. Retries and races can never append a second
+  result.
+- Questions and options carry stable opaque identifiers and literal untrusted
+  display data. The transport conveys no permission or approval.
+
 ## Agents and Memory
 
 Implementations that support the Agent lifecycle and session creation by agent
@@ -163,6 +192,14 @@ identifies the resolved executor. The call id links the call and result.
 If a client-mode tool call fails, `tool.returned` carries a short diagnostic
 authored by the client executor before `turn.failed`. Replies for remaining
 calls skipped in the same assistant message appear in session history.
+
+Implementations advertising `user-input` stream `user_input.requested` after
+the request is durable and `user_input.resolved` after its resolution commits.
+Both carry the same `request` object as discovery with the original `turn_id`;
+the resolution event also carries `outcome`. The stream stays open with
+heartbeats while waiting. After a restart whose replay is gone, a reconnect
+fails with `410 events_expired`; the client recovers the wait from
+`listPendingUserInput` and opens a fresh stream for subsequent events.
 
 ## Conformance Backend Profile
 

@@ -18,7 +18,9 @@
         "tool.returned",
         "turn.finished",
         "turn.failed",
-        "turn.cancelled"
+        "turn.cancelled",
+        "user_input.requested",
+        "user_input.resolved"
       ],
       "description": "Event type."
     },
@@ -87,6 +89,18 @@
       "type": "string",
       "description": "Tool result text (tool.returned only)."
     },
+    "request": {
+      "$ref": "user_input_request.json",
+      "description": "The structured input request (user_input.requested and user_input.resolved only)."
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "answered",
+        "dismissed"
+      ],
+      "description": "Resolution outcome (user_input.resolved only)."
+    },
     "turn": {
       "$ref": "turn.json",
       "description": "The Turn resource (terminal events only)."
@@ -98,7 +112,9 @@
     {"if": {"properties": {"type": {"const": "tool.called"}}}, "else": {"properties": {"tool_author": false}}},
     {"if": {"properties": {"type": {"const": "turn.failed"}}}, "else": {"properties": {"source": false}}},
     {"if": {"properties": {"type": {"const": "model.responded"}}, "required": ["type"]}, "then": {"required": ["message"], "properties": {"message": {"properties": {"role": {"const": "assistant"}}}}}},
-    {"if": {"properties": {"type": {"const": "tool.returned"}}, "required": ["type"]}, "then": {"required": ["message"], "properties": {"message": {"properties": {"role": {"const": "tool"}}}}}}
+    {"if": {"properties": {"type": {"const": "tool.returned"}}, "required": ["type"]}, "then": {"required": ["message"], "properties": {"message": {"properties": {"role": {"const": "tool"}}}}}},
+    {"if": {"properties": {"type": {"enum": ["user_input.requested", "user_input.resolved"]}}}, "then": {"required": ["request"]}, "else": {"properties": {"request": false}}},
+    {"if": {"properties": {"type": {"const": "user_input.resolved"}}}, "then": {"required": ["outcome"]}, "else": {"properties": {"outcome": false}}}
   ],
   "additionalProperties": false
 }

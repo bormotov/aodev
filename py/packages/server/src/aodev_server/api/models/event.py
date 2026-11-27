@@ -20,6 +20,8 @@ class Type(Enum):
     turn_finished = "turn.finished"
     turn_failed = "turn.failed"
     turn_cancelled = "turn.cancelled"
+    user_input_requested = "user_input.requested"
+    user_input_resolved = "user_input.resolved"
 
 
 class Part(Enum):
@@ -36,6 +38,11 @@ class ToolCall(BaseModel):
     )
     name: str = Field(..., description="Tool name.")
     arguments: dict[str, Any] | None = Field(None, description="Tool arguments as a JSON object.")
+
+
+class Outcome(Enum):
+    answered = "answered"
+    dismissed = "dismissed"
 
 
 class Author(BaseModel):
@@ -137,6 +144,27 @@ class Message(RootModel[UserMessage | AssistantMessage | ToolMessage]):
     root: UserMessage | AssistantMessage | ToolMessage = Field(..., title="Message")
 
 
+class Mode(Enum):
+    single = "single"
+    multiple = "multiple"
+
+
+class Option(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., description="Opaque option identifier.", pattern="^[A-Za-z0-9_-]{1,128}$")
+    label: str = Field(
+        ...,
+        description=("Short option label. Literal untrusted display data."),
+        min_length=1,
+        pattern="\\S",
+    )
+    description: str | None = Field(
+        None, description=("Optional option detail. Literal untrusted display data.")
+    )
+
+
 class Status(Enum):
     running = "running"
     finished = "finished"
@@ -215,6 +243,54 @@ class Turn(BaseModel):
     )
 
 
+class Question(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(
+        ..., description="Opaque question identifier.", pattern="^[A-Za-z0-9_-]{1,128}$"
+    )
+    text: str = Field(
+        ...,
+        description=("Question text. Literal untrusted display data."),
+        min_length=1,
+        pattern="\\S",
+    )
+    mode: Mode = Field(
+        ...,
+        description=(
+            "Selection cardinality: exactly o"
+            "ne option in single mode, one or"
+            " more in multiple mode."
+        ),
+    )
+    options: list[Option] = Field(
+        ..., description=("Ordered, nonempty answer options."), min_length=1
+    )
+
+
+class UserInputRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., description="Opaque request identifier.", pattern="^[A-Za-z0-9_-]{1,128}$")
+    turn_id: str = Field(
+        ...,
+        description=("Id of the suspended turn awaiting the response."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    questions: list[Question] = Field(
+        ...,
+        description=(
+            "Ordered, nonempty questions. Fre"
+            "e-text answers are offered for e"
+            "very question independently of t"
+            "he supplied options."
+        ),
+        min_length=1,
+    )
+
+
 class TurnEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -250,4 +326,13 @@ class TurnEvent(BaseModel):
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
     tool_result: str | None = Field(None, description="Tool result text (tool.returned only).")
+    request: UserInputRequest | None = Field(
+        None,
+        description=(
+            "The structured input request (user_input.requested and user_input.resolved only)."
+        ),
+    )
+    outcome: Outcome | None = Field(
+        None, description=("Resolution outcome (user_input.resolved only).")
+    )
     turn: Turn | None = Field(None, description="The Turn resource (terminal events only).")

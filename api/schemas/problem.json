@@ -78,7 +78,9 @@
         "project_name_conflict",
         "project_in_use",
         "memory_not_found",
-        "memory_write_version_retired"
+        "memory_write_version_retired",
+        "user_input_not_found",
+        "user_input_not_pending"
       ]
     },
     "errors": {

@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from aodev_core.domain import AgentConfig, MemoryToolName, ToolCall, ToolMode
+from aodev_core.domain import AgentConfig, Author, MemoryToolName, ToolCall, ToolMode
 from aodev_core.user_input import (
     ASK_USER_TOOL_NAME,
     ASK_USER_TOOL_SPEC,
@@ -10,9 +10,13 @@ from aodev_core.user_input import (
     OptionAnswer,
     TextAnswer,
     UserInputAnswer,
+    UserInputCheckpoint,
+    UserInputOutcome,
+    UserInputPhase,
     ask_user_available,
     build_user_input_request,
     parse_user_input_submission,
+    render_user_input_declined,
     session_ask_user_tool,
 )
 from helpers import SequentialIds
@@ -372,3 +376,92 @@ async def test_malformed_call_reports_a_tool_error_without_a_pending_request() -
         )
 
     assert adapter.requests == []
+
+
+# -- declined results and typed resolution outcomes ----------------------
+
+
+def _checkpoint(phase, *, answer=None, outcome=None):
+    request = _request()
+    return UserInputCheckpoint(
+        turn_id="turn-1",
+        session_id="session-1",
+        request_id=request.id,
+        call_id="call-1",
+        request=request,
+        phase=phase,
+        actor=Author(kind="human", id="local-human"),
+        history_position=2,
+        answer=answer,
+        outcome=outcome,
+    )
+
+
+def test_declined_result_is_machine_readable() -> None:
+    assert json.loads(render_user_input_declined()) == {"declined": True}
+    # The marker is stable: it identifies the decline without question data.
+    assert "question" not in render_user_input_declined()
+
+
+def test_ready_checkpoint_requires_a_matching_typed_outcome() -> None:
+    request = _request()
+    answer = UserInputAnswer(
+        request_id=request.id,
+        answers=(TextAnswer(question_id=request.questions[0].id, text="staging"),),
+    )
+
+    # Valid typed resolutions construct.
+    answered = _checkpoint(UserInputPhase.ready, answer=answer, outcome=UserInputOutcome.answered)
+    assert answered.outcome is UserInputOutcome.answered
+    dismissed = _checkpoint(UserInputPhase.ready, outcome=UserInputOutcome.dismissed)
+    assert dismissed.answer is None
+
+    # Pending carries no resolution.
+    with pytest.raises(ValueError):
+        _checkpoint(UserInputPhase.pending, outcome=UserInputOutcome.dismissed)
+    with pytest.raises(ValueError):
+        _checkpoint(UserInputPhase.pending, answer=answer, outcome=UserInputOutcome.answered)
+
+    # Ready requires a coherent outcome and payload.
+    with pytest.raises(ValueError):
+        _checkpoint(UserInputPhase.ready)
+    with pytest.raises(ValueError):
+        _checkpoint(UserInputPhase.ready, answer=answer)
+    with pytest.raises(ValueError):
+        _checkpoint(UserInputPhase.ready, outcome=UserInputOutcome.answered)
+    with pytest.raises(ValueError):
+        _checkpoint(UserInputPhase.ready, answer=answer, outcome=UserInputOutcome.dismissed)
+
+
+def test_invalid_submissions_remain_rejected_alongside_dismissal() -> None:
+    """The decline path shares the validation contract; nothing loosened."""
+    request = _request()
+    question_id = request.questions[0].id
+
+    for payload in (
+        {
+            "request_id": request.id,
+            "answers": [{"question_id": question_id, "text": "x", "option_ids": ["q-2"]}],
+        },
+        {"request_id": request.id, "answers": []},
+        {
+            "request_id": request.id,
+            "answers": [{"question_id": "q-9", "text": "x"}],
+        },
+        {"request_id": "other", "answers": [{"question_id": question_id, "text": "x"}]},
+    ):
+        with pytest.raises(ValueError):
+            parse_user_input_submission(request, payload)
+
+    # A valid submission still parses beside the decline path.
+    accepted = parse_user_input_submission(
+        request,
+        {
+            "request_id": request.id,
+            "answers": [
+                {"question_id": request.questions[0].id, "text": "x"},
+                {"question_id": request.questions[1].id, "text": "y"},
+            ],
+        },
+    )
+    assert accepted.request_id == request.id

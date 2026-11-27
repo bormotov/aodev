@@ -78,6 +78,10 @@
       "pattern": "^[A-Za-z0-9_-]{1,128}$",
       "description": "Id of the currently active turn, if any."
     },
+    "waiting_for_user": {
+      "type": "boolean",
+      "description": "True while a structured input request awaits the intended user on the active turn. Present when the user-input capability is advertised."
+    },
     "created_at": {
       "type": "string",
       "format": "date-time",
@@ -212,6 +216,7 @@
       },
       "title": "My conversation",
       "active_turn_id": null,
+      "waiting_for_user": false,
       "created_at": "2026-11-11T15:30:00Z",
       "updated_at": "2026-11-11T15:35:00Z",
       "message_count": 4,
@@ -239,6 +244,7 @@
       },
       "title": "My conversation",
       "active_turn_id": null,
+      "waiting_for_user": false,
       "created_at": "2026-11-11T15:30:00Z",
       "updated_at": "2026-11-11T15:35:00Z",
       "message_count": 4,

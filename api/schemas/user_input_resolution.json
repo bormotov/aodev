@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/user_input_resolution.json",
+  "title": "UserInputResolution",
+  "description": "Acceptance receipt returned when a pending structured input request is answered or dismissed.",
+  "type": "object",
+  "required": [
+    "request_id",
+    "turn_id",
+    "outcome"
+  ],
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Opaque identifier of the resolved request."
+    },
+    "turn_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Id of the turn that requested the input and is resumed by the resolution."
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "answered",
+        "dismissed"
+      ],
+      "description": "Accepted outcome: the user answered or dismissed the request."
+    }
+  },
+  "additionalProperties": false
+}

@@ -43,6 +43,8 @@ tags:
     description: Session lifecycle and history
   - name: turns
     description: Turn lifecycle and event stream
+  - name: user-input
+    description: Structured user input discovery, answer and dismissal
   - name: memory
     description: Memory entry management, contextual queries and storage statistics
 
@@ -2239,6 +2241,9 @@ paths:
         15 seconds and closes the stream after the terminal event. A client
         may reconnect with Last-Event-ID; events no longer retained fail with
         410 events_expired. Closing this connection does not cancel the turn.
+        Implementations advertising user-input stream user_input.requested and
+        user_input.resolved here and keep the stream open with heartbeats while
+        waiting.
       security:
         - bearerAuth: []
       parameters:
@@ -2251,26 +2256,43 @@ paths:
             text/event-stream:
               schema:
                 type: string
-              example: |
-                event: model.delta
-                id: 1
-                data: {"type":"model.delta","turn_id":"turn-3d8e","step":1,"part":"reasoning","text":"Check the input.","author":{"kind":"agent","id":"agent-1"}}
+              examples:
+                tool failure:
+                  value: |
+                    event: model.delta
+                    id: 1
+                    data: {"type":"model.delta","turn_id":"turn-3d8e","step":1,"part":"reasoning","text":"Check the input.","author":{"kind":"agent","id":"agent-1"}}
 
-                event: model.delta
-                id: 2
-                data: {"type":"model.delta","turn_id":"turn-3d8e","step":1,"part":"text","text":"Checking.","author":{"kind":"agent","id":"agent-1"}}
+                    event: model.delta
+                    id: 2
+                    data: {"type":"model.delta","turn_id":"turn-3d8e","step":1,"part":"text","text":"Checking.","author":{"kind":"agent","id":"agent-1"}}
 
-                event: tool.called
-                id: 3
-                data: {"type":"tool.called","turn_id":"turn-3d8e","author":{"kind":"agent","id":"agent-1"},"tool_author":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"tool_call":{"id":"call-1","name":"fail","arguments":{}}}
+                    event: tool.called
+                    id: 3
+                    data: {"type":"tool.called","turn_id":"turn-3d8e","author":{"kind":"agent","id":"agent-1"},"tool_author":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"tool_call":{"id":"call-1","name":"fail","arguments":{}}}
 
-                event: tool.returned
-                id: 4
-                data: {"type":"tool.returned","turn_id":"turn-3d8e","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"tool_call_id":"call-1","tool_result":"[tool error] Tool call failed.","message":{"id":"msg-7a1d","role":"tool","tool_call_id":"call-1","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"content":[{"type":"text","text":"[tool error] Tool call failed."}]}}
+                    event: tool.returned
+                    id: 4
+                    data: {"type":"tool.returned","turn_id":"turn-3d8e","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"tool_call_id":"call-1","tool_result":"[tool error] Tool call failed.","message":{"id":"msg-7a1d","role":"tool","tool_call_id":"call-1","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"content":[{"type":"text","text":"[tool error] Tool call failed."}]}}
 
-                event: turn.failed
-                id: 5
-                data: {"type":"turn.failed","turn_id":"turn-3d8e","source":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"turn":{"id":"turn-3d8e","session_id":"sess-9f2c","status":"failed","reason":"tool_error","detail":"Tool invocation failed","source":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"started_at":"2026-11-11T15:35:00Z","finished_at":"2026-11-11T15:35:01Z"}}
+                    event: turn.failed
+                    id: 5
+                    data: {"type":"turn.failed","turn_id":"turn-3d8e","source":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"turn":{"id":"turn-3d8e","session_id":"sess-9f2c","status":"failed","reason":"tool_error","detail":"Tool invocation failed","source":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"started_at":"2026-11-11T15:35:00Z","finished_at":"2026-11-11T15:35:01Z"}}
+
+
+                user input:
+                  value: |
+                    event: user_input.requested
+                    id: 1
+                    data: {"type":"user_input.requested","turn_id":"turn-3d8e","request":{"id":"uir-2f8a","turn_id":"turn-3d8e","questions":[{"id":"q-environment","text":"Which environment should I deploy to?","mode":"single","options":[{"id":"opt-staging","label":"Staging","description":"Pre-production environment"},{"id":"opt-production","label":"Production"}]}]}}
+
+                    event: user_input.resolved
+                    id: 2
+                    data: {"type":"user_input.resolved","turn_id":"turn-3d8e","request":{"id":"uir-2f8a","turn_id":"turn-3d8e","questions":[{"id":"q-environment","text":"Which environment should I deploy to?","mode":"single","options":[{"id":"opt-staging","label":"Staging","description":"Pre-production environment"},{"id":"opt-production","label":"Production"}]}]},"outcome":"answered"}
+
+                    event: turn.finished
+                    id: 3
+                    data: {"type":"turn.finished","turn_id":"turn-3d8e","turn":{"id":"turn-3d8e","session_id":"sess-9f2c","status":"finished","started_at":"2026-11-11T15:35:00Z","finished_at":"2026-11-11T15:36:00Z"}}
 
         '404':
           description: Session or turn not found
@@ -2284,6 +2306,13 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Events expired
+                status: 410
+                code: events_expired
+                detail: The requested event history is no longer retained. Open a fresh
+                  stream and read pending input.
 
   /sessions/{session_id}/turns/{turn_id}/cancel:
     post:
@@ -2311,6 +2340,175 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}/user-input:
+    get:
+      tags: [user-input]
+      operationId: listPendingUserInput
+      summary: List pending structured input
+      description: |
+        Returns the pending structured input request visible to the caller as an
+        `items` array with zero or one item. Discovery is independent of event
+        stream retention: it works after a reload or reconnect, and the existing
+        active turn remains reserved while waiting. Implementations supporting
+        this operation advertise the `user-input` capability.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+      responses:
+        '200':
+          description: Pending structured input visible to the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserInputPage'
+              example:
+                items:
+                  - id: uir-2f8a
+                    turn_id: turn-3d8e
+                    questions:
+                      - id: q-environment
+                        text: Which environment should I deploy to?
+                        mode: single
+                        options:
+                          - id: opt-staging
+                            label: Staging
+                            description: Pre-production environment
+                          - id: opt-production
+                            label: Production
+                      - id: q-checks
+                        text: Which checks should run before the deploy?
+                        mode: multiple
+                        options:
+                          - id: opt-unit
+                            label: Unit tests
+                          - id: opt-integration
+                            label: Integration tests
+        '404':
+          description: Session not found (session_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}/user-input/{request_id}/answer:
+    post:
+      tags: [user-input]
+      operationId: answerUserInput
+      summary: Answer a pending input request
+      description: |
+        Submits one answer per question: each entry names its question and
+        carries either distinct selected option identifiers or nonblank free
+        text, never both. The server validates the complete submission against
+        the stored questions. On success it commits the answers as the linked
+        tool result, resumes the original turn asynchronously and returns 202
+        with an acceptance receipt. A validation failure leaves the request
+        pending; retries and races can never append a second result.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+        - $ref: '#/components/parameters/requestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserInputAnswer'
+            example:
+              answers:
+                - question_id: q-environment
+                  option_ids: [opt-staging]
+                - question_id: q-checks
+                  text: Unit tests only, please
+      responses:
+        '202':
+          description: Answer accepted; the original turn resumes asynchronously
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserInputResolution'
+              example:
+                request_id: uir-2f8a
+                turn_id: turn-3d8e
+                outcome: answered
+        '400':
+          description: Invalid submission (validation_error); the request stays pending
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Invalid request
+                status: 400
+                code: validation_error
+                detail: Every question must be answered exactly once.
+        '404':
+          description: Unknown session or request (session_not_found, user_input_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request no longer pending (user_input_not_pending)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: User input not pending
+                status: 409
+                code: user_input_not_pending
+                detail: The request was already answered, dismissed or cancelled.
+
+  /sessions/{session_id}/user-input/{request_id}/dismiss:
+    post:
+      tags: [user-input]
+      operationId: dismissUserInput
+      summary: Dismiss a pending input request
+      description: |
+        Dismisses the entire request without answering; the operation takes no
+        request body. The server commits an explicit declined result as the
+        linked tool result, resumes the original turn asynchronously and returns
+        202 with an acceptance receipt. Retries and races can never append a
+        second result.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+        - $ref: '#/components/parameters/requestId'
+      responses:
+        '202':
+          description: Dismissal accepted; the original turn resumes asynchronously
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserInputResolution'
+              example:
+                request_id: uir-2f8a
+                turn_id: turn-3d8e
+                outcome: dismissed
+        '404':
+          description: Unknown session or request (session_not_found, user_input_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request no longer pending (user_input_not_pending)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: User input not pending
+                status: 409
+                code: user_input_not_pending
+                detail: The request was already answered, dismissed or cancelled.
 
 components:
   schemas:
@@ -3353,6 +3551,8 @@ components:
             - backend_model_catalog_bad_response
             - backend_model_catalog_unavailable
             - agent_model_binding_conflict
+            - user_input_not_found
+            - user_input_not_pending
         errors:
           type: array
           description: Optional list of offending field names or locations when validation fails.
@@ -3647,6 +3847,10 @@ components:
           type: ["string", "null"]
           pattern: ^[A-Za-z0-9_-]{1,128}$
           description: Id of the currently active turn, if any.
+        waiting_for_user:
+          type: boolean
+          description: True while a structured input request awaits the intended user on the
+            active turn. Present when the user-input capability is advertised.
         created_at:
           type: string
           format: date-time
@@ -3985,6 +4189,18 @@ components:
           then:
             required: [message]
             properties: {message: {properties: {role: {const: tool}}}}
+        - if:
+            properties: {type: {enum: [user_input.requested, user_input.resolved]}}
+          then:
+            required: [request]
+          else:
+            properties: {request: false}
+        - if:
+            properties: {type: {const: user_input.resolved}}
+          then:
+            required: [outcome]
+          else:
+            properties: {outcome: false}
       properties:
         type:
           type: string
@@ -3999,6 +4215,8 @@ components:
             - turn.finished
             - turn.failed
             - turn.cancelled
+            - user_input.requested
+            - user_input.resolved
           description: Event type.
         turn_id:
           type: string
@@ -4052,9 +4270,145 @@ components:
           description: |
             Tool result text (tool.returned only). If a client-mode tool call fails,
             the executor's persisted diagnostic is returned before turn.failed.
+        request:
+          $ref: '#/components/schemas/UserInputRequest'
+          description: The structured input request (user_input.requested and user_input.resolved only).
+        outcome:
+          type: string
+          enum: [answered, dismissed]
+          description: Resolution outcome (user_input.resolved only).
         turn:
           $ref: '#/components/schemas/Turn'
           description: The Turn resource (terminal events only).
+      additionalProperties: false
+
+    UserInputOption:
+      type: object
+      required: [id, label]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque option identifier.
+        label:
+          type: string
+          minLength: 1
+          pattern: \S
+          description: Short option label. Literal untrusted display data.
+        description:
+          type: string
+          description: Optional option detail. Literal untrusted display data.
+      additionalProperties: false
+
+    UserInputQuestion:
+      type: object
+      required: [id, text, mode, options]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque question identifier.
+        text:
+          type: string
+          minLength: 1
+          pattern: \S
+          description: Question text. Literal untrusted display data.
+        mode:
+          type: string
+          enum: [single, multiple]
+          description: "Selection cardinality: exactly one option in single mode, one or more in multiple mode."
+        options:
+          type: array
+          minItems: 1
+          description: Ordered, nonempty answer options.
+          items:
+            $ref: '#/components/schemas/UserInputOption'
+      additionalProperties: false
+
+    UserInputRequest:
+      type: object
+      required: [id, turn_id, questions]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque request identifier.
+        turn_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Id of the suspended turn awaiting the response.
+        questions:
+          type: array
+          minItems: 1
+          description: Ordered, nonempty questions. Free-text answers are offered for every
+            question independently of the supplied options.
+          items:
+            $ref: '#/components/schemas/UserInputQuestion'
+      additionalProperties: false
+
+    UserInputAnswer:
+      type: object
+      required: [answers]
+      properties:
+        answers:
+          type: array
+          minItems: 1
+          description: One entry per question of the request, in any order.
+          items:
+            type: object
+            required: [question_id]
+            properties:
+              question_id:
+                type: string
+                pattern: ^[A-Za-z0-9_-]{1,128}$
+                description: Opaque question identifier from the request.
+              option_ids:
+                type: array
+                minItems: 1
+                uniqueItems: true
+                description: Distinct selected option identifiers from that question. Exactly
+                  one in single-choice mode, one or more in multiple-choice mode.
+                items:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{1,128}$
+              text:
+                type: string
+                minLength: 1
+                pattern: \S
+                description: Nonblank free-text answer for that question.
+            oneOf:
+              - required: [option_ids]
+              - required: [text]
+            additionalProperties: false
+      additionalProperties: false
+
+    UserInputResolution:
+      type: object
+      required: [request_id, turn_id, outcome]
+      properties:
+        request_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque identifier of the resolved request.
+        turn_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Id of the turn that requested the input and is resumed by the resolution.
+        outcome:
+          type: string
+          enum: [answered, dismissed]
+          description: "Accepted outcome: the user answered or dismissed the request."
+      additionalProperties: false
+
+    UserInputPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          description: The pending request visible to the caller, or an empty array.
+          items:
+            $ref: '#/components/schemas/UserInputRequest'
       additionalProperties: false
 
     Info:
@@ -4069,10 +4423,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools.
+          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -4763,6 +5117,15 @@ components:
       in: path
       required: true
       description: Opaque turn identifier.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+
+    requestId:
+      name: request_id
+      in: path
+      required: true
+      description: Opaque structured input request identifier.
       schema:
         type: string
         pattern: ^[A-Za-z0-9_-]{1,128}$

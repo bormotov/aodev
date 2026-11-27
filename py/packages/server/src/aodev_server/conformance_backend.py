@@ -8,6 +8,9 @@ real model, matching the profile documented in ``api/CONVENTIONS.md``:
 - ``/fail`` makes the backend fail.
 - ``/tool fail <rest>`` resolves a tool whose invocation fails.
 - ``/slow`` keeps the turn running until it is cancelled.
+- ``/ask-user`` suspends the turn on a deterministic structured input request
+  with single- and multiple-choice questions; the turn finishes after the
+  request is answered or dismissed.
 """
 
 from __future__ import annotations
@@ -46,8 +49,31 @@ from aodev_server.integrations import (
 TOOL_PREFIX = "/tool "
 FAIL_MESSAGE = "/fail"
 SLOW_MESSAGE = "/slow"
+ASK_USER_MESSAGE = "/ask-user"
 TOOL_RESULT_PREFIX = "[tool result]"
 _INTEGRATION_TOOL_NAME = "conformance_integration"
+
+# Deterministic structured input fixture: one single-choice and one
+# multiple-choice question with stable text and labels. The harness allocates
+# the opaque question and option identifiers itself.
+ASK_USER_QUESTIONS = [
+    {
+        "text": "Which environment should I deploy to?",
+        "mode": "single",
+        "options": [
+            {"label": "Staging", "description": "Pre-production environment"},
+            {"label": "Production"},
+        ],
+    },
+    {
+        "text": "Which checks should run before the deploy?",
+        "mode": "multiple",
+        "options": [
+            {"label": "Unit tests"},
+            {"label": "Integration tests"},
+        ],
+    },
+]
 
 # Deterministic generation metadata reported on every completion so e2e can
 # assert generation without a real model (see the stub-components spec).
@@ -97,6 +123,20 @@ class ConformanceBackend:
             rest = parts[2] if len(parts) == 3 else ""
             yield ToolCallChunk(
                 ToolCall(id="conformance-call-1", name=name, arguments={"raw": rest})
+            )
+            yield _done()
+            return
+
+        if text == ASK_USER_MESSAGE:
+            # Deterministic structured input request; the turn finishes once
+            # the request is answered or dismissed and the loop re-enters here
+            # with the committed tool result as the last message.
+            yield ToolCallChunk(
+                ToolCall(
+                    id="conformance-ask-1",
+                    name="ask_user",
+                    arguments={"questions": ASK_USER_QUESTIONS},
+                )
             )
             yield _done()
             return

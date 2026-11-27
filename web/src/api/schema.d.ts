@@ -913,6 +913,9 @@ export interface paths {
          *     15 seconds and closes the stream after the terminal event. A client
          *     may reconnect with Last-Event-ID; events no longer retained fail with
          *     410 events_expired. Closing this connection does not cancel the turn.
+         *     Implementations advertising user-input stream user_input.requested and
+         *     user_input.resolved here and keep the stream open with heartbeats while
+         *     waiting.
          */
         get: operations["streamTurnEvents"];
         put?: never;
@@ -938,6 +941,80 @@ export interface paths {
          *     not stored; the user message stays.
          */
         post: operations["cancelTurn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/user-input": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List pending structured input
+         * @description Returns the pending structured input request visible to the caller as an
+         *     `items` array with zero or one item. Discovery is independent of event
+         *     stream retention: it works after a reload or reconnect, and the existing
+         *     active turn remains reserved while waiting. Implementations supporting
+         *     this operation advertise the `user-input` capability.
+         */
+        get: operations["listPendingUserInput"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/user-input/{request_id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer a pending input request
+         * @description Submits one answer per question: each entry names its question and
+         *     carries either distinct selected option identifiers or nonblank free
+         *     text, never both. The server validates the complete submission against
+         *     the stored questions. On success it commits the answers as the linked
+         *     tool result, resumes the original turn asynchronously and returns 202
+         *     with an acceptance receipt. A validation failure leaves the request
+         *     pending; retries and races can never append a second result.
+         */
+        post: operations["answerUserInput"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/user-input/{request_id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss a pending input request
+         * @description Dismisses the entire request without answering; the operation takes no
+         *     request body. The server commits an explicit declined result as the
+         *     linked tool result, resumes the original turn asynchronously and returns
+         *     202 with an acceptance receipt. Retries and races can never append a
+         *     second result.
+         */
+        post: operations["dismissUserInput"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1346,7 +1423,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending";
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
         };
@@ -1491,6 +1568,8 @@ export interface components {
             title: string;
             /** @description Id of the currently active turn, if any. */
             active_turn_id?: string | null;
+            /** @description True while a structured input request awaits the intended user on the active turn. Present when the user-input capability is advertised. */
+            waiting_for_user?: boolean;
             /**
              * Format: date-time
              * @description Session creation time, RFC 3339 UTC.
@@ -1649,7 +1728,7 @@ export interface components {
              * @description Event type.
              * @enum {string}
              */
-            type: "turn.started" | "memory.recalled" | "model.requested" | "model.delta" | "model.responded" | "tool.called" | "tool.returned" | "turn.finished" | "turn.failed" | "turn.cancelled";
+            type: "turn.started" | "memory.recalled" | "model.requested" | "model.delta" | "model.responded" | "tool.called" | "tool.returned" | "turn.finished" | "turn.failed" | "turn.cancelled" | "user_input.requested" | "user_input.resolved";
             /** @description Id of the turn this event belongs to. */
             turn_id?: string;
             /** @description Backend step number (model.requested, model.delta, model.responded). */
@@ -1685,16 +1764,78 @@ export interface components {
              *     the executor's persisted diagnostic is returned before turn.failed.
              */
             tool_result?: string;
+            /** @description The structured input request (user_input.requested and user_input.resolved only). */
+            request?: components["schemas"]["UserInputRequest"];
+            /**
+             * @description Resolution outcome (user_input.resolved only).
+             * @enum {string}
+             */
+            outcome?: "answered" | "dismissed";
             /** @description The Turn resource (terminal events only). */
             turn?: components["schemas"]["Turn"];
-        } & (unknown & unknown & unknown & unknown & unknown & unknown);
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
+        UserInputOption: {
+            /** @description Opaque option identifier. */
+            id: string;
+            /** @description Short option label. Literal untrusted display data. */
+            label: string;
+            /** @description Optional option detail. Literal untrusted display data. */
+            description?: string;
+        };
+        UserInputQuestion: {
+            /** @description Opaque question identifier. */
+            id: string;
+            /** @description Question text. Literal untrusted display data. */
+            text: string;
+            /**
+             * @description Selection cardinality: exactly one option in single mode, one or more in multiple mode.
+             * @enum {string}
+             */
+            mode: "single" | "multiple";
+            /** @description Ordered, nonempty answer options. */
+            options: components["schemas"]["UserInputOption"][];
+        };
+        UserInputRequest: {
+            /** @description Opaque request identifier. */
+            id: string;
+            /** @description Id of the suspended turn awaiting the response. */
+            turn_id: string;
+            /** @description Ordered, nonempty questions. Free-text answers are offered for every question independently of the supplied options. */
+            questions: components["schemas"]["UserInputQuestion"][];
+        };
+        UserInputAnswer: {
+            /** @description One entry per question of the request, in any order. */
+            answers: ({
+                /** @description Opaque question identifier from the request. */
+                question_id: string;
+                /** @description Distinct selected option identifiers from that question. Exactly one in single-choice mode, one or more in multiple-choice mode. */
+                option_ids?: string[];
+                /** @description Nonblank free-text answer for that question. */
+                text?: string;
+            } & (unknown | unknown))[];
+        };
+        UserInputResolution: {
+            /** @description Opaque identifier of the resolved request. */
+            request_id: string;
+            /** @description Id of the turn that requested the input and is resumed by the resolution. */
+            turn_id: string;
+            /**
+             * @description Accepted outcome: the user answered or dismissed the request.
+             * @enum {string}
+             */
+            outcome: "answered" | "dismissed";
+        };
+        UserInputPage: {
+            /** @description The pending request visible to the caller, or an empty array. */
+            items: components["schemas"]["UserInputRequest"][];
+        };
         Info: {
             /** @description API version string. */
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events")[];
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -2082,6 +2223,8 @@ export interface components {
         sessionId: string;
         /** @description Opaque turn identifier. */
         turnId: string;
+        /** @description Opaque structured input request identifier. */
+        requestId: string;
         /** @description Maximum number of items to return (1-200, default 50). */
         limit: number;
         /** @description Opaque cursor for the next page. */
@@ -4583,27 +4726,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example event: model.delta
-                     *     id: 1
-                     *     data: {"type":"model.delta","turn_id":"turn-3d8e","step":1,"part":"reasoning","text":"Check the input.","author":{"kind":"agent","id":"agent-1"}}
-                     *
-                     *     event: model.delta
-                     *     id: 2
-                     *     data: {"type":"model.delta","turn_id":"turn-3d8e","step":1,"part":"text","text":"Checking.","author":{"kind":"agent","id":"agent-1"}}
-                     *
-                     *     event: tool.called
-                     *     id: 3
-                     *     data: {"type":"tool.called","turn_id":"turn-3d8e","author":{"kind":"agent","id":"agent-1"},"tool_author":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"tool_call":{"id":"call-1","name":"fail","arguments":{}}}
-                     *
-                     *     event: tool.returned
-                     *     id: 4
-                     *     data: {"type":"tool.returned","turn_id":"turn-3d8e","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"tool_call_id":"call-1","tool_result":"[tool error] Tool call failed.","message":{"id":"msg-7a1d","role":"tool","tool_call_id":"call-1","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"content":[{"type":"text","text":"[tool error] Tool call failed."}]}}
-                     *
-                     *     event: turn.failed
-                     *     id: 5
-                     *     data: {"type":"turn.failed","turn_id":"turn-3d8e","source":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"turn":{"id":"turn-3d8e","session_id":"sess-9f2c","status":"failed","reason":"tool_error","detail":"Tool invocation failed","source":{"kind":"tool","id":"builtin_fail_0123456789abcdef"},"started_at":"2026-11-11T15:35:00Z","finished_at":"2026-11-11T15:35:01Z"}}
-                     */
                     "text/event-stream": string;
                 };
             };
@@ -4622,6 +4744,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Events expired",
+                     *       "status": 410,
+                     *       "code": "events_expired",
+                     *       "detail": "The requested event history is no longer retained. Open a fresh stream and read pending input."
+                     *     }
+                     */
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
@@ -4656,6 +4787,237 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listPendingUserInput: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending structured input visible to the caller */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "uir-2f8a",
+                     *           "turn_id": "turn-3d8e",
+                     *           "questions": [
+                     *             {
+                     *               "id": "q-environment",
+                     *               "text": "Which environment should I deploy to?",
+                     *               "mode": "single",
+                     *               "options": [
+                     *                 {
+                     *                   "id": "opt-staging",
+                     *                   "label": "Staging",
+                     *                   "description": "Pre-production environment"
+                     *                 },
+                     *                 {
+                     *                   "id": "opt-production",
+                     *                   "label": "Production"
+                     *                 }
+                     *               ]
+                     *             },
+                     *             {
+                     *               "id": "q-checks",
+                     *               "text": "Which checks should run before the deploy?",
+                     *               "mode": "multiple",
+                     *               "options": [
+                     *                 {
+                     *                   "id": "opt-unit",
+                     *                   "label": "Unit tests"
+                     *                 },
+                     *                 {
+                     *                   "id": "opt-integration",
+                     *                   "label": "Integration tests"
+                     *                 }
+                     *               ]
+                     *             }
+                     *           ]
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["UserInputPage"];
+                };
+            };
+            /** @description Session not found (session_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    answerUserInput: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+                /** @description Opaque structured input request identifier. */
+                request_id: components["parameters"]["requestId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "answers": [
+                 *         {
+                 *           "question_id": "q-environment",
+                 *           "option_ids": [
+                 *             "opt-staging"
+                 *           ]
+                 *         },
+                 *         {
+                 *           "question_id": "q-checks",
+                 *           "text": "Unit tests only, please"
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["UserInputAnswer"];
+            };
+        };
+        responses: {
+            /** @description Answer accepted; the original turn resumes asynchronously */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "request_id": "uir-2f8a",
+                     *       "turn_id": "turn-3d8e",
+                     *       "outcome": "answered"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["UserInputResolution"];
+                };
+            };
+            /** @description Invalid submission (validation_error); the request stays pending */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Invalid request",
+                     *       "status": 400,
+                     *       "code": "validation_error",
+                     *       "detail": "Every question must be answered exactly once."
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown session or request (session_not_found, user_input_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request no longer pending (user_input_not_pending) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "User input not pending",
+                     *       "status": 409,
+                     *       "code": "user_input_not_pending",
+                     *       "detail": "The request was already answered, dismissed or cancelled."
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dismissUserInput: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+                /** @description Opaque structured input request identifier. */
+                request_id: components["parameters"]["requestId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Dismissal accepted; the original turn resumes asynchronously */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "request_id": "uir-2f8a",
+                     *       "turn_id": "turn-3d8e",
+                     *       "outcome": "dismissed"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["UserInputResolution"];
+                };
+            };
+            /** @description Unknown session or request (session_not_found, user_input_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request no longer pending (user_input_not_pending) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "User input not pending",
+                     *       "status": 409,
+                     *       "code": "user_input_not_pending",
+                     *       "detail": "The request was already answered, dismissed or cancelled."
+                     *     }
+                     */
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };

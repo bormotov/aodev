@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from aodev_core.authors import (
     TOOL_KIND,
@@ -41,6 +42,7 @@ from aodev_core.domain import (
     Usage,
     UserMessage,
 )
+from aodev_core.user_input import UserInputCheckpoint
 
 from aodev_server.api.models import (
     agent as agent_models,
@@ -195,19 +197,24 @@ def session_to_dto(
     session: Session,
     summary: SessionSummary,
     active_turn_id: str | None = None,
+    *,
+    waiting_for_user: bool | None = None,
 ) -> session_models.Session:
-    return session_models.Session(
-        id=session.id,
-        project_id=session.project_id,
-        agent_id=session.agent_id,
-        agent=agent_config_to_dto(session.agent) if session.agent is not None else None,
-        title=session.title,
-        active_turn_id=active_turn_id,
-        created_at=_parse_aware(summary.created_at),
-        updated_at=_parse_aware(summary.updated_at),
-        message_count=summary.message_count,
-        participants=participants_from_session(session),
-    )
+    fields: dict[str, Any] = {
+        "id": session.id,
+        "project_id": session.project_id,
+        "agent_id": session.agent_id,
+        "agent": agent_config_to_dto(session.agent) if session.agent is not None else None,
+        "title": session.title,
+        "active_turn_id": active_turn_id,
+        "created_at": _parse_aware(summary.created_at),
+        "updated_at": _parse_aware(summary.updated_at),
+        "message_count": summary.message_count,
+        "participants": participants_from_session(session),
+    }
+    if waiting_for_user is not None:
+        fields["waiting_for_user"] = waiting_for_user
+    return session_models.Session(**fields)
 
 
 def session_to_json(
@@ -216,15 +223,23 @@ def session_to_json(
     active_turn_id: str | None = None,
     *,
     include_project_id: bool = False,
+    waiting_for_user: bool | None = None,
 ) -> dict:
     """Serialize a session for the wire, leaving absent labels out entirely.
 
     The contract types ``label`` as a plain optional string, so a participant
     without a display name must omit the key rather than send ``null``. Other
-    nullable fields keep their explicit ``null``.
+    nullable fields keep their explicit ``null``. ``waiting_for_user`` is
+    omitted entirely unless the caller passes it, matching the contract note
+    that it appears when the user-input capability is advertised.
     """
 
-    data = session_to_dto(session, summary, active_turn_id=active_turn_id).model_dump(
+    data = session_to_dto(
+        session,
+        summary,
+        active_turn_id=active_turn_id,
+        waiting_for_user=waiting_for_user,
+    ).model_dump(
         mode="json", exclude_unset=True, exclude=None if include_project_id else {"project_id"}
     )
     data["participants"] = [
@@ -232,6 +247,38 @@ def session_to_json(
         for participant in data["participants"]
     ]
     return data
+
+
+def user_input_request_to_json(checkpoint: UserInputCheckpoint) -> dict:
+    """Serialize a pending continuation as the public request shape.
+
+    Question and option display data passes through verbatim; optional option
+    descriptions are omitted rather than sent as null.
+    """
+    return {
+        "id": checkpoint.request.id,
+        "turn_id": checkpoint.turn_id,
+        "questions": [
+            {
+                "id": question.id,
+                "text": question.text,
+                "mode": question.mode.value,
+                "options": [
+                    {
+                        "id": option.id,
+                        "label": option.label,
+                        **(
+                            {"description": option.description}
+                            if option.description is not None
+                            else {}
+                        ),
+                    }
+                    for option in question.options
+                ],
+            }
+            for question in checkpoint.request.questions
+        ],
+    }
 
 
 def message_to_dto(message: Message, *, agent: AgentConfig | None = None) -> message_models.Message:

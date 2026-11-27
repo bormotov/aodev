@@ -46,9 +46,12 @@ from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.user_input import (
     UserInputAnswer,
     UserInputCheckpoint,
+    UserInputOutcome,
     UserInputPhase,
     UserInputRequest,
+    UserInputResolutionRecord,
     render_user_input_answer,
+    render_user_input_declined,
 )
 
 from aodev_store.message_codec import stored_message
@@ -86,6 +89,8 @@ class InMemorySessionStore:
         self._sessions: dict[str, _Record] = {}
         self._turns: dict[str, Turn] = {}
         self._user_input: dict[str, UserInputCheckpoint] = {}
+        self._user_input_resolutions: dict[tuple[str, str], UserInputResolutionRecord] = {}
+        self._user_input_event_marks: dict[str, int] = {}
         self._closed = False
 
     def _ensure_open(self) -> None:
@@ -771,6 +776,50 @@ class InMemorySessionStore:
         producer: Author,
     ) -> ToolMessage | None:
         self._ensure_open()
+        guarded = self._resolution_context(turn_id, request_id=request_id, actor=actor)
+        if guarded is None:
+            # Stale, foreign or duplicate submissions cannot add a second
+            # result or change the accepted resolution.
+            return None
+        checkpoint, record = guarded
+        # Validate the whole answer before any state change.
+        content = render_user_input_answer(checkpoint.request, answer)
+        return self._commit_resolution(
+            checkpoint,
+            record,
+            content=content,
+            answer=answer,
+            outcome=UserInputOutcome.answered,
+            producer=producer,
+        )
+
+    async def dismiss_user_input(
+        self,
+        turn_id: str,
+        *,
+        request_id: str,
+        actor: Author,
+        producer: Author,
+    ) -> ToolMessage | None:
+        self._ensure_open()
+        guarded = self._resolution_context(turn_id, request_id=request_id, actor=actor)
+        if guarded is None:
+            return None
+        checkpoint, record = guarded
+        return self._commit_resolution(
+            checkpoint,
+            record,
+            content=render_user_input_declined(),
+            answer=None,
+            outcome=UserInputOutcome.dismissed,
+            producer=producer,
+        )
+
+    def _resolution_context(
+        self, turn_id: str, *, request_id: str, actor: Author
+    ) -> tuple[UserInputCheckpoint, _Record] | None:
+        """Guard a resolution: live pending checkpoint, matching request and
+        actor, running turn, and an unchanged history position."""
         checkpoint = self._user_input.get(turn_id)
         if (
             checkpoint is None
@@ -778,8 +827,6 @@ class InMemorySessionStore:
             or checkpoint.request_id != request_id
             or checkpoint.actor != actor
         ):
-            # Stale, foreign or duplicate submissions cannot add a second
-            # result or change the accepted answer.
             return None
         turn = self._turns.get(turn_id)
         if turn is None or turn.status != "running":
@@ -787,8 +834,18 @@ class InMemorySessionStore:
         record = self._sessions.get(checkpoint.session_id)
         if record is None or len(record.messages) != checkpoint.history_position:
             return None
-        # Validate the whole answer before any state change.
-        content = render_user_input_answer(checkpoint.request, answer)
+        return checkpoint, record
+
+    def _commit_resolution(
+        self,
+        checkpoint: UserInputCheckpoint,
+        record: _Record,
+        *,
+        content: str,
+        answer: UserInputAnswer | None,
+        outcome: UserInputOutcome,
+        producer: Author,
+    ) -> ToolMessage:
         now_dt = self._clock.now()
         now = now_dt.isoformat()
         message = ToolMessage(
@@ -802,8 +859,25 @@ class InMemorySessionStore:
             messages=record.messages + (stored_message(message, now),),
             updated_at=now_dt,
         )
-        self._user_input[turn_id] = replace(
-            checkpoint, phase=UserInputPhase.ready, answer=answer, updated_at=now
+        self._user_input[checkpoint.turn_id] = replace(
+            checkpoint,
+            phase=UserInputPhase.ready,
+            answer=answer,
+            outcome=outcome,
+            updated_at=now,
+        )
+        # Compact resolution identity is written atomically with the
+        # transition; the first committed transition owns it.
+        self._user_input_resolutions.setdefault(
+            (checkpoint.session_id, checkpoint.request_id),
+            UserInputResolutionRecord(
+                session_id=checkpoint.session_id,
+                request_id=checkpoint.request_id,
+                turn_id=checkpoint.turn_id,
+                actor=checkpoint.actor,
+                outcome=outcome,
+                created_at=now,
+            ),
         )
         return cast(ToolMessage, stored_message(message, now))
 
@@ -830,6 +904,19 @@ class InMemorySessionStore:
             return False
         # Finalize the turn and invalidate its continuation together.
         del self._user_input[turn_id]
+        # Compact resolution identity is written atomically with the
+        # transition; a resolution committed first keeps its record.
+        self._user_input_resolutions.setdefault(
+            (checkpoint.session_id, checkpoint.request_id),
+            UserInputResolutionRecord(
+                session_id=checkpoint.session_id,
+                request_id=checkpoint.request_id,
+                turn_id=checkpoint.turn_id,
+                actor=checkpoint.actor,
+                outcome=UserInputOutcome.cancelled,
+                created_at=self._clock.now().isoformat(),
+            ),
+        )
         turn = self._turns.get(turn_id)
         if turn is not None and turn.status == "running":
             self._turns[turn_id] = Turn(
@@ -858,6 +945,24 @@ class InMemorySessionStore:
                     updated_at=self._clock.now(),
                 )
         return True
+
+    async def get_user_input_resolution(
+        self, session_id: str, request_id: str
+    ) -> UserInputResolutionRecord | None:
+        self._ensure_open()
+        return self._user_input_resolutions.get((session_id, request_id))
+
+    async def record_user_input_event_mark(
+        self, turn_id: str, session_id: str, last_event_id: int
+    ) -> None:
+        self._ensure_open()
+        if last_event_id < 0:
+            raise ValueError("event mark must be a nonnegative sequence id")
+        self._user_input_event_marks[turn_id] = last_event_id
+
+    async def get_user_input_event_mark(self, turn_id: str) -> int | None:
+        self._ensure_open()
+        return self._user_input_event_marks.get(turn_id)
 
     async def list(
         self,
@@ -928,6 +1033,19 @@ class InMemorySessionStore:
         if session_id not in self._sessions:
             raise SessionNotFound(session_id)
         del self._sessions[session_id]
+        # Resolution identity and event marks follow their session, matching
+        # the foreign-key cascade of the durable store.
+        self._user_input_resolutions = {
+            key: record
+            for key, record in self._user_input_resolutions.items()
+            if key[0] != session_id
+        }
+        session_turns = {turn.id for turn in self._turns.values() if turn.session_id == session_id}
+        self._user_input_event_marks = {
+            turn_id: mark
+            for turn_id, mark in self._user_input_event_marks.items()
+            if turn_id not in session_turns
+        }
 
     async def resolve_id(self, prefix: str) -> str:
         matches = [session_id for session_id in self._sessions if session_id.startswith(prefix)]

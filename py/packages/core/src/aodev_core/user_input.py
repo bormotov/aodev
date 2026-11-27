@@ -147,12 +147,62 @@ class UserInputPhase(StrEnum):
     ready = "ready"
 
 
+class UserInputOutcome(StrEnum):
+    """Accepted resolution of a pending request.
+
+    ``cancelled`` records that the wait was cancelled rather than answered or
+    dismissed; it never appears on a live checkpoint, which cancellation
+    invalidates, only on the stored resolution identity.
+    """
+
+    answered = "answered"
+    dismissed = "dismissed"
+    cancelled = "cancelled"
+
+
+USER_INPUT_DECLINED_RESULT = '{"declined": true}'
+
+
+def render_user_input_declined() -> str:
+    """The machine-readable declined tool result for a dismissed request."""
+    return USER_INPUT_DECLINED_RESULT
+
+
+@dataclass(frozen=True, slots=True)
+class UserInputResolutionRecord:
+    """Compact identity of a resolved request, kept while its session exists.
+
+    Keyed by session and request so a retry can be distinguished from an
+    unknown request after the consumable checkpoint has been consumed or
+    replaced. It carries no submitted answer text and follows session
+    deletion.
+    """
+
+    session_id: str
+    request_id: str
+    turn_id: str
+    actor: Author
+    outcome: UserInputOutcome
+    created_at: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_id(self.session_id, "resolution session id")
+        _require_id(self.request_id, "resolution request id")
+        _require_id(self.turn_id, "resolution turn id")
+        if not isinstance(self.actor, Author):
+            raise ValueError("resolution actor must be an Author")
+        if not isinstance(self.outcome, UserInputOutcome):
+            raise ValueError("resolution outcome must be a typed outcome")
+
+
 @dataclass(frozen=True, slots=True)
 class UserInputCheckpoint:
     """A durable user-input continuation keyed by its original turn.
 
     ``phase`` is ``pending`` while the request waits for the user and ``ready``
-    once its accepted answer is committed and awaiting handoff to execution.
+    once its resolution is committed and awaiting handoff to execution. A
+    ``ready`` continuation carries a typed ``outcome``: ``answered`` with the
+    accepted answer, or ``dismissed`` with the declined result instead.
     ``actor`` is the human bound to the interaction; ``history_position`` is the
     guarded message count at publication. ``continuation`` is the versioned
     resume payload the execution runtime attaches; it carries no credentials or
@@ -168,6 +218,7 @@ class UserInputCheckpoint:
     actor: Author
     history_position: int
     answer: UserInputAnswer | None = None
+    outcome: UserInputOutcome | None = None
     continuation: Mapping[str, Any] | None = None
     created_at: str | None = None
     updated_at: str | None = None
@@ -184,10 +235,28 @@ class UserInputCheckpoint:
             raise ValueError("invalid user input checkpoint: actor must be an Author")
         if not isinstance(self.history_position, int) or self.history_position < 0:
             raise ValueError("invalid user input checkpoint: history position must be a count")
-        if self.phase is UserInputPhase.pending and self.answer is not None:
-            raise ValueError("invalid user input checkpoint: pending request has no answer")
-        if self.phase is UserInputPhase.ready and self.answer is None:
-            raise ValueError("invalid user input checkpoint: ready continuation needs an answer")
+        if self.outcome is not None and not isinstance(self.outcome, UserInputOutcome):
+            raise ValueError("invalid user input checkpoint: unknown outcome")
+        if self.phase is UserInputPhase.pending and (
+            self.answer is not None or self.outcome is not None
+        ):
+            raise ValueError("invalid user input checkpoint: pending request has no resolution")
+        if self.phase is UserInputPhase.ready:
+            if self.outcome is UserInputOutcome.answered:
+                if self.answer is None:
+                    raise ValueError(
+                        "invalid user input checkpoint: answered continuation needs an answer"
+                    )
+            elif self.outcome is UserInputOutcome.dismissed:
+                if self.answer is not None:
+                    raise ValueError(
+                        "invalid user input checkpoint: dismissed continuation carries no answer"
+                    )
+            else:
+                raise ValueError(
+                    "invalid user input checkpoint: ready continuation needs an answered "
+                    "or dismissed outcome"
+                )
         if self.answer is not None and self.answer.request_id != self.request.id:
             raise ValueError("invalid user input checkpoint: answer does not match the request")
 
