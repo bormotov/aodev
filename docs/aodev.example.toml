@@ -178,3 +178,19 @@ enabled = false
 # Set REFLECTION_API_KEY in the server environment when using api_key_env.
 # connect_timeout = 5  # optional; positive seconds, default 5
 # read_timeout = 300  # optional; positive seconds, default 300
+
+# OpenRouter is opt-in. Uncomment the entry and choose a credential line.
+# For api_key_env, set OPENROUTER_API_KEY in the aodev process environment.
+# For api_key, replace the placeholder. A direct key takes precedence.
+# [[backends]]
+# id = "openrouter"
+# kind = "openrouter"
+# api_key_env = "OPENROUTER_API_KEY"
+# api_key = "<your-openrouter-key>"
+# model = "vendor/model"  # use an exact OpenRouter model ID
+# connect_timeout = 5
+# read_timeout = 300
+
+# The model is optional for catalog discovery. Set it for CLI chat or
+# choose a model for the agent. When the agent has tools, choose a model
+# whose OpenRouter endpoints support tools. Managed edits apply at restart.

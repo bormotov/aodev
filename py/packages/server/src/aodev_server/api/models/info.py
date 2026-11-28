@@ -34,6 +34,7 @@ class Capability(Enum):
     agent_memory_save_events = "agent-memory-save-events"
     user_input = "user-input"
     stream_repetition_detection = "stream-repetition-detection"
+    openrouter_backend = "openrouter-backend"
 
 
 class Info(BaseModel):
@@ -71,6 +72,10 @@ class Info(BaseModel):
             "repetition detection, the model."
             "interrupted event, and the reser"
             "ved /repeat conformance fixture."
+            " Openrouter-backend indicates su"
+            "pport for configuring OpenRouter"
+            ", including before any OpenRoute"
+            "r backend is configured."
         ),
     )
     active_workspace_id: str | None = Field(

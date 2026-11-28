@@ -325,6 +325,29 @@ export const text = {
   notAvailable: "not available",
   infoLoadError: "Could not load server information.",
   backendsLoadError: "Could not load backends.",
+  openrouterSetup: "Set up OpenRouter",
+  openrouterSetupDescription:
+    "Stage a new OpenRouter backend in managed configuration. Changes take effect after restart.",
+  setUpOpenRouter: "Set up OpenRouter",
+  openrouterBackendId: "Backend ID",
+  openrouterBackendIdHelp: 'Suggested: "openrouter"',
+  openrouterCredentialSource: "Credential source",
+  openrouterDirectKey: "Direct API key",
+  openrouterEnvReference: "Environment variable",
+  openrouterEnvVar: "Environment variable name",
+  openrouterEnvVarHelp: 'For example "OPENROUTER_API_KEY"',
+  openrouterModel: "Default model",
+  openrouterModelHelp: "Optional. Leave unset to select a model per turn.",
+  openrouterCreate: "Create",
+  openrouterCreating: "Creating…",
+  openrouterReadOnlyInstructions:
+    "Managed configuration is read-only for this server run. Add an OpenRouter entry to your configuration file instead:",
+  openrouterTomlExample:
+    '[[backends]]\nid = "openrouter"\nkind = "openrouter"\napi_key_env = "OPENROUTER_API_KEY"',
+  openrouterCollision:
+    "A backend with this ID already exists. Choose a different ID.",
+  openrouterStaleRevision:
+    "The configuration changed elsewhere. Reload and try again.",
   inventoryLoadError: "Could not load system inventory.",
   inventoryUnsupported: "System inventory is not available on this server.",
   inventory: "Inventory",

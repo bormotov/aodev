@@ -1404,6 +1404,7 @@ def serve(
         config_snapshot=config_snapshot,
         system_config=system_config,
         system_config_sources=system_config_sources,
+        openrouter_supported=not conformance,
         managed_config_store=(
             None
             if conformance

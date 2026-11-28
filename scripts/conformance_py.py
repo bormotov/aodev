@@ -11,6 +11,7 @@ Usage::
     CONFORMANCE_TOKEN=test-token uv run python scripts/conformance_py.py
     AODEV_CONFORMANCE_OLLAMA=1 uv run python scripts/conformance_py.py
     AODEV_CONFORMANCE_REFLECTION=1 uv run python scripts/conformance_py.py
+    AODEV_CONFORMANCE_OPENROUTER=1 uv run python scripts/conformance_py.py
     CONFORMANCE_BASE_URL=http://127.0.0.1:9000/v1 uv run python scripts/conformance_py.py
 
 Exits with the conformance suite's exit code.
@@ -307,12 +308,16 @@ def _reflection_fixture() -> Iterator[str]:
             thread.join()
 
 
-def _wait_for_server(base_url: str, timeout: float = 30.0) -> None:
+def _wait_for_server(
+    base_url: str, timeout: float = 30.0, *, process: subprocess.Popen | None = None
+) -> None:
     """Poll ``/info`` until the server answers or ``timeout`` elapses."""
     info_url = base_url.rstrip("/") + "/info"
     deadline = time.monotonic() + timeout
     last_error: str | None = None
     while time.monotonic() < deadline:
+        if process is not None and (status := process.poll()) is not None:
+            raise RuntimeError(f"server exited with status {status} before becoming ready")
         try:
             with urlopen(info_url, timeout=2.0) as response:
                 if response.status == 200:
@@ -452,6 +457,9 @@ def main() -> int:
     env["AODEV_LOG_FILE"] = env.get("AODEV_LOG_FILE", "logs/aodev-conformance.log")
     env["AODEV_LOG_LEVEL"] = env.get("AODEV_LOG_LEVEL", "INFO")
 
+    if env.get("AODEV_CONFORMANCE_OPENROUTER") == "1":
+        return _run_openrouter_suite(base_url, port, env)
+
     restart_data = None
     if env.get("AODEV_CONFORMANCE_RESTART_CHECK") == "1":
         env["AODEV_CONFORMANCE_MEMORY"] = "1"
@@ -479,6 +487,72 @@ def main() -> int:
         finally:
             if restart_data is not None:
                 restart_data.cleanup()
+
+
+def _run_openrouter_suite(base_url: str, port: str, env: dict[str, str]) -> int:
+    """Run the OpenRouter checks on a disposable regular server across a restart."""
+    from openrouter_conformance_fixture import FIXTURE_URL_ENV, openrouter_fixture
+
+    env = {
+        key: value
+        for key, value in env.items()
+        if not key.startswith("AODEV_") and not key.lower().endswith("_proxy")
+    }
+    env.update(
+        CONFORMANCE_BASE_URL=base_url,
+        CONFORMANCE_TOKEN=secrets.token_urlsafe(),
+        CONFORMANCE_OPENROUTER_DIRECT_KEY=f"openrouter-fixture-direct-{secrets.token_hex(16)}",
+        OPENROUTER_API_KEY=f"openrouter-fixture-env-{secrets.token_hex(16)}",
+    )
+
+    with (
+        tempfile.TemporaryDirectory(prefix="aodev-openrouter-conformance-") as temp,
+        openrouter_fixture(env["CONFORMANCE_OPENROUTER_DIRECT_KEY"]) as fixture_url,
+    ):
+        data_dir = Path(temp)
+        workspace = data_dir / "workspace"
+        workspace.mkdir()
+        (workspace / "fixture.txt").write_text("OpenRouter conformance fixture\n", encoding="utf-8")
+        (data_dir / "aodev.toml").write_text(
+            f"[workspace]\nroot = {json.dumps(str(workspace))}\n\n"
+            '[[backends]]\nid = "legacy-stub"\nkind = "stub"\n',
+            encoding="utf-8",
+        )
+        env[FIXTURE_URL_ENV] = fixture_url
+        command = [
+            "uv",
+            "run",
+            "python",
+            __file__,
+            "--serve-openrouter",
+            "serve",
+            "--data-dir",
+            str(data_dir),
+            "--log-file",
+            str(data_dir / "aodev.log"),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            port,
+            "--token-env",
+            "CONFORMANCE_TOKEN",
+        ]
+        test_file = "api/conformance/tests/test_openrouter_backend.py"
+        for phase in ("legacy", "restarted"):
+            phase_env = {**env, "CONFORMANCE_OPENROUTER_PHASE": phase}
+            server = subprocess.Popen(command, cwd=ROOT, env=phase_env)
+            try:
+                _wait_for_server(base_url, process=server)
+                result = subprocess.run(
+                    ["uv", "run", "--package", "aodev-conformance", "pytest", test_file],
+                    cwd=ROOT,
+                    env=phase_env,
+                )
+                if result.returncode != 0:
+                    return result.returncode
+            finally:
+                _stop_server(server)
+    return 0
 
 
 def _run_suite(base_url: str, port: str, env: dict[str, str]) -> int:
@@ -559,5 +633,9 @@ def _stop_server(server: subprocess.Popen) -> None:
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--serve-authenticated"]:
         _serve_authenticated()
+    elif sys.argv[1:2] == ["--serve-openrouter"]:
+        from openrouter_conformance_fixture import serve_openrouter_profile
+
+        serve_openrouter_profile()
     else:
         sys.exit(main())

@@ -128,6 +128,21 @@ To choose the WebUI chat colors, set `[server].web_palette` to `blue` (default),
 `AODEV_SERVER_WEB_PALETTE`; the server validates it at startup. The palette is
 loaded when the WebUI opens and cannot be changed from within the UI.
 
+### Configure OpenRouter
+
+Add an entry of kind `openrouter` to the managed TOML or to an explicit
+configuration file using the OpenRouter block in [the example](docs/aodev.example.toml).
+Set `OPENROUTER_API_KEY` in the aodev process environment and reference its name
+with `api_key_env`. You can also set `api_key` in TOML or stage it with
+`PATCH /v1/system/config`. A direct key takes precedence and is masked in
+configuration reads and logs. Restart the server to apply managed changes.
+
+Use an exact OpenRouter model ID as `model` for CLI chat, or choose one from
+the backend catalog when configuring an agent. The catalog works without a
+default model. With a default set, `uv run aodev backends check openrouter`
+checks the key and model without generating a response. Agents with tools need
+a model with a tool-capable endpoint. [OpenRouter tool calling](https://openrouter.ai/docs/guides/features/tool-calling.md)
+
 ## Prepare a change for review
 
 Review the patch with `git status`, `git diff` and `git diff --check`. Run

@@ -65,7 +65,7 @@ class ResolvedConfiguration:
     managed_values: dict[str, Any]
     managed_revision: ManagedFileRevision
     explicit_layers: tuple[tuple[str, dict[str, Any]], ...]
-    environment_names: frozenset[str]
+    environment_presence: Mapping[str, bool]
     process_overrides: dict[tuple[str, ...], Any]
 
     def get(self, *path: str, default: Any = None) -> Any:
@@ -694,7 +694,7 @@ def resolve_configuration(
     managed_values: dict[str, Any] = {}
     explicit_layers: list[tuple[str, dict[str, Any]]] = []
     process_overrides: dict[tuple[str, ...], Any] = {}
-    environment_names = frozenset(env)
+    environment_presence = {name: bool(value.strip()) for name, value in env.items()}
     env_used = False
     cli_used = False
     managed_revision = read_managed_revision(managed_path)
@@ -706,7 +706,7 @@ def resolve_configuration(
             raise ConfigError(f"{managed_path}: {exc}") from None
         managed_values = layer
         before = copy.deepcopy(values)
-        _merge_validated_file(file_values, layer, str(managed_path), {}, environment_names)
+        _merge_validated_file(file_values, layer, str(managed_path), {}, environment_presence)
         _merge(values, layer, str(managed_path), sources)
         _record_layer(before, values, str(managed_path), changes)
         reads.append(("managed", str(managed_path)))
@@ -728,7 +728,7 @@ def resolve_configuration(
         layer, captured = _read_with_text(path, str(path))
         explicit_layers.append((str(path), layer))
         before = copy.deepcopy(values)
-        _merge_validated_file(file_values, layer, str(path), {}, environment_names)
+        _merge_validated_file(file_values, layer, str(path), {}, environment_presence)
         _merge(values, layer, str(path), sources)
         _record_layer(before, values, str(path), changes)
         reads.append(("explicit", str(path)))
@@ -817,7 +817,7 @@ def resolve_configuration(
         managed_values,
         managed_revision,
         tuple(explicit_layers),
-        environment_names,
+        environment_presence,
         process_overrides,
     )
 
@@ -827,12 +827,12 @@ def _merge_validated_file(
     layer: dict[str, Any],
     source: str,
     sources: dict[tuple[str, ...], Source],
-    environment_names: frozenset[str],
+    environment_presence: Mapping[str, bool],
 ) -> None:
     validate_file_options(layer)
     _merge(target, layer, source, sources)
     for entry in target["backends"]:
-        validate_backend_options(entry, environment_names)
+        validate_backend_options(entry, environment_presence)
 
 
 def resolve_managed_candidate(
@@ -843,9 +843,9 @@ def resolve_managed_candidate(
     validate_file_options(managed)
     values = managed_fallback_values(startup, managed)
     for entry in values["backends"]:
-        validate_backend_options(entry, startup.environment_names)
+        validate_backend_options(entry, startup.environment_presence)
     for path, layer in startup.explicit_layers:
-        _merge_validated_file(values, layer, path, {}, startup.environment_names)
+        _merge_validated_file(values, layer, path, {}, startup.environment_presence)
     for key, value in startup.process_overrides.items():
         parent = values
         for segment in key[:-1]:

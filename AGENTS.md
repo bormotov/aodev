@@ -202,18 +202,20 @@ Rules for changing the API contract:
   never saves. Current-directory aodev.toml discovery and AODEV_CONFIG are retired.
 - Backend configuration: backends are named resources defined in layered TOML files. Each
   [[backends]] entry carries an opaque `id`,
-  a `kind` (`stub`, `ollama`, `llamacpp`, `apple-fm` or `reflection`), an optional per-ID boolean `enabled` (defaults to true;
+  a `kind` (`stub`, `ollama`, `llamacpp`, `apple-fm`, `reflection` or `openrouter`), an optional per-ID boolean `enabled` (defaults to true;
   managed changes apply after restart), and kind-specific parameters. A disabled backend remains
   discoverable but skips provider initialization and reports unavailable. Secrets can be referenced
-  by environment variable name (`api_key_env`); a Reflection `api_key` can also be set through the
-  write-only System editor and is stored in the managed config. Secret values are masked in config
-  responses and audit records. With no config file, a built-in `stub` backend is used. Example:
-  `docs/aodev.example.toml`.
-  An enabled `reflection` entry requires either a non-blank `api_key` or `api_key_env` naming a set,
-  non-blank environment variable; a direct key takes precedence when both are present. Reflection
-  accepts an optional `model` plus positive finite `connect_timeout`/`read_timeout`; it connects only
-  when a turn or readiness check runs, and readiness probes model metadata only when `model` is
-  configured.
+  by environment variable name (`api_key_env`). Reflection and OpenRouter also accept a direct
+  `api_key` in TOML or through the write-only managed configuration operation. The Reflection
+  System editor uses that operation. Direct keys are stored in the managed file when saved there.
+  Config responses and audit records mask the key. The built-in `stub` remains the default selection.
+  See `docs/aodev.example.toml`.
+  Enabled Reflection and OpenRouter entries require a nonblank key. A direct key takes precedence
+  over the named environment variable. Both kinds accept an optional `model` and positive finite
+  `connect_timeout` and `read_timeout`. Startup makes no requests to these providers. OpenRouter's
+  catalog exposes exact model IDs, and its readiness check verifies the key and configured default
+  without generating. Tool-enabled agents need a tool-capable OpenRouter model. Regular servers
+  advertise `openrouter-backend` even when no OpenRouter entry is configured.
 - Workspace tools: an optional `[workspace] root = "/absolute/path"` in the config file enables the
   read-only `cd`, `ls`, `grep` and `read` agent tools for `run`, `chat` and the regular server. The
   root must be an absolute path to an existing directory and is resolved at startup; a relative,
@@ -635,6 +637,7 @@ just conformance   # CONFORMANCE_BASE_URL=http://127.0.0.1:8000 just conformance
 CONFORMANCE_TOKEN=test-token AODEV_CONFORMANCE_MEMORY=1 uv run python scripts/conformance_py.py  # authenticated isolated Memory conformance
 CONFORMANCE_TOKEN=test-token AODEV_CONFORMANCE_RESTART_CHECK=1 uv run python scripts/conformance_py.py  # Memory conformance plus HTTP persistence check across restart
 AODEV_CONFORMANCE_REFLECTION=1 uv run python scripts/conformance_py.py  # authenticated conformance with a deterministic Reflection fixture
+AODEV_CONFORMANCE_OPENROUTER=1 uv run python scripts/conformance_py.py  # OpenRouter conformance across a restart with a local fixture
 uv run aodev run "hello"           # one turn against the default stub backend
 uv run aodev chat                  # one turn per stdin line
 uv run aodev backends list         # list configured backends (id<TAB>kind) to stderr

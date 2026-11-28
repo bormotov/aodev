@@ -138,6 +138,7 @@ class Kind(Enum):
     llamacpp = "llamacpp"
     apple_fm = "apple-fm"
     reflection = "reflection"
+    openrouter = "openrouter"
     NoneType_None = None
 
 
@@ -157,11 +158,22 @@ class Backend(BaseModel):
     base_url: str | None = None
     model: str | None = None
     model_path: str | None = None
-    api_key_env: str | None = None
+    api_key_env: str | None = Field(
+        None,
+        description=(
+            "Name of the environment variable"
+            " used for the backend API key. F"
+            "or Reflection and OpenRouter, a "
+            "direct key takes precedence."
+        ),
+    )
     api_key: str | None = Field(
         None,
         description=(
-            "Write-only Reflection API key. Omit to preserve the stored key; null removes it."
+            "Write-only API key for Reflectio"
+            "n or OpenRouter. Omit to preserv"
+            "e the stored key, or send null t"
+            "o remove it."
         ),
         min_length=1,
     )

@@ -235,6 +235,7 @@
               "llamacpp",
               "apple-fm",
               "reflection",
+              "openrouter",
               null
             ]
           },
@@ -273,7 +274,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Name of the environment variable used for the backend API key. For Reflection and OpenRouter, a direct key takes precedence."
           },
           "api_key": {
             "type": [
@@ -281,7 +283,7 @@
               "null"
             ],
             "minLength": 1,
-            "description": "Write-only Reflection API key. Omit to preserve the stored key; null removes it."
+            "description": "Write-only API key for Reflection or OpenRouter. Omit to preserve the stored key, or send null to remove it."
           },
           "chat_format": {
             "type": [

@@ -993,6 +993,47 @@ def test_backends_check_reflection_without_model_never_dials_out(tmp_path, monke
     assert "not configured" in result.stderr
 
 
+@pytest.mark.parametrize("direct_key", [None, "example-direct-secret"])
+def test_openrouter_cli_uses_configured_credential_without_eager_network(
+    tmp_path, monkeypatch, direct_key
+):
+    import httpx
+
+    env_key = "example-environment-secret"
+    monkeypatch.setenv("OPENROUTER_API_KEY", env_key)
+    managed = tmp_path / "aodev.toml"
+    managed.write_text(
+        '[[backends]]\nid = "hosted"\nkind = "openrouter"\nmodel = "vendor/model"\n'
+        'api_key_env = "OPENROUTER_API_KEY"\n'
+        + (f'api_key = "{direct_key}"\n' if direct_key else ""),
+        encoding="utf-8",
+    )
+    requests = []
+
+    async def send(_client, request, **_kwargs):
+        requests.append(request.url.path)
+        assert request.headers["Authorization"] == f"Bearer {direct_key or env_key}"
+        assert request.method == "GET"
+        if request.url.path == "/api/v1/key":
+            return httpx.Response(200, json={"data": {"label": "test"}})
+        assert request.url.path == "/api/v1/models"
+        return httpx.Response(200, json={"data": [{"id": "vendor/model"}]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    log_file = tmp_path / "cli.log"
+    common = ["--data-dir", str(tmp_path), "--log-file", str(log_file)]
+    listed = runner.invoke(cli.app, ["backends", "list", *common])
+    assert listed.exit_code == 0, listed.output
+    assert "hosted\topenrouter" in listed.stderr
+    assert requests == []
+    checked = runner.invoke(cli.app, ["backends", "check", "hosted", *common])
+    assert checked.exit_code == 0, checked.output
+    assert requests == ["/api/v1/key", "/api/v1/models"]
+    for key in (env_key, direct_key):
+        if key:
+            assert key not in listed.output + checked.output + log_file.read_text(encoding="utf-8")
+
+
 def test_hf_cache_list_empty(tmp_path, monkeypatch):
     """Empty HF cache lists with informational message."""
     monkeypatch.setattr(cli.hf_cache, "list_cache", lambda cache_dir=None: [])
@@ -1873,7 +1914,7 @@ def test_managed_memory_path_switches_on_restart(tmp_path, monkeypatch):
         assert alternate.exists()
 
 
-@pytest.mark.parametrize("profile", ["regular", "no-save", "conformance"])
+@pytest.mark.parametrize("profile", ["regular", "legacy", "no-save", "conformance"])
 def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profile):
     applications = []
 
@@ -1888,6 +1929,9 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
 
     monkeypatch.setattr(cli.uvicorn, "Server", Server)
     monkeypatch.setenv("AODEV_TOKEN", "configuration-test-bearer")
+    managed = tmp_path / "aodev.toml"
+    if profile == "legacy":
+        managed.write_text('[[backends]]\nid = "legacy-stub"\nkind = "stub"\n', encoding="utf-8")
     args = [
         "serve",
         "--data-dir",
@@ -1902,8 +1946,7 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
 
     result = runner.invoke(cli.app, args)
     assert result.exit_code == 0, result.output
-    managed = tmp_path / "aodev.toml"
-    assert managed.exists() == (profile == "regular")
+    assert managed.exists() == (profile in {"regular", "legacy"})
     assert (tmp_path / "memory.db").exists() == (profile != "conformance")
     url = "/v1/system/config"
     with TestClient(applications[0], base_url="http://127.0.0.1") as client:
@@ -1911,6 +1954,11 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
         assert "system-configuration" in capabilities
         assert "agents" in capabilities
         assert ("system-configuration-write" in capabilities) == (profile != "conformance")
+        assert ("openrouter-backend" in capabilities) == (profile != "conformance")
+        backends = client.get("/v1/backends").json()["backends"]
+        assert not any(backend["kind"] == "openrouter" for backend in backends)
+        if profile == "legacy":
+            assert any(backend["id"] == "legacy-stub" for backend in backends)
         if profile == "conformance":
             assert client.get("/v1/inventory").json()["memory"]["implementation"] == "in-memory"
             assert "ETag" not in client.get(url).headers

@@ -10,12 +10,13 @@ from aodev_core.protocols import InferenceBackend
 from aodev_inference import StubInferenceBackend
 from aodev_inference.apple_fm import AppleFmBackend
 from aodev_inference.apple_fm.config import AppleFmParams, apple_fm_allowed_keys
+from aodev_inference.chat_completions_config import HOSTED_CHAT_KEYS, HostedChatParams
 from aodev_inference.llamacpp import LlamaCppBackend
 from aodev_inference.llamacpp.config import LlamaCppParams
 from aodev_inference.ollama import OllamaBackend
 from aodev_inference.ollama.config import OllamaParams
+from aodev_inference.openrouter import OpenRouterBackend
 from aodev_inference.reflection import ReflectionBackend
-from aodev_inference.reflection.config import ReflectionParams
 
 from aodev_server.errors import ConfigError
 
@@ -49,15 +50,6 @@ _LLAMACPP_KEYS = frozenset(
     }
 )
 _APPLE_FM_KEYS = frozenset({"model", "max_sessions"})
-_REFLECTION_KEYS = frozenset(
-    {
-        "model",
-        "connect_timeout",
-        "read_timeout",
-        "api_key",
-        "api_key_env",
-    }
-)
 
 
 class BackendRegistry:
@@ -197,9 +189,18 @@ def apple_fm_factory(
 
 def reflection_factory(config: BackendConfig) -> InferenceBackend:
     """Build a Reflection HTTP backend from its configuration."""
+    return _hosted_chat_factory(config, ReflectionBackend)
 
-    _reject_unknown_keys(config, _REFLECTION_KEYS)
 
+def openrouter_factory(config: BackendConfig) -> InferenceBackend:
+    """Build an OpenRouter HTTP backend from its configuration."""
+    return _hosted_chat_factory(config, OpenRouterBackend)
+
+
+def _hosted_chat_factory(
+    config: BackendConfig, backend: type[ReflectionBackend] | type[OpenRouterBackend]
+) -> InferenceBackend:
+    _reject_unknown_keys(config, HOSTED_CHAT_KEYS)
     params = dict(config.params)
     direct_api_key = params.pop("api_key", None)
     api_key_env = params.pop("api_key_env", None)
@@ -221,15 +222,15 @@ def reflection_factory(config: BackendConfig) -> InferenceBackend:
         )
 
     try:
-        reflection_params = ReflectionParams.from_mapping(params)
+        chat_params = HostedChatParams.from_mapping(params)
     except ValueError as exc:
         raise ConfigError(f"backend {config.id!r}: {exc}") from None
 
-    return ReflectionBackend(
+    return backend(
         backend_id=config.id,
-        model=reflection_params.model,
-        connect_timeout=reflection_params.connect_timeout,
-        read_timeout=reflection_params.read_timeout,
+        model=chat_params.model,
+        connect_timeout=chat_params.connect_timeout,
+        read_timeout=chat_params.read_timeout,
         api_key=api_key,
     )
 
@@ -243,4 +244,5 @@ def default_registry() -> BackendRegistry:
     registry.register("llamacpp", llamacpp_factory)
     registry.register("apple-fm", apple_fm_factory)
     registry.register("reflection", reflection_factory)
+    registry.register("openrouter", openrouter_factory)
     return registry

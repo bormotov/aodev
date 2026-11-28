@@ -1581,3 +1581,201 @@ it("reloads effective configuration from the System refresh action", async () =>
       .getAttribute("aria-selected"),
   ).toBe("true");
 });
+
+function mockOpenRouterSystem(
+  capabilities: string[] = [
+    "sessions",
+    "backends",
+    "system-configuration",
+    "system-configuration-write",
+    "openrouter-backend",
+  ],
+  configuration: components["schemas"]["SystemConfig"] = {
+    managed_path: "aodev.toml",
+    options: [],
+  },
+  etag = '"rev-1"',
+) {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: { implementation: "aodev", version: "1.0", capabilities },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/system/config")
+      return {
+        data: configuration,
+        response: new Response(null, { headers: { ETag: etag } }),
+      };
+    return { data: undefined };
+  });
+}
+
+it("shows the OpenRouter setup entry when the server supports it and no entry exists", async () => {
+  mockOpenRouterSystem();
+  renderSystem("backends");
+  await screen.findByText("Set up OpenRouter");
+  expect(
+    screen.getByRole("button", { name: "Set up OpenRouter" }),
+  ).toBeTruthy();
+});
+
+it("omits the OpenRouter setup entry on older servers without the capability", async () => {
+  mockOpenRouterSystem(["sessions", "backends", "system-configuration"]);
+  renderSystem("backends");
+  expect(
+    screen.queryByRole("button", { name: "Set up OpenRouter" }),
+  ).toBeNull();
+  expect(screen.queryByText("Set up OpenRouter")).toBeNull();
+});
+
+it("shows file-based instructions when managed configuration is read-only", async () => {
+  mockOpenRouterSystem([
+    "sessions",
+    "backends",
+    "system-configuration",
+    "openrouter-backend",
+  ]);
+  renderSystem("backends");
+  expect(
+    await screen.findByText(/Managed configuration is read-only/),
+  ).toBeTruthy();
+  expect(await screen.findByText(/\[\[backends\]\]/)).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Set up OpenRouter" }),
+  ).toBeNull();
+});
+
+it("does not show the OpenRouter setup entry when an OpenRouter backend already exists", async () => {
+  mockOpenRouterSystem(undefined, {
+    managed_path: "aodev.toml",
+    options: [
+      {
+        key: ["api_key_env"],
+        backend_id: "openrouter",
+        value: "OPENROUTER_API_KEY",
+        source: "managed",
+      },
+    ],
+  });
+  renderSystem("backends");
+  expect(
+    screen.queryByRole("button", { name: "Set up OpenRouter" }),
+  ).toBeNull();
+});
+
+it("stages an OpenRouter backend with an environment reference", async () => {
+  let revision = 1;
+  mockOpenRouterSystem();
+  mocks.patch.mockImplementation(
+    async (
+      _path: string,
+      request: {
+        body: {
+          backends: [{ id: string; kind: string; api_key_env?: string }];
+        };
+      },
+    ) => {
+      expect(request.body.backends[0]).toEqual({
+        id: "openrouter",
+        kind: "openrouter",
+        api_key_env: "OPENROUTER_API_KEY",
+      });
+      revision += 1;
+      return {
+        data: { changes: [] },
+        response: new Response(null, {
+          headers: { ETag: `"rev-${revision}"` },
+        }),
+      };
+    },
+  );
+  renderSystem("backends");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Set up OpenRouter" }),
+  );
+  await screen.findByRole("dialog", { name: "Set up OpenRouter" });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(mocks.patch.mock.calls[0][1]).toEqual({
+    params: { header: { "If-Match": '"rev-1"' } },
+    body: {
+      backends: [
+        {
+          id: "openrouter",
+          kind: "openrouter",
+          api_key_env: "OPENROUTER_API_KEY",
+        },
+      ],
+    },
+  });
+});
+
+it("stages an OpenRouter backend with a direct API key", async () => {
+  mockOpenRouterSystem();
+  mocks.patch.mockResolvedValue({
+    data: { changes: [] },
+    response: new Response(null, { headers: { ETag: '"rev-2"' } }),
+  });
+  renderSystem("backends");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Set up OpenRouter" }),
+  );
+  await screen.findByRole("dialog", { name: "Set up OpenRouter" });
+  fireEvent.click(screen.getAllByRole("radio", { name: "Direct API key" })[0]);
+  const keyInput = document.getElementById(
+    "openrouter-api-key",
+  ) as HTMLInputElement | null;
+  if (!keyInput) throw new Error("expected #openrouter-api-key");
+  fireEvent.change(keyInput, { target: { value: "sk-or-v1-test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(mocks.patch.mock.calls[0][1]).toEqual({
+    params: { header: { "If-Match": '"rev-1"' } },
+    body: {
+      backends: [
+        { id: "openrouter", kind: "openrouter", api_key: "sk-or-v1-test" },
+      ],
+    },
+  });
+});
+
+it("reports a collision when the OpenRouter ID already exists", async () => {
+  mockOpenRouterSystem();
+  mocks.patch.mockImplementation(async () => ({
+    error: { title: "Conflict" },
+    response: new Response(null, { status: 409 }),
+  }));
+  renderSystem("backends");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Set up OpenRouter" }),
+  );
+  await screen.findByRole("dialog", { name: "Set up OpenRouter" });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await vi.waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toMatch(
+      /A backend with this ID already exists/,
+    ),
+  );
+  expect(mocks.patch).toHaveBeenCalledTimes(1);
+});
+
+it("reports a stale revision when the PATCH conflicts", async () => {
+  mockOpenRouterSystem();
+  mocks.patch.mockImplementation(async () => ({
+    error: { title: "Conflict" },
+    response: new Response(null, { status: 412 }),
+  }));
+  renderSystem("backends");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Set up OpenRouter" }),
+  );
+  await screen.findByRole("dialog", { name: "Set up OpenRouter" });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await vi.waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toMatch(
+      /The configuration changed elsewhere/,
+    ),
+  );
+  expect(mocks.patch).toHaveBeenCalledTimes(1);
+});

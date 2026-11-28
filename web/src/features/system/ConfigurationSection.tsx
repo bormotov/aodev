@@ -177,6 +177,22 @@ export function ConfigurationSection({
   const [mutationChanges, setMutationChanges] = useState<
     components["schemas"]["SystemConfigChange"][]
   >([]);
+  const [settingUpOpenRouter, setSettingUpOpenRouter] = useState(false);
+  const [openRouterDraft, setOpenRouterDraft] = useState<{
+    id: string;
+    credentialKind: "env" | "direct";
+    apiKeyEnv: string;
+    apiKey: string;
+    model: string;
+  }>({
+    id: "openrouter",
+    credentialKind: "env",
+    apiKeyEnv: "OPENROUTER_API_KEY",
+    apiKey: "",
+    model: "",
+  });
+  const [openRouterError, setOpenRouterError] = useState("");
+  const [openRouterBusy, setOpenRouterBusy] = useState(false);
   const canWrite =
     info.capabilities?.includes("system-configuration-write") &&
     !!snapshot?.etag &&
@@ -344,6 +360,52 @@ export function ConfigurationSection({
     }
   }
 
+  async function createOpenRouterBackend() {
+    if (!snapshot?.etag) return;
+    setOpenRouterError("");
+    setOpenRouterBusy(true);
+    try {
+      const backend: Record<string, unknown> = {
+        id: openRouterDraft.id,
+        kind: "openrouter",
+      };
+      if (openRouterDraft.credentialKind === "env") {
+        backend.api_key_env = openRouterDraft.apiKeyEnv || undefined;
+      } else if (openRouterDraft.apiKey) {
+        backend.api_key = openRouterDraft.apiKey;
+      }
+      if (openRouterDraft.model) {
+        backend.model = openRouterDraft.model;
+      }
+      const result = await api.PATCH("/system/config", {
+        params: { header: { "If-Match": snapshot.etag } },
+        body: {
+          backends: [backend],
+        } as paths["/system/config"]["patch"]["requestBody"]["content"]["application/json"],
+      });
+      if (result.error)
+        throw new ApiError(result.response.status, result.error as Problem);
+      const revision = result.response.headers.get("ETag");
+      setOpenRouterBusy(false);
+      setSettingUpOpenRouter(false);
+      if (!(await load({ revision, changes: result.data?.changes ?? [] }))) {
+        setLoadError(ui.configSavedRefreshError);
+      }
+    } catch (error) {
+      setOpenRouterBusy(false);
+      if (error instanceof ApiError && error.status === 409) {
+        setOpenRouterError(ui.openrouterCollision);
+      } else if (error instanceof ApiError && error.status === 412) {
+        setOpenRouterError(ui.openrouterStaleRevision);
+      } else if (error instanceof ApiError && error.status === 403) {
+        setReadOnly(true);
+        setOpenRouterError(ui.configReadOnly);
+      } else {
+        setOpenRouterError(ui.configSaveError);
+      }
+    }
+  }
+
   if (sectionKey === "system") {
     const groups = new Map<string, Option[]>();
     for (const option of options) {
@@ -388,6 +450,10 @@ export function ConfigurationSection({
       ...components.map((component) => component.backend_id),
     ]),
   ].sort();
+  const openRouterSupported = info.capabilities?.includes("openrouter-backend");
+  const hasOpenRouter = options.some(
+    (option) => option.backend_id === "openrouter",
+  );
   const configuredContent: ReactNode =
     sectionKey === "backends" ? (
       backendIds.length ? (
@@ -456,6 +522,35 @@ export function ConfigurationSection({
         </p>
       )}
       {configuredContent}
+      {openRouterSupported && !hasOpenRouter && (
+        <section className="system-section">
+          <h3>{ui.openrouterSetup}</h3>
+          <p>{ui.openrouterSetupDescription}</p>
+          {canWrite ? (
+            <Button onClick={() => setSettingUpOpenRouter(true)}>
+              {ui.setUpOpenRouter}
+            </Button>
+          ) : (
+            <>
+              <p>{ui.openrouterReadOnlyInstructions}</p>
+              <pre>{ui.openrouterTomlExample}</pre>
+            </>
+          )}
+          {settingUpOpenRouter && (
+            <OpenRouterSetupDialog
+              draft={openRouterDraft}
+              onDraftChange={setOpenRouterDraft}
+              error={openRouterError}
+              busy={openRouterBusy}
+              onCancel={() => {
+                setSettingUpOpenRouter(false);
+                setOpenRouterError("");
+              }}
+              onSave={createOpenRouterBackend}
+            />
+          )}
+        </section>
+      )}
       {selected && selectedSpec && (
         <ConfigEditor
           option={selected}
@@ -726,6 +821,165 @@ function ConfigEditor({
                 disabled={busy || (conflict && !conflictReady)}
               >
                 {busy ? ui.saving : ui.save}
+              </Button>
+            </div>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+type OpenRouterSetupDialogProps = {
+  draft: {
+    id: string;
+    credentialKind: "env" | "direct";
+    apiKeyEnv: string;
+    apiKey: string;
+    model: string;
+  };
+  onDraftChange: (draft: {
+    id: string;
+    credentialKind: "env" | "direct";
+    apiKeyEnv: string;
+    apiKey: string;
+    model: string;
+  }) => void;
+  error: string;
+  busy: boolean;
+  onCancel: () => void;
+  onSave: () => void;
+};
+
+function OpenRouterSetupDialog({
+  draft,
+  onDraftChange,
+  error,
+  busy,
+  onCancel,
+  onSave,
+}: OpenRouterSetupDialogProps) {
+  const isEnv = draft.credentialKind === "env";
+  return (
+    <Dialog.Root
+      open
+      onOpenChange={(open) => {
+        if (!open) onCancel();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className="ui-dialog-overlay" />
+        <Dialog.Content
+          className="ui-dialog"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            document.getElementById("openrouter-backend-id")?.focus();
+          }}
+        >
+          <Dialog.Title className="ui-dialog-title">
+            {ui.setUpOpenRouter}
+          </Dialog.Title>
+          <Dialog.Description className="ui-dialog-description">
+            {ui.openrouterSetupDescription}
+          </Dialog.Description>
+          {error && <p role="alert">{error}</p>}
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              onSave();
+            }}
+          >
+            <label>
+              {ui.openrouterBackendId}
+              <input
+                id="openrouter-backend-id"
+                value={draft.id}
+                onChange={(event) => {
+                  onDraftChange({ ...draft, id: event.currentTarget.value });
+                }}
+              />
+              <p className="muted">{ui.openrouterBackendIdHelp}</p>
+            </label>
+            <label>
+              {ui.openrouterCredentialSource}
+              <div>
+                <label>
+                  <input
+                    type="radio"
+                    name="openrouter-credential-kind"
+                    checked={isEnv}
+                    onChange={() => {
+                      onDraftChange({ ...draft, credentialKind: "env" });
+                    }}
+                  />
+                  {ui.openrouterEnvReference}
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="openrouter-credential-kind"
+                    checked={!isEnv}
+                    onChange={() => {
+                      onDraftChange({ ...draft, credentialKind: "direct" });
+                    }}
+                  />
+                  {ui.openrouterDirectKey}
+                </label>
+              </div>
+            </label>
+            {isEnv ? (
+              <label>
+                {ui.openrouterEnvVar}
+                <input
+                  id="openrouter-env-var"
+                  value={draft.apiKeyEnv}
+                  onChange={(event) => {
+                    onDraftChange({
+                      ...draft,
+                      apiKeyEnv: event.currentTarget.value,
+                    });
+                  }}
+                />
+                <p className="muted">{ui.openrouterEnvVarHelp}</p>
+              </label>
+            ) : (
+              <label>
+                {ui.openrouterDirectKey}
+                <input
+                  id="openrouter-api-key"
+                  type="password"
+                  value={draft.apiKey}
+                  onChange={(event) => {
+                    onDraftChange({
+                      ...draft,
+                      apiKey: event.currentTarget.value,
+                    });
+                  }}
+                  autoComplete="new-password"
+                />
+              </label>
+            )}
+            <label>
+              {ui.openrouterModel}
+              <input
+                id="openrouter-model"
+                value={draft.model}
+                onChange={(event) => {
+                  onDraftChange({ ...draft, model: event.currentTarget.value });
+                }}
+              />
+              <p className="muted">{ui.openrouterModelHelp}</p>
+            </label>
+            <div className="ui-dialog-actions">
+              <Button type="button" onClick={onCancel} disabled={busy}>
+                {ui.cancel}
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={busy || !draft.id.trim()}
+              >
+                {busy ? ui.openrouterCreating : ui.openrouterCreate}
               </Button>
             </div>
           </form>
