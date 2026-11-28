@@ -14,6 +14,8 @@ from aodev_inference.llamacpp import LlamaCppBackend
 from aodev_inference.llamacpp.config import LlamaCppParams
 from aodev_inference.ollama import OllamaBackend
 from aodev_inference.ollama.config import OllamaParams
+from aodev_inference.reflection import ReflectionBackend
+from aodev_inference.reflection.config import ReflectionParams
 
 from aodev_server.errors import ConfigError
 
@@ -47,6 +49,15 @@ _LLAMACPP_KEYS = frozenset(
     }
 )
 _APPLE_FM_KEYS = frozenset({"model", "max_sessions"})
+_REFLECTION_KEYS = frozenset(
+    {
+        "model",
+        "connect_timeout",
+        "read_timeout",
+        "api_key",
+        "api_key_env",
+    }
+)
 
 
 class BackendRegistry:
@@ -184,6 +195,45 @@ def apple_fm_factory(
     return backend
 
 
+def reflection_factory(config: BackendConfig) -> InferenceBackend:
+    """Build a Reflection HTTP backend from its configuration."""
+
+    _reject_unknown_keys(config, _REFLECTION_KEYS)
+
+    params = dict(config.params)
+    direct_api_key = params.pop("api_key", None)
+    api_key_env = params.pop("api_key_env", None)
+    if direct_api_key is not None and (
+        not isinstance(direct_api_key, str) or not direct_api_key.strip()
+    ):
+        raise ConfigError(f"backend {config.id!r}: 'api_key' must be a non-blank string")
+    if api_key_env is not None and (not isinstance(api_key_env, str) or not api_key_env):
+        raise ConfigError(f"backend {config.id!r}: 'api_key_env' must be a non-empty string")
+    env_api_key = os.environ.get(api_key_env) if api_key_env is not None else None
+    api_key = direct_api_key if direct_api_key is not None else env_api_key
+    if api_key is None or not api_key.strip():
+        if api_key_env is None:
+            raise ConfigError(
+                f"backend {config.id!r}: 'api_key' or 'api_key_env' must provide a credential"
+            )
+        raise ConfigError(
+            f"backend {config.id!r}: environment variable {api_key_env!r} is not set or blank"
+        )
+
+    try:
+        reflection_params = ReflectionParams.from_mapping(params)
+    except ValueError as exc:
+        raise ConfigError(f"backend {config.id!r}: {exc}") from None
+
+    return ReflectionBackend(
+        backend_id=config.id,
+        model=reflection_params.model,
+        connect_timeout=reflection_params.connect_timeout,
+        read_timeout=reflection_params.read_timeout,
+        api_key=api_key,
+    )
+
+
 def default_registry() -> BackendRegistry:
     """Return a registry with every built-in backend kind."""
 
@@ -192,4 +242,5 @@ def default_registry() -> BackendRegistry:
     registry.register("ollama", ollama_factory)
     registry.register("llamacpp", llamacpp_factory)
     registry.register("apple-fm", apple_fm_factory)
+    registry.register("reflection", reflection_factory)
     return registry

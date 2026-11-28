@@ -234,6 +234,7 @@
               "ollama",
               "llamacpp",
               "apple-fm",
+              "reflection",
               null
             ]
           },
@@ -273,6 +274,14 @@
               "string",
               "null"
             ]
+          },
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "description": "Write-only Reflection API key. Omit to preserve the stored key; null removes it."
           },
           "chat_format": {
             "type": [

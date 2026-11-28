@@ -161,3 +161,20 @@ id = "apple-fm"
 kind = "apple-fm"
 # model = "my-apple-model"  # optional; label for reporting only (no model selection exists)
 # max_sessions = 16  # optional; bounded LRU session cache, must be positive
+
+# The Reflection backend talks to the hosted API at api.reflection.ai. Set its
+# key either in System (the write-only field stores it in the managed config)
+# or through the environment variable below. The managed key takes precedence
+# if both are present, and configuration readback/audit records never reveal
+# the value. An enabled entry needs one non-blank credential; startup fails
+# otherwise. Startup makes no Reflection request; readiness probes model
+# metadata (GET /models/{model}) only when model is configured.
+[[backends]]
+id = "reflection"
+kind = "reflection"
+enabled = false
+# model = "Beam-1.0-501B-A23B"  # optional; readiness reports a missing default when unset
+# api_key_env = "REFLECTION_API_KEY"
+# Set REFLECTION_API_KEY in the server environment when using api_key_env.
+# connect_timeout = 5  # optional; positive seconds, default 5
+# read_timeout = 300  # optional; positive seconds, default 300

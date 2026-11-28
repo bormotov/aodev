@@ -923,6 +923,76 @@ def test_backends_check_stub_load_is_noop(tmp_path, monkeypatch):
     assert result.stdout == ""
 
 
+def test_backends_check_reflection_probes_metadata_only_with_model(tmp_path, monkeypatch):
+    """`backends check` probes model metadata only when a model is configured."""
+
+    import httpx
+    from aodev_inference.reflection import ReflectionBackend
+
+    requested: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(
+            200,
+            json={"id": "Beam-1.0-501B-A23B", "object": "model"},
+            request=request,
+        )
+
+    backend = ReflectionBackend(
+        backend_id="reflection",
+        model="Beam-1.0-501B-A23B",
+        api_key="fixture-credential",
+        transport=httpx.MockTransport(handler),
+    )
+    loaded = LoadedBackends(
+        configs=(BackendConfig(id="reflection", kind="reflection"),),
+        backends={"reflection": backend},
+    )
+    monkeypatch.setattr(cli, "load_backends_from_data", lambda _data: loaded)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=["backends", "check", "reflection", "--log-file", str(tmp_path / "aodev.log")],
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    assert requested == ["https://api.reflection.ai/openai/v1/models/Beam-1.0-501B-A23B"]
+    assert "Beam-1.0-501B-A23B is available" in result.stderr
+
+
+def test_backends_check_reflection_without_model_never_dials_out(tmp_path, monkeypatch):
+    """A Reflection backend without a configured model fails without any request."""
+
+    import httpx
+    from aodev_inference.reflection import ReflectionBackend
+
+    async def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        raise AssertionError("no model metadata request is allowed without a model")
+
+    backend = ReflectionBackend(
+        backend_id="reflection",
+        model=None,
+        api_key="fixture-credential",
+        transport=httpx.MockTransport(handler),
+    )
+    loaded = LoadedBackends(
+        configs=(BackendConfig(id="reflection", kind="reflection"),),
+        backends={"reflection": backend},
+    )
+    monkeypatch.setattr(cli, "load_backends_from_data", lambda _data: loaded)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=["backends", "check", "reflection", "--log-file", str(tmp_path / "aodev.log")],
+    )
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "not configured" in result.stderr
+
+
 def test_hf_cache_list_empty(tmp_path, monkeypatch):
     """Empty HF cache lists with informational message."""
     monkeypatch.setattr(cli.hf_cache, "list_cache", lambda cache_dir=None: [])

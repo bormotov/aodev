@@ -321,6 +321,7 @@ function mockConfigSystem(
     "system-configuration",
     "system-configuration-write",
   ],
+  configuration = configData,
 ) {
   mocks.get.mockImplementation(async (path: string) => {
     if (path === "/info")
@@ -330,7 +331,7 @@ function mockConfigSystem(
     if (path === "/backends") return { data: { backends: [] } };
     if (path === "/system/config")
       return {
-        data: configData,
+        data: configuration,
         response: new Response(null, { headers: { ETag: '"rev-1"' } }),
       };
     return { data: undefined };
@@ -1023,6 +1024,61 @@ it("uses a switch for boolean options and leaves blank masked values unchanged",
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(mocks.patch).not.toHaveBeenCalled();
+});
+
+it("edits the Reflection API key as write-only and clears it only on reset", async () => {
+  mockConfigSystem(undefined, {
+    ...configData,
+    options: [
+      ...configData.options,
+      {
+        key: ["api_key"],
+        backend_id: "reflection",
+        value: "[redacted]",
+        source: "managed",
+        pending_value: "[redacted]",
+      },
+    ],
+  });
+  mocks.patch.mockResolvedValue({
+    data: { changes: [] },
+    response: new Response(null, { headers: { ETag: '"rev-2"' } }),
+  });
+  renderSystem("backends");
+
+  fireEvent.click(await screen.findByRole("button", { name: "Edit api_key" }));
+  const input = await screen.findByLabelText("api_key");
+  expect((input as HTMLInputElement).type).toBe("password");
+  expect((input as HTMLInputElement).value).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(mocks.patch).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Edit api_key" }));
+  fireEvent.change(await screen.findByLabelText("api_key"), {
+    target: { value: "new-reflection-secret" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(mocks.patch.mock.calls[0][1]).toEqual(
+    expect.objectContaining({
+      body: {
+        backends: [{ id: "reflection", api_key: "new-reflection-secret" }],
+      },
+    }),
+  );
+
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Edit api_key" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Reset to default" }),
+  );
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(2));
+  expect(mocks.patch.mock.calls[1][1]).toEqual(
+    expect.objectContaining({
+      body: { backends: [{ id: "reflection", api_key: null }] },
+    }),
+  );
 });
 
 it("submits one typed option with the exact revision and reset as null", async () => {

@@ -14,6 +14,7 @@ from typing import Any
 from aodev_inference.apple_fm.config import AppleFmParams, apple_fm_allowed_keys
 from aodev_inference.llamacpp.config import LlamaCppParams
 from aodev_inference.ollama.config import OllamaParams
+from aodev_inference.reflection.config import ReflectionParams
 from loguru import logger
 from pydantic import ValidationError
 
@@ -27,7 +28,7 @@ from aodev_server.api.models.system_config_patch import (
     SystemConfigPatch,
     Workspace,
 )
-from aodev_server.backends import _LLAMACPP_KEYS, _OLLAMA_KEYS, _STUB_KEYS
+from aodev_server.backends import _LLAMACPP_KEYS, _OLLAMA_KEYS, _REFLECTION_KEYS, _STUB_KEYS
 from aodev_server.config import _is_loopback
 from aodev_server.errors import ConfigError
 
@@ -45,6 +46,7 @@ _BACKEND_FIELDS = {
     "ollama": _OLLAMA_KEYS,
     "llamacpp": _LLAMACPP_KEYS,
     "apple-fm": apple_fm_allowed_keys(),
+    "reflection": _REFLECTION_KEYS,
 }
 _BACKEND_OPTIONS = frozenset().union(*_BACKEND_FIELDS.values(), {"kind", "enabled"})
 
@@ -321,8 +323,28 @@ def validate_backend_options(entry: dict[str, Any], environ: Set[str]) -> None:
     unknown = sorted(params.keys() - _BACKEND_FIELDS[kind])
     if unknown:
         raise ConfigOptionError((*prefix, unknown[0]), "option is invalid for backend kind")
+    direct_api_key = params.pop("api_key", None)
+    if direct_api_key is not None and (
+        not isinstance(direct_api_key, str) or not direct_api_key.strip()
+    ):
+        raise ConfigOptionError((*prefix, "api_key"), "must be a non-blank string")
     secret_name = params.pop("api_key_env", None)
-    if secret_name is not None and (not secret_name or secret_name not in environ):
+    if kind == "reflection":
+        enabled = entry.get("enabled", True)
+        if secret_name is not None and (
+            not isinstance(secret_name, str) or not secret_name.strip()
+        ):
+            raise ConfigOptionError((*prefix, "api_key_env"), "must be a non-empty string")
+        if enabled and direct_api_key is None:
+            if secret_name is None:
+                raise ConfigOptionError(
+                    (*prefix, "api_key"), "must provide a non-blank api_key or api_key_env"
+                )
+            if secret_name not in environ:
+                raise ConfigOptionError(
+                    (*prefix, "api_key_env"), f"environment variable {secret_name!r} is not set"
+                )
+    elif secret_name is not None and (not secret_name or secret_name not in environ):
         raise ConfigOptionError(
             (*prefix, "api_key_env"), f"environment variable {secret_name!r} is not set"
         )
@@ -334,6 +356,7 @@ def validate_backend_options(entry: dict[str, Any], environ: Set[str]) -> None:
         "ollama": OllamaParams,
         "llamacpp": LlamaCppParams,
         "apple-fm": AppleFmParams,
+        "reflection": ReflectionParams,
     }[kind]
     try:
         parser.from_mapping(params)

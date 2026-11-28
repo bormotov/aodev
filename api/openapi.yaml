@@ -4818,6 +4818,7 @@ components:
                 - ollama
                 - llamacpp
                 - apple-fm
+                - reflection
                 - null
               enabled:
                 type: [boolean, 'null']
@@ -4832,6 +4833,11 @@ components:
                 type: [string, 'null']
               api_key_env:
                 type: [string, 'null']
+                description: Name of the environment variable used as a Reflection API key fallback.
+              api_key:
+                type: [string, 'null']
+                minLength: 1
+                description: Write-only Reflection API key. Omit to preserve the stored key; null removes it.
               chat_format:
                 type: [string, 'null']
               n_ctx:

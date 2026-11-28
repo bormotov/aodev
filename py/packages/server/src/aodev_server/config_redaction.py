@@ -38,6 +38,8 @@ def redact_url_credentials(text: str) -> str:
 def mask_option(path: tuple[str, ...], value: Any) -> Any:
     if value is None:
         return None
+    if path[-1] == "api_key":
+        return REDACTED
     if not is_known_option(path):
         return REDACTED
     if path[-1] in _ENV_REFERENCES:

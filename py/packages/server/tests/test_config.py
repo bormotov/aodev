@@ -343,11 +343,15 @@ def test_select_unknown_id_is_an_error(tmp_path, monkeypatch) -> None:
 def test_loads_example_config_file() -> None:
     loaded = load_backends("docs/aodev.example.toml")
 
-    assert [b.id for b in loaded.list()] == ["stub", "ollama", "llamacpp", "apple-fm"]
+    assert [b.id for b in loaded.list()] == ["stub", "ollama", "llamacpp", "apple-fm", "reflection"]
     assert isinstance(loaded.select("stub"), StubInferenceBackend)
     assert isinstance(loaded.select("ollama"), OllamaBackend)
     assert isinstance(loaded.select("llamacpp"), LlamaCppBackend)
     assert isinstance(loaded.select("apple-fm"), AppleFmBackend)
+    # The documented Reflection entry is opt-in: disabled without a credential
+    # it stays addressable but never initializes a provider.
+    assert loaded.list()[4].enabled is False
+    assert loaded.list()[4].kind == "reflection"
 
 
 def test_config_logging_records_source_and_ids(tmp_path, monkeypatch) -> None:

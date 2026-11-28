@@ -532,6 +532,58 @@ def test_agent_workspace_scope_persists_and_preserves_global_rows(tmp_path):
         assert response.json() == {**global_agent, "max_steps": 4}
 
 
+def test_agent_patch_binds_discovered_model_and_keeps_stored_model():
+    store = InMemorySessionStore()
+    backend = CatalogBackend(models=("custom:tag", "other:tag"))
+    configs = {"ollama": BackendConfig(id="ollama", kind="ollama", params={"model": "default"})}
+    client = TestClient(
+        _build_app(backends={"ollama": backend}, backend_configs=configs, store=store)
+    )
+    created = client.post("/v1/agents", json={"name": "Patchable", "backend_id": "ollama"})
+    assert created.status_code == 201, created.text
+    agent_id = created.json()["id"]
+
+    # A discovered model other than the configured binding is stored on patch.
+    patched = client.patch(
+        f"/v1/agents/{agent_id}", json={"model": "custom:tag"}, headers=MERGE_PATCH
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["model"] == "custom:tag"
+
+    # Retaining the stored model keeps its binding without consulting the catalog.
+    original_catalog = backend.list_models
+
+    async def fail_catalog():
+        raise AssertionError("a retained model must not revalidate against the catalog")
+
+    backend.list_models = fail_catalog
+    retained = client.patch(
+        f"/v1/agents/{agent_id}", json={"model": "custom:tag", "max_steps": 7}, headers=MERGE_PATCH
+    )
+    assert retained.status_code == 200, retained.text
+    assert retained.json()["model"] == "custom:tag"
+    assert retained.json()["max_steps"] == 7
+
+    backend.list_models = original_catalog
+    unknown = client.patch(f"/v1/agents/{agent_id}", json={"model": "gone"}, headers=MERGE_PATCH)
+    assert unknown.status_code == 400 and unknown.json()["errors"] == ["model"]
+    assert asyncio.run(store.get_agent(agent_id)).model == "custom:tag"
+
+    # A backend without model discovery still requires its configured binding.
+    plain = TestClient(
+        _build_app(
+            backends={"stub": FakeBackend()},
+            backend_configs={"stub": BackendConfig(id="stub", kind="stub")},
+            store=InMemorySessionStore(),
+        )
+    )
+    plain_agent = plain.post("/v1/agents", json={"name": "Plain", "backend_id": "stub"}).json()
+    rejected = plain.patch(
+        f"/v1/agents/{plain_agent['id']}", json={"model": "unbound"}, headers=MERGE_PATCH
+    )
+    assert rejected.status_code == 400 and rejected.json()["errors"] == ["model"]
+
+
 def test_agent_patch_rejects_catalog_result_if_binding_changes_concurrently():
     store = InMemorySessionStore()
     backend = CatalogBackend(models=("selected",))
@@ -2315,7 +2367,12 @@ def test_system_config_patch_masks_credentials_in_audit_and_responses(config_cli
                 "id": "ollama-local",
                 "base_url": "http://user:private-first@host?key=private-query",
                 "options": {"headers": {"authorization": "private-nested"}},
-            }
+            },
+            {
+                "id": "reflection-secret-test",
+                "kind": "reflection",
+                "api_key": "private-reflection-key",
+            },
         ],
     }
     logs = []
@@ -2358,14 +2415,28 @@ def test_system_config_patch_masks_credentials_in_audit_and_responses(config_cli
         "private-nested",
         "private-query",
         "private-rejected",
+        "private-reflection-key",
     ):
         assert secret not in transmitted
     changes = [line for line in logs if line.startswith("config write option=")]
-    assert len(changes) == 4
+    assert len(changes) == 6
     assert "config write option=server.port old=8124 new=8126" in changes
     assert logs.count("config write persistence=committed backup=created") == 2
     assert logs.count("config write persistence=skipped backup=unchanged") == 1
     assert "private-second" in managed.read_text()
+    assert "private-reflection-key" in managed.read_text()
+    reflection_change = next(
+        change
+        for change in changed.json()["changes"]
+        if change.get("backend_id") == "reflection-secret-test" and change["key"] == ["api_key"]
+    )
+    assert reflection_change["stored_value"] == "[redacted]"
+    reflection_key = next(
+        row
+        for row in read.json()["options"]
+        if row.get("backend_id") == "reflection-secret-test" and row["key"] == ["api_key"]
+    )
+    assert reflection_key["pending_value"] == "[redacted]"
     pending_url = next(row for row in read.json()["options"] if row["key"] == ["base_url"])
     assert pending_url["pending_value"] == "http://****@host?[redacted]"
 

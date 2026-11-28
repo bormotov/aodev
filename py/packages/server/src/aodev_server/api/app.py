@@ -794,7 +794,7 @@ def create_app(
         backend_id
         for backend_id, config in effective_backend_configs.items()
         if isinstance(backends.get(backend_id), BackendModelCatalog)
-        or (config.kind == "ollama" and not config.enabled)
+        or (config.kind in {"ollama", "reflection"} and not config.enabled)
     }
 
     # ------------------------------------------------------------------ routes
@@ -2286,7 +2286,15 @@ def create_app(
                     raise _AgentPatchValidationError(
                         "model", "model is not present in the backend's catalog"
                     )
-            if "model" in patch.model_fields_set and patch.model is not None:
+            if (
+                "model" in patch.model_fields_set
+                and patch.model is not None
+                # The model is only unconfirmed when catalog validation above
+                # did not approve it and it differs from the stored model the
+                # patch retains; otherwise its existing binding stands.
+                and validation_pair is None
+                and patch.model != before.model
+            ):
                 binding = backend_bindings.get(resulting_backend)
                 if binding is None or patch.model != binding:
                     raise _AgentPatchValidationError(

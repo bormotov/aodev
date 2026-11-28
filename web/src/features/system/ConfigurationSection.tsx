@@ -58,6 +58,7 @@ const EDITORS: Record<string, EditorSpec> = {
   "backends.model": { kind: "text" },
   "backends.model_path": { kind: "text" },
   "backends.api_key_env": { kind: "text" },
+  "backends.api_key": { kind: "text", secret: true },
   "backends.chat_format": { kind: "text" },
   "backends.n_ctx": { kind: "number", integer: true },
   "backends.n_gpu_layers": { kind: "number", integer: true },

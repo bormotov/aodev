@@ -2037,14 +2037,17 @@ export interface components {
             backends?: {
                 id: string;
                 /** @enum {string|null} */
-                kind?: "stub" | "ollama" | "llamacpp" | "apple-fm" | null;
+                kind?: "stub" | "ollama" | "llamacpp" | "apple-fm" | "reflection" | null;
                 /** @description Per-backend startup enablement. Defaults to true; changes take effect after restart. */
                 enabled?: boolean | null;
                 name?: string | null;
                 base_url?: string | null;
                 model?: string | null;
                 model_path?: string | null;
+                /** @description Name of the environment variable used as a Reflection API key fallback. */
                 api_key_env?: string | null;
+                /** @description Write-only Reflection API key. Omit to preserve the stored key; null removes it. */
+                api_key?: string | null;
                 chat_format?: string | null;
                 n_ctx?: number | null;
                 n_gpu_layers?: number | null;

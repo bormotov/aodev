@@ -10,6 +10,7 @@ Usage::
     uv run python scripts/conformance_py.py
     CONFORMANCE_TOKEN=test-token uv run python scripts/conformance_py.py
     AODEV_CONFORMANCE_OLLAMA=1 uv run python scripts/conformance_py.py
+    AODEV_CONFORMANCE_REFLECTION=1 uv run python scripts/conformance_py.py
     CONFORMANCE_BASE_URL=http://127.0.0.1:9000/v1 uv run python scripts/conformance_py.py
 
 Exits with the conformance suite's exit code.
@@ -33,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -127,6 +128,185 @@ def _ollama_fixture() -> Iterator[str]:
             thread.join()
 
 
+REFLECTION_MODELS = ("reflection-fixture-a", "reflection-fixture-b")
+REFLECTION_DEFAULT_MODEL = "reflection-fixture-b"
+REFLECTION_TOOL_NAME = "reflection_lookup"
+REFLECTION_CALL_ID = "call_fixture_1"
+REFLECTION_REASONING = "Considering the request."
+REFLECTION_TEXT = "Looking that up."
+REFLECTION_FINAL_TEXT = "The lookup completed."
+
+
+def _reflection_chunk(model: str, delta: dict, *, finish: str | None = None) -> dict[str, object]:
+    return {
+        "id": "chatcmpl-fixture",
+        "object": "chat.completion.chunk",
+        "model": model,
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+    }
+
+
+def _reflection_frame(payload: dict[str, object] | str) -> str:
+    data = payload if isinstance(payload, str) else json.dumps(payload, separators=(",", ":"))
+    return f"data: {data}\n\n"
+
+
+def _reflection_frames(messages: list, model: str) -> list[str]:
+    """Deterministic SSE: one fragmented tool call, then a final answer.
+
+    A request carrying a tool message answers with the final text; every
+    other request asks for the same deterministic tool call first.
+    """
+    has_tool_result = any(
+        isinstance(message, dict) and message.get("role") == "tool" for message in messages
+    )
+    frames = [
+        _reflection_frame(_reflection_chunk(model, {"reasoning_content": REFLECTION_REASONING}))
+    ]
+    if has_tool_result:
+        finish = "stop"
+        frames.append(
+            _reflection_frame(_reflection_chunk(model, {"content": REFLECTION_FINAL_TEXT}))
+        )
+    else:
+        finish = "tool_calls"
+        frames.append(_reflection_frame(_reflection_chunk(model, {"content": REFLECTION_TEXT})))
+        frames.append(
+            _reflection_frame(
+                _reflection_chunk(
+                    model,
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": REFLECTION_CALL_ID,
+                                "type": "function",
+                                "function": {"name": REFLECTION_TOOL_NAME, "arguments": ""},
+                            }
+                        ]
+                    },
+                )
+            )
+        )
+        for fragment in ('{"query":', ' "fixture"}'):
+            frames.append(
+                _reflection_frame(
+                    _reflection_chunk(
+                        model, {"tool_calls": [{"index": 0, "function": {"arguments": fragment}}]}
+                    )
+                )
+            )
+    frames.append(_reflection_frame(_reflection_chunk(model, {}, finish=finish)))
+    frames.append(
+        _reflection_frame(
+            {
+                "id": "chatcmpl-fixture",
+                "object": "chat.completion.chunk",
+                "model": model,
+                "choices": [],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18},
+            }
+        )
+    )
+    frames.append(_reflection_frame("[DONE]"))
+    return frames
+
+
+@contextmanager
+def _reflection_fixture() -> Iterator[str]:
+    """Serve the hosted Reflection API surface for the conformance tests.
+
+    Implements ``GET /models``, ``GET /models/{id}`` and a streaming
+    ``POST /chat/completions`` with a deterministic tool round trip.
+    ``GET /requests`` replays every recorded chat request for assertions.
+    """
+    recorded: list[dict] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _send_json(self, payload: dict, status: int = 200) -> None:
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            path = self.path.split("?", 1)[0]
+            if path == "/requests":
+                self._send_json({"requests": recorded})
+                return
+            if path == "/models":
+                self._send_json(
+                    {
+                        "object": "list",
+                        "data": [
+                            {"id": model, "object": "model", "owned_by": "fixture"}
+                            for model in REFLECTION_MODELS
+                        ],
+                    }
+                )
+                return
+            prefix = "/models/"
+            if path.startswith(prefix):
+                model_id = unquote(path[len(prefix) :])
+                if model_id in REFLECTION_MODELS:
+                    self._send_json({"id": model_id, "object": "model", "owned_by": "fixture"})
+                else:
+                    self._send_json(
+                        {"error": {"code": "model_not_found", "message": "unknown model"}},
+                        status=404,
+                    )
+                return
+            self.send_error(404)
+
+        def do_POST(self) -> None:
+            path = self.path.split("?", 1)[0]
+            if path != "/chat/completions":
+                self.send_error(404)
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1_000_000:
+                    raise ValueError
+                body = json.loads(self.rfile.read(size))
+                model = body["model"]
+                messages = body["messages"]
+                if not isinstance(model, str) or not model:
+                    raise ValueError
+                if not isinstance(messages, list):
+                    raise ValueError
+            except (KeyError, TypeError, ValueError):
+                self.send_error(400)
+                return
+            recorded.append(
+                {
+                    "model": model,
+                    "messages": messages,
+                    "tools": body.get("tools") or [],
+                    "authorization": self.headers.get("Authorization"),
+                    "missing_reasoning_strategy": self.headers.get(
+                        "Reflection-Missing-Reasoning-Strategy"
+                    ),
+                }
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for frame in _reflection_frames(messages, model):
+                self.wfile.write(frame.encode())
+                self.wfile.flush()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def _wait_for_server(base_url: str, timeout: float = 30.0) -> None:
     """Poll ``/info`` until the server answers or ``timeout`` elapses."""
     info_url = base_url.rstrip("/") + "/info"
@@ -197,6 +377,48 @@ def _serve_authenticated() -> None:
         )
         backend_configs[config.id] = config
         backends[config.id] = ollama_factory(config)
+    if reflection_url := os.environ.get("CONFORMANCE_REFLECTION_FIXTURE_URL"):
+        from aodev_inference.reflection import ReflectionBackend
+
+        config = BackendConfig(
+            id="conformance-reflection",
+            kind="reflection",
+            params={"model": REFLECTION_DEFAULT_MODEL, "api_key_env": "REFLECTION_API_KEY"},
+        )
+        backend_configs[config.id] = config
+        backends[config.id] = ReflectionBackend(
+            backend_id=config.id,
+            model=REFLECTION_DEFAULT_MODEL,
+            api_key=os.environ.get("REFLECTION_API_KEY"),
+            base_url=reflection_url,
+        )
+    system_config = None
+    system_config_sources = None
+    managed_config_store = None
+    if os.environ.get("CONFORMANCE_CONFIG_WRITE") == "1":
+        from aodev_server.managed_config import resolve_and_save_configuration
+        from aodev_server.managed_store import ManagedConfigurationStore
+        from aodev_server.system_config import (
+            build_system_config,
+            build_system_config_sources,
+        )
+
+        # Mirror a regular server: the file-layer settings are published to
+        # the managed TOML at startup so PATCH edits a disposable but real
+        # managed revision.
+        resolved = resolve_and_save_configuration(
+            data_dir=data_dir,
+            cli={
+                "server.host": settings.host,
+                "server.port": settings.port,
+                "server.token_env": settings.token_env,
+            },
+        )
+        system_config = build_system_config(resolved)
+        system_config_sources = build_system_config_sources(resolved)
+        managed_config_store = ManagedConfigurationStore(
+            resolved, read_only=False, auth_enabled=settings.auth_enabled
+        )
     app = create_app(
         settings=settings,
         backends=backends,
@@ -209,6 +431,9 @@ def _serve_authenticated() -> None:
         ),
         memory_obj=memory,
         memory_tools_enabled=False,
+        system_config=system_config,
+        system_config_sources=system_config_sources,
+        managed_config_store=managed_config_store,
         clock=SystemClock(),
         ids=Uuid4IdGenerator(),
     )
@@ -237,10 +462,18 @@ def main() -> int:
 
     with ExitStack() as stack:
         env.pop("CONFORMANCE_OLLAMA_FIXTURE_URL", None)
+        env.pop("CONFORMANCE_REFLECTION_FIXTURE_URL", None)
         if env.get("AODEV_CONFORMANCE_OLLAMA") == "1":
             env["CONFORMANCE_OLLAMA_FIXTURE_URL"] = stack.enter_context(_ollama_fixture())
             if not env.get("CONFORMANCE_TOKEN"):
                 env["CONFORMANCE_TOKEN"] = secrets.token_urlsafe()
+        if env.get("AODEV_CONFORMANCE_REFLECTION") == "1":
+            env["CONFORMANCE_REFLECTION_FIXTURE_URL"] = stack.enter_context(_reflection_fixture())
+            if not env.get("REFLECTION_API_KEY"):
+                env["REFLECTION_API_KEY"] = "conformance-reflection-key"
+            if not env.get("CONFORMANCE_TOKEN"):
+                env["CONFORMANCE_TOKEN"] = secrets.token_urlsafe()
+            env["CONFORMANCE_CONFIG_WRITE"] = "1"
         try:
             return _run_suite(base_url, port, env)
         finally:

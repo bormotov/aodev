@@ -137,6 +137,7 @@ class Kind(Enum):
     ollama = "ollama"
     llamacpp = "llamacpp"
     apple_fm = "apple-fm"
+    reflection = "reflection"
     NoneType_None = None
 
 
@@ -157,6 +158,13 @@ class Backend(BaseModel):
     model: str | None = None
     model_path: str | None = None
     api_key_env: str | None = None
+    api_key: str | None = Field(
+        None,
+        description=(
+            "Write-only Reflection API key. Omit to preserve the stored key; null removes it."
+        ),
+        min_length=1,
+    )
     chat_format: str | None = None
     n_ctx: int | None = None
     n_gpu_layers: int | None = None
