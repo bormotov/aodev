@@ -80,7 +80,8 @@ vi.mock("./features/agents/Agents", () => ({
 vi.mock("./features/skills/Skills", () => ({
   Skills: () => <h1>Skills page</h1>,
 }));
-vi.mock("./features/integrations/Integrations", () => ({
+vi.mock("./features/integrations/Integrations", async (importOriginal) => ({
+  ...(await importOriginal()),
   Integrations: () => <h1>Integrations page</h1>,
 }));
 vi.mock("./features/chat/Chat", () => ({
@@ -276,34 +277,71 @@ it("opens a direct Skills route inside the shell when the capability is present"
   ).toBe(true);
 });
 
-it("gates the Integrations route and navigation on its capability", async () => {
+it("opens a legacy Integrations bookmark as the System Integrations tab", async () => {
   window.history.replaceState(null, "", "/#/integrations");
-  render(<Root />);
-  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-  expect(
-    await screen.findByText(
-      "Integration management is unavailable on this server.",
-    ),
-  ).toBeTruthy();
-  expect(
-    screen
-      .getByRole("navigation", { name: "Primary navigation" })
-      .querySelector('a[href="#/integrations"]'),
-  ).toBeNull();
-
-  cleanup();
   mocks.capabilities = ["integrations"];
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info") {
+      return {
+        data: {
+          implementation: "test",
+          version: "1",
+          capabilities: mocks.capabilities,
+        },
+        response: { status: 200 },
+      };
+    }
+    if (path === "/backends")
+      return { data: { backends: [] }, response: { status: 200 } };
+    if (path === "/integrations")
+      return { data: [], response: { status: 200 } };
+    if (path === "/sessions")
+      return { data: { items: [] }, response: { status: 200 } };
+    return { data: undefined, response: { status: 200 } };
+  });
   render(<Root />);
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-  expect(
-    await screen.findByRole("heading", { name: "Integrations page" }),
-  ).toBeTruthy();
+  await vi.waitFor(() =>
+    expect(window.location.hash).toBe("#/system#integrations"),
+  );
+  await screen.findByRole("tab", { name: /Integrations/ });
   expect(
     screen
-      .getByRole("navigation", { name: "Primary navigation" })
-      .querySelector('a[href="#/integrations"]')
-      ?.getAttribute("aria-current"),
-  ).toBe("page");
+      .getByRole("tab", { name: /Integrations/ })
+      .getAttribute("aria-selected"),
+  ).toBe("true");
+  await vi.waitFor(() =>
+    expect(mocks.get).toHaveBeenCalledWith("/integrations"),
+  );
+});
+
+it("falls back to the default System tab without an integrations request when unsupported", async () => {
+  window.history.replaceState(null, "", "/#/integrations");
+  mocks.capabilities = [];
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info") {
+      return {
+        data: {
+          implementation: "test",
+          version: "1",
+          capabilities: mocks.capabilities,
+        },
+        response: { status: 200 },
+      };
+    }
+    if (path === "/backends")
+      return { data: { backends: [] }, response: { status: 200 } };
+    if (path === "/sessions")
+      return { data: { items: [] }, response: { status: 200 } };
+    return { data: undefined, response: { status: 200 } };
+  });
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await vi.waitFor(() =>
+    expect(window.location.hash).toBe("#/system#integrations"),
+  );
+  await screen.findByRole("tab", { name: "System" });
+  expect(mocks.get).not.toHaveBeenCalledWith("/integrations");
 });
 
 it("keeps new chat usable with a retry banner when the lookup fails", async () => {

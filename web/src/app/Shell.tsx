@@ -55,7 +55,6 @@ export function Shell({
   agentsAvailable = true,
   skillsAvailable = true,
   projectsAvailable = true,
-  integrationsAvailable = false,
   connectionState = "unknown",
   children,
 }: {
@@ -65,7 +64,6 @@ export function Shell({
   agentsAvailable?: boolean;
   skillsAvailable?: boolean;
   projectsAvailable?: boolean;
-  integrationsAvailable?: boolean;
   connectionState?: Status;
   children: ReactNode;
 }) {
@@ -134,14 +132,6 @@ export function Shell({
           className="top-navigation"
           aria-label={ui.primaryNavigation}
         >
-          {skillsAvailable && (
-            <a
-              href={routeHref({ name: "skills" })}
-              aria-current={route?.name === "skills" ? "page" : undefined}
-            >
-              {ui.skills}
-            </a>
-          )}
           {agentsAvailable && (
             <a
               href={routeHref({ name: "agents" })}
@@ -150,20 +140,20 @@ export function Shell({
               {ui.agents}
             </a>
           )}
+          {skillsAvailable && (
+            <a
+              href={routeHref({ name: "skills" })}
+              aria-current={route?.name === "skills" ? "page" : undefined}
+            >
+              {ui.skills}
+            </a>
+          )}
           {projectsAvailable && (
             <a
               href={routeHref({ name: "projects" })}
               aria-current={route?.name === "projects" ? "page" : undefined}
             >
               {ui.projects}
-            </a>
-          )}
-          {integrationsAvailable && (
-            <a
-              href={routeHref({ name: "integrations" })}
-              aria-current={route?.name === "integrations" ? "page" : undefined}
-            >
-              {ui.integrations}
             </a>
           )}
         </nav>

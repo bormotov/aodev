@@ -10,7 +10,7 @@ import type { ConnectionInfo } from "../connection/Connection";
 
 type Integration = components["schemas"]["Integration"];
 
-export function Integrations({
+export function IntegrationsEditor({
   connection,
   onUnauthorized,
 }: {
@@ -32,7 +32,7 @@ export function Integrations({
     },
   });
   return (
-    <Page title={ui.integrations}>
+    <>
       {integrations.isPending && <p>{ui.loadingIntegrations}</p>}
       {integrations.isError && (
         <p role="alert">
@@ -54,6 +54,23 @@ export function Integrations({
           }}
         />
       ))}
+    </>
+  );
+}
+
+export function Integrations({
+  connection,
+  onUnauthorized,
+}: {
+  connection: ConnectionInfo;
+  onUnauthorized: () => void;
+}) {
+  return (
+    <Page title={ui.integrations}>
+      <IntegrationsEditor
+        connection={connection}
+        onUnauthorized={onUnauthorized}
+      />
     </Page>
   );
 }

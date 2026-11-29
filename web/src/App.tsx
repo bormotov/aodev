@@ -19,7 +19,6 @@ import {
   consumeLoginFragment,
   useRequestStatus,
 } from "./features/connection/Connection";
-import { Integrations } from "./features/integrations/Integrations";
 import { Projects } from "./features/projects/Projects";
 import { projectWorkspaceId } from "./features/projects/useProjects";
 import { NewChat } from "./features/sessions/NewChat";
@@ -64,6 +63,16 @@ export function App() {
     window.addEventListener("hashchange", handler);
     return () => window.removeEventListener("hashchange", handler);
   }, []);
+  // Legacy Integrations bookmarks open the System Integrations tab. Replace the
+  // history entry so Back returns to the page that preceded the bookmark instead
+  // of re-opening the legacy hash.
+  useEffect(() => {
+    if (route.name === "integrations") {
+      const next: Route = { name: "system", section: "integrations" };
+      replaceRoute(next);
+      setRoute(next);
+    }
+  }, [route.name]);
   // Resolve the startup landing route to the most recently updated session, or
   // to new chat. Generation counting keeps a slow lookup from redirecting after
   // the user navigated or the connection changed.
@@ -212,18 +221,19 @@ export function App() {
       );
       break;
     }
-    case "integrations":
-      content = connection.capabilities.includes("integrations") ? (
-        <Integrations connection={connection} onUnauthorized={unauthorized} />
-      ) : (
-        <Page title={ui.integrations}>
-          <p>{ui.integrationsUnavailable}</p>
-        </Page>
+    case "system":
+    case "integrations": {
+      const section =
+        route.name === "integrations" ? "integrations" : route.section;
+      content = (
+        <System
+          connection={connection}
+          section={section}
+          onUnauthorized={unauthorized}
+        />
       );
       break;
-    case "system":
-      content = <System connection={connection} section={route.section} />;
-      break;
+    }
     case "backend":
       content = (
         <System
@@ -258,7 +268,6 @@ export function App() {
       agentsAvailable={connection.capabilities.includes("agents")}
       skillsAvailable={connection.capabilities.includes("skills")}
       projectsAvailable={projectWorkspaceId(connection) !== null}
-      integrationsAvailable={connection.capabilities.includes("integrations")}
       sidebar={(closeNavigation) => (
         <Sessions
           connection={connection}

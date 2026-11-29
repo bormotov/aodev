@@ -281,6 +281,8 @@ export const text = {
   workspaceDescription: "Workspace tools and their access settings.",
   backendsDescription:
     "Select a backend from the list to view and edit its settings.",
+  integrationsDescription:
+    "Configure integration endpoints, credentials, and instructions.",
   backendsListHeading: "Configured backends",
   filterBackends: "Filter backends",
   backendsFilterEmpty: "No backends match the filter.",

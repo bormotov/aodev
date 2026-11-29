@@ -571,6 +571,106 @@ it("does not show the Memory tab when the capability is absent", async () => {
   expect(mocks.get).not.toHaveBeenCalledWith("/memory/stats");
 });
 
+it("orders Backends, Integrations, and Memory tabs when both capabilities are advertised", async () => {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "test",
+          version: "1.0",
+          capabilities: [
+            "sessions",
+            "system-configuration",
+            "system-configuration-write",
+            "integrations",
+            "memory",
+          ],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/integrations") return { data: [] };
+    return { data: undefined };
+  });
+  renderSystem();
+  await screen.findByRole("tab", { name: /Backends/ });
+  await screen.findByRole("tab", { name: /Integrations/ });
+  await screen.findByRole("tab", { name: /Memory/ });
+  const tabs = screen.getAllByRole("tab");
+  expect(tabs.map((tab) => tab.textContent)).toEqual([
+    "System",
+    "Server",
+    "Workspace",
+    "Backends",
+    "Integrations",
+    "Memory",
+  ]);
+});
+
+it("shows Integrations without system configuration support", async () => {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "test",
+          version: "1.0",
+          capabilities: ["sessions", "integrations"],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/integrations") return { data: [] };
+    return { data: undefined };
+  });
+  renderSystem();
+  await screen.findByRole("tab", { name: /Integrations/ });
+  fireEvent.click(screen.getByRole("tab", { name: /Integrations/ }));
+  expect(
+    screen
+      .getByRole("tab", { name: /Integrations/ })
+      .getAttribute("aria-selected"),
+  ).toBe("true");
+  expect(mocks.get).not.toHaveBeenCalledWith("/system/config");
+});
+
+it("shows Memory settings without Memory API requests when only configured", async () => {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "test",
+          version: "1.0",
+          capabilities: [
+            "sessions",
+            "system-configuration",
+            "system-configuration-write",
+          ],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/system/config")
+      return {
+        data: {
+          ...configData,
+          options: [
+            ...configData.options,
+            {
+              key: ["memory", "path"],
+              value: "/tmp/memory.db",
+              source: "default",
+            },
+          ],
+        },
+        response: new Response(null, { headers: { ETag: '"rev-1"' } }),
+      };
+    return { data: undefined };
+  });
+  renderSystem();
+  await screen.findByRole("tab", { name: /Memory/ });
+  fireEvent.click(screen.getByRole("tab", { name: /Memory/ }));
+  await screen.findByText("/tmp/memory.db");
+  expect(screen.getByRole("button", { name: "Edit memory.path" })).toBeTruthy();
+  expect(mocks.get).not.toHaveBeenCalledWith("/memory/stats");
+});
+
 it("offers the shared memory path editor when configuration is supported", async () => {
   mocks.get.mockImplementation(async (path: string) => {
     if (path === "/info")

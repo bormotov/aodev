@@ -22,11 +22,12 @@ The page header SHALL contain the page title, breadcrumbs for nested pages and a
 - **AND** the app-name header remains compact
 
 ### Requirement: Responsive navigation
-The authenticated shell SHALL place capability-dependent Skills, Agents, and Projects links and the System link in a top navigation bar. System and Sign out SHALL be aligned at the right side of that bar. The sidebar SHALL be dedicated to conversation navigation, offering New chat first, followed by the Sessions heading, the session text filter, and then the existing session links and list. When available, the project filter SHALL remain in the sidebar after the session text filter. The sidebar collapsed state SHALL persist on wide screens. On narrow screens the sidebar SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
+The authenticated shell SHALL place capability-dependent Agents, Skills, and Projects links in that order in the top navigation bar alongside the System link. Integrations SHALL be accessible through System. System and Sign out SHALL be aligned at the right side of that bar. The sidebar SHALL be dedicated to conversation navigation, offering New chat first, followed by the Sessions heading, the session text filter, and then the existing session links and list. When available, the project filter SHALL remain in the sidebar after the session text filter. The sidebar collapsed state SHALL persist on wide screens. On narrow screens the sidebar SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
 
 #### Scenario: Desktop navigation placement
 - **WHEN** an authenticated user views the application on a wide screen
-- **THEN** Skills, Agents, Projects when available, and System appear in the top navigation bar
+- **THEN** the available primary links appear in the order Agents, Skills, Projects, and the top navigation bar offers System as the entry point for Integrations
+- **AND** the bar omits a standalone Integrations link
 - **AND** System and Sign out are aligned at its right side
 - **AND** the sidebar begins with New chat, Sessions, and the session filter before session links
 
@@ -112,7 +113,7 @@ A non-authentication failure of the landing lookup SHALL open the new-chat page 
 - **THEN** New chat remains usable when the server supports agents and retry repeats the lookup
 
 ### Requirement: Hash routes
-The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `#/projects`, `#/system`, `#/system#<tab>` and `#/system/backends/<id>` through a shared route table and render unknown routes inside the authenticated shell. Reloading a route SHALL retain that destination. A System route with an unknown or unavailable tab SHALL display the default System tab.
+The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `#/projects`, `#/system`, `#/system#<tab>` and `#/system/backends/<id>` through a shared route table and render unknown routes inside the authenticated shell. Reloading a route SHALL retain that destination. The legacy `#/integrations` route SHALL replace its history entry with `#/system#integrations`. A System route with an unknown or unavailable tab SHALL display the default System tab.
 
 #### Scenario: Unknown route
 - **WHEN** an authenticated user opens an unrecognized hash route
@@ -143,6 +144,11 @@ The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `
 - **WHEN** an authenticated user opens or reloads `#/projects`
 - **THEN** the Projects page opens inside the shell if an active workspace supports projects
 - **AND** otherwise the shell shows a project-unavailable state and the UI issues no project requests
+
+#### Scenario: Open an existing Integrations bookmark
+- **WHEN** an authenticated user opens `#/integrations`
+- **THEN** the browser shows `#/system#integrations` and System opens with Integrations selected if available
+- **AND** Back returns to the preceding history entry
 
 ### Requirement: Filter the session sidebar by project
 

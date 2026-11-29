@@ -66,18 +66,17 @@ it("links to System and signs out from the top bar", () => {
 });
 
 it("shows capability-aware page links in the top navigation", () => {
-  renderShell({
-    agentsAvailable: false,
-    skillsAvailable: true,
-    projectsAvailable: false,
-  });
+  renderShell();
   const topNavigation = screen.getByRole("navigation", {
     name: "Primary navigation",
   });
-  expect(topNavigation.querySelector('a[href="#/skills"]')).toBeTruthy();
-  expect(topNavigation.querySelector('a[href="#/agents"]')).toBeNull();
-  expect(topNavigation.querySelector('a[href="#/projects"]')).toBeNull();
-  expect(topNavigation.querySelector('a[href="#/system"]')).toBeNull();
+  const links = Array.from(topNavigation.querySelectorAll("a"));
+  expect(links.map((link) => link.getAttribute("href"))).toEqual([
+    "#/agents",
+    "#/skills",
+    "#/projects",
+  ]);
+  expect(topNavigation.querySelector('a[href="#/integrations"]')).toBeNull();
   expect(
     topNavigation.parentElement?.querySelector('a[href="#/system"]'),
   ).toBeTruthy();
@@ -85,6 +84,24 @@ it("shows capability-aware page links in the top navigation", () => {
     topNavigation.parentElement?.querySelector(".header-account button")
       ?.textContent,
   ).toBe("Sign out");
+});
+
+it("hides top navigation links without their capability", () => {
+  renderShell({
+    agentsAvailable: false,
+    skillsAvailable: false,
+    projectsAvailable: false,
+  });
+  const topNavigation = screen.getByRole("navigation", {
+    name: "Primary navigation",
+  });
+  expect(topNavigation.querySelector('a[href="#/agents"]')).toBeNull();
+  expect(topNavigation.querySelector('a[href="#/skills"]')).toBeNull();
+  expect(topNavigation.querySelector('a[href="#/projects"]')).toBeNull();
+  expect(topNavigation.querySelector('a[href="#/integrations"]')).toBeNull();
+  expect(
+    topNavigation.parentElement?.querySelector('a[href="#/system"]'),
+  ).toBeTruthy();
 });
 
 it("persists a collapsed sidebar across remounts", () => {

@@ -11,6 +11,7 @@ it.each([
   ["#/agents", { name: "agents" }],
   ["#/skills", { name: "skills" }],
   ["#/projects", { name: "projects" }],
+  ["#/integrations", { name: "integrations" }],
   ["#/system", { name: "system" }],
   ["#/system#backends", { name: "system", section: "backends" }],
   ["#/system#logging%20extra", { name: "system", section: "logging extra" }],

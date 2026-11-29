@@ -7,6 +7,7 @@ import { Tooltip, TooltipProvider } from "../../components/overlays";
 import { EmptyState, IconButton, KeyValueList } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import { IntegrationsEditor } from "../integrations/Integrations";
 import { BackendRow } from "./BackendRow";
 import { ConfigurationSection } from "./ConfigurationSection";
 import { MemoryPanel } from "./MemoryPanel";
@@ -24,10 +25,12 @@ export function System({
   connection,
   section,
   backendId,
+  onUnauthorized,
 }: {
   connection: ConnectionInfo;
   section?: string;
   backendId?: string;
+  onUnauthorized?: () => void;
 }) {
   const api = useMemo(
     () => createApi(connection.baseUrl, connection.token, () => {}),
@@ -156,7 +159,17 @@ export function System({
       description: ui.backendsDescription,
     },
   ];
-  if (info?.capabilities?.includes("memory")) {
+  if (info?.capabilities?.includes("integrations")) {
+    knownTabs.push({
+      key: "integrations",
+      label: ui.integrations,
+      description: ui.integrationsDescription,
+    });
+  }
+  const hasMemoryConfig = configOptions.some(
+    (o) => !o.backend_id && o.key[0] === "memory",
+  );
+  if (info?.capabilities?.includes("memory") || hasMemoryConfig) {
     knownTabs.push({
       key: "memory",
       label: ui.memory,
@@ -441,11 +454,18 @@ export function System({
               ) : null}
             </>
           )}
+          {selectedKey === "integrations" && (
+            <IntegrationsEditor
+              connection={connection}
+              onUnauthorized={onUnauthorized ?? (() => {})}
+            />
+          )}
           {selectedKey === "memory" &&
             info?.capabilities?.includes("memory") && (
               <MemoryPanel api={api} info={info} refreshKey={refreshKey} />
             )}
-          {info?.capabilities?.includes("system-configuration") ? (
+          {info?.capabilities?.includes("system-configuration") &&
+          selectedKey !== "integrations" ? (
             <ConfigurationSection
               api={api}
               info={info}
@@ -460,7 +480,8 @@ export function System({
             />
           ) : (
             selectedKey !== "system" &&
-            selectedKey !== "memory" && <p>{ui.configUnavailable}</p>
+            selectedKey !== "memory" &&
+            selectedKey !== "integrations" && <p>{ui.configUnavailable}</p>
           )}
         </section>
       </div>
