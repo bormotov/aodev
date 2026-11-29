@@ -25,7 +25,6 @@ import { projectWorkspaceId } from "./features/projects/useProjects";
 import { NewChat } from "./features/sessions/NewChat";
 import { Sessions } from "./features/sessions/Sessions";
 import { Skills } from "./features/skills/Skills";
-import { BackendDetail } from "./features/system/BackendDetail";
 import { System } from "./features/system/System";
 import { text as ui } from "./strings";
 
@@ -227,7 +226,11 @@ export function App() {
       break;
     case "backend":
       content = (
-        <BackendDetail connection={connection} backendId={route.backendId} />
+        <System
+          connection={connection}
+          section="backends"
+          backendId={route.backendId}
+        />
       );
       break;
     case "landing":

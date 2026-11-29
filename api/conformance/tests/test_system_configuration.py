@@ -570,3 +570,273 @@ def test_patch_system_config_stages_memory_save_default(writable_config) -> None
     )
     assert response.status_code == 200, response.text
     assert response.json()["changes"][0]["stored_value"] is None
+
+
+# Every backend option key the request schema defines for an entry; nulling
+# all of them removes the entry's managed contribution as a unit.
+_BACKEND_PATCH_KEYS = (
+    "kind",
+    "enabled",
+    "name",
+    "base_url",
+    "model",
+    "model_path",
+    "api_key_env",
+    "api_key",
+    "chat_format",
+    "n_ctx",
+    "n_gpu_layers",
+    "n_batch",
+    "n_threads",
+    "seed",
+    "max_sessions",
+    "connect_timeout",
+    "read_timeout",
+    "supports_tools",
+    "verbose",
+    "keep_alive",
+    "think",
+    "options",
+)
+
+
+def _null_all_backend_options(backend_id: str) -> dict:
+    return {
+        "backends": [{"id": backend_id, **{key: None for key in _BACKEND_PATCH_KEYS}}],
+    }
+
+
+def _configured_backend_ids(client) -> set[str]:
+    config = client.get("system/config")
+    assert config.status_code == 200, config.text
+    ids = {row["backend_id"] for row in config.json()["options"] if row.get("backend_id")}
+    running = client.get("backends")
+    if running.status_code == 200:
+        ids |= {entry["id"] for entry in running.json().get("backends", [])}
+    return ids
+
+
+def _fresh_backend_id(client, prefix: str) -> str:
+    ids = _configured_backend_ids(client)
+    candidate = prefix
+    suffix = 1
+    while candidate in ids:
+        suffix += 1
+        candidate = f"{prefix}-{suffix}"
+    return candidate
+
+
+def _unused_backend_id(client) -> str:
+    return _fresh_backend_id(client, "conformance-created")
+
+
+def _backend_rows(payload: dict, backend_id: str) -> list[dict]:
+    return [row for row in payload["options"] if row.get("backend_id") == backend_id]
+
+
+def _backend_without_managed_contribution(payload: dict) -> str | None:
+    """A configured backend whose options no managed value or pending change touches."""
+    by_backend: dict[str, list[dict]] = {}
+    for row in payload["options"]:
+        backend_id = row.get("backend_id")
+        if backend_id is not None:
+            by_backend.setdefault(backend_id, []).append(row)
+    for backend_id, rows in sorted(by_backend.items()):
+        if any("pending_value" in row or row["source"] == "managed" for row in rows):
+            continue
+        return backend_id
+    return None
+
+
+def test_patch_system_config_creates_a_backend_entry(writable_config) -> None:
+    """A patch with an unused id and a kind creates a managed entry staged for restart."""
+    if os.environ.get("CONFORMANCE_CONFIG_WRITE") != "1":
+        pytest.skip("set CONFORMANCE_CONFIG_WRITE=1 for a disposable regular server")
+
+    baseline = writable_config.get("system/config")
+    assert baseline.status_code == 200, baseline.text
+    tag = baseline.headers["ETag"]
+    backend_id = _unused_backend_id(writable_config)
+
+    # A new id that carries settings but no kind is rejected and changes nothing.
+    missing_kind = writable_config.patch(
+        "system/config",
+        json={"backends": [{"id": backend_id, "model": "rejected"}]},
+        headers={"If-Match": tag},
+    )
+    assert missing_kind.status_code == 400, missing_kind.text
+    assert missing_kind.json()["code"] == "validation_error"
+    assert "kind" in json.dumps(missing_kind.json()["errors"])
+    assert writable_config.get("system/config").headers["ETag"] == tag
+
+    response = writable_config.patch(
+        "system/config",
+        json={"backends": [{"id": backend_id, "kind": "ollama"}]},
+        headers={"If-Match": tag},
+    )
+    assert response.status_code == 200, response.text
+    new_tag = response.headers["ETag"]
+    assert new_tag != tag
+    result = response.json()
+    jsonschema.validate(
+        result, _load_schema("system_config_patch_result"), registry=SCHEMA_REGISTRY
+    )
+    changes = result["changes"]
+    assert changes, "creating a backend must report the staged options"
+    for change in changes:
+        assert change["backend_id"] == backend_id, change
+        assert change["restart_required"] is True, change
+    kind_change = next((change for change in changes if change["key"] == ["kind"]), None)
+    assert kind_change is not None, changes
+    assert kind_change["stored_value"] == "ollama"
+
+    staged = writable_config.get("system/config")
+    assert staged.headers["ETag"] == new_tag
+    rows = _backend_rows(staged.json(), backend_id)
+    assert rows, "the created backend must appear in the snapshot"
+    kind_row = next(row for row in rows if row["key"] == ["kind"])
+    assert kind_row["pending_value"] == "ollama"
+
+    # Cleanup: the managed entry is removed again as a unit.
+    removal = writable_config.patch(
+        "system/config",
+        json=_null_all_backend_options(backend_id),
+        headers={"If-Match": new_tag},
+    )
+    assert removal.status_code == 200, removal.text
+    after = writable_config.get("system/config")
+    assert not _backend_rows(after.json(), backend_id)
+
+
+def test_patch_system_config_removes_a_managed_only_backend_entry(writable_config) -> None:
+    """Nulling every option of an entry only the managed layer supplies removes it."""
+    if os.environ.get("CONFORMANCE_CONFIG_WRITE") != "1":
+        pytest.skip("set CONFORMANCE_CONFIG_WRITE=1 for a disposable regular server")
+
+    baseline = writable_config.get("system/config")
+    assert baseline.status_code == 200, baseline.text
+    tag = baseline.headers["ETag"]
+    backend_id = _unused_backend_id(writable_config)
+
+    created = writable_config.patch(
+        "system/config",
+        json={"backends": [{"id": backend_id, "kind": "llamacpp"}]},
+        headers={"If-Match": tag},
+    )
+    assert created.status_code == 200, created.text
+    created_tag = created.headers["ETag"]
+
+    staged = writable_config.get("system/config")
+    rows = _backend_rows(staged.json(), backend_id)
+    assert rows, "the created backend must appear in the snapshot"
+    for row in rows:
+        assert row["value"] is None, row
+        assert "pending_value" in row, row
+
+    removal = writable_config.patch(
+        "system/config",
+        json=_null_all_backend_options(backend_id),
+        headers={"If-Match": created_tag},
+    )
+    assert removal.status_code == 200, removal.text
+    assert removal.headers["ETag"] != created_tag
+    result = removal.json()
+    jsonschema.validate(
+        result, _load_schema("system_config_patch_result"), registry=SCHEMA_REGISTRY
+    )
+    changes = result["changes"]
+    assert changes, "removing the entry must report the staged removals"
+    for change in changes:
+        assert change["backend_id"] == backend_id, change
+        assert change["stored_value"] is None, change
+        assert change["restart_required"] is True, change
+
+    after = writable_config.get("system/config")
+    assert not _backend_rows(after.json(), backend_id), (
+        "the entry must be gone from the managed layer"
+    )
+
+
+def test_patch_system_config_backend_removal_falls_back_to_other_sources(
+    writable_config,
+) -> None:
+    """Removing managed options of a defaults-supplied backend keeps it configured."""
+    if os.environ.get("CONFORMANCE_CONFIG_WRITE") != "1":
+        pytest.skip("set CONFORMANCE_CONFIG_WRITE=1 for a disposable regular server")
+
+    baseline = writable_config.get("system/config")
+    assert baseline.status_code == 200, baseline.text
+    tag = baseline.headers["ETag"]
+    backend_id = _backend_without_managed_contribution(baseline.json())
+    assert backend_id is not None, "a backend without managed contribution is required"
+    rows_before = _backend_rows(baseline.json(), backend_id)
+    assert rows_before, backend_id
+
+    # Stage a managed value so the entry has a managed contribution to remove.
+    staged = writable_config.patch(
+        "system/config",
+        json={"backends": [{"id": backend_id, "enabled": False}]},
+        headers={"If-Match": tag},
+    )
+    assert staged.status_code == 200, staged.text
+    staged_tag = staged.headers["ETag"]
+    assert staged_tag != tag
+    assert any(
+        change.get("backend_id") == backend_id for change in staged.json()["changes"]
+    ), staged.json()
+    staged_rows = _backend_rows(
+        writable_config.get("system/config").json(), backend_id
+    )
+    enabled_row = next(row for row in staged_rows if row["key"] == ["enabled"])
+    assert enabled_row["pending_value"] is False, enabled_row
+
+    # Nulling every option key removes the managed contribution as a unit.
+    removal = writable_config.patch(
+        "system/config",
+        json=_null_all_backend_options(backend_id),
+        headers={"If-Match": staged_tag},
+    )
+    assert removal.status_code == 200, removal.text
+    assert removal.headers["ETag"] != staged_tag
+    changes = removal.json()["changes"]
+    assert changes, "the staged managed value must be removed"
+    assert any(
+        change.get("backend_id") == backend_id
+        and change["key"] == ["enabled"]
+        and change["stored_value"] is None
+        for change in changes
+    ), changes
+
+    after = writable_config.get("system/config")
+    rows_after = _backend_rows(after.json(), backend_id)
+    assert rows_after, "the backend must remain configured from the other sources"
+    assert rows_after == rows_before, (
+        f"only managed settings should be removed: {rows_after!r} != {rows_before!r}"
+    )
+
+
+def test_patch_system_config_removing_nothing_is_a_noop(writable_config) -> None:
+    """Nulling options of an id with no managed contribution changes nothing."""
+    if os.environ.get("CONFORMANCE_CONFIG_WRITE") != "1":
+        pytest.skip("set CONFORMANCE_CONFIG_WRITE=1 for a disposable regular server")
+
+    baseline = writable_config.get("system/config")
+    assert baseline.status_code == 200, baseline.text
+    tag = baseline.headers["ETag"]
+    # A fresh id is supplied by nothing: no running backend, no configuration
+    # option and therefore no managed contribution to remove.
+    backend_id = _fresh_backend_id(writable_config, "conformance-noop")
+    assert backend_id not in _configured_backend_ids(writable_config)
+
+    response = writable_config.patch(
+        "system/config",
+        json=_null_all_backend_options(backend_id),
+        headers={"If-Match": tag},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["ETag"] == tag, "a no-op must keep the revision"
+    assert response.json() == {"changes": []}, response.json()
+
+    after = writable_config.get("system/config")
+    assert after.headers["ETag"] == tag
+    assert after.json() == baseline.json()

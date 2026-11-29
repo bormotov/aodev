@@ -279,7 +279,22 @@ export const text = {
   systemDescription: "Runtime information and startup configuration sources.",
   serverDescription: "HTTP server settings and service limits.",
   workspaceDescription: "Workspace tools and their access settings.",
-  backendsDescription: "Inference backend settings grouped by backend ID.",
+  backendsDescription:
+    "Select a backend from the list to view and edit its settings.",
+  backendsListHeading: "Configured backends",
+  filterBackends: "Filter backends",
+  backendsFilterEmpty: "No backends match the filter.",
+  backendsSelectPrompt: "Select a backend from the list to see its settings.",
+  resizeBackendList: "Resize backend list",
+  backendNotInList:
+    "This backend is not in the list. Choose a backend from the list instead.",
+  backendEnabled: "Enabled",
+  backendDisabled: "Disabled",
+  backendListPending: "Staged changes",
+  backendSectionIdentity: "Identity",
+  backendSectionConnection: "Connection",
+  backendSectionModel: "Model",
+  backendSectionAdvanced: "Advanced",
   genericConfigDescription: (section: string) =>
     `Configuration options for ${section}.`,
   configSectionEmpty: "No configuration options are available in this section.",
@@ -298,7 +313,8 @@ export const text = {
   capabilities: "Capabilities",
   backends: "Backends",
   backendNotFound: "Backend not found",
-  backendDetail: "Backend detail",
+  backendNotRunning:
+    "This backend is not running. Enabled backends become available after a server restart.",
   backendId: "Backend id",
   backendKind: "Kind",
   backendModel: "Model",
@@ -325,29 +341,52 @@ export const text = {
   notAvailable: "not available",
   infoLoadError: "Could not load server information.",
   backendsLoadError: "Could not load backends.",
-  openrouterSetup: "Set up OpenRouter",
-  openrouterSetupDescription:
-    "Stage a new OpenRouter backend in managed configuration. Changes take effect after restart.",
-  setUpOpenRouter: "Set up OpenRouter",
-  openrouterBackendId: "Backend ID",
-  openrouterBackendIdHelp: 'Suggested: "openrouter"',
-  openrouterCredentialSource: "Credential source",
-  openrouterDirectKey: "Direct API key",
-  openrouterEnvReference: "Environment variable",
-  openrouterEnvVar: "Environment variable name",
-  openrouterEnvVarHelp: 'For example "OPENROUTER_API_KEY"',
-  openrouterModel: "Default model",
-  openrouterModelHelp: "Optional. Leave unset to select a model per turn.",
-  openrouterCreate: "Create",
-  openrouterCreating: "Creating…",
-  openrouterReadOnlyInstructions:
-    "Managed configuration is read-only for this server run. Add an OpenRouter entry to your configuration file instead:",
-  openrouterTomlExample:
-    '[[backends]]\nid = "openrouter"\nkind = "openrouter"\napi_key_env = "OPENROUTER_API_KEY"',
-  openrouterCollision:
+  backendAdd: "Add backend",
+  backendAddTitle: "Add a backend",
+  backendAddDescription:
+    "Stage a new backend in managed configuration. Changes take effect after restart.",
+  backendAddSubmit: "Add",
+  backendAddBusy: "Adding…",
+  backendAddReadOnlyTitle: "Add a backend",
+  backendAddReadOnly:
+    "Managed configuration is read-only for this server run. Add a backend entry to your configuration file instead:",
+  backendAddTomlExample:
+    '[[backends]]\nid = "my-backend"\nkind = "ollama"\nbase_url = "http://localhost:11434"',
+  backendIdFormat:
+    "Use letters, numbers, dashes and underscores only (1–128 characters).",
+  backendIdHelp: "Letters, numbers, dashes and underscores; 1–128 characters.",
+  backendIdExists:
     "A backend with this ID already exists. Choose a different ID.",
-  openrouterStaleRevision:
+  backendKindPlaceholder: "Select a kind…",
+  backendFieldRequired: (field: string) => `${field} is required.`,
+  backendInvalidJson: "Enter a valid JSON object.",
+  backendApiKey: "API key",
+  backendPositiveNumber: (field: string) =>
+    `${field} must be greater than zero.`,
+  backendBaseUrlHelp: 'For example "http://localhost:11434".',
+  backendModelHelp: "Optional. Leave unset to select a model per turn.",
+  backendJsonOptionsHelp:
+    'A JSON object of extra Ollama options, for example {"temperature": 0.7}.',
+  backendCredentialSource: "Credential source",
+  backendEnvReference: "Environment variable",
+  backendDirectKey: "Direct API key",
+  backendEnvVar: "Environment variable name",
+  backendEnvVarHelp:
+    'For example "OPENROUTER_API_KEY" or "REFLECTION_API_KEY".',
+  backendCredentialRequired:
+    "Provide an environment variable name or a direct API key.",
+  backendStaleRevision:
     "The configuration changed elsewhere. Reload and try again.",
+  backendActions: (name: string) => `Actions for ${name}`,
+  backendRemove: "Remove",
+  backendRemoveTitle: (name: string) => `Remove ${name}?`,
+  backendRemoveDescription:
+    "Stages the removal of this backend's managed settings. Changes take effect after restart.",
+  backendRemoveOtherSource:
+    "Built-in defaults or a configuration file also supplies this backend, so removing its managed settings will not remove it. Disable it with the enabled switch instead.",
+  backendRemoveBusy: "Removing…",
+  backendRemovalStaged:
+    "Removal staged. This backend's managed settings are removed after a server restart.",
   inventoryLoadError: "Could not load system inventory.",
   inventoryUnsupported: "System inventory is not available on this server.",
   inventory: "Inventory",

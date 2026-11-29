@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, createApi } from "../../api/client";
 import type { components } from "../../api/schema";
-import { Page } from "../../app/Page";
-import { routeHref } from "../../app/routes";
 import { Button, Card } from "../../components/ui";
 import { text as ui } from "../../strings";
 import { useBackendModelCatalog } from "../backends/useBackendModelCatalog";
@@ -11,6 +9,12 @@ import { checkBackend } from "./checkBackend";
 
 type Backend = components["schemas"]["Backend"];
 
+/**
+ * The selected backend's runtime details inside the Backends tab detail
+ * pane: the kind attribution, the readiness check and the refreshable
+ * available-models catalog. The pane's heading carries the identifier, so
+ * this renders no page chrome of its own.
+ */
 export function BackendDetail({
   connection,
   backendId,
@@ -28,6 +32,9 @@ export function BackendDetail({
     null,
   );
   const [error, setError] = useState("");
+  // Known configuration that is not in the running registry yet: staged
+  // backends await a restart and disabled backends await enablement.
+  const [notRunning, setNotRunning] = useState(false);
   const { supported, catalog } = useBackendModelCatalog(
     api,
     connection,
@@ -35,16 +42,24 @@ export function BackendDetail({
   );
 
   const load = useCallback(async () => {
+    setBackend(null);
+    setResult(null);
     setError("");
+    setNotRunning(false);
     try {
       const r = await api.GET("/backends/{backend_id}", {
         params: { path: { backend_id: backendId } },
       });
-      if (r.data) setBackend(r.data);
-      else setError(ui.backendNotFound);
+      if (r.data) {
+        setBackend(r.data);
+      } else if (r.response?.status === 404) {
+        setNotRunning(true);
+      } else {
+        setError(ui.backendLoadError);
+      }
     } catch (e) {
       if (e instanceof ApiError && e.problem?.code === "backend_not_found") {
-        setError(ui.backendNotFound);
+        setNotRunning(true);
       } else {
         setError(ui.backendLoadError);
       }
@@ -55,62 +70,29 @@ export function BackendDetail({
     void load();
   }, [load]);
 
-  async function check(backend: Backend) {
+  async function check(target: Backend) {
     setChecking(true);
     setResult(null);
     setError("");
-    const { result, error } = await checkBackend(connection, backend);
+    const { result, error } = await checkBackend(connection, target);
     if (result) setResult(result);
     if (error) setError(error);
     setChecking(false);
   }
 
-  if (!backend && !error) {
-    return (
-      <Page title={ui.backendDetail}>
-        <p>{ui.loadingMessages}</p>
-      </Page>
-    );
+  if (!backend && !error && !notRunning) {
+    return <p className="muted">{ui.loadingMessages}</p>;
   }
-  if (error || !backend) {
-    return (
-      <Page title={ui.backendNotFound}>
-        <p role="alert">{error || ui.backendNotFound}</p>
-        <p>
-          <a href={routeHref({ name: "system" })}>{ui.backToSessions}</a>
-        </p>
-      </Page>
-    );
+  if (notRunning) {
+    return <p className="muted">{ui.backendNotRunning}</p>;
+  }
+  if (!backend) {
+    return <p role="alert">{error}</p>;
   }
 
   return (
-    <Page
-      title={backend.id}
-      focusKey={backendId}
-      breadcrumbs={[
-        { label: ui.system, href: routeHref({ name: "system" }) },
-        { label: backend.id },
-      ]}
-      actions={
-        <Button
-          type="button"
-          onClick={() => void check(backend)}
-          disabled={checking}
-        >
-          {checking ? ui.checking : ui.check}
-        </Button>
-      }
-    >
-      {result && (
-        <div className="backend-card-status">
-          <span>
-            {result.ok ? ui.checkOk : ui.checkFailed}: {result.detail}
-          </span>
-        </div>
-      )}
-      {error && <p role="alert">{error}</p>}
+    <>
       <Card className="backend-card">
-        <h3>{backend.id}</h3>
         <p className="backend-card-kind">
           {ui.backendKind}: {backend.kind}
         </p>
@@ -120,10 +102,27 @@ export function BackendDetail({
           <dt>{ui.backendNode}</dt>
           <dd>{backend.node ?? ui.backendNodeAbsent}</dd>
         </dl>
+        <div>
+          <Button
+            type="button"
+            onClick={() => void check(backend)}
+            disabled={checking}
+          >
+            {checking ? ui.checking : ui.check}
+          </Button>
+        </div>
       </Card>
+      {result && (
+        <div className="backend-card-status">
+          <span>
+            {result.ok ? ui.checkOk : ui.checkFailed}: {result.detail}
+          </span>
+        </div>
+      )}
+      {error && <p role="alert">{error}</p>}
       {supported && (
         <Card className="backend-card">
-          <div className="backend-card-heading">
+          <div className="backend-card-header">
             <h3>{ui.backendModels}</h3>
             <Button
               type="button"
@@ -153,6 +152,6 @@ export function BackendDetail({
           )}
         </Card>
       )}
-    </Page>
+    </>
   );
 }

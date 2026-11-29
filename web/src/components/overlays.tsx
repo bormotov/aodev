@@ -140,6 +140,9 @@ export function ConfirmDialog({
   onCloseAutoFocus,
   title,
   description,
+  error,
+  busy,
+  closeOnConfirm,
   cancelLabel,
   confirmLabel,
   onConfirm,
@@ -152,11 +155,25 @@ export function ConfirmDialog({
   >["onCloseAutoFocus"];
   title: string;
   description: string;
+  /** Failure of the last confirmation attempt, shown before the actions. */
+  error?: string;
+  /** Disables both actions while the confirmation is in flight. */
+  busy?: boolean;
+  /**
+   * Keep the dialog open when confirmation is pressed so an asynchronous
+   * outcome can report its failure; the caller closes it on success.
+   */
+  closeOnConfirm?: boolean;
   cancelLabel: string;
   confirmLabel: string;
   onConfirm: () => void;
 }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const confirmButton = (
+    <Button variant="danger" disabled={busy} onClick={onConfirm}>
+      {confirmLabel}
+    </Button>
+  );
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       {trigger && <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>}
@@ -175,15 +192,18 @@ export function ConfirmDialog({
           <Dialog.Description className="ui-dialog-description">
             {description}
           </Dialog.Description>
+          {error && <p role="alert">{error}</p>}
           <div className="ui-dialog-actions">
             <Dialog.Close asChild>
-              <Button ref={cancelRef}>{cancelLabel}</Button>
-            </Dialog.Close>
-            <Dialog.Close asChild>
-              <Button variant="danger" onClick={onConfirm}>
-                {confirmLabel}
+              <Button ref={cancelRef} disabled={busy}>
+                {cancelLabel}
               </Button>
             </Dialog.Close>
+            {closeOnConfirm === false ? (
+              confirmButton
+            ) : (
+              <Dialog.Close asChild>{confirmButton}</Dialog.Close>
+            )}
           </div>
         </Dialog.Content>
       </Dialog.Portal>

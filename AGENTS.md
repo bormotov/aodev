@@ -576,8 +576,9 @@ Product code never imports `devtools` or `xtask`.
   `api/openapi.yaml`; never edit them by hand. Fix contract gaps in `api/` first.
 - `just web-install`, `web-gen`, `web-gen-check`, `web-dev`, `web-build`, `web-test`,
   `web-lint`, `web-e2e` and `web-shots` are the web workflow entry points.
-- `just web-shots` writes deterministic review screenshots (conversation, empty chat, System,
-  narrow viewport, Skills management, Agent selection and current attached Skill bodies across blue,
+- `just web-shots` writes deterministic review screenshots (conversation, empty chat, System with
+  its configuration snapshot, the Backends list, a selected backend, narrow viewport, Skills
+  management, Agent selection and current attached Skill bodies across blue,
   brown and sand palettes in both themes) to the
   git-ignored `web/screenshots/`. It serves
   the built UI over fixed API fixtures with a fixed browser clock, locale and time zone so the

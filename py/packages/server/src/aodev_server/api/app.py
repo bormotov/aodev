@@ -1825,9 +1825,9 @@ def create_app(
         try:
             bundle = await load_skill_bundle(install_source, payload.source_url)
         except UnsupportedSkillLink as exc:
-            return _install_problem(
-                request, 400, "skill_install_invalid_source", "Invalid Skill source", str(exc)
-            )
+            # The contract documents 400 as validation_error for this
+            # operation; skill_install_invalid_source is reserved for 422.
+            return _agent_validation_problem(request, str(exc), ["source_url"])
         except InvalidSkillSource as exc:
             return _install_problem(
                 request, 422, "skill_install_invalid_source", "Invalid Skill source", str(exc)

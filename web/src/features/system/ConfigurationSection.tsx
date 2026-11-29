@@ -9,8 +9,24 @@ import {
 } from "react";
 import { ApiError, type Info, type Problem } from "../../api/client";
 import type { components, paths } from "../../api/schema";
-import { Badge, Button, IconButton, KeyValueList } from "../../components/ui";
+import { ConfirmDialog } from "../../components/overlays";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  IconButton,
+  KeyValueList,
+} from "../../components/ui";
 import { text as ui } from "../../strings";
+import type { ConnectionInfo } from "../connection/Connection";
+import { BackendAddDialog, type BackendAddResult } from "./BackendAddDialog";
+import { BackendDetail } from "./BackendDetail";
+import {
+  BackendList,
+  type BackendListEntry,
+  buildBackendEntries,
+} from "./BackendList";
+import { BackendsLayout } from "./BackendsLayout";
 
 type Api = ReturnType<typeof import("../../api/client").createApi>;
 type Option = components["schemas"]["SystemConfigOption"];
@@ -19,11 +35,14 @@ type Snapshot = {
   etag: string | null;
 };
 type EditorKind = "text" | "number" | "boolean";
+type BackendSection = "identity" | "connection" | "model" | "advanced";
 type EditorSpec = {
   kind?: EditorKind;
   secret?: boolean;
   help?: string;
   integer?: boolean;
+  section?: BackendSection;
+  order?: number;
 };
 type ResolvedEditorSpec = EditorSpec & { kind: EditorKind };
 const EMPTY_OPTIONS: Option[] = [];
@@ -52,27 +71,90 @@ const EDITORS: Record<string, EditorSpec> = {
   "workspace.exec_enabled": { kind: "boolean" },
   "workspace.edit_enabled": { kind: "boolean" },
   "workspace.write_enabled": { kind: "boolean" },
-  "backends.name": { kind: "text" },
-  "backends.enabled": { kind: "boolean" },
-  "backends.base_url": { kind: "text" },
-  "backends.model": { kind: "text" },
-  "backends.model_path": { kind: "text" },
-  "backends.api_key_env": { kind: "text" },
-  "backends.api_key": { kind: "text", secret: true },
-  "backends.chat_format": { kind: "text" },
-  "backends.n_ctx": { kind: "number", integer: true },
-  "backends.n_gpu_layers": { kind: "number", integer: true },
-  "backends.n_batch": { kind: "number", integer: true },
-  "backends.n_threads": { kind: "number", integer: true },
-  "backends.seed": { kind: "number", integer: true },
-  "backends.max_sessions": { kind: "number", integer: true },
-  "backends.connect_timeout": { kind: "number" },
-  "backends.read_timeout": { kind: "number" },
-  "backends.supports_tools": { kind: "boolean" },
-  "backends.verbose": { kind: "boolean" },
-  "backends.keep_alive": { kind: "text" },
-  "backends.think": { kind: "text" },
+  "backends.name": { kind: "text", section: "identity", order: 1 },
+  "backends.enabled": { kind: "boolean", section: "identity", order: 2 },
+  "backends.base_url": { kind: "text", section: "connection", order: 1 },
+  "backends.api_key_env": { kind: "text", section: "connection", order: 2 },
+  "backends.api_key": {
+    kind: "text",
+    secret: true,
+    section: "connection",
+    order: 3,
+  },
+  "backends.model": { kind: "text", section: "model", order: 1 },
+  "backends.model_path": { kind: "text", section: "model", order: 2 },
+  "backends.chat_format": { kind: "text", section: "model", order: 3 },
+  "backends.n_ctx": {
+    kind: "number",
+    integer: true,
+    section: "advanced",
+    order: 1,
+  },
+  "backends.n_gpu_layers": {
+    kind: "number",
+    integer: true,
+    section: "advanced",
+    order: 2,
+  },
+  "backends.n_batch": {
+    kind: "number",
+    integer: true,
+    section: "advanced",
+    order: 3,
+  },
+  "backends.n_threads": {
+    kind: "number",
+    integer: true,
+    section: "advanced",
+    order: 4,
+  },
+  "backends.seed": {
+    kind: "number",
+    integer: true,
+    section: "advanced",
+    order: 5,
+  },
+  "backends.max_sessions": {
+    kind: "number",
+    integer: true,
+    section: "advanced",
+    order: 6,
+  },
+  "backends.connect_timeout": {
+    kind: "number",
+    section: "advanced",
+    order: 7,
+  },
+  "backends.read_timeout": { kind: "number", section: "advanced", order: 8 },
+  "backends.supports_tools": {
+    kind: "boolean",
+    section: "advanced",
+    order: 9,
+  },
+  "backends.verbose": { kind: "boolean", section: "advanced", order: 10 },
+  "backends.keep_alive": { kind: "text", section: "advanced", order: 11 },
+  "backends.think": { kind: "text", section: "advanced", order: 12 },
 };
+
+/** Titled sections of the selected backend's settings, in display order. */
+const BACKEND_SECTIONS: readonly { key: BackendSection; label: string }[] = [
+  { key: "identity", label: ui.backendSectionIdentity },
+  { key: "connection", label: ui.backendSectionConnection },
+  { key: "model", label: ui.backendSectionModel },
+  { key: "advanced", label: ui.backendSectionAdvanced },
+];
+
+function backendSpecFor(option: Option): EditorSpec | undefined {
+  return EDITORS[`backends.${String(option.key.at(-1))}`];
+}
+
+function backendSectionOf(option: Option): BackendSection {
+  return backendSpecFor(option)?.section ?? "advanced";
+}
+
+function backendSectionOrderOf(option: Option): number {
+  return backendSpecFor(option)?.order ?? 999;
+}
 
 const OPTION_HELP: Record<string, string> = {
   "workspace.root": "An absolute directory available to workspace tools.",
@@ -85,6 +167,17 @@ function optionPath(option: Option) {
 
 function strongEtag(value: string | null): string | null {
   return value && /^"[\x21\x23-\x7e]*"$/.test(value) ? value : null;
+}
+
+/** The form field a PATCH problem names, for `backends[...]` option paths. */
+function backendFieldFromProblem(
+  problem: Problem | undefined,
+): string | undefined {
+  for (const entry of problem?.errors ?? []) {
+    const parts = entry.split(".");
+    if (parts[0] === "backends" && parts.length >= 3) return parts[2];
+  }
+  return undefined;
 }
 
 function display(value: unknown): string {
@@ -147,15 +240,22 @@ function sourceLabel(source: string): { label: string; detail?: string } {
 export function ConfigurationSection({
   api,
   info,
+  connection,
   refreshKey,
   sectionKey,
+  backendId,
+  runningBackendIds,
   components,
   onStateChange,
+  onSelectBackend,
 }: {
   api: Api;
   info: Info;
+  connection: ConnectionInfo;
   refreshKey: number;
   sectionKey: string;
+  backendId?: string;
+  runningBackendIds?: readonly string[];
   components: components["schemas"]["ConfigComponentRuntime"][];
   onStateChange: (
     options: Option[],
@@ -163,6 +263,7 @@ export function ConfigurationSection({
     runtime: components["schemas"]["ConfigComponentRuntime"][],
     managedPath: string | null,
   ) => void;
+  onSelectBackend: (backendId: string) => void;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -174,30 +275,20 @@ export function ConfigurationSection({
   const [conflictReady, setConflictReady] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [writeBusy, setWriteBusy] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [mutationChanges, setMutationChanges] = useState<
     components["schemas"]["SystemConfigChange"][]
   >([]);
-  const [settingUpOpenRouter, setSettingUpOpenRouter] = useState(false);
-  const [openRouterDraft, setOpenRouterDraft] = useState<{
-    id: string;
-    credentialKind: "env" | "direct";
-    apiKeyEnv: string;
-    apiKey: string;
-    model: string;
-  }>({
-    id: "openrouter",
-    credentialKind: "env",
-    apiKeyEnv: "OPENROUTER_API_KEY",
-    apiKey: "",
-    model: "",
-  });
-  const [openRouterError, setOpenRouterError] = useState("");
-  const [openRouterBusy, setOpenRouterBusy] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [removeTarget, setRemoveTarget] = useState<BackendListEntry | null>(
+    null,
+  );
+  const [removeError, setRemoveError] = useState("");
+  const writeCapability = info.capabilities?.includes(
+    "system-configuration-write",
+  );
   const canWrite =
-    info.capabilities?.includes("system-configuration-write") &&
-    !!snapshot?.etag &&
-    !readOnly &&
-    !reconciling;
+    writeCapability && !!snapshot?.etag && !readOnly && !reconciling;
 
   const load = useCallback(
     async (projection?: {
@@ -230,6 +321,15 @@ export function ConfigurationSection({
       void load();
     }
   }, [load, refreshKey]);
+
+  // The Add dialog belongs to the Backends tab; close it when leaving.
+  useEffect(() => {
+    if (sectionKey !== "backends") {
+      setAddOpen(false);
+      setRemoveTarget(null);
+      setRemoveError("");
+    }
+  }, [sectionKey]);
 
   const options = snapshot?.data.options ?? EMPTY_OPTIONS;
   useEffect(
@@ -360,23 +460,13 @@ export function ConfigurationSection({
     }
   }
 
-  async function createOpenRouterBackend() {
-    if (!snapshot?.etag) return;
-    setOpenRouterError("");
-    setOpenRouterBusy(true);
+  async function createBackend(
+    backend: Record<string, unknown>,
+  ): Promise<BackendAddResult> {
+    if (!snapshot?.etag) {
+      return { ok: false, message: ui.configEditingUnavailable };
+    }
     try {
-      const backend: Record<string, unknown> = {
-        id: openRouterDraft.id,
-        kind: "openrouter",
-      };
-      if (openRouterDraft.credentialKind === "env") {
-        backend.api_key_env = openRouterDraft.apiKeyEnv || undefined;
-      } else if (openRouterDraft.apiKey) {
-        backend.api_key = openRouterDraft.apiKey;
-      }
-      if (openRouterDraft.model) {
-        backend.model = openRouterDraft.model;
-      }
       const result = await api.PATCH("/system/config", {
         params: { header: { "If-Match": snapshot.etag } },
         body: {
@@ -386,23 +476,100 @@ export function ConfigurationSection({
       if (result.error)
         throw new ApiError(result.response.status, result.error as Problem);
       const revision = result.response.headers.get("ETag");
-      setOpenRouterBusy(false);
-      setSettingUpOpenRouter(false);
+      setAddOpen(false);
+      setReconciling(true);
+      const loaded = await load({
+        revision,
+        changes: result.data?.changes ?? [],
+      });
+      if (!loaded) {
+        setLoadError(ui.configSavedRefreshError);
+        return { ok: true };
+      }
+      onSelectBackend(String(backend.id));
+      return { ok: true };
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 403) {
+        setReadOnly(true);
+        setAddOpen(false);
+        return { ok: false, message: ui.configReadOnly };
+      }
+      if (error instanceof ApiError && error.status === 412) {
+        // Refresh the managed revision so the next attempt can succeed.
+        void load();
+        return { ok: false, message: ui.backendStaleRevision };
+      }
+      if (error instanceof ApiError && error.status === 400) {
+        const field = backendFieldFromProblem(error.problem);
+        if (field) {
+          return {
+            ok: false,
+            field,
+            message: error.problem?.detail ?? ui.configValidationError,
+          };
+        }
+        return {
+          ok: false,
+          message:
+            error.problem?.detail ??
+            error.problem?.title ??
+            ui.configValidationError,
+        };
+      }
+      return { ok: false, message: ui.configSaveError };
+    }
+  }
+
+  /**
+   * Stage the removal of one backend entry in a single revision-checked
+   * write: every option key of the entry is nulled, which drops the managed
+   * contribution as a unit and leaves other sources untouched.
+   */
+  async function removeBackend(target: BackendListEntry): Promise<void> {
+    if (!snapshot?.etag || writeBusy) return;
+    const entry: Record<string, unknown> = { id: target.id, kind: null };
+    for (const row of options.filter(
+      (option) => option.backend_id === target.id,
+    )) {
+      const key = row.key.at(-1);
+      if (key) entry[key] = null;
+    }
+    setWriteBusy(true);
+    setRemoveError("");
+    try {
+      const result = await api.PATCH("/system/config", {
+        params: { header: { "If-Match": snapshot.etag } },
+        body: {
+          backends: [entry],
+        } as paths["/system/config"]["patch"]["requestBody"]["content"]["application/json"],
+      });
+      if (result.error)
+        throw new ApiError(result.response.status, result.error as Problem);
+      const revision = result.response.headers.get("ETag");
+      setRemoveTarget(null);
+      setReconciling(true);
       if (!(await load({ revision, changes: result.data?.changes ?? [] }))) {
         setLoadError(ui.configSavedRefreshError);
       }
     } catch (error) {
-      setOpenRouterBusy(false);
-      if (error instanceof ApiError && error.status === 409) {
-        setOpenRouterError(ui.openrouterCollision);
-      } else if (error instanceof ApiError && error.status === 412) {
-        setOpenRouterError(ui.openrouterStaleRevision);
-      } else if (error instanceof ApiError && error.status === 403) {
+      if (error instanceof ApiError && error.status === 403) {
         setReadOnly(true);
-        setOpenRouterError(ui.configReadOnly);
+        setRemoveTarget(null);
+      } else if (error instanceof ApiError && error.status === 412) {
+        // Refresh the managed revision so the next attempt can succeed.
+        void load();
+        setRemoveError(ui.backendStaleRevision);
+      } else if (error instanceof ApiError && error.status === 400) {
+        setRemoveError(
+          error.problem?.detail ??
+            error.problem?.title ??
+            ui.configValidationError,
+        );
       } else {
-        setOpenRouterError(ui.configSaveError);
+        setRemoveError(ui.configSaveError);
       }
+    } finally {
+      setWriteBusy(false);
     }
   }
 
@@ -442,46 +609,171 @@ export function ConfigurationSection({
       : options.filter(
           (option) => !option.backend_id && option.key[0] === sectionKey,
         );
+  const extraBackendIds = [
+    ...new Set([
+      ...components.map((component) => component.backend_id),
+      ...(runningBackendIds ?? []),
+    ]),
+  ];
+  // Entries whose staged removal left no option rows behind stay visible in
+  // the list until the staging projection is cleared.
+  const removalIds = new Set(
+    mutationChanges
+      .filter((change) => change.stored_value === null && !!change.backend_id)
+      .map((change) => String(change.backend_id)),
+  );
   const backendIds = [
     ...new Set([
       ...options.flatMap((option) =>
         option.backend_id ? [option.backend_id] : [],
       ),
-      ...components.map((component) => component.backend_id),
+      ...extraBackendIds,
+      ...removalIds,
     ]),
   ].sort();
   const openRouterSupported = info.capabilities?.includes("openrouter-backend");
-  const hasOpenRouter = options.some(
-    (option) => option.backend_id === "openrouter",
+  const removeRows = removeTarget
+    ? options.filter((option) => option.backend_id === removeTarget.id)
+    : [];
+  // Only the managed layer supplies the entry when every row is managed or
+  // is a staged row with no startup value behind it.
+  const removeManagedOnly =
+    removeRows.length > 0 &&
+    removeRows.every(
+      (option) =>
+        option.source === "managed" ||
+        (option.value === null && Object.hasOwn(option, "pending_value")),
+    );
+  const addKinds = [
+    "stub",
+    "ollama",
+    "llamacpp",
+    "apple-fm",
+    "reflection",
+    ...(openRouterSupported ? ["openrouter"] : []),
+  ];
+  const selectedIsKnown =
+    backendId !== undefined && backendIds.includes(backendId);
+  const selectedOptions =
+    backendId === undefined
+      ? []
+      : visibleOptions.filter((option) => option.backend_id === backendId);
+  const selectedRemoval =
+    backendId !== undefined &&
+    mutationChanges.some(
+      (change) =>
+        change.stored_value === null && change.backend_id === backendId,
+    );
+  const selectedPendingRows = selectedOptions.some((option) =>
+    Object.hasOwn(option, "pending_value"),
   );
+  const selectedReason =
+    backendId === undefined
+      ? undefined
+      : components.find(
+          (component) =>
+            component.backend_id === backendId &&
+            component.state === "disabled",
+        )?.reason;
+  const groupedBackendOptions = new Map<BackendSection, Option[]>();
+  for (const option of selectedOptions) {
+    const key = backendSectionOf(option);
+    const rows = groupedBackendOptions.get(key);
+    if (rows) rows.push(option);
+    else groupedBackendOptions.set(key, [option]);
+  }
+  for (const rows of groupedBackendOptions.values()) {
+    rows.sort(
+      (a, b) =>
+        backendSectionOrderOf(a) - backendSectionOrderOf(b) ||
+        optionPath(a).localeCompare(optionPath(b)),
+    );
+  }
   const configuredContent: ReactNode =
     sectionKey === "backends" ? (
-      backendIds.length ? (
-        backendIds.map((id) => (
-          <section className="system-section" key={id}>
-            <h3>{ui.configBackend(id)}</h3>
-            {components.find(
-              (component) =>
-                component.backend_id === id && component.state === "disabled",
-            )?.reason && (
-              <output>
-                {
-                  components.find(
-                    (component) =>
-                      component.backend_id === id &&
-                      component.state === "disabled",
-                  )?.reason
-                }
-              </output>
-            )}
-            {visibleOptions
-              .filter((option) => option.backend_id === id)
-              .map(renderOption)}
-          </section>
-        ))
-      ) : (
-        <p>{ui.configSectionEmpty}</p>
-      )
+      <BackendsLayout
+        list={
+          <BackendList
+            entries={buildBackendEntries(options, extraBackendIds, removalIds)}
+            selectedId={backendId}
+            onSelect={onSelectBackend}
+            onAdd={
+              writeCapability && !readOnly ? () => setAddOpen(true) : undefined
+            }
+            addDisabled={!canWrite}
+            onRemove={
+              writeCapability && !readOnly
+                ? (entry) => {
+                    setRemoveError("");
+                    setRemoveTarget(entry);
+                  }
+                : undefined
+            }
+            removeDisabled={!canWrite}
+          />
+        }
+      >
+        <div className="backend-detail-pane">
+          {backendId === undefined ? (
+            <EmptyState title={ui.backendsSelectPrompt} headingLevel={3} />
+          ) : !snapshot ? null : !selectedIsKnown ? (
+            <EmptyState
+              title={ui.backendNotFound}
+              description={ui.backendNotInList}
+              headingLevel={3}
+            />
+          ) : (
+            <>
+              <h3>{ui.configBackend(backendId)}</h3>
+              {selectedReason && <output>{selectedReason}</output>}
+              {selectedRemoval && !selectedPendingRows && (
+                <output className="config-removal">
+                  {ui.backendRemovalStaged}
+                </output>
+              )}
+              <BackendDetail connection={connection} backendId={backendId} />
+              {selectedOptions.length ? (
+                BACKEND_SECTIONS.map(({ key, label }) => {
+                  const rows = groupedBackendOptions.get(key);
+                  if (!rows?.length) return null;
+                  if (key === "advanced") {
+                    return (
+                      <div className="config-advanced" key={key}>
+                        <button
+                          type="button"
+                          className="config-advanced-toggle"
+                          aria-expanded={advancedOpen}
+                          aria-controls="backend-advanced-fields"
+                          onClick={() => setAdvancedOpen((open) => !open)}
+                        >
+                          <span aria-hidden="true">
+                            {advancedOpen ? "▾" : "▸"}
+                          </span>
+                          {label}
+                        </button>
+                        <div
+                          id="backend-advanced-fields"
+                          hidden={!advancedOpen}
+                        >
+                          {rows.map(renderOption)}
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <section className="config-group" key={key}>
+                      <h4>{label}</h4>
+                      {rows.map(renderOption)}
+                    </section>
+                  );
+                })
+              ) : (
+                <p>{ui.configSectionEmpty}</p>
+              )}
+            </>
+          )}
+        </div>
+      </BackendsLayout>
     ) : visibleOptions.length ? (
       visibleOptions.map(renderOption)
     ) : (
@@ -511,45 +803,51 @@ export function ConfigurationSection({
       <h2 id="system-config-title">{ui.effectiveConfiguration}</h2>
       {loadError && <p role="alert">{loadError}</p>}
       {readOnly && <output>{ui.configReadOnly}</output>}
-      {!canWrite &&
-        !readOnly &&
-        info.capabilities?.includes("system-configuration-write") && (
-          <p>{ui.configEditingUnavailable}</p>
-        )}
+      {!canWrite && !readOnly && writeCapability && (
+        <p>{ui.configEditingUnavailable}</p>
+      )}
       {snapshot?.data.managed_path && (
         <p className="config-managed-path">
           {ui.configManagedFile}: {snapshot.data.managed_path}
         </p>
       )}
       {configuredContent}
-      {openRouterSupported && !hasOpenRouter && (
+      {sectionKey === "backends" && (!writeCapability || readOnly) && (
         <section className="system-section">
-          <h3>{ui.openrouterSetup}</h3>
-          <p>{ui.openrouterSetupDescription}</p>
-          {canWrite ? (
-            <Button onClick={() => setSettingUpOpenRouter(true)}>
-              {ui.setUpOpenRouter}
-            </Button>
-          ) : (
-            <>
-              <p>{ui.openrouterReadOnlyInstructions}</p>
-              <pre>{ui.openrouterTomlExample}</pre>
-            </>
-          )}
-          {settingUpOpenRouter && (
-            <OpenRouterSetupDialog
-              draft={openRouterDraft}
-              onDraftChange={setOpenRouterDraft}
-              error={openRouterError}
-              busy={openRouterBusy}
-              onCancel={() => {
-                setSettingUpOpenRouter(false);
-                setOpenRouterError("");
-              }}
-              onSave={createOpenRouterBackend}
-            />
-          )}
+          <h3>{ui.backendAddReadOnlyTitle}</h3>
+          <p>{ui.backendAddReadOnly}</p>
+          <pre>{ui.backendAddTomlExample}</pre>
         </section>
+      )}
+      {addOpen && sectionKey === "backends" && snapshot?.etag && (
+        <BackendAddDialog
+          kinds={addKinds}
+          existingIds={backendIds}
+          onCancel={() => setAddOpen(false)}
+          onSubmit={createBackend}
+        />
+      )}
+      {removeTarget && sectionKey === "backends" && snapshot?.etag && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (open) return;
+            setRemoveTarget(null);
+            setRemoveError("");
+          }}
+          title={ui.backendRemoveTitle(removeTarget.name)}
+          description={
+            removeManagedOnly
+              ? ui.backendRemoveDescription
+              : ui.backendRemoveOtherSource
+          }
+          error={removeError || undefined}
+          busy={writeBusy}
+          closeOnConfirm={false}
+          cancelLabel={ui.cancel}
+          confirmLabel={ui.backendRemove}
+          onConfirm={() => void removeBackend(removeTarget)}
+        />
       )}
       {selected && selectedSpec && (
         <ConfigEditor
@@ -821,165 +1119,6 @@ function ConfigEditor({
                 disabled={busy || (conflict && !conflictReady)}
               >
                 {busy ? ui.saving : ui.save}
-              </Button>
-            </div>
-          </form>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
-  );
-}
-
-type OpenRouterSetupDialogProps = {
-  draft: {
-    id: string;
-    credentialKind: "env" | "direct";
-    apiKeyEnv: string;
-    apiKey: string;
-    model: string;
-  };
-  onDraftChange: (draft: {
-    id: string;
-    credentialKind: "env" | "direct";
-    apiKeyEnv: string;
-    apiKey: string;
-    model: string;
-  }) => void;
-  error: string;
-  busy: boolean;
-  onCancel: () => void;
-  onSave: () => void;
-};
-
-function OpenRouterSetupDialog({
-  draft,
-  onDraftChange,
-  error,
-  busy,
-  onCancel,
-  onSave,
-}: OpenRouterSetupDialogProps) {
-  const isEnv = draft.credentialKind === "env";
-  return (
-    <Dialog.Root
-      open
-      onOpenChange={(open) => {
-        if (!open) onCancel();
-      }}
-    >
-      <Dialog.Portal>
-        <Dialog.Overlay className="ui-dialog-overlay" />
-        <Dialog.Content
-          className="ui-dialog"
-          onOpenAutoFocus={(event) => {
-            event.preventDefault();
-            document.getElementById("openrouter-backend-id")?.focus();
-          }}
-        >
-          <Dialog.Title className="ui-dialog-title">
-            {ui.setUpOpenRouter}
-          </Dialog.Title>
-          <Dialog.Description className="ui-dialog-description">
-            {ui.openrouterSetupDescription}
-          </Dialog.Description>
-          {error && <p role="alert">{error}</p>}
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              onSave();
-            }}
-          >
-            <label>
-              {ui.openrouterBackendId}
-              <input
-                id="openrouter-backend-id"
-                value={draft.id}
-                onChange={(event) => {
-                  onDraftChange({ ...draft, id: event.currentTarget.value });
-                }}
-              />
-              <p className="muted">{ui.openrouterBackendIdHelp}</p>
-            </label>
-            <label>
-              {ui.openrouterCredentialSource}
-              <div>
-                <label>
-                  <input
-                    type="radio"
-                    name="openrouter-credential-kind"
-                    checked={isEnv}
-                    onChange={() => {
-                      onDraftChange({ ...draft, credentialKind: "env" });
-                    }}
-                  />
-                  {ui.openrouterEnvReference}
-                </label>
-                <label>
-                  <input
-                    type="radio"
-                    name="openrouter-credential-kind"
-                    checked={!isEnv}
-                    onChange={() => {
-                      onDraftChange({ ...draft, credentialKind: "direct" });
-                    }}
-                  />
-                  {ui.openrouterDirectKey}
-                </label>
-              </div>
-            </label>
-            {isEnv ? (
-              <label>
-                {ui.openrouterEnvVar}
-                <input
-                  id="openrouter-env-var"
-                  value={draft.apiKeyEnv}
-                  onChange={(event) => {
-                    onDraftChange({
-                      ...draft,
-                      apiKeyEnv: event.currentTarget.value,
-                    });
-                  }}
-                />
-                <p className="muted">{ui.openrouterEnvVarHelp}</p>
-              </label>
-            ) : (
-              <label>
-                {ui.openrouterDirectKey}
-                <input
-                  id="openrouter-api-key"
-                  type="password"
-                  value={draft.apiKey}
-                  onChange={(event) => {
-                    onDraftChange({
-                      ...draft,
-                      apiKey: event.currentTarget.value,
-                    });
-                  }}
-                  autoComplete="new-password"
-                />
-              </label>
-            )}
-            <label>
-              {ui.openrouterModel}
-              <input
-                id="openrouter-model"
-                value={draft.model}
-                onChange={(event) => {
-                  onDraftChange({ ...draft, model: event.currentTarget.value });
-                }}
-              />
-              <p className="muted">{ui.openrouterModelHelp}</p>
-            </label>
-            <div className="ui-dialog-actions">
-              <Button type="button" onClick={onCancel} disabled={busy}>
-                {ui.cancel}
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={busy || !draft.id.trim()}
-              >
-                {busy ? ui.openrouterCreating : ui.openrouterCreate}
               </Button>
             </div>
           </form>

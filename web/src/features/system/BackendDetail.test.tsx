@@ -95,3 +95,67 @@ it("retains the last catalog after a failed refresh", async () => {
   expect(await screen.findByText(/last loaded list/i)).toBeTruthy();
   expect(screen.getByText("last-good")).toBeTruthy();
 });
+
+it("issues no catalog request when the backend does not support it", async () => {
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/info")
+      return Promise.resolve({
+        data: { capabilities: ["backend-model-catalog"] },
+      });
+    return Promise.resolve({
+      data: {
+        id: "ollama",
+        kind: "ollama",
+        supports_model_catalog: false,
+      },
+    });
+  });
+  renderDetail();
+  expect(await screen.findByText("Kind: ollama")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Check" })).toBeTruthy();
+  expect(
+    mocks.get.mock.calls.filter(
+      ([path]) => path === "/backends/{backend_id}/models",
+    ),
+  ).toHaveLength(0);
+  expect(screen.queryByText("Available models")).toBeNull();
+});
+
+it("shows a muted note when a configured backend is not running yet", async () => {
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/info")
+      return Promise.resolve({ data: { capabilities: [] } });
+    return Promise.resolve({
+      data: undefined,
+      error: {
+        type: "about:blank",
+        title: "Backend not found",
+        status: 404,
+        code: "backend_not_found",
+      },
+      response: new Response(null, { status: 404 }),
+    });
+  });
+  renderDetail();
+  const note = await screen.findByText(
+    "This backend is not running. Enabled backends become available after a server restart.",
+  );
+  expect(note.classList.contains("muted")).toBe(true);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Check" })).toBeNull();
+});
+
+it("keeps backend load failures as alerts", async () => {
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/info")
+      return Promise.resolve({ data: { capabilities: [] } });
+    return Promise.resolve({
+      data: undefined,
+      response: new Response(null, { status: 500 }),
+    });
+  });
+  renderDetail();
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe("Could not load backends.");
+  expect(screen.queryByText(/not running/)).toBeNull();
+});

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
   fireEvent,
@@ -6,7 +7,8 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import { System } from "./System";
 
@@ -34,9 +36,32 @@ const connection = {
   capabilities: ["sessions"],
 };
 
-function renderSystem(section?: string) {
-  return render(<System connection={connection} section={section} />);
+function renderSystem(section?: string, backendId?: string) {
+  return render(
+    <QueryClientProvider
+      client={
+        new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: 0 } },
+        })
+      }
+    >
+      <System connection={connection} section={section} backendId={backendId} />
+    </QueryClientProvider>,
+  );
 }
+
+beforeEach(() => {
+  const data = new Map<string, string>();
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (name: string) => data.get(name) ?? null,
+      setItem: (name: string, value: string) => data.set(name, value),
+      removeItem: (name: string) => data.delete(name),
+      clear: () => data.clear(),
+    },
+  });
+});
 
 afterEach(() => {
   cleanup();
@@ -321,7 +346,7 @@ function mockConfigSystem(
     "system-configuration",
     "system-configuration-write",
   ],
-  configuration = configData,
+  configuration: components["schemas"]["SystemConfig"] = configData,
 ) {
   mocks.get.mockImplementation(async (path: string) => {
     if (path === "/info")
@@ -629,6 +654,7 @@ it("renders source details, backend identity and the pending restart count", asy
     screen.getAllByText("Overridden by File (runtime.toml).").length,
   ).toBeGreaterThan(0);
   fireEvent.click(screen.getByRole("tab", { name: /Backends/ }));
+  fireEvent.click(await screen.findByRole("link", { name: /local/ }));
   expect(screen.getByText("team.toml")).toBeTruthy();
   expect(screen.getAllByText("Backend: local").length).toBeGreaterThan(0);
   fireEvent.click(screen.getByRole("tab", { name: /Logging/ }));
@@ -660,8 +686,10 @@ it("displays unset and structured options in their tabs", async () => {
   expect(await screen.findByText("server › web_dir")).toBeTruthy();
   expect(screen.getByText("server › allowed_hosts")).toBeTruthy();
   expect(screen.getByText("[]")).toBeTruthy();
-  fireEvent.click(screen.getByRole("tab", { name: /Backends/ }));
+  fireEvent.click(await screen.findByRole("tab", { name: /Backends/ }));
+  fireEvent.click(await screen.findByRole("link", { name: /ollama/ }));
   expect(screen.getByText("api_key_env")).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Advanced" }));
   expect(screen.getByText("options")).toBeTruthy();
   expect(screen.getByText("{}")).toBeTruthy();
 });
@@ -773,11 +801,19 @@ it("groups equal backend option names by ID and shows startup disablement reason
     return { data: undefined };
   });
   renderSystem("backends");
+  expect(await screen.findByRole("link", { name: /alpha/ })).toBeTruthy();
+  expect(screen.getByRole("link", { name: /beta/ })).toBeTruthy();
+  // No selection yet: neither backend's settings or reasons are shown.
+  expect(screen.queryByText("Missing prerequisite.")).toBeNull();
+  fireEvent.click(screen.getByRole("link", { name: /alpha/ }));
   expect(await screen.findByText("Missing prerequisite.")).toBeTruthy();
   expect(screen.getAllByText("Backend: alpha").length).toBeGreaterThan(0);
-  expect(screen.getAllByText("Backend: beta").length).toBeGreaterThan(0);
   expect(screen.getByText("a")).toBeTruthy();
-  expect(screen.getByText("b")).toBeTruthy();
+  expect(screen.queryByText("b")).toBeNull();
+  fireEvent.click(screen.getByRole("link", { name: /beta/ }));
+  expect(await screen.findByText("b")).toBeTruthy();
+  expect(screen.getAllByText("Backend: beta").length).toBeGreaterThan(0);
+  expect(screen.queryByText("Missing prerequisite.")).toBeNull();
 });
 
 it.each([
@@ -804,7 +840,7 @@ it.each([
       });
     return { data: undefined };
   });
-  renderSystem("backends");
+  renderSystem("backends", "local");
   expect(await screen.findByText("enabled")).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "Edit enabled" }));
   expect(await screen.findByRole("checkbox", { name: "enabled" })).toBeTruthy();
@@ -864,7 +900,7 @@ it("stages backend enablement by ID with the current revision and keeps runtime 
     },
   );
 
-  renderSystem("backends");
+  renderSystem("backends", "local");
   expect(
     await screen.findByText("backend disabled by configuration"),
   ).toBeTruthy();
@@ -934,7 +970,7 @@ it("shows backend enablement without an editor when managed writes are unavailab
       });
     return { data: undefined };
   });
-  renderSystem("backends");
+  renderSystem("backends", "local");
   expect(await screen.findByText("false")).toBeTruthy();
   expect(
     await screen.findByText("backend disabled by configuration"),
@@ -1044,7 +1080,7 @@ it("edits the Reflection API key as write-only and clears it only on reset", asy
     data: { changes: [] },
     response: new Response(null, { headers: { ETag: '"rev-2"' } }),
   });
-  renderSystem("backends");
+  renderSystem("backends", "reflection");
 
   fireEvent.click(await screen.findByRole("button", { name: "Edit api_key" }));
   const input = await screen.findByLabelText("api_key");
@@ -1132,7 +1168,8 @@ it("validates integer fields and sends backend edits with their ID", async () =>
     await new Promise((resolve) => setTimeout(resolve, 25));
     return { data: { changes: [] }, response: new Response(null) };
   });
-  fireEvent.click(screen.getByRole("tab", { name: /Backends/ }));
+  fireEvent.click(await screen.findByRole("tab", { name: /Backends/ }));
+  fireEvent.click(await screen.findByRole("link", { name: /local/ }));
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit backends.model" }),
   );
@@ -1431,6 +1468,7 @@ it("clears a secret draft when a revision conflict reloads the row", async () =>
   });
   renderSystem("server");
   fireEvent.click(await screen.findByRole("tab", { name: /Backends/ }));
+  fireEvent.click(await screen.findByRole("link", { name: /local/ }));
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit backends.base_url" }),
   );
@@ -1582,7 +1620,7 @@ it("reloads effective configuration from the System refresh action", async () =>
   ).toBe("true");
 });
 
-function mockOpenRouterSystem(
+function mockAddSystem(
   capabilities: string[] = [
     "sessions",
     "backends",
@@ -1595,13 +1633,17 @@ function mockOpenRouterSystem(
     options: [],
   },
   etag = '"rev-1"',
+  runningIds: string[] = [],
 ) {
   mocks.get.mockImplementation(async (path: string) => {
     if (path === "/info")
       return {
         data: { implementation: "aodev", version: "1.0", capabilities },
       };
-    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/backends")
+      return {
+        data: { backends: runningIds.map((id) => ({ id, kind: "ollama" })) },
+      };
     if (path === "/system/config")
       return {
         data: configuration,
@@ -1611,91 +1653,281 @@ function mockOpenRouterSystem(
   });
 }
 
-it("shows the OpenRouter setup entry when the server supports it and no entry exists", async () => {
-  mockOpenRouterSystem();
+/** Opens the Add dialog once the managed revision has loaded. */
+async function openAddDialog() {
+  const trigger = await screen.findByRole("button", { name: "Add backend" });
+  await vi.waitFor(() =>
+    expect((trigger as HTMLButtonElement).disabled).toBe(false),
+  );
+  fireEvent.click(trigger);
+  return await screen.findByRole("dialog", { name: "Add a backend" });
+}
+
+it("offers the Add backend action on the list when managed editing is available", async () => {
+  mockAddSystem();
   renderSystem("backends");
-  await screen.findByText("Set up OpenRouter");
   expect(
-    screen.getByRole("button", { name: "Set up OpenRouter" }),
+    await screen.findByRole("button", { name: "Add backend" }),
   ).toBeTruthy();
 });
 
-it("omits the OpenRouter setup entry on older servers without the capability", async () => {
-  mockOpenRouterSystem(["sessions", "backends", "system-configuration"]);
+it("hides the Add action and explains the file-based path without write capability", async () => {
+  mockAddSystem(["sessions", "backends", "system-configuration"]);
   renderSystem("backends");
+  expect(screen.queryByRole("button", { name: "Add backend" })).toBeNull();
   expect(
-    screen.queryByRole("button", { name: "Set up OpenRouter" }),
-  ).toBeNull();
-  expect(screen.queryByText("Set up OpenRouter")).toBeNull();
+    await screen.findByText(/Add a backend entry to your configuration file/),
+  ).toBeTruthy();
+  expect(await screen.findByText(/\[\[backends\]\]/)).toBeTruthy();
 });
 
-it("shows file-based instructions when managed configuration is read-only", async () => {
-  mockOpenRouterSystem([
+it("keeps the file-based path when the server rejects a write as read-only", async () => {
+  mockAddSystem();
+  mocks.patch.mockResolvedValue({
+    error: {
+      type: "about:blank",
+      title: "Managed configuration is read-only",
+      status: 403,
+      code: "config_read_only",
+    },
+    response: new Response(null, { status: 403 }),
+  });
+  renderSystem("backends");
+  const dialog = await openAddDialog();
+  fireEvent.change(within(dialog).getByLabelText("Backend id"), {
+    target: { value: "new-one" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Kind"), {
+    target: { value: "stub" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.queryByRole("button", { name: "Add backend" })).toBeNull();
+  expect(
+    await screen.findByText(/Add a backend entry to your configuration file/),
+  ).toBeTruthy();
+  expect(await screen.findByText(/\[\[backends\]\]/)).toBeTruthy();
+});
+
+it("shows the per-kind fields in the Add dialog", async () => {
+  mockAddSystem();
+  renderSystem("backends");
+  const dialog = await openAddDialog();
+  expect(within(dialog).queryByLabelText("base_url")).toBeNull();
+
+  const kindSelect = within(dialog).getByLabelText("Kind");
+  fireEvent.change(kindSelect, { target: { value: "stub" } });
+  expect(within(dialog).getByLabelText("name")).toBeTruthy();
+  expect(within(dialog).queryByLabelText("n_ctx")).toBeNull();
+
+  fireEvent.change(kindSelect, { target: { value: "ollama" } });
+  expect(within(dialog).getByLabelText("base_url")).toBeTruthy();
+  expect(within(dialog).getByLabelText("options")).toBeTruthy();
+  expect(within(dialog).queryByLabelText("n_ctx")).toBeNull();
+
+  fireEvent.change(kindSelect, { target: { value: "llamacpp" } });
+  expect(within(dialog).getByLabelText("model_path")).toBeTruthy();
+  expect(
+    within(dialog).getByRole("checkbox", { name: "supports_tools" }),
+  ).toBeTruthy();
+  expect(within(dialog).queryByLabelText("base_url")).toBeNull();
+
+  fireEvent.change(kindSelect, { target: { value: "apple-fm" } });
+  expect(within(dialog).getByLabelText("max_sessions")).toBeTruthy();
+  expect(within(dialog).queryByLabelText("model_path")).toBeNull();
+
+  fireEvent.change(kindSelect, { target: { value: "reflection" } });
+  expect(
+    within(dialog).getByRole("radio", { name: "Environment variable" }),
+  ).toBeTruthy();
+  expect(
+    within(dialog).getByLabelText("Environment variable name"),
+  ).toBeTruthy();
+  expect(within(dialog).queryByLabelText("max_sessions")).toBeNull();
+});
+
+it("offers the openrouter kind only when the server advertises the capability", async () => {
+  mockAddSystem([
     "sessions",
     "backends",
     "system-configuration",
-    "openrouter-backend",
+    "system-configuration-write",
   ]);
   renderSystem("backends");
+  let dialog = await openAddDialog();
   expect(
-    await screen.findByText(/Managed configuration is read-only/),
-  ).toBeTruthy();
-  expect(await screen.findByText(/\[\[backends\]\]/)).toBeTruthy();
-  expect(
-    screen.queryByRole("button", { name: "Set up OpenRouter" }),
+    within(dialog).queryByRole("option", { name: "openrouter" }),
   ).toBeNull();
+
+  cleanup();
+  mockAddSystem();
+  renderSystem("backends");
+  dialog = await openAddDialog();
+  expect(
+    within(dialog).getByRole("option", { name: "openrouter" }),
+  ).toBeTruthy();
 });
 
-it("does not show the OpenRouter setup entry when an OpenRouter backend already exists", async () => {
-  mockOpenRouterSystem(undefined, {
+it("validates the backend id before staging anything", async () => {
+  mockAddSystem(
+    undefined,
+    {
+      managed_path: "aodev.toml",
+      options: [
+        {
+          key: ["backends", "model"],
+          backend_id: "local",
+          value: "old",
+          source: "default",
+        },
+      ],
+    },
+    '"rev-1"',
+    ["running-one"],
+  );
+  renderSystem("backends");
+  const dialog = await openAddDialog();
+  const idInput = within(dialog).getByLabelText(
+    "Backend id",
+  ) as HTMLInputElement;
+  fireEvent.change(within(dialog).getByLabelText("Kind"), {
+    target: { value: "stub" },
+  });
+
+  fireEvent.change(idInput, { target: { value: "bad id!" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+  expect(
+    await within(dialog).findByText(
+      /Use letters, numbers, dashes and underscores only/,
+    ),
+  ).toBeTruthy();
+  expect(mocks.patch).not.toHaveBeenCalled();
+
+  // A pending configuration entry keeps its id reserved.
+  fireEvent.change(idInput, { target: { value: "local" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+  expect(await within(dialog).findByText(/already exists/)).toBeTruthy();
+  expect(mocks.patch).not.toHaveBeenCalled();
+
+  // A running backend keeps its id reserved too.
+  fireEvent.change(idInput, { target: { value: "running-one" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+  expect(await within(dialog).findByText(/already exists/)).toBeTruthy();
+  expect(mocks.patch).not.toHaveBeenCalled();
+});
+
+it("stages a new backend in one revision-checked write and selects it", async () => {
+  const base: components["schemas"]["SystemConfig"] = {
+    managed_path: "aodev.toml",
+    options: [],
+  };
+  const created: components["schemas"]["SystemConfig"] = {
     managed_path: "aodev.toml",
     options: [
       {
-        key: ["api_key_env"],
-        backend_id: "openrouter",
-        value: "OPENROUTER_API_KEY",
-        source: "managed",
+        key: ["kind"],
+        backend_id: "new-backend",
+        value: null,
+        source: "default",
+        pending_value: "ollama",
+      },
+      {
+        key: ["base_url"],
+        backend_id: "new-backend",
+        value: null,
+        source: "default",
+        pending_value: "http://localhost:11434",
       },
     ],
+  };
+  let reads = 0;
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "aodev",
+          version: "1.0",
+          capabilities: [
+            "sessions",
+            "backends",
+            "system-configuration",
+            "system-configuration-write",
+          ],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/system/config")
+      return ++reads === 1
+        ? configResponse(base, '"rev-1"')
+        : configResponse(created, '"rev-2"');
+    return { data: undefined };
+  });
+  mocks.patch.mockResolvedValue({
+    data: { changes: [] },
+    response: new Response(null, { headers: { ETag: '"rev-2"' } }),
   });
   renderSystem("backends");
+  const dialog = await openAddDialog();
+  fireEvent.change(within(dialog).getByLabelText("Backend id"), {
+    target: { value: "new-backend" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Kind"), {
+    target: { value: "ollama" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("base_url"), {
+    target: { value: "http://localhost:11434" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+
+  await vi.waitFor(() =>
+    expect(window.location.hash).toBe("#/system/backends/new-backend"),
+  );
+  expect(mocks.patch).toHaveBeenCalledTimes(1);
+  expect(mocks.patch.mock.calls[0][1]).toEqual({
+    params: { header: { "If-Match": '"rev-1"' } },
+    body: {
+      backends: [
+        {
+          id: "new-backend",
+          kind: "ollama",
+          base_url: "http://localhost:11434",
+        },
+      ],
+    },
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(await screen.findByRole("link", { name: /new-backend/ })).toBeTruthy();
+  expect(await screen.findByText("Staged changes")).toBeTruthy();
+  expect(await screen.findByText(/staged for restart/)).toBeTruthy();
+  // The selected backend shows its staged settings in the detail pane.
   expect(
-    screen.queryByRole("button", { name: "Set up OpenRouter" }),
-  ).toBeNull();
+    await screen.findByRole("heading", { name: "Backend: new-backend" }),
+  ).toBeTruthy();
+  expect(
+    (await screen.findAllByText(/Pending restart/)).length,
+  ).toBeGreaterThan(0);
 });
 
 it("stages an OpenRouter backend with an environment reference", async () => {
-  let revision = 1;
-  mockOpenRouterSystem();
-  mocks.patch.mockImplementation(
-    async (
-      _path: string,
-      request: {
-        body: {
-          backends: [{ id: string; kind: string; api_key_env?: string }];
-        };
-      },
-    ) => {
-      expect(request.body.backends[0]).toEqual({
-        id: "openrouter",
-        kind: "openrouter",
-        api_key_env: "OPENROUTER_API_KEY",
-      });
-      revision += 1;
-      return {
-        data: { changes: [] },
-        response: new Response(null, {
-          headers: { ETag: `"rev-${revision}"` },
-        }),
-      };
-    },
-  );
+  mockAddSystem();
+  mocks.patch.mockResolvedValue({
+    data: { changes: [] },
+    response: new Response(null, { headers: { ETag: '"rev-2"' } }),
+  });
   renderSystem("backends");
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Set up OpenRouter" }),
-  );
-  await screen.findByRole("dialog", { name: "Set up OpenRouter" });
-  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  const dialog = await openAddDialog();
+  fireEvent.change(within(dialog).getByLabelText("Backend id"), {
+    target: { value: "openrouter" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Kind"), {
+    target: { value: "openrouter" },
+  });
+  const envInput = within(dialog).getByLabelText(
+    "Environment variable name",
+  ) as HTMLInputElement;
+  expect(envInput.value).toBe("OPENROUTER_API_KEY");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
   await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
   expect(mocks.patch.mock.calls[0][1]).toEqual({
     params: { header: { "If-Match": '"rev-1"' } },
@@ -1711,24 +1943,27 @@ it("stages an OpenRouter backend with an environment reference", async () => {
   });
 });
 
-it("stages an OpenRouter backend with a direct API key", async () => {
-  mockOpenRouterSystem();
+it("stages a backend with a direct API key", async () => {
+  mockAddSystem();
   mocks.patch.mockResolvedValue({
     data: { changes: [] },
     response: new Response(null, { headers: { ETag: '"rev-2"' } }),
   });
   renderSystem("backends");
+  const dialog = await openAddDialog();
+  fireEvent.change(within(dialog).getByLabelText("Backend id"), {
+    target: { value: "openrouter" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Kind"), {
+    target: { value: "openrouter" },
+  });
   fireEvent.click(
-    await screen.findByRole("button", { name: "Set up OpenRouter" }),
+    within(dialog).getByRole("radio", { name: "Direct API key" }),
   );
-  await screen.findByRole("dialog", { name: "Set up OpenRouter" });
-  fireEvent.click(screen.getAllByRole("radio", { name: "Direct API key" })[0]);
-  const keyInput = document.getElementById(
-    "openrouter-api-key",
-  ) as HTMLInputElement | null;
-  if (!keyInput) throw new Error("expected #openrouter-api-key");
-  fireEvent.change(keyInput, { target: { value: "sk-or-v1-test" } });
-  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  fireEvent.change(within(dialog).getByLabelText("API key"), {
+    target: { value: "sk-or-v1-test" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
   await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
   expect(mocks.patch.mock.calls[0][1]).toEqual({
     params: { header: { "If-Match": '"rev-1"' } },
@@ -1740,42 +1975,761 @@ it("stages an OpenRouter backend with a direct API key", async () => {
   });
 });
 
-it("reports a collision when the OpenRouter ID already exists", async () => {
-  mockOpenRouterSystem();
-  mocks.patch.mockImplementation(async () => ({
-    error: { title: "Conflict" },
-    response: new Response(null, { status: 409 }),
-  }));
+it("reports a validation problem beside the offending field", async () => {
+  mockAddSystem();
+  mocks.patch.mockResolvedValue({
+    error: {
+      type: "about:blank",
+      title: "Invalid configuration patch",
+      status: 400,
+      code: "validation_error",
+      errors: ["backends.new-backend.base_url"],
+    },
+    response: new Response(null, { status: 400 }),
+  });
   renderSystem("backends");
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Set up OpenRouter" }),
+  const dialog = await openAddDialog();
+  fireEvent.change(within(dialog).getByLabelText("Backend id"), {
+    target: { value: "new-backend" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Kind"), {
+    target: { value: "ollama" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("base_url"), {
+    target: { value: "http://localhost:11434" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(
+    await within(dialog).findByText("The configuration value is invalid."),
+  ).toBeTruthy();
+
+  const field = within(dialog).getByLabelText("base_url") as HTMLInputElement;
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+  const describedBy = field.getAttribute("aria-describedby");
+  expect(describedBy).toBe("backend-add-base_url-error");
+  expect(document.getElementById(describedBy as string)?.textContent).toBe(
+    "The configuration value is invalid.",
   );
-  await screen.findByRole("dialog", { name: "Set up OpenRouter" });
-  fireEvent.click(screen.getByRole("button", { name: "Create" }));
-  await vi.waitFor(() =>
-    expect(screen.getByRole("alert").textContent).toMatch(
-      /A backend with this ID already exists/,
-    ),
-  );
-  expect(mocks.patch).toHaveBeenCalledTimes(1);
+  // The entered values are kept so the user can correct them.
+  expect(
+    (within(dialog).getByLabelText("Backend id") as HTMLInputElement).value,
+  ).toBe("new-backend");
+  expect(screen.getByRole("dialog", { name: "Add a backend" })).toBeTruthy();
 });
 
 it("reports a stale revision when the PATCH conflicts", async () => {
-  mockOpenRouterSystem();
-  mocks.patch.mockImplementation(async () => ({
-    error: { title: "Conflict" },
+  mockAddSystem();
+  mocks.patch.mockResolvedValue({
+    error: {
+      type: "about:blank",
+      title: "Managed configuration revision did not match",
+      status: 412,
+      code: "config_conflict",
+    },
     response: new Response(null, { status: 412 }),
-  }));
+  });
   renderSystem("backends");
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Set up OpenRouter" }),
-  );
-  await screen.findByRole("dialog", { name: "Set up OpenRouter" });
-  fireEvent.click(screen.getByRole("button", { name: "Create" }));
-  await vi.waitFor(() =>
-    expect(screen.getByRole("alert").textContent).toMatch(
-      /The configuration changed elsewhere/,
+  const dialog = await openAddDialog();
+  fireEvent.change(within(dialog).getByLabelText("Backend id"), {
+    target: { value: "new-backend" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Kind"), {
+    target: { value: "stub" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(
+    await within(dialog).findByText(/The configuration changed elsewhere/),
+  ).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "Add a backend" })).toBeTruthy();
+});
+
+function mockBackendListSystem() {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "aodev",
+          version: "1.0",
+          capabilities: ["system-configuration", "system-configuration-write"],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/system/config")
+      return configResponse({
+        managed_path: "aodev.toml",
+        options: [
+          {
+            key: ["backends", "name"],
+            backend_id: "primary",
+            value: "Main model",
+            source: "default",
+          },
+          {
+            key: ["backends", "enabled"],
+            backend_id: "primary",
+            value: true,
+            source: "default",
+          },
+          {
+            key: ["backends", "enabled"],
+            backend_id: "backup",
+            value: false,
+            source: "managed",
+            pending_value: true,
+          },
+        ],
+      });
+    return { data: undefined };
+  });
+}
+
+it("shows backend list rows with name, enabled state and pending markers", async () => {
+  mockBackendListSystem();
+  renderSystem("backends");
+
+  const primary = await screen.findByRole("link", { name: /Main model/ });
+  expect(primary.getAttribute("href")).toBe("#/system/backends/primary");
+  expect(primary.textContent).toContain("primary");
+  // The enabled state is a status dot before the name, labelled for readers.
+  expect(primary.querySelector(".status-dot-ok")).toBeTruthy();
+  expect(primary.textContent).toContain("Enabled");
+  expect(primary.querySelector(".badge")).toBeNull();
+
+  const backup = screen.getByRole("link", { name: /backup/ });
+  expect(backup.getAttribute("href")).toBe("#/system/backends/backup");
+  expect(backup.querySelector(".status-dot-error")).toBeTruthy();
+  expect(backup.textContent).toContain("Disabled");
+  expect(backup.textContent).toContain("Staged changes");
+});
+
+it("selecting a backend list entry updates the route and shows its settings", async () => {
+  mockBackendListSystem();
+  renderSystem("backends");
+
+  const primary = await screen.findByRole("link", { name: /Main model/ });
+  expect(
+    screen.queryByRole("button", { name: "Edit backends.enabled" }),
+  ).toBeNull();
+  fireEvent.click(primary);
+  expect(window.location.hash).toBe("#/system/backends/primary");
+  expect(
+    await screen.findByRole("button", { name: "Edit backends.enabled" }),
+  ).toBeTruthy();
+  expect(primary.getAttribute("aria-current")).toBe("true");
+  expect(
+    screen.getByRole("link", { name: /backup/ }).getAttribute("aria-current"),
+  ).toBeNull();
+});
+
+it("filters the backend list, clears the filter and stays operable with many entries", async () => {
+  const options = Array.from({ length: 30 }, (_, index) => ({
+    key: ["backends", "enabled"],
+    backend_id: `backend-${String(index + 1).padStart(2, "0")}`,
+    value: index % 2 === 0,
+    source: "default",
+  }));
+  mockConfigSystem(undefined, { managed_path: "aodev.toml", options });
+  renderSystem("backends");
+  const backendLinks = () =>
+    screen
+      .queryAllByRole("link")
+      .filter((link) =>
+        link.getAttribute("href")?.startsWith("#/system/backends/"),
+      );
+
+  expect(await screen.findByRole("link", { name: /backend-01/ })).toBeTruthy();
+  expect(backendLinks()).toHaveLength(30);
+
+  fireEvent.change(screen.getByLabelText("Filter backends"), {
+    target: { value: "backend-1" },
+  });
+  expect(backendLinks()).toHaveLength(10);
+  expect(screen.queryByRole("link", { name: /backend-02/ })).toBeNull();
+
+  fireEvent.change(screen.getByLabelText("Filter backends"), {
+    target: { value: "backend-05" },
+  });
+  expect(backendLinks()).toHaveLength(1);
+  fireEvent.click(screen.getByRole("link", { name: /backend-05/ }));
+  expect(window.location.hash).toBe("#/system/backends/backend-05");
+  expect(
+    await screen.findByRole("button", { name: "Edit backends.enabled" }),
+  ).toBeTruthy();
+
+  fireEvent.change(screen.getByLabelText("Filter backends"), {
+    target: { value: "no-such-backend" },
+  });
+  expect(screen.getByText("No backends match the filter.")).toBeTruthy();
+  expect(backendLinks()).toHaveLength(0);
+
+  fireEvent.change(screen.getByLabelText("Filter backends"), {
+    target: { value: "" },
+  });
+  expect(backendLinks()).toHaveLength(30);
+});
+
+it("prompts for a selection on the backends tab and deep links to a backend", async () => {
+  mockConfigSystem();
+  renderSystem("backends");
+  expect(
+    await screen.findByText(
+      "Select a backend from the list to see its settings.",
     ),
+  ).toBeTruthy();
+  // No settings are shown before a selection is made.
+  expect(
+    screen.queryByRole("button", { name: "Edit backends.model" }),
+  ).toBeNull();
+  expect(screen.queryByText("old")).toBeNull();
+
+  cleanup();
+  mockConfigSystem();
+  renderSystem("backends", "local");
+  expect(
+    await screen.findByRole("button", { name: "Edit backends.model" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("tab", { name: /Backends/ }).getAttribute("aria-selected"),
+  ).toBe("true");
+  expect(
+    screen.getByRole("link", { name: /local/ }).getAttribute("aria-current"),
+  ).toBe("true");
+});
+
+it("explains an unknown backend id and keeps the list usable", async () => {
+  mockConfigSystem();
+  renderSystem("backends", "ghost");
+  expect(
+    await screen.findByRole("heading", { name: "Backend not found" }),
+  ).toBeTruthy();
+  expect(screen.getByText(/not in the list/)).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Edit backends.model" }),
+  ).toBeNull();
+  expect(screen.getByRole("link", { name: /local/ })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("link", { name: /local/ }));
+  expect(
+    await screen.findByRole("button", { name: "Edit backends.model" }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("heading", { name: "Backend not found" }),
+  ).toBeNull();
+});
+
+it("resizes the backend list with the keyboard and restores the automatic width", async () => {
+  window.localStorage.removeItem("aodev.backendListWidth");
+  mockBackendListSystem();
+  renderSystem("backends");
+  const resizer = await screen.findByRole("separator", {
+    name: "Resize backend list",
+  });
+  expect(resizer.getAttribute("tabindex")).toBe("0");
+  const layout = resizer.parentElement;
+  expect(layout?.getAttribute("style") ?? "").not.toContain(
+    "--backend-list-width",
   );
-  expect(mocks.patch).toHaveBeenCalledTimes(1);
+
+  fireEvent.keyDown(resizer, { key: "ArrowRight" });
+  expect(layout?.getAttribute("style")).toContain(
+    "--backend-list-width: 120px",
+  );
+  expect(window.localStorage.getItem("aodev.backendListWidth")).toBe("120");
+
+  fireEvent.keyDown(resizer, { key: "ArrowRight" });
+  fireEvent.keyDown(resizer, { key: "ArrowRight" });
+  expect(layout?.getAttribute("style")).toContain(
+    "--backend-list-width: 152px",
+  );
+  fireEvent.keyDown(resizer, { key: "ArrowLeft" });
+  expect(layout?.getAttribute("style")).toContain(
+    "--backend-list-width: 136px",
+  );
+
+  fireEvent.keyDown(resizer, { key: "Home" });
+  expect(layout?.getAttribute("style") ?? "").not.toContain(
+    "--backend-list-width",
+  );
+  expect(window.localStorage.getItem("aodev.backendListWidth")).toBeNull();
+
+  fireEvent.keyDown(resizer, { key: "ArrowRight" });
+  fireEvent.doubleClick(resizer);
+  expect(layout?.getAttribute("style") ?? "").not.toContain(
+    "--backend-list-width",
+  );
+});
+
+it("restores a remembered backend list width on the next visit", async () => {
+  window.localStorage.setItem("aodev.backendListWidth", "200");
+  mockBackendListSystem();
+  renderSystem("backends");
+  const resizer = await screen.findByRole("separator", {
+    name: "Resize backend list",
+  });
+  expect(resizer.getAttribute("aria-valuenow")).toBe("200");
+  expect(resizer.parentElement?.getAttribute("style")).toContain(
+    "--backend-list-width: 200px",
+  );
+});
+
+it("groups the selected backend's fields into titled sections with unknown fields in Advanced", async () => {
+  mockConfigSystem(undefined, {
+    managed_path: null,
+    options: [
+      {
+        key: ["backends", "model"],
+        backend_id: "local",
+        value: "m",
+        source: "default",
+      },
+      {
+        key: ["backends", "name"],
+        backend_id: "local",
+        value: "Local",
+        source: "default",
+      },
+      {
+        key: ["backends", "n_ctx"],
+        backend_id: "local",
+        value: 4096,
+        source: "default",
+      },
+      {
+        key: ["backends", "base_url"],
+        backend_id: "local",
+        value: "http://localhost",
+        source: "default",
+      },
+      {
+        key: ["weird_field"],
+        backend_id: "local",
+        value: "w",
+        source: "default",
+      },
+      {
+        key: ["backends", "enabled"],
+        backend_id: "local",
+        value: true,
+        source: "default",
+      },
+    ],
+  });
+  renderSystem("backends", "local");
+
+  const headings = await screen.findAllByRole("heading", { level: 4 });
+  expect(headings.map((heading) => heading.textContent)).toEqual([
+    "Identity",
+    "Connection",
+    "Model",
+  ]);
+  const pane = screen.getByRole("heading", { name: "Backend: local" })
+    .parentElement as HTMLElement;
+  const labels = [...pane.querySelectorAll(".config-option strong")].map(
+    (strong) => strong.textContent,
+  );
+  expect(labels).toEqual([
+    "backends › name",
+    "backends › enabled",
+    "backends › base_url",
+    "backends › model",
+    "backends › n_ctx",
+    "weird_field",
+  ]);
+  const advanced = screen.getByRole("button", { name: "Advanced" });
+  expect(advanced.getAttribute("aria-expanded")).toBe("false");
+  expect(advanced.getAttribute("aria-controls")).toBe(
+    "backend-advanced-fields",
+  );
+  const fields = document.getElementById("backend-advanced-fields");
+  expect(fields?.hasAttribute("hidden")).toBe(true);
+});
+
+it("expands and collapses the Advanced section with the keyboard", async () => {
+  mockConfigSystem(undefined, {
+    managed_path: null,
+    options: [
+      {
+        key: ["backends", "n_ctx"],
+        backend_id: "local",
+        value: 4096,
+        source: "default",
+      },
+      {
+        key: ["backends", "name"],
+        backend_id: "local",
+        value: "Local",
+        source: "default",
+      },
+    ],
+  });
+  const user = userEvent.setup();
+  renderSystem("backends", "local");
+
+  const toggle = await screen.findByRole("button", { name: "Advanced" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(
+    screen.queryByRole("button", { name: "Edit backends.n_ctx" }),
+  ).toBeNull();
+
+  toggle.focus();
+  await user.keyboard("{Enter}");
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(
+    screen.getByRole("button", { name: "Edit backends.n_ctx" }),
+  ).toBeTruthy();
+
+  await user.keyboard("{Enter}");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(
+    screen.queryByRole("button", { name: "Edit backends.n_ctx" }),
+  ).toBeNull();
+});
+
+/**
+ * Stateful fixtures for the Remove flow. The PATCH mock applies the removal
+ * to the snapshot like the server does: nulled rows leave the entry, an entry
+ * with nothing managed left is a no-op that keeps the revision.
+ */
+function mockRemoveSystem(
+  initialOptions: components["schemas"]["SystemConfigOption"][],
+  runningIds: string[],
+) {
+  let options = initialOptions;
+  let revision = '"rev-1"';
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "aodev",
+          version: "1.0",
+          capabilities: [
+            "sessions",
+            "backends",
+            "system-configuration",
+            "system-configuration-write",
+          ],
+        },
+      };
+    if (path === "/backends")
+      return {
+        data: { backends: runningIds.map((id) => ({ id, kind: "ollama" })) },
+      };
+    if (path === "/system/config")
+      return {
+        data: { managed_path: "aodev.toml", options },
+        response: new Response(null, { headers: { ETag: revision } }),
+      };
+    if (path === "/backends/{backend_id}")
+      return {
+        data: undefined,
+        error: {
+          type: "about:blank",
+          title: "Backend not found",
+          status: 404,
+          code: "backend_not_found",
+        },
+        response: new Response(null, { status: 404 }),
+      };
+    return { data: undefined };
+  });
+  mocks.patch.mockImplementation(
+    async (
+      _path: string,
+      args: { body: { backends: Record<string, unknown>[] } },
+    ) => {
+      const entry = args.body.backends[0];
+      const id = String(entry.id);
+      const nullsKey = (row: components["schemas"]["SystemConfigOption"]) =>
+        row.backend_id === id && Object.hasOwn(entry, String(row.key.at(-1)));
+      // Only the managed contribution of the entry is removed: managed rows
+      // and staged rows without a startup value behind them.
+      const contributed = options.filter(
+        (row) =>
+          nullsKey(row) &&
+          (row.source === "managed" ||
+            (row.value === null && Object.hasOwn(row, "pending_value"))),
+      );
+      if (contributed.length === 0) {
+        return {
+          data: { changes: [] },
+          response: new Response(null, { headers: { ETag: revision } }),
+        };
+      }
+      const dropped = new Set(contributed);
+      options = options.filter((row) => !dropped.has(row));
+      revision = '"rev-2"';
+      return {
+        data: {
+          changes: contributed.map((row) => ({
+            key: row.key,
+            backend_id: row.backend_id,
+            stored_value: null,
+            effective_value: row.value,
+            restart_required: true,
+          })),
+        },
+        response: new Response(null, { headers: { ETag: revision } }),
+      };
+    },
+  );
+}
+
+/** Opens the Remove confirmation from a list row's actions menu. */
+async function openRemoveDialog(
+  user: ReturnType<typeof userEvent.setup>,
+  backendName: string,
+) {
+  await user.click(
+    await screen.findByRole("button", { name: `Actions for ${backendName}` }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+  return await screen.findByRole("dialog", { name: `Remove ${backendName}?` });
+}
+
+it("stages the removal of a managed backend and surfaces it on the entry and detail", async () => {
+  mockRemoveSystem(
+    [
+      {
+        key: ["backends", "kind"],
+        backend_id: "added-one",
+        value: "ollama",
+        source: "managed",
+      },
+      {
+        key: ["backends", "base_url"],
+        backend_id: "added-one",
+        value: "http://localhost:11434",
+        source: "managed",
+      },
+    ],
+    [],
+  );
+  const user = userEvent.setup();
+  renderSystem("backends", "added-one");
+  expect(
+    await screen.findByRole("heading", { name: "Backend: added-one" }),
+  ).toBeTruthy();
+  expect(screen.queryByText(/staged for restart/)).toBeNull();
+
+  const dialog = await openRemoveDialog(user, "added-one");
+  expect(
+    within(dialog).getByText(
+      /Stages the removal of this backend's managed settings/,
+    ),
+  ).toBeTruthy();
+  expect(within(dialog).queryByText(/also supplies this backend/)).toBeNull();
+
+  await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(mocks.patch.mock.calls[0][1]).toEqual({
+    params: { header: { "If-Match": '"rev-1"' } },
+    body: { backends: [{ id: "added-one", kind: null, base_url: null }] },
+  });
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(await screen.findByText("Staged changes")).toBeTruthy();
+  expect(
+    await screen.findByText("2 configuration options are staged for restart."),
+  ).toBeTruthy();
+  expect(
+    await screen.findByText(
+      "Removal staged. This backend's managed settings are removed after a server restart.",
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("heading", { name: "Backend: added-one" }),
+  ).toBeTruthy();
+});
+
+it("offers both dialog variants and cancels without staging anything", async () => {
+  mockRemoveSystem(
+    [
+      {
+        key: ["backends", "kind"],
+        backend_id: "staged-new",
+        value: null,
+        source: "default",
+        pending_value: "llamacpp",
+      },
+      {
+        key: ["backends", "model_path"],
+        backend_id: "staged-new",
+        value: null,
+        source: "default",
+        pending_value: "/models/model.gguf",
+      },
+      {
+        key: ["backends", "kind"],
+        backend_id: "stub",
+        value: "stub",
+        source: "default",
+      },
+      {
+        key: ["backends", "name"],
+        backend_id: "stub",
+        value: "Stub",
+        source: "default",
+      },
+    ],
+    ["staged-new", "stub"],
+  );
+  const user = userEvent.setup();
+  renderSystem("backends", "stub");
+  expect(
+    await screen.findByText("2 configuration options are staged for restart."),
+  ).toBeTruthy();
+
+  // A backend built only from staged managed settings uses the removal copy.
+  const stagedDialog = await openRemoveDialog(user, "staged-new");
+  expect(
+    within(stagedDialog).getByText(
+      /Stages the removal of this backend's managed settings/,
+    ),
+  ).toBeTruthy();
+  await user.click(
+    within(stagedDialog).getByRole("button", { name: "Cancel" }),
+  );
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(mocks.patch).not.toHaveBeenCalled();
+
+  // A defaults-supplied backend explains that it stays and offers the switch.
+  const stubDialog = await openRemoveDialog(user, "Stub");
+  expect(
+    within(stubDialog).getByText(
+      /Built-in defaults or a configuration file also supplies this backend/,
+    ),
+  ).toBeTruthy();
+  expect(within(stubDialog).getByText(/enabled switch/)).toBeTruthy();
+  await user.click(within(stubDialog).getByRole("button", { name: "Cancel" }));
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  // Nothing was staged: the list and the detail are unchanged.
+  expect(mocks.patch).not.toHaveBeenCalled();
+  expect(screen.getByRole("link", { name: /staged-new/ })).toBeTruthy();
+  expect(screen.getByRole("link", { name: /Stub/ })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Backend: stub" })).toBeTruthy();
+  expect(
+    screen.getByText("2 configuration options are staged for restart."),
+  ).toBeTruthy();
+});
+
+it("removes only the managed settings of a defaults-supplied backend", async () => {
+  mockRemoveSystem(
+    [
+      {
+        key: ["backends", "kind"],
+        backend_id: "stub",
+        value: "stub",
+        source: "default",
+      },
+      {
+        key: ["backends", "name"],
+        backend_id: "stub",
+        value: "Stub",
+        source: "default",
+      },
+    ],
+    ["stub"],
+  );
+  const user = userEvent.setup();
+  renderSystem("backends", "stub");
+
+  const dialog = await openRemoveDialog(user, "Stub");
+  await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(mocks.patch.mock.calls[0][1]).toEqual({
+    params: { header: { "If-Match": '"rev-1"' } },
+    body: { backends: [{ id: "stub", kind: null, name: null }] },
+  });
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  // The backend remains configured from its other source.
+  expect(screen.getByRole("link", { name: /Stub/ })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Backend: stub" })).toBeTruthy();
+  expect(screen.queryByText(/staged for restart/)).toBeNull();
+});
+
+it("keeps the removal dialog open on a revision conflict and retries", async () => {
+  mockRemoveSystem(
+    [
+      {
+        key: ["backends", "kind"],
+        backend_id: "added-one",
+        value: "ollama",
+        source: "managed",
+      },
+    ],
+    ["added-one"],
+  );
+  mocks.patch.mockResolvedValueOnce({
+    error: {
+      type: "about:blank",
+      title: "Revision mismatch",
+      status: 412,
+      code: "stale_revision",
+    },
+    response: new Response(null, { status: 412 }),
+  });
+  const user = userEvent.setup();
+  renderSystem("backends");
+
+  const dialog = await openRemoveDialog(user, "added-one");
+  await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert.textContent).toBe(
+    "The configuration changed elsewhere. Reload and try again.",
+  );
+  expect(screen.queryByRole("dialog")).toBeTruthy();
+  // The managed revision was reloaded so the next attempt can succeed.
+  await vi.waitFor(() =>
+    expect(
+      mocks.get.mock.calls.filter(([path]) => path === "/system/config"),
+    ).toHaveLength(2),
+  );
+
+  await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(await screen.findByText("Staged changes")).toBeTruthy();
+});
+
+it("switches to the file-based path when a removal is read-only", async () => {
+  mockRemoveSystem(
+    [
+      {
+        key: ["backends", "kind"],
+        backend_id: "added-one",
+        value: "ollama",
+        source: "managed",
+      },
+    ],
+    ["added-one"],
+  );
+  mocks.patch.mockResolvedValue({
+    error: {
+      type: "about:blank",
+      title: "Managed configuration is read-only",
+      status: 403,
+      code: "config_read_only",
+    },
+    response: new Response(null, { status: 403 }),
+  });
+  const user = userEvent.setup();
+  renderSystem("backends");
+
+  const dialog = await openRemoveDialog(user, "added-one");
+  await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(
+    await screen.findByText(
+      "Managed configuration is read-only for this server run.",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add backend" })).toBeNull();
+  expect(
+    await screen.findByText(/Add a backend entry to your configuration file/),
+  ).toBeTruthy();
+  expect(await screen.findByText(/\[\[backends\]\]/)).toBeTruthy();
 });

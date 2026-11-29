@@ -12,6 +12,7 @@ Give each datum a home. Show primary information where users act on it. Use quie
 | Participants | Second line in the sidebar and chips in the conversation header, when the API supplies names |
 | Message count and last activity | Secondary text in the sidebar and conversation header |
 | Backend | Configured backend in the header, backend for the next message on the composer chip, and configuration in Details |
+| Backend settings | System Backends tab: the list selects the backend and the detail shows its settings |
 | Session ID | Conversation Details with a copy action, plus Copy session ID in the header menu |
 | Reusable Skill names, descriptions and Markdown instructions | Skills management page; Agent attachment selector; current agent values in conversation Details |
 | Creation time, full activity time, system prompt and maximum steps | Conversation Details, with full activity time also available from the short timestamp |
@@ -40,6 +41,13 @@ Use backend IDs as labels where the API supplies those IDs. Leave participant na
 - Use a tooltip for a short supplement such as a full timestamp or an icon explanation. Make it available on keyboard focus. Put essential labels and actions directly on accessible controls.
 - Use a popover for short contextual details or a few related actions, such as conversation metadata and its copy action. Use a details panel for longer content that needs room or persistent access while working.
 - Put platform-wide information, such as server capabilities and backend readiness, on System. Use a confirmation dialog for deletion, with focus initially on Cancel. Return focus to the trigger or a surviving control when the trigger is removed.
+
+## List-and-detail layouts
+
+- Use a list-and-detail layout when one tab manages many similar subjects: the list picks the subject and the remaining space shows its content. The System Backends tab is the model — a list of the configured backends (name with the id as fallback, enabled state, staged-change markers) on the left, the selected backend's settings in the rest.
+- Make list entries navigation links so a selection is deep-linkable (`#/system/backends/<id>`), reloading restores it and browser Back walks selections. When nothing is selected, prompt for a selection instead of guessing one; when the route names an unknown subject, explain the miss and keep the list usable.
+- Keep the list usable as it grows: scroll it inside its pane rather than the page, filter it client-side, and have clearing the filter restore every entry. Size the pane to its content by default, and let the separator between the panes be dragged or keyboard-adjusted (arrow keys; Home or a double-click restores the automatic width) with the choice remembered across visits. At narrow widths the list stacks above the detail so the existing keyboard flows keep working.
+- Put rarely changed fields in a collapsed section rather than hiding them elsewhere: use a disclosure that works with the keyboard and announces its state — a native `<details>`/`<summary>` as in the transcript blocks, or a button with `aria-expanded` and `aria-controls` as in the shell header. Keep the fields' existing rows and editors inside the section so nothing becomes uneditable.
 
 ## Visual review
 

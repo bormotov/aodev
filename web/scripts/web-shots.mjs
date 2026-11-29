@@ -40,6 +40,8 @@ const info = {
     "skills",
     "disk-skills",
     "skill-references",
+    "system-configuration",
+    "system-configuration-write",
   ],
   active_workspace_id: "workspace-main",
 };
@@ -197,11 +199,81 @@ const backends = {
     },
   ],
 };
+const backendDetail = {
+  id: "conformance",
+  kind: "stub",
+  model: "stub-1",
+  supports_model_catalog: false,
+};
+// Effective configuration snapshot: staged values, override sources and one
+// configured-disabled backend so the list and detail subjects review the
+// pending, badge and disabled states.
+const systemConfig = {
+  managed_path: "/home/anna/.aodev/aodev.toml",
+  options: [
+    { key: ["server", "host"], value: "127.0.0.1", source: "managed" },
+    { key: ["server", "port"], value: 8000, source: "default" },
+    {
+      key: ["server", "web_palette"],
+      value: "blue",
+      source: "managed",
+      pending_value: "sand",
+    },
+    {
+      key: ["backends", "enabled"],
+      backend_id: "conformance",
+      value: true,
+      source: "default",
+    },
+    {
+      key: ["backends", "name"],
+      backend_id: "conformance",
+      value: "Stub",
+      source: "default",
+    },
+    {
+      key: ["backends", "kind"],
+      backend_id: "conformance",
+      value: "stub",
+      source: "default",
+    },
+    {
+      key: ["backends", "enabled"],
+      backend_id: "ollama-local",
+      value: false,
+      source: "managed",
+    },
+    {
+      key: ["backends", "kind"],
+      backend_id: "ollama-local",
+      value: "ollama",
+      source: "default",
+    },
+    {
+      key: ["backends", "base_url"],
+      backend_id: "ollama-local",
+      value: "http://localhost:11434",
+      source: "config:/etc/aodev.toml",
+    },
+  ],
+};
+const configSources = {
+  sources: [
+    { kind: "defaults", location: null, used: true },
+    { kind: "managed", location: "/home/anna/.aodev/aodev.toml", used: true },
+    { kind: "config", location: "/etc/aodev.toml", used: true },
+    { kind: "env", location: null, used: false },
+    { kind: "cli", location: null, used: false },
+  ],
+};
 
 function fixtures(url) {
   const path = url.pathname;
   if (path === "/v1/info") return info;
   if (path === "/v1/backends") return backends;
+  if (path === "/v1/backends/conformance") return backendDetail;
+  if (path === "/v1/system/config") return systemConfig;
+  if (path === "/v1/system/config/sources") return configSources;
   if (path === "/v1/skills") return { items: [skill], next_cursor: null };
   if (path === "/v1/disk-skills")
     return { items: [diskSkill], next_cursor: null };
@@ -266,6 +338,18 @@ const SUBJECTS = [
     viewport: { width: 1280, height: 800 },
   },
   { name: "system", hash: "#/system", viewport: { width: 1280, height: 800 } },
+  {
+    name: "system-backends",
+    hash: "#/system#backends",
+    waitSelector: ".backend-list",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "system-backend-detail",
+    hash: "#/system/backends/conformance",
+    waitSelector: ".backend-detail-pane",
+    viewport: { width: 1280, height: 1400 },
+  },
   {
     name: "skills",
     hash: "#/skills",
@@ -354,6 +438,9 @@ async function main() {
               status: 200,
               contentType: "application/json",
               body: JSON.stringify(body),
+              ...(url.pathname === "/v1/system/config"
+                ? { headers: { ETag: '"shots-revision-1"' } }
+                : {}),
             });
           });
           await page.route("**/web-config.js", (route) =>
@@ -388,6 +475,10 @@ async function main() {
           }
           // Wait for the app shell to render, then let layout settle (fonts).
           await page.waitForSelector("main", { timeout: 10_000 });
+          if (subject.waitSelector)
+            await page.waitForSelector(subject.waitSelector, {
+              timeout: 10_000,
+            });
           await page.waitForTimeout(250);
           const name = `${subject.name}-${palette}-${theme}.png`;
           await page.screenshot({

@@ -23,9 +23,11 @@ type Tab = { key: string; label: string; description: string };
 export function System({
   connection,
   section,
+  backendId,
 }: {
   connection: ConnectionInfo;
   section?: string;
+  backendId?: string;
 }) {
   const api = useMemo(
     () => createApi(connection.baseUrl, connection.token, () => {}),
@@ -50,17 +52,30 @@ export function System({
   const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState("");
   const [requestedSection, setRequestedSection] = useState(section);
+  const [selectedBackend, setSelectedBackend] = useState(backendId);
   const lastHash = useRef(window.location.hash);
   useEffect(() => setRequestedSection(section), [section]);
+  useEffect(() => setSelectedBackend(backendId), [backendId]);
   useEffect(() => {
     const onHashChange = () => {
       if (window.location.hash === lastHash.current) return;
       lastHash.current = window.location.hash;
       const route = resolveRoute(window.location.hash);
-      if (route.name === "system") setRequestedSection(route.section);
+      if (route.name === "system") {
+        setRequestedSection(route.section);
+        setSelectedBackend(undefined);
+      } else if (route.name === "backend") {
+        setRequestedSection("backends");
+        setSelectedBackend(route.backendId);
+      }
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+  const selectBackend = useCallback((id: string) => {
+    setSelectedBackend(id);
+    lastHash.current = routeHref({ name: "backend", backendId: id });
+    pushRoute({ name: "backend", backendId: id });
   }, []);
 
   const load = useCallback(async () => {
@@ -173,6 +188,19 @@ export function System({
   const pendingCount = configOptions.filter((o) =>
     Object.hasOwn(o, "pending_value"),
   ).length;
+  // Staged removals whose option rows are gone from the snapshot: they only
+  // surface through the projection of the write that staged them.
+  const removalChanges = changes.filter(
+    (change) =>
+      change.stored_value === null &&
+      !configOptions.some(
+        (option) =>
+          (option.backend_id ?? null) === (change.backend_id ?? null) &&
+          option.key.join(".") === change.key.join(".") &&
+          Object.hasOwn(option, "pending_value"),
+      ),
+  );
+  const stagedCount = pendingCount + removalChanges.length;
   const overrides = new Set(
     changes
       .filter((change) => change.overridden_by)
@@ -194,7 +222,12 @@ export function System({
                 (p) => option.source === p || option.source.startsWith(`${p}:`),
               ))))
       );
-    });
+    }) ||
+    removalChanges.some((change) =>
+      key === "backends"
+        ? !!change.backend_id
+        : !change.backend_id && (change.key[0] ?? "") === key,
+    );
   const tokenInUse = connection.token ? "yes" : "no";
 
   return (
@@ -216,9 +249,9 @@ export function System({
     >
       {error && <p role="alert">{error}</p>}
       <div className="system-page">
-        {pendingCount > 0 && (
+        {stagedCount > 0 && (
           <output className="config-restart">
-            {ui.restartNotice(pendingCount)}
+            {ui.restartNotice(stagedCount)}
           </output>
         )}
         <div
@@ -250,6 +283,7 @@ export function System({
               onClick={() => {
                 const next = tab.key === "system" ? undefined : tab.key;
                 setRequestedSection(next);
+                setSelectedBackend(undefined);
                 lastHash.current = routeHref({ name: "system", section: next });
                 pushRoute({ name: "system", section: next });
               }}
@@ -356,9 +390,7 @@ export function System({
                       key={backend.id}
                       connection={connection}
                       backend={backend}
-                      onNavigate={(id) => {
-                        window.location.hash = `#/system/backends/${encodeURIComponent(id)}`;
-                      }}
+                      onNavigate={selectBackend}
                     />
                   ))}
                 </ul>
@@ -417,10 +449,14 @@ export function System({
             <ConfigurationSection
               api={api}
               info={info}
+              connection={connection}
               refreshKey={refreshKey}
               sectionKey={selectedKey}
+              backendId={selectedBackend}
+              runningBackendIds={backends.map((backend) => backend.id)}
               components={runtimeComponents}
               onStateChange={onConfigState}
+              onSelectBackend={selectBackend}
             />
           ) : (
             selectedKey !== "system" &&
