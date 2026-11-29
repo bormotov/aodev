@@ -196,7 +196,13 @@ def _walk(
     return fd, tuple(logical)
 
 
-def _open_parent(root: Path, cwd: tuple[str, ...], path: str) -> tuple[int, str, tuple[str, ...]]:
+def _open_parent(
+    root: Path,
+    cwd: tuple[str, ...],
+    path: str,
+    *,
+    create_parents: bool = False,
+) -> tuple[int, str, tuple[str, ...]]:
     """Open the directory that holds the target and return the leaf's name.
 
     The leaf is not opened here: the caller opens it relative to the returned
@@ -204,6 +210,12 @@ def _open_parent(root: Path, cwd: tuple[str, ...], path: str) -> tuple[int, str,
     than when the path is inspected. Directory components open in order with
     symlink following disabled, and ``..`` walks the validated ancestry, so a
     link can never redirect the lookup. The caller owns the returned descriptor.
+
+    With ``create_parents`` a missing directory component is created relative to
+    the already-open parent descriptor and then opened with the same no-follow
+    flags, so a concurrently created file or symlink still fails. Directories
+    created earlier in the traversal remain if a later component fails, matching
+    recursive directory creation semantics.
     """
 
     path_parts = _components(path)
@@ -232,7 +244,20 @@ def _open_parent(root: Path, cwd: tuple[str, ...], path: str) -> tuple[int, str,
                 try:
                     next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
                 except OSError as exc:
-                    raise _open_error(fd, part, path, exc) from None
+                    if not (create_parents and exc.errno == errno.ENOENT):
+                        raise _open_error(fd, part, path, exc) from None
+                    try:
+                        os.mkdir(part, dir_fd=fd)
+                    except FileExistsError:
+                        # Another actor created the name first; the no-follow
+                        # open below still refuses a symlink or non-directory.
+                        pass
+                    except OSError as mkdir_exc:
+                        raise _open_error(fd, part, path, mkdir_exc) from None
+                    try:
+                        next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
+                    except OSError as retry_exc:
+                        raise _open_error(fd, part, path, retry_exc) from None
                 logical.append(part)
             os.close(fd)
             fd = next_fd
@@ -575,7 +600,9 @@ class Workspace:
         if len(encoded) > MAX_EDIT_BYTES:
             raise WorkspaceError(f"result exceeds the file limit of {MAX_EDIT_BYTES} bytes")
         with _edit_lock(self._root):
-            parent_fd, leaf, logical = _open_parent(self._root, self._cwd, path)
+            parent_fd, leaf, logical = _open_parent(
+                self._root, self._cwd, path, create_parents=True
+            )
             rel = _relative((*logical, leaf))
             temp = f".aodev-create-{os.getpid()}-{next(_TEMP_COUNTER)}"
             fd = None
@@ -1279,7 +1306,10 @@ class CreateTool:
         self._workspace = workspace
         self.spec = ToolSpec(
             name="create",
-            description="Create a new UTF-8 file. Optional text defaults to an empty file.",
+            description=(
+                "Create a new UTF-8 file, making missing parent directories. "
+                "Optional text defaults to an empty file."
+            ),
             parameters={
                 "type": "object",
                 "properties": {

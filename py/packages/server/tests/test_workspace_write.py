@@ -52,15 +52,82 @@ async def test_create_empty_unicode_and_after_cd(tmp_path: Path) -> None:
     assert (tmp_path / "notes/today.txt").read_bytes() == "Привет\r\n世界".encode()
 
 
-async def test_create_refuses_occupied_dangling_and_missing_parent(tmp_path: Path) -> None:
+async def test_create_refuses_occupied_and_dangling(tmp_path: Path) -> None:
     _, create, _ = build(tmp_path)
     (tmp_path / "existing").write_text("keep")
     (tmp_path / "dangling").symlink_to("absent")
-    for path in ("existing", "dangling", "missing/child"):
+    for path in ("existing", "dangling"):
         with pytest.raises(WorkspaceError):
             await invoke(create, path=path, text="new")
     assert (tmp_path / "existing").read_text() == "keep"
-    assert not (tmp_path / "missing").exists()
+
+
+async def test_create_makes_missing_parent_directories(tmp_path: Path) -> None:
+    workspace, create, _ = build(tmp_path)
+    text = "Привет\r\n世界"
+    assert (await invoke(create, path="notes/2026/today.txt", text=text)).content == (
+        "created notes/2026/today.txt"
+    )
+    assert (tmp_path / "notes/2026/today.txt").read_bytes() == text.encode()
+    assert (tmp_path / "notes/2026").is_dir()
+    assert workspace.read_file("notes/2026/today.txt", 1, 200) == text
+
+
+async def test_create_reuses_existing_parent_directory(tmp_path: Path) -> None:
+    (tmp_path / "notes").mkdir()
+    _, create, _ = build(tmp_path)
+    await invoke(create, path="notes/2026/today.txt", text="x")
+    assert (tmp_path / "notes/2026/today.txt").read_text() == "x"
+
+
+async def test_create_refuses_conflicting_parent_component(tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("keep")
+    (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+    (tmp_path / "real").mkdir()
+    (tmp_path / "dangling").symlink_to("absent")
+    _, create, _ = build(tmp_path)
+    for path in ("file/child.txt", "link/child.txt", "dangling/child.txt"):
+        with pytest.raises(WorkspaceError):
+            await invoke(create, path=path, text="new")
+    assert (tmp_path / "file").read_text() == "keep"
+    assert list((tmp_path / "real").iterdir()) == []
+    assert not (tmp_path / "absent").exists()
+
+
+async def test_create_parent_failure_publishes_no_target(tmp_path: Path, monkeypatch) -> None:
+    _, create, _ = build(tmp_path)
+
+    def fail_mkdir(*args, **kwargs):
+        raise PermissionError(13, "permission denied")
+
+    monkeypatch.setattr(os, "mkdir", fail_mkdir)
+    with pytest.raises(WorkspaceError, match="permission denied"):
+        await invoke(create, path="deep/nested/today.txt", text="text")
+    assert not (tmp_path / "deep").exists()
+    assert not (tmp_path / "deep/nested/today.txt").exists()
+
+
+async def test_concurrent_create_in_missing_parent(tmp_path: Path) -> None:
+    _, create, _ = build(tmp_path)
+    results = await asyncio.gather(
+        invoke(create, path="shared/one.txt", text="one"),
+        invoke(create, path="shared/two.txt", text="two"),
+        return_exceptions=True,
+    )
+    assert all(not isinstance(result, BaseException) for result in results)
+    assert (tmp_path / "shared/one.txt").read_text() == "one"
+    assert (tmp_path / "shared/two.txt").read_text() == "two"
+
+
+async def test_two_nested_creates_same_path_only_one_succeeds(tmp_path: Path) -> None:
+    _, create, _ = build(tmp_path)
+    results = await asyncio.gather(
+        invoke(create, path="nested/same", text="one"),
+        invoke(create, path="nested/same", text="two"),
+        return_exceptions=True,
+    )
+    assert sum(not isinstance(result, BaseException) for result in results) == 1
+    assert (tmp_path / "nested/same").read_text() in {"one", "two"}
 
 
 async def test_two_creates_same_path_only_one_succeeds(tmp_path: Path) -> None:

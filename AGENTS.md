@@ -295,7 +295,12 @@ Rules for changing the API contract:
   enables the `create` and `write` tools for `run`, `chat` and the regular server. It defaults to
   false, must be boolean, and requires a valid workspace root. Tool mode `none` and conformance
   never receive these tools. `create` accepts a relative `path` and optional UTF-8 `text` (default
-  empty), requires an existing parent and fails when any destination entry exists. `write` accepts
+  empty), creates any missing parent directories within the workspace, and fails when any destination
+  entry exists. Missing parents are created one component at a time relative to the already-opened
+  parent without following symbolic links; an existing directory is reused, and a file or symbolic
+  link at a parent component fails. The file itself is staged in a temporary sibling and published
+  atomically and exclusively, so a concurrently created destination remains an error and no partial
+  target file appears on failure. Directories created before a later failure remain. `write` accepts
   `path`, required UTF-8 `text`, and `mode` (`append` by default or `overwrite`) for existing regular
   UTF-8 files. Source and result are limited to 8 MiB. Both reject absolute paths, traversal outside
   the root, and symbolic links. Creation requires parent-directory write permission; writing stages
