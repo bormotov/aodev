@@ -518,23 +518,23 @@ class TurnRunner:
         backend: InferenceBackend,
         resume_steps: int | None = None,
     ) -> None:
-        if self._tools is not None:
-            tools = self._tools
-        else:
-            # Build a fresh registry per turn so each turn starts at the
-            # workspace root and the backend's declared tool mode drives which
-            # tools are advertised.
-            tools = build_tools(
-                backend,
-                self._workspace_root,
-                self._exec_enabled,
-                self._edit_enabled,
-                self._write_enabled,
-            )
         try:
             context = await session_skill_context(
                 self._store, session, self._skill_context, self._skill_workspace_roots
             )
+            if self._tools is not None:
+                tools = self._tools
+            else:
+                # Each turn gets independent directory state seeded from its
+                # resolved project, when that directory is inside the tool root.
+                tools = build_tools(
+                    backend,
+                    self._workspace_root,
+                    self._exec_enabled,
+                    self._edit_enabled,
+                    self._write_enabled,
+                    initial_directory=context.project_root,
+                )
             agent, tools = await resolve_turn_capabilities(
                 agent,
                 context,

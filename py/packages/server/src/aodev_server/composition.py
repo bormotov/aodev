@@ -48,6 +48,7 @@ from aodev_server.workspace import (
     ExecTool,
     GrepTool,
     LsTool,
+    PwdTool,
     ReadTool,
     Workspace,
     WriteTool,
@@ -140,6 +141,7 @@ def build_tools(
     exec_enabled: bool = False,
     edit_enabled: bool = False,
     write_enabled: bool = False,
+    initial_directory: Path | str | None = None,
 ) -> CoreToolRegistry:
     """Build the tool registry for one turn, keyed by the backend's tool mode.
 
@@ -156,9 +158,10 @@ def build_tools(
 
     tools: list[Tool] = [EchoTool()]
     if workspace_root is not None:
-        workspace = Workspace(workspace_root)
+        workspace = Workspace(workspace_root, initial_directory)
         tools.extend(
             [
+                PwdTool(workspace),
                 CdTool(workspace),
                 LsTool(workspace),
                 ReadTool(workspace),

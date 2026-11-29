@@ -7,7 +7,7 @@ from aodev_inference import StubInferenceBackend
 from aodev_server.composition import build_tools, inventory_tool_registry
 from aodev_server.config import LoadedBackends
 from aodev_server.tools import EchoTool
-from aodev_server.workspace import CatTool, CdTool, ExecTool
+from aodev_server.workspace import CatTool, CdTool, ExecTool, PwdTool
 
 
 class _FakeBackend:
@@ -48,13 +48,13 @@ def test_build_tools_client_no_root_is_echo_only(tmp_path) -> None:
 def test_build_tools_client_with_root_adds_workspace_tools(tmp_path) -> None:
     registry = build_tools(StubInferenceBackend("stub"), tmp_path)
 
-    assert tool_names(registry) == ["echo", "cd", "ls", "read", "cat", "grep"]
+    assert tool_names(registry) == ["echo", "pwd", "cd", "ls", "read", "cat", "grep"]
 
 
 def test_build_tools_native_with_root_adds_workspace_tools(tmp_path) -> None:
     registry = build_tools(_FakeBackend(ToolMode.native), tmp_path)
 
-    assert tool_names(registry) == ["echo", "cd", "ls", "read", "cat", "grep"]
+    assert tool_names(registry) == ["echo", "pwd", "cd", "ls", "read", "cat", "grep"]
 
 
 def test_build_tools_returns_fresh_workspaces_per_call(tmp_path) -> None:
@@ -85,16 +85,27 @@ def test_build_tools_native_mode_registers_cat(tmp_path) -> None:
     assert "cat" in tool_names(registry)
 
 
+def test_build_tools_registers_pwd_for_tool_capable_backends(tmp_path) -> None:
+    for backend in (StubInferenceBackend("stub"), _FakeBackend(ToolMode.native)):
+        registry = build_tools(backend, tmp_path)
+        assert "pwd" in tool_names(registry)
+        assert isinstance(
+            next(t for t in registry._tools.values() if t.spec.name == "pwd"), PwdTool
+        )
+
+
 def test_build_tools_without_a_workspace_omits_cat(tmp_path) -> None:
     registry = build_tools(StubInferenceBackend("stub"), None)
 
     assert "cat" not in tool_names(registry)
+    assert "pwd" not in tool_names(registry)
 
 
 def test_build_tools_mode_none_omits_cat(tmp_path) -> None:
     registry = build_tools(_FakeBackend(ToolMode.none), tmp_path)
 
     assert "cat" not in tool_names(registry)
+    assert "pwd" not in tool_names(registry)
 
 
 def test_build_tools_cat_shares_the_turn_local_workspace(tmp_path) -> None:
@@ -117,13 +128,13 @@ def test_build_tools_echo_spec_has_required_text() -> None:
 def test_build_tools_edit_enabled_with_root_adds_edit_tool(tmp_path) -> None:
     registry = build_tools(StubInferenceBackend("stub"), tmp_path, edit_enabled=True)
 
-    assert tool_names(registry) == ["echo", "cd", "ls", "read", "cat", "grep", "edit"]
+    assert tool_names(registry) == ["echo", "pwd", "cd", "ls", "read", "cat", "grep", "edit"]
 
 
 def test_build_tools_edit_enabled_in_native_mode_adds_edit_tool(tmp_path) -> None:
     registry = build_tools(_FakeBackend(ToolMode.native), tmp_path, edit_enabled=True)
 
-    assert tool_names(registry) == ["echo", "cd", "ls", "read", "cat", "grep", "edit"]
+    assert tool_names(registry) == ["echo", "pwd", "cd", "ls", "read", "cat", "grep", "edit"]
 
 
 def test_build_tools_edit_enabled_alone_leaves_exec_unavailable(tmp_path) -> None:
@@ -154,7 +165,17 @@ def test_build_tools_mode_none_omits_edit(tmp_path) -> None:
 
 def test_build_tools_write_enabled_adds_create_and_write_independently(tmp_path) -> None:
     registry = build_tools(StubInferenceBackend("stub"), tmp_path, write_enabled=True)
-    assert tool_names(registry) == ["echo", "cd", "ls", "read", "cat", "grep", "create", "write"]
+    assert tool_names(registry) == [
+        "echo",
+        "pwd",
+        "cd",
+        "ls",
+        "read",
+        "cat",
+        "grep",
+        "create",
+        "write",
+    ]
 
 
 def test_build_tools_write_enabled_native_and_mode_none(tmp_path) -> None:
@@ -167,7 +188,7 @@ def test_build_tools_write_enabled_native_and_mode_none(tmp_path) -> None:
 def test_build_tools_exec_enabled_with_root_adds_exec_tool(tmp_path) -> None:
     registry = build_tools(StubInferenceBackend("stub"), tmp_path, exec_enabled=True)
 
-    assert tool_names(registry) == ["echo", "cd", "ls", "read", "cat", "grep", "exec"]
+    assert tool_names(registry) == ["echo", "pwd", "cd", "ls", "read", "cat", "grep", "exec"]
 
 
 def test_build_tools_exec_enabled_without_root_is_echo_only(tmp_path) -> None:
@@ -179,7 +200,7 @@ def test_build_tools_exec_enabled_without_root_is_echo_only(tmp_path) -> None:
 def test_build_tools_exec_disabled_with_root_is_echo_only(tmp_path) -> None:
     registry = build_tools(StubInferenceBackend("stub"), tmp_path, exec_enabled=False)
 
-    assert tool_names(registry) == ["echo", "cd", "ls", "read", "cat", "grep"]
+    assert tool_names(registry) == ["echo", "pwd", "cd", "ls", "read", "cat", "grep"]
 
 
 def test_build_tools_mode_none_exec_disabled_is_empty(tmp_path) -> None:

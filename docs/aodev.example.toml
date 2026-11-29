@@ -120,6 +120,10 @@ shutdown_grace_seconds = 10
 # and argument paths are handled by the OS with the service account's normal
 # permissions. Tool mode `none` and the conformance profile never receive the
 # tool, regardless of this setting.
+# A turn starts in its eligible project directory (or the workspace root).
+# exec without cwd uses that turn-local directory, including after cd. An
+# explicit cwd remains relative to the workspace root and does not change the
+# turn's directory. The pwd tool reports the current absolute directory.
 # exec_enabled = true
 # Optional: enable the edit agent tool, allowing the model to replace one exact
 # occurrence of text in a workspace file. It is independent of exec_enabled and

@@ -591,9 +591,18 @@ def _require_unchanged(parent_fd: int, leaf: str, before: os.stat_result, rel: s
 class Workspace:
     """A turn-local view of the configured workspace root."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, initial_directory: Path | str | None = None) -> None:
         self._root = Path(root).resolve()
         self._cwd: tuple[str, ...] = ()
+        if initial_directory is not None:
+            try:
+                candidate = Path(initial_directory).resolve(strict=True)
+                relative = candidate.relative_to(self._root)
+                components = self.enter_directory(relative.as_posix() or ".")
+                self._cwd = components
+            except (OSError, RuntimeError, ValueError, WorkspaceError):
+                # Projects can become unavailable or ineligible between turns.
+                self._cwd = ()
 
     def create_file(self, path: str, text: str, cancelled: threading.Event | None = None) -> str:
         encoded = _encode_text(text, "create")
@@ -684,6 +693,11 @@ class Workspace:
     def set_cwd(self, components: Sequence[str]) -> None:
         """Publish a directory reached successfully by :meth:`enter_directory`."""
         self._cwd = tuple(components)
+
+    @property
+    def absolute_cwd(self) -> Path:
+        """The current directory as an absolute path beneath the workspace root."""
+        return self._root.joinpath(*self._cwd)
 
     def enter_directory(self, path: str) -> tuple[str, ...]:
         """Resolve ``path`` and return its components without publishing them."""
@@ -890,6 +904,22 @@ class CdTool:
         # Publish only after the change succeeded, so a failed cd keeps the old directory.
         self._workspace.set_cwd(components)
         return ToolResult(tool_call_id=call.id, content=_relative(components))
+
+
+class PwdTool:
+    """Reports the absolute current directory for this turn."""
+
+    def __init__(self, workspace: Workspace) -> None:
+        self._workspace = workspace
+        self.spec = ToolSpec(
+            name="pwd",
+            description="Return the absolute path of the current workspace directory.",
+            parameters={"type": "object", "properties": {}, "additionalProperties": False},
+        )
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        checked_arguments(call)
+        return ToolResult(tool_call_id=call.id, content=str(self._workspace.absolute_cwd))
 
 
 class LsTool:
@@ -1110,7 +1140,7 @@ class ExecTool:
     """Launches one program with a workspace-contained startup directory.
 
     The program runs with the service account's OS permissions, starts in the
-    workspace root (or an explicit subdirectory of it), and is bounded by a
+    turn's current directory (or an explicit subdirectory of the root), and is bounded by a
     deadline and an output limit. Executable and argument paths are not
     workspace-restricted. Shell expansion is disabled: the command line is
     split with POSIX quoting and the resulting argument vector is executed
@@ -1122,8 +1152,8 @@ class ExecTool:
         self.spec = ToolSpec(
             name="exec",
             description=(
-                "Run one program and return its outcome. The workspace root is "
-                "the default startup directory; optional 'cwd' must name an "
+                "Run one program and return its outcome. The current turn "
+                "directory is the default startup directory; optional 'cwd' must name an "
                 "existing directory inside that root. Executable and argument "
                 "paths are handled by the operating system with the service "
                 "account's permissions. Shell expansion is disabled."
@@ -1171,7 +1201,9 @@ class ExecTool:
 
         try:
             if cwd is None or cwd == "":
-                cwd_path = str(self._workspace.root)
+                fd, logical = _walk(self._workspace.root, self._workspace._cwd, ".", final="dir")
+                _close(fd)
+                cwd_path = os.path.join(self._workspace.root, *logical)
             else:
                 fd, logical = _walk(self._workspace.root, (), cwd, final="dir")
                 _close(fd)

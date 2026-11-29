@@ -10,6 +10,7 @@ import pytest
 from aodev_core.domain import ToolCall
 from aodev_server.tools import ToolArgumentError
 from aodev_server.workspace import (
+    CdTool,
     ExecError,
     ExecTool,
     Workspace,
@@ -58,17 +59,28 @@ async def test_exec_explicit_cwd_is_relative_to_the_root(tmp_path: Path) -> None
     assert "sub content" in result.content
 
 
-async def test_exec_defaults_to_root_after_cd(tmp_path: Path) -> None:
-    # exec always starts at the workspace root, ignoring the turn-local cwd set
-    # by ``cd``; file tools still use the turn directory set by ``cd``.
+async def test_exec_defaults_to_current_directory_after_cd(tmp_path: Path) -> None:
     (tmp_path / "notes.txt").write_text("root content\n", encoding="utf-8")
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "notes.txt").write_text("sub content\n", encoding="utf-8")
-    _, tool = build(tmp_path)
+    workspace, tool = build(tmp_path)
+    cd = CdTool(workspace)
+    await invoke(cd, path="sub")
 
     result = await invoke(tool, command="cat notes.txt")
 
-    assert "root content" in result.content
+    assert "sub content" in result.content
+
+
+async def test_exec_empty_cwd_uses_current_directory(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "notes.txt").write_text("sub content\n", encoding="utf-8")
+    workspace, tool = build(tmp_path)
+    await invoke(CdTool(workspace), path="sub")
+
+    result = await invoke(tool, command="cat notes.txt", cwd="")
+
+    assert "sub content" in result.content
 
 
 async def test_exec_quoted_arguments(tmp_path: Path) -> None:
@@ -248,9 +260,9 @@ async def test_exec_respects_turn_local_cwd_independence(tmp_path: Path) -> None
     (tmp_path / "notes.txt").write_text("root content\n", encoding="utf-8")
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "notes.txt").write_text("sub content\n", encoding="utf-8")
-    _, tool = build(tmp_path)
-
-    await invoke(tool, command="cat notes.txt", cwd="sub")
+    workspace, tool = build(tmp_path)
+    await invoke(CdTool(workspace), path="sub")
+    await invoke(tool, command="cat notes.txt", cwd=".")
     result = await invoke(tool, command="cat notes.txt")
 
-    assert "root content" in result.content
+    assert "sub content" in result.content

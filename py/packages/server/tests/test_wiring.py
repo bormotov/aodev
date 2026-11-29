@@ -32,6 +32,7 @@ from aodev_server.config import LoadedBackends
 from aodev_server.projects import project_workspace_roots, register_project
 from aodev_server.skill_discovery import resolve_effective_agent, resolve_skill_context
 from aodev_server.wiring import DEFAULT_BACKEND_ID, build_graph
+from aodev_server.workspace import PwdTool
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from memory_prompt_helpers import recalled_texts
 
@@ -143,11 +144,14 @@ async def test_build_graph_uses_stored_project_and_ignores_default_project(tmp_p
             loaded,
             store,
             session_id=session.id,
+            workspace_root=extra,
             skill_context=default,
             skill_workspace_roots=(extra,),
         )
         assert graph.agent.id == default_graph.agent.id
         assert graph.skill_context == SkillContext(extra_id, str(extra), project.id, str(path))
+        pwd = next(tool for tool in graph.loop._tools._tools.values() if isinstance(tool, PwdTool))
+        assert pwd._workspace.cwd == name
 
 
 async def test_build_graph_project_directory_and_workspace_fallback(tmp_path: Path) -> None:

@@ -17,6 +17,7 @@ from aodev_server.workspace import (
     CdTool,
     GrepTool,
     LsTool,
+    PwdTool,
     ReadTool,
     Workspace,
     WorkspaceError,
@@ -39,6 +40,36 @@ async def invoke(tool, call_id: str = "call-1", **arguments) -> ToolResult:
 
 async def test_workspace_starts_at_the_root(tmp_path: Path) -> None:
     workspace, _, _, _, _ = build(tmp_path)
+
+    assert workspace.cwd == "."
+
+
+async def test_pwd_reports_absolute_directory_and_call_id(tmp_path: Path) -> None:
+    (tmp_path / "project").mkdir()
+    workspace = Workspace(tmp_path, tmp_path / "project")
+    pwd = PwdTool(workspace)
+
+    result = await invoke(pwd, call_id="pwd-1")
+
+    assert result.content == str(tmp_path / "project")
+    assert result.tool_call_id == "pwd-1"
+
+
+async def test_pwd_rejects_arguments_and_preserves_directory(tmp_path: Path) -> None:
+    workspace, cd, _, _, _ = build(tmp_path)
+    pwd = PwdTool(workspace)
+    (tmp_path / "src").mkdir()
+    await invoke(cd, path="src")
+
+    with pytest.raises(ToolArgumentError, match="unexpected argument"):
+        await invoke(pwd, extra=True)
+    assert workspace.cwd == "src"
+
+
+async def test_workspace_initial_directory_falls_back_when_ineligible(tmp_path: Path) -> None:
+    elsewhere = tmp_path.parent / f"{tmp_path.name}-elsewhere"
+    elsewhere.mkdir()
+    workspace = Workspace(tmp_path, elsewhere)
 
     assert workspace.cwd == "."
 

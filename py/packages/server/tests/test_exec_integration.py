@@ -90,6 +90,20 @@ class ScriptedBackend:
     async def aclose(self) -> None: ...
 
 
+class NavigateThenExecBackend(ScriptedBackend):
+    """Changes directory, then asks exec to report its implicit startup path."""
+
+    async def stream(self, request):
+        self.calls += 1
+        if self.calls == 1:
+            yield ToolCallChunk(ToolCall(id="cd-call", name="cd", arguments={"path": "sub"}))
+        elif self.calls == 2:
+            yield ToolCallChunk(ToolCall(id="exec-call", name="exec", arguments={"command": "pwd"}))
+        else:
+            yield TextDelta("directory checked")
+        yield Done()
+
+
 def _build_client(tmp_path, backend):
     (tmp_path / "fixture.sh").write_text("#!/bin/sh\necho hello-from-fixture\n", encoding="utf-8")
     (tmp_path / "fixture.sh").chmod(0o755)
@@ -195,6 +209,29 @@ def test_exec_tool_call_round_trip_over_http(tmp_path) -> None:
     assert messages[1]["tool_calls"][0]["name"] == "exec"
     assert "hello-from-fixture" in messages[2]["content"][0]["text"]
     assert "the fixture ran" in messages[3]["content"][0]["text"]
+
+
+def test_exec_uses_turn_directory_after_cd_over_http(tmp_path) -> None:
+    (tmp_path / "sub").mkdir()
+    backend = NavigateThenExecBackend(tool_name="exec", command="pwd", result="directory checked")
+    client, _ = _build_client(tmp_path, backend)
+
+    session_id = _create_session(client)
+    response = client.post(
+        f"/v1/sessions/{session_id}/turns", json={"text": "navigate and inspect"}
+    )
+    assert response.status_code == 202, response.text
+    turn_id = response.json()["id"]
+    assert _wait_for_terminal(client, session_id, turn_id) == "finished"
+
+    with client.stream(
+        "GET",
+        f"/v1/sessions/{session_id}/turns/{turn_id}/events",
+        headers={"Accept": "text/event-stream"},
+    ) as response:
+        events = _parse_sse_events("\n".join(response.iter_lines()))
+    returned = next(event for event in events if event.get("tool_call_id") == "exec-call")
+    assert f"{tmp_path}/sub" in returned["tool_result"]
 
 
 def test_exec_can_use_executable_and_argument_paths_outside_workspace(tmp_path) -> None:

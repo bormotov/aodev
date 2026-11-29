@@ -75,7 +75,6 @@ async def build_graph(
 
     services = build_services(backends, store, memory if memory is not None else StubMemory())
     backend = backends.select(backend_id)
-    tools = build_tools(backend, workspace_root, exec_enabled, edit_enabled, write_enabled)
     default = resolve_skill_context(workspace_root, skill_context)
     backend_models = backend_model_bindings({config.id: config for config in backends.configs})
     if session_id is not None:
@@ -101,6 +100,14 @@ async def build_graph(
         session = await store.create(agent, title=title)
     context = await session_skill_context(
         store, session, default, project_workspace_roots(default, skill_workspace_roots)
+    )
+    tools = build_tools(
+        backend,
+        workspace_root,
+        exec_enabled,
+        edit_enabled,
+        write_enabled,
+        initial_directory=context.project_root,
     )
     integrations = configured_integrations(store)
     turn_agent, tools = await resolve_turn_capabilities(

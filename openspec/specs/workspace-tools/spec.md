@@ -6,19 +6,58 @@ Give Python agents predictable, read-only access to an operator-selected workspa
 
 ## Requirements
 
+### Requirement: Turns start in the session project directory when available
+
+Each new turn with workspace tools SHALL start in the session's resolved project directory if it is available within the configured workspace root. Otherwise it SHALL start at the configured root. Concurrent turns SHALL have independent working directories.
+
+#### Scenario: Session has an eligible project directory
+
+- **WHEN** a regular HTTP turn or a CLI turn on an existing session starts with an available project directory inside the configured root
+- **THEN** `pwd` initially returns the absolute project directory
+- **AND** relative paths for `cd`, `ls`, `grep`, `read`, `cat`, `edit`, `create`, and `write` start from that directory when those tools are enabled
+
+#### Scenario: Session has no eligible project directory
+
+- **WHEN** a turn starts with no project or with a project directory that is unset, unavailable, or outside the configured root
+- **THEN** the initial working directory is the configured workspace root
+
+#### Scenario: Working directory is independent between turns
+
+- **WHEN** a turn changes directory and a concurrent or later turn begins
+- **THEN** the other turn selects its own starting directory from its session and the configured root
+
+### Requirement: pwd reports the current working directory
+
+The `pwd` tool SHALL accept an empty argument object and return the absolute path to the turn's current workspace directory as plain text linked to the original call ID. It SHALL reject unknown arguments and leave the current directory unchanged.
+
+#### Scenario: Inspect the initial workspace directory
+
+- **WHEN** a turn without an eligible project directory calls `pwd` with an empty argument object
+- **THEN** the result contains the absolute configured workspace root
+
+#### Scenario: Inspect the directory after navigation
+
+- **WHEN** a successful `cd` selects another directory and the next `cd` fails
+- **THEN** `pwd` returns the absolute path selected by the successful call
+
+#### Scenario: Invalid arguments
+
+- **WHEN** a call to `pwd` supplies an unexpected argument
+- **THEN** the call reports a tool error
+
 ### Requirement: Workspace tools are enabled by local configuration
 
-The Python CLI and regular HTTP server SHALL enable `cd`, `ls`, `grep`, `read` and `cat` only when `[workspace].root` names an existing absolute directory in the effective configuration. An invalid root SHALL produce a startup configuration error for turn commands and the regular server. Both entry points SHALL advertise and execute their registered tools for client and native tool modes. Tool mode `none` SHALL receive an empty tool list.
+The Python CLI and regular HTTP server SHALL enable `pwd`, `cd`, `ls`, `grep`, `read` and `cat` only when `[workspace].root` names an existing absolute directory in the effective configuration. An invalid root SHALL produce a startup configuration error for turn commands and the regular server. Both entry points SHALL advertise and execute their registered tools for client and native tool modes. Tool mode `none` SHALL receive an empty tool list.
 
 #### Scenario: Workspace configured for a tool-capable backend
 
 - **WHEN** the operator configures a workspace root and a turn uses a tool-capable backend
-- **THEN** the model receives the `cd`, `ls`, `grep`, `read` and `cat` tool specifications and the runtime can execute their calls
+- **THEN** the model receives the `pwd`, `cd`, `ls`, `grep`, `read` and `cat` tool specifications and the runtime can execute their calls
 
 #### Scenario: Workspace omitted or tools unsupported
 
 - **WHEN** no workspace root is configured
-- **THEN** the five workspace tools are absent
+- **THEN** the workspace tools are absent
 - **AND** a backend with tool mode `none` can generate a reply with an empty tool list even when a workspace is configured
 
 #### Scenario: Invalid root
@@ -34,16 +73,16 @@ The Python CLI and regular HTTP server SHALL enable `cd`, `ls`, `grep`, `read` a
 #### Scenario: Workspace tool inventory
 
 - **WHEN** the regular server builds its inventory from a tool-capable backend and a configured workspace root
-- **THEN** `GET /v1/inventory` lists `cat` as available
+- **THEN** `GET /v1/inventory` lists `cat` and `pwd` as available
 
 #### Scenario: Conformance profile
 
 - **WHEN** the server runs in the conformance profile
-- **THEN** the profile does not advertise `cat`
+- **THEN** the profile does not advertise `cat` or `pwd`
 
 ### Requirement: Workspace paths stay inside the configured directory
 
-Workspace tools SHALL accept relative filesystem paths and resolve them against the turn's working directory. They SHALL reject absolute paths, traversal above the root and traversal through symbolic links. Listings and recursive search SHALL never follow symbolic links. File reads and search SHALL open only regular files. Paths generated by tools in results and errors SHALL be workspace-relative.
+Workspace tools SHALL accept relative filesystem paths and resolve them against the turn's working directory. They SHALL reject absolute paths, traversal above the root and traversal through symbolic links. Listings and recursive search SHALL never follow symbolic links. File reads and search SHALL open only regular files. Paths generated by tools in results and errors SHALL be workspace-relative, except for the successful absolute result from `pwd`.
 
 #### Scenario: Access outside the workspace
 
@@ -56,15 +95,20 @@ Workspace tools SHALL accept relative filesystem paths and resolve them against 
 - **THEN** it skips them
 - **AND** a direct read of either kind reports a tool error
 
+#### Scenario: Navigate to the workspace root from a project
+
+- **WHEN** a turn starts in a project that is a direct child of the workspace root and calls `cd` with `..`
+- **THEN** `cd` returns `.` and `pwd` returns the absolute workspace root
+
 ### Requirement: cd changes the working directory for the current turn
 
-The `cd` tool SHALL take a required string `path`, select an existing workspace directory and return its workspace-relative path, using `.` for the root. Successful changes SHALL affect later calls in the same turn. Failed changes SHALL leave the directory as it was. Every turn SHALL begin at the workspace root.
+The `cd` tool SHALL take a required string `path`, select an existing workspace directory and return its workspace-relative path, using `.` for the root. Successful changes SHALL affect later workspace calls in the same turn. Failed changes SHALL leave the directory as it was.
 
 #### Scenario: A turn navigates before inspecting
 
 - **WHEN** the model calls `cd` with `src` and then calls `read` with `main.py`
-- **THEN** the read targets `src/main.py` in the workspace
-- **AND** the next turn and concurrent turns start at the workspace root
+- **THEN** the read targets `src/main.py` beneath the turn's initial directory
+- **AND** the next turn and concurrent turns independently select their initial directories
 
 ### Requirement: ls lists immediate directory entries
 

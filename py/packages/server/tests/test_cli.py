@@ -8,18 +8,24 @@ from types import SimpleNamespace
 import pytest
 from aodev_core.authors import agent_author
 from aodev_core.domain import (
+    Agent,
     AgentConfig,
     AssistantMessage,
     BackendConfig,
     MemoryInput,
     MemoryScope,
     MemoryScopeKind,
+    Project,
     TextPart,
+    ToolCall,
 )
 from aodev_core.events import ModelDelta, TurnFailed, TurnFailureReason, TurnFinished, TurnStarted
 from aodev_inference import StubInferenceBackend
 from aodev_server import cli
 from aodev_server.config import ConfigError, LoadedBackends
+from aodev_server.projects import register_project
+from aodev_server.skill_discovery import resolve_skill_context
+from aodev_server.workspace import CdTool, PwdTool
 from aodev_store import InMemorySessionStore, SqliteMemoryStore
 from memory_prompt_helpers import recalled_texts
 from starlette.testclient import TestClient
@@ -1391,6 +1397,61 @@ def test_chat_uses_shared_memory_across_workspace_tool_rebuilds(tmp_path, monkey
     assert path.read_bytes() == snapshot
 
 
+def test_cli_workspace_starts_at_project_and_chat_resets_each_turn(tmp_path, monkeypatch):
+    from aodev_store import SqliteSessionStore
+
+    workspace = tmp_path / "workspace"
+    project_dir = workspace / "project"
+    (project_dir / "nested").mkdir(parents=True)
+    (workspace / "nested").mkdir()
+    config = tmp_path / "workspace.toml"
+    config.write_text(f'[workspace]\nroot = "{workspace}"\n', encoding="utf-8")
+    db = tmp_path / "sessions.db"
+    context = resolve_skill_context(workspace)
+    assert context.workspace_id is not None
+
+    async def seed() -> tuple[str, str]:
+        store = SqliteSessionStore(db)
+        try:
+            project = await register_project(
+                store,
+                Project("project", context.workspace_id, "Project", "project"),
+                {context.workspace_id: workspace.resolve()},
+            )
+            agent = Agent("agent", "Agent", workspace_id=context.workspace_id)
+            await store.create_agent(agent)
+            project_session = await store.create_for_agent(
+                agent.id, workspace_id=context.workspace_id, project_id=project.id
+            )
+            root_session = await store.create_for_agent(agent.id, workspace_id=context.workspace_id)
+            return project_session.id, root_session.id
+        finally:
+            await store.aclose()
+
+    project_session, root_session = asyncio.run(seed())
+    starts: list[Path] = []
+
+    async def capture(graph, user_input, *, show_events, store=None):
+        pwd = next(tool for tool in graph.loop._tools._tools.values() if isinstance(tool, PwdTool))
+        cd = next(tool for tool in graph.loop._tools._tools.values() if isinstance(tool, CdTool))
+        starts.append(pwd._workspace.absolute_cwd)
+        await cd.invoke(ToolCall(id="navigate", name="cd", arguments={"path": "nested"}))
+        return "ok"
+
+    monkeypatch.setattr(cli, "_run_turn", capture)
+    common = ["--db", str(db), "--config", str(config), "--log-file", str(tmp_path / "aodev.log")]
+    project_run = runner.invoke(cli.app, ["run", "hello", "--session", project_session, *common])
+    assert project_run.exit_code == 0, project_run.output
+    root_run = runner.invoke(cli.app, ["run", "hello", "--session", root_session, *common])
+    assert root_run.exit_code == 0, root_run.output
+    chat = runner.invoke(
+        cli.app, ["chat", "--session", project_session, *common], input="one\ntwo\n\n"
+    )
+    assert chat.exit_code == 0, chat.output
+
+    assert starts == [project_dir, workspace, project_dir, project_dir]
+
+
 def test_chat_continues_existing_session(tmp_path):
     db = tmp_path / "sessions.db"
     log = tmp_path / "aodev.log"
@@ -2104,6 +2165,8 @@ def test_conformance_turn_does_not_offer_the_bundled_question_guide(tmp_path, mo
     )
     assert result.exit_code == 0, result.output
     with TestClient(applications[0], base_url="http://127.0.0.1") as client:
+        inventory = client.get("/v1/inventory")
+        assert "pwd" not in {tool["name"] for tool in inventory.json()["tools"]}
         catalog = client.get("/v1/disk-skills", params={"include_built_in": "true"})
         assert "/!/asking-the-user" in {item["skill_ref"] for item in catalog.json()["items"]}
         response = client.post("/v1/sessions", json={"backend_id": "conformance"})
