@@ -61,6 +61,7 @@ from aodev_inference.ollama.backend import OllamaBackend
 from aodev_server import managed_config
 from aodev_server.config import ServerSettings
 from aodev_server.projects import register_project
+from aodev_server.runtime import turn_runner
 from aodev_server.runtime.turn_runner import TurnRunner
 from aodev_server.skill_discovery import (
     discover_built_in_skills,
@@ -257,6 +258,7 @@ def _build_runner(
     memory_save_on_events=False,
     memory_tools_enabled=True,
     built_in_skill_roots=(),
+    user_input_guide_enabled=True,
 ) -> TurnRunner:
     return TurnRunner(
         store=store,
@@ -268,6 +270,7 @@ def _build_runner(
         memory_save_on_events=memory_save_on_events,
         memory_tools_enabled=memory_tools_enabled,
         built_in_skill_roots=built_in_skill_roots,
+        user_input_guide_enabled=user_input_guide_enabled,
         clock=clock or _utc_clock(),
         ids=Uuid4IdGenerator(),
         settings=settings or _settings(),
@@ -301,6 +304,107 @@ async def test_start_turn_returns_running_turn_with_user_message_id():
 
 
 @pytest.mark.asyncio
+async def test_server_offers_asking_the_user_guide_and_loads_it_on_demand(tmp_path):
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    attached = await store.create_skill(Skill("existing", "existing-guide", "", "Existing body"))
+    agent = await store.create_agent(Agent("agent", "Agent", skill_ids=(attached.id,)))
+    session = await store.create_for_agent(agent.id)
+    roots = (Path(managed_config.__file__).with_name("built_in_skills"),)
+    guide = next(
+        item.skill
+        for item in discover_built_in_skills(roots)
+        if item.skill.name == "asking-the-user"
+    )
+    backend = GatedSkillBackend(guide.id)
+    backend.released.set()
+    runner = _build_runner(store=store, backends={"stub": backend}, built_in_skill_roots=roots)
+    try:
+        turn = await runner.start_turn(session.id, _user_message())
+        assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
+        first, second = backend.requests
+        assert {tool.name for tool in first.tools} == {ASK_USER_TOOL_NAME, "load_skill"}
+        existing, automatic = json.loads(first.messages[0].text.splitlines()[-1])
+        assert existing["name"] == attached.name
+        assert automatic == {
+            "skill_id": guide.id,
+            "name": guide.name,
+            "description": guide.description,
+            "origin": "built-in",
+        }
+        assert all(guide.body not in message.text for message in first.messages)
+        assert second.messages[-1].text == guide.body
+        assert await store.get_agent(agent.id) == agent
+        assert (await store.get(session.id)).agent == session.agent
+    finally:
+        await runner.shutdown(grace_seconds=0)
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["omitted-root", "native", "no-tools", "no-adapter", "no-store"])
+async def test_server_omits_asking_the_user_guide_when_ineligible(case, monkeypatch):
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig("agent", "Agent"))
+    backend = ScriptedBackend(Completion(content="reply"))
+    if case in {"native", "no-tools"}:
+        mode = ToolMode.native if case == "native" else ToolMode.none
+        backend.capabilities = replace(backend.capabilities, tool_mode=mode)
+    if case == "no-adapter":
+        monkeypatch.setattr(turn_runner, "_HUMAN_INPUT", None)
+    runner = _build_runner(
+        store=store,
+        backends={"stub": backend},
+        built_in_skill_roots=(
+            ()
+            if case == "omitted-root"
+            else (Path(managed_config.__file__).with_name("built_in_skills"),)
+        ),
+    )
+    if case == "no-store":
+        monkeypatch.setattr(runner, "_user_input_store", lambda: None)
+    try:
+        turn = await runner.start_turn(session.id, _user_message())
+        assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
+        (request,) = backend.requests
+        assert all("asking-the-user" not in message.text for message in request.messages)
+        assert "load_skill" not in {tool.name for tool in request.tools}
+    finally:
+        await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
+async def test_server_keeps_effective_asking_the_user_namesake():
+    store = InMemorySessionStore()
+    guide = await store.create_skill(
+        Skill("custom", "asking-the-user", "Custom description", "Custom body")
+    )
+    agent = await store.create_agent(Agent("agent", "Agent", skill_ids=(guide.id,)))
+    session = await store.create_for_agent(agent.id)
+    backend = GatedSkillBackend(guide.id)
+    backend.released.set()
+    runner = _build_runner(
+        store=store,
+        backends={"stub": backend},
+        built_in_skill_roots=(Path(managed_config.__file__).with_name("built_in_skills"),),
+    )
+    try:
+        turn = await runner.start_turn(session.id, _user_message())
+        assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
+        first, second = backend.requests
+        assert json.loads(first.messages[0].text.splitlines()[-1]) == [
+            {
+                "skill_id": guide.id,
+                "name": guide.name,
+                "description": guide.description,
+                "origin": "global",
+            }
+        ]
+        assert second.messages[-1].text == guide.body
+    finally:
+        await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
 async def test_server_advertises_memory_guide_and_loads_body_on_demand(tmp_path):
     store = SqliteSessionStore(tmp_path / "sessions.db")
     agent = await store.create_agent(Agent("agent", "Agent", memory_tools=("memory_search",)))
@@ -322,7 +426,7 @@ async def test_server_advertises_memory_guide_and_loads_body_on_demand(tmp_path)
         assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
         first, second = backend.requests
         summary = json.loads(first.messages[0].text.splitlines()[-1])
-        assert summary == [
+        assert [item for item in summary if item["name"] == guide.name] == [
             {
                 "skill_id": guide.id,
                 "name": guide.name,
@@ -354,6 +458,7 @@ async def test_server_omits_automatic_memory_guide_when_ineligible(tmp_path, cas
         backends={"stub": backend},
         memory=MemoryService(SqliteMemoryStore(tmp_path / "memory.db")),
         memory_tools_enabled=case != "conformance",
+        user_input_guide_enabled=case != "conformance",
         built_in_skill_roots=(
             ()
             if case == "unavailable-guide"
@@ -366,7 +471,7 @@ async def test_server_omits_automatic_memory_guide_when_ineligible(tmp_path, cas
         (request,) = backend.requests
         assert all("using-memory" not in message.text for message in request.messages)
         names = {tool.name for tool in request.tools}
-        assert "load_skill" not in names
+        assert ("load_skill" in names) == (case == "unselected")
         assert ("memory_search" in names) == (case == "unavailable-guide")
     finally:
         await runner.shutdown(grace_seconds=0)

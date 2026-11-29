@@ -1390,6 +1390,7 @@ def serve(
         built_in_skill_roots=tuple(
             Path(path) for path in resolved.get("disk_skills", "built_in_roots", default=())
         ),
+        user_input_guide_enabled=not conformance,
         disk_skills_snapshot=disk_skills_snapshot,
         skill_install_enabled=not conformance,
         exec_enabled=exec_enabled,

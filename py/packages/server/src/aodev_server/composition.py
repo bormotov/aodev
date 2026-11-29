@@ -54,6 +54,7 @@ from aodev_server.workspace import (
 
 DEFAULT_AGENT_ID = "agent-1"
 DEFAULT_AGENT_NAME = "aodev"
+ASKING_THE_USER_SKILL_NAME = "asking-the-user"
 DEFAULT_BACKEND_ID = "stub"
 DEFAULT_TOOL_NAME = "echo"
 
@@ -198,6 +199,7 @@ async def resolve_turn_capabilities(
     built_in_roots: tuple[Path, ...] = (),
     *,
     memory_tools_service: MemoryService | None = None,
+    ask_user_eligible: bool = False,
 ) -> tuple[AgentConfig, ToolRegistry]:
     built_in_skills = discover_built_in_skills(built_in_roots)
     agent = resolve_effective_agent(agent, context, built_in_skills=built_in_skills)
@@ -206,12 +208,14 @@ async def resolve_turn_capabilities(
         agent, tools = compose_integrations(
             agent, tools, await integrations.contributions(agent.integration_ids)
         )
-    if memory_tools_available(agent.memory_tools, memory_tools_service, mode) and not any(
-        skill.name.strip() == MEMORY_SKILL_NAME for skill in agent.skills
-    ):
-        guide = next(
-            (item for item in built_in_skills if item.skill.name == MEMORY_SKILL_NAME), None
-        )
+    automatic_guides = (
+        (MEMORY_SKILL_NAME, memory_tools_available(agent.memory_tools, memory_tools_service, mode)),
+        (ASKING_THE_USER_SKILL_NAME, ask_user_eligible),
+    )
+    for name, eligible in automatic_guides:
+        if not eligible or any(skill.name.strip() == name for skill in agent.skills):
+            continue
+        guide = next((item for item in built_in_skills if item.skill.name == name), None)
         if guide is not None:
             agent = replace(
                 agent,

@@ -16,6 +16,8 @@ from aodev_core.domain import (
 from aodev_core.memory import MemoryService
 from aodev_core.memory_tools import session_memory_tools
 from aodev_core.skill_refs import SkillAttachment, SkillRef
+from aodev_core.tools import LoadSkillTool
+from aodev_core.user_input import ASK_USER_TOOL_SPEC
 from aodev_server import managed_config
 from aodev_server.skill_discovery import (
     DiskSkillMetadata,
@@ -62,6 +64,33 @@ def test_shipped_memory_skill_names_registered_tools(tmp_path, suffix):
     assert mentioned
     known = {spec.name for spec in registry.specs()}
     assert mentioned - known == ({"memory_missing"} if suffix else set())
+
+
+@pytest.mark.parametrize(
+    "unknown_name", [None, "ask_user_missing"], ids=["shipped", "unknown-tool"]
+)
+def test_shipped_asking_the_user_skill_names_registered_tools(unknown_name):
+    root = Path(managed_config.__file__).with_name("built_in_skills")
+    (entry,) = (
+        item
+        for item in build_disk_skill_catalog(None, built_in_roots=(root,))
+        if item.skill_ref == "/!/asking-the-user"
+    )
+    assert entry.origin == "built-in"
+    (guide,) = (
+        candidate.skill
+        for candidate in discover_built_in_skills((root,))
+        if candidate.skill.id == entry.id
+    )
+    assert guide.description and guide.body.strip()
+
+    prose = f"{guide.description}\n{guide.body}"
+    if unknown_name:
+        prose += f"\nUse `{unknown_name}`."
+    mentioned = set(re.findall(r"`([a-zA-Z_][a-zA-Z0-9_-]*)`", prose))
+    assert "ask_user" in mentioned
+    known = {ASK_USER_TOOL_SPEC.name, LoadSkillTool.spec.name}
+    assert mentioned - known == ({unknown_name} if unknown_name else set())
 
 
 def _write(path, text):

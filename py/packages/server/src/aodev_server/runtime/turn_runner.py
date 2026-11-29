@@ -65,6 +65,7 @@ from aodev_core.user_input import (
     UserInputCheckpoint,
     UserInputOutcome,
     UserInputPhase,
+    ask_user_available,
 )
 from aodev_store import StubMemory
 from loguru import logger
@@ -201,6 +202,7 @@ class TurnRunner:
         skill_context: SkillContext | None = None,
         skill_workspace_roots: tuple[Path, ...] = (),
         built_in_skill_roots: tuple[Path, ...] = (),
+        user_input_guide_enabled: bool = True,
         exec_enabled: bool = False,
         edit_enabled: bool = False,
         write_enabled: bool = False,
@@ -211,6 +213,7 @@ class TurnRunner:
         settings: ServerSettings,
     ) -> None:
         self._store = store
+        self._user_input_guide_enabled = user_input_guide_enabled
         self._turn_store = turn_store
         self._backends = backends
         self._tools = tools
@@ -540,6 +543,11 @@ class TurnRunner:
                 self._integrations,
                 self._built_in_skill_roots,
                 memory_tools_service=self._memory_tools_service,
+                ask_user_eligible=(
+                    self._user_input_guide_enabled
+                    and self._user_input_store() is not None
+                    and ask_user_available(_HUMAN_INPUT, backend.capabilities.tool_mode)
+                ),
             )
             loop = AgentLoop(
                 backend=backend,

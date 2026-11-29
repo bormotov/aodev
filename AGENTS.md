@@ -261,8 +261,9 @@ Rules for changing the API contract:
   built-in entries only when clients request `include_built_in=true`; the WebUI requests them when
   `built-in-skills` is advertised. The startup catalog refreshes after restart, while turns read
   current installed content live. Regular turns with callable memory tools offer the bundled
-  `using-memory` Skill on demand without a saved attachment. An effective same-name Skill keeps
-  its precedence. Lifecycle saves use the originating turn's guide when its origin is built-in.
+  `using-memory` Skill on demand without a saved attachment. Regular HTTP turns with a resumable
+  `ask_user` path offer `asking-the-user` the same way. Effective same-name Skills keep their
+  precedence. Lifecycle memory saves use the originating turn's guide when its origin is built-in.
   The regular server's optional `[disk_skills] workspace_roots` and `project_roots` arrays add
   absolute roots to the startup read-only catalog. Project paths use the deepest configured
   workspace root that contains the project. Eligible directories of stored projects are also

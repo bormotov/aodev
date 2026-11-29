@@ -97,6 +97,8 @@ def test_cli_exit_offers_builtin_memory_guidance(tmp_path, monkeypatch, command,
     assert "ordinary reply" in result.stdout
     assert "private save reply" not in result.stdout
     ordinary, save = requests
+    assert all("asking-the-user" not in message.text for message in ordinary.messages)
+    assert "ask_user" not in {tool.name for tool in ordinary.tools}
     assert "using-memory" in ordinary.messages[0].text
     assert "# Using memory" not in ordinary.messages[0].text
     assert "# Using memory" in save.messages[0].text
@@ -2072,6 +2074,50 @@ def test_serve_disk_skill_catalog_startup_snapshot(tmp_path, monkeypatch, profil
             "---\nname: shared\ndescription: edited\n---\nchanged", encoding="utf-8"
         )
         assert client.get("/v1/disk-skills").json() == page
+
+
+def test_conformance_turn_does_not_offer_the_bundled_question_guide(tmp_path, monkeypatch):
+    from aodev_core.domain import Done, TextDelta
+
+    applications = []
+    requests = []
+
+    class Server:
+        started = False
+
+        def __init__(self, config):
+            applications.append(config.app)
+
+        async def serve(self):
+            self.started = True
+
+    async def stream(self, request):
+        requests.append(request)
+        yield TextDelta("reply")
+        yield Done()
+
+    monkeypatch.setattr(cli.uvicorn, "Server", Server)
+    monkeypatch.setattr(cli.ConformanceBackend, "stream", stream)
+    monkeypatch.setenv("AODEV_DATA_DIR", str(tmp_path))
+    result = runner.invoke(
+        cli.app, ["serve", "--conformance", "--log-file", str(tmp_path / "server.log")]
+    )
+    assert result.exit_code == 0, result.output
+    with TestClient(applications[0], base_url="http://127.0.0.1") as client:
+        catalog = client.get("/v1/disk-skills", params={"include_built_in": "true"})
+        assert "/!/asking-the-user" in {item["skill_ref"] for item in catalog.json()["items"]}
+        response = client.post("/v1/sessions", json={"backend_id": "conformance"})
+        assert response.status_code == 201, response.text
+        session = response.json()
+        response = client.post(f"/v1/sessions/{session['id']}/turns", json={"text": "hello"})
+        assert response.status_code == 202, response.text
+        turn = response.json()
+        events = client.get(f"/v1/sessions/{session['id']}/turns/{turn['id']}/events")
+        assert events.status_code == 200, events.text
+        assert "turn.finished" in events.text
+    (request,) = requests
+    assert all("asking-the-user" not in message.text for message in request.messages)
+    assert "ask_user" in {tool.name for tool in request.tools}
 
 
 def test_cli_continuation_invokes_selected_memory_tool(tmp_path, monkeypatch):
