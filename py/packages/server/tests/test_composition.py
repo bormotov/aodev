@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from aodev_core.domain import Capabilities, ToolMode
 from aodev_inference import StubInferenceBackend
-from aodev_server.composition import build_tools
+from aodev_server.composition import build_tools, inventory_tool_registry
+from aodev_server.config import LoadedBackends
 from aodev_server.tools import EchoTool
 from aodev_server.workspace import CdTool, ExecTool
 
@@ -157,3 +158,21 @@ def test_build_tools_exec_tool_is_an_exec_tool(tmp_path) -> None:
 
     assert exec_tool.spec.name == "exec"
     assert exec_tool.spec.parameters["required"] == ["command"]
+
+
+def test_inventory_tool_registry_uses_the_default_backend() -> None:
+    loaded = LoadedBackends(
+        configs=(),
+        backends={"stub": StubInferenceBackend("stub"), "alt": StubInferenceBackend("alt")},
+    )
+    registry = inventory_tool_registry(loaded, None)
+    assert tool_names(registry) == ["echo"]
+
+
+def test_inventory_tool_registry_survives_an_inert_default_id() -> None:
+    """Regular serve's inventory path works when the default ID is unusable."""
+    loaded = LoadedBackends(configs=(), backends={"alt": StubInferenceBackend("alt")})
+    registry = inventory_tool_registry(loaded, None)
+    assert tool_names(registry) == ["echo"]
+    empty = inventory_tool_registry(LoadedBackends(configs=(), backends={}), None)
+    assert tool_names(empty) == []

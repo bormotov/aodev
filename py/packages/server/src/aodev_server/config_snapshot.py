@@ -16,6 +16,7 @@ from typing import Any
 
 from aodev_server.config import resolve_config_path
 from aodev_server.config_redaction import REDACTED, redact_url_credentials
+from aodev_server.config_validation import _BACKEND_COMMON_FIELDS, backend_option_fields
 
 # Known non-secret configuration fields, per top-level table. Fields not in the
 # allowlist are redacted instead of transmitted.
@@ -160,9 +161,18 @@ def _sanitize_table(table: dict[str, Any], allowlist: set[str]) -> dict[str, Any
 
 
 def _sanitize_backend(entry: dict[str, Any]) -> dict[str, Any]:
-    """Sanitize one ``[[backends]]`` entry."""
+    """Sanitize one ``[[backends]]`` entry.
 
-    return _sanitize_table(entry, KNOWN_BACKEND_FIELDS)
+    Kind-aware: option values the entry's kind does not recognize are withheld
+    like unknown fields, and an unregistered kind withholds every value beyond
+    the identity and common fields.
+    """
+
+    fields = backend_option_fields(entry.get("kind"))
+    allowed = KNOWN_BACKEND_FIELDS & (
+        set(fields) | _BACKEND_COMMON_FIELDS if fields is not None else _BACKEND_COMMON_FIELDS
+    )
+    return _sanitize_table(entry, allowed)
 
 
 def sanitize_config(data: dict[str, Any]) -> dict[str, Any]:

@@ -31,7 +31,7 @@ from aodev_server.api.models.system_config_sources import (
 )
 from aodev_server.config import DEFAULT_SERVER_ALLOWED_HOSTS
 from aodev_server.config_redaction import mask_option
-from aodev_server.config_validation import supported_option_paths
+from aodev_server.config_validation import is_supported_option_path, supported_option_paths
 from aodev_server.managed_config import (
     ResolvedConfiguration,
     config_options,
@@ -75,7 +75,12 @@ def _effective_options(
             options.setdefault(("backends", entry["id"], "options"), {})
     for path in supported_option_paths(values):
         options.setdefault(path, None)
-    return options
+    # Unknown sections, unknown keys and inert backend entries carried by a
+    # file layer never become option rows; supported options keep their value
+    # and provenance.
+    return {
+        path: value for path, value in options.items() if is_supported_option_path(path, values)
+    }
 
 
 def build_system_config(
@@ -114,7 +119,12 @@ def build_system_config(
 def project_pending_config(
     snapshot: SystemConfig, startup: ResolvedConfiguration, managed: dict[str, Any]
 ) -> dict[str, Any]:
-    """Add managed pending values to a serialized copy of the startup snapshot."""
+    """Add managed pending values to a serialized copy of the startup snapshot.
+
+    Only supported options of the stored document create pending rows: unknown
+    sections, unknown keys and inert backend entries stay invisible even when
+    they appear on disk after startup.
+    """
     result = snapshot.model_dump(mode="json", exclude={"options": {"__all__": {"pending_value"}}})
     by_path = {
         ("backends", row["backend_id"], *row["key"])
@@ -123,7 +133,10 @@ def project_pending_config(
         for row in result["options"]
     }
     running = _effective_options(startup.values, startup.default_db_path)
-    current = dict(config_options(managed))
+    stored = dict(config_options(managed))
+    current = {
+        path: value for path, value in stored.items() if is_supported_option_path(path, managed)
+    }
     baseline = dict(config_options(startup.managed_values))
     for path, value in current.items():
         if option_values_equal(value, running.get(path)):
@@ -135,7 +148,7 @@ def project_pending_config(
             result["options"].append(row)
         row["pending_value"] = mask_option(path, value)
 
-    removed = baseline.keys() - current.keys()
+    removed = baseline.keys() - stored.keys()
     if removed:
         fallback = _effective_options(
             managed_fallback_values(startup, managed), startup.default_db_path

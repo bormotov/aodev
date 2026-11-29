@@ -7,6 +7,7 @@ import pytest
 from aodev_inference.openrouter import OpenRouterBackend
 from aodev_server import cli
 from aodev_server.config import ConfigError
+from aodev_server.config_validation import UnsupportedDiagnostic
 from aodev_server.managed_config import resolve_configuration
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
@@ -25,14 +26,27 @@ _ENV_KEY = "OPENROUTER_API_KEY"
         ('api_key_env = "OPENROUTER_API_KEY"\n', {_ENV_KEY: "\t "}, "is blank"),
         ('api_key = "direct"\nconnect_timeout = 0\n', {}, "connect_timeout"),
         ('api_key = "direct"\nread_timeout = -1\n', {}, "read_timeout"),
-        ('api_key = "direct"\nread_timeout = inf\n', {}, "unsupported file value"),
-        ('api_key = "direct"\nbase_url = "https://example.com"\n', {}, "base_url"),
+        ('api_key = "direct"\nread_timeout = inf\n', {}, "read_timeout"),
     ],
 )
 def test_invalid_openrouter_startup_options(tmp_path, options, environment, diagnostic):
     (tmp_path / "aodev.toml").write_text(_BACKEND + options, encoding="utf-8")
     with pytest.raises(ConfigError, match=diagnostic):
         resolve_configuration(data_dir=tmp_path, environ=environment)
+
+
+def test_openrouter_wrong_kind_option_makes_entry_inert(tmp_path):
+    """An option valid only for another kind is unsupported, not invalid."""
+    (tmp_path / "aodev.toml").write_text(
+        _BACKEND + 'api_key = "direct"\nbase_url = "https://example.com"\n', encoding="utf-8"
+    )
+    resolved = resolve_configuration(data_dir=tmp_path, environ={})
+    assert "hosted" not in {entry["id"] for entry in resolved.get("backends")}
+    raw = {entry["id"]: entry for entry in resolved.file_values["backends"]}
+    assert raw["hosted"]["base_url"] == "https://example.com"
+    assert resolved.unsupported == (
+        UnsupportedDiagnostic(str(tmp_path / "aodev.toml"), "hosted", "base_url", False),
+    )
 
 
 def test_openrouter_server_stages_and_masks_key_and_skips_disabled_factory(tmp_path, monkeypatch):

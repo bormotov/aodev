@@ -2,8 +2,24 @@
 # layers are built-in defaults, managed <data-dir>/aodev.toml, repeatable
 # --config files in order, AODEV_* environment overrides, then CLI options.
 # Regular aodev serve saves validated file settings to the managed file and
-# retains ten numbered prior versions. Use --config-no-save for one-off input.
+# retains ten numbered prior versions; an identical restart writes nothing.
+# Use --config-no-save for one-off input; it, conformance mode and read-only
+# commands (run, chat, ...) add no seeds and never write the managed file.
 # There is no implicit current-directory discovery and AODEV_CONFIG is not read.
+#
+# Startup seeds missing backends: every supported kind that no file layer
+# represents (even through a disabled or inert entry) is appended to the
+# managed file as a disabled entry whose id is the kind, for example an
+# `openrouter` entry with enabled = false. It needs no credentials, starts
+# disabled, and becomes usable after you enable it in System (or with a
+# managed PATCH) and restart.
+#
+# Entries with an unknown kind, or an option their kind does not recognize,
+# are preserved as-is but stay inert: they never load, are absent from the
+# runtime backend list and System option rows, and PATCH edits targeting them
+# are rejected. Before downgrading to an older binary that rejects a
+# persisted kind or option (including a seed), remove the incompatible
+# entries or restore one of the numbered backups that binary accepts.
 #
 # Copy to aodev.toml and edit as needed. Each [[backends]] entry defines a named
 # inference backend resource with an opaque id and a kind.

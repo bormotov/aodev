@@ -167,6 +167,28 @@ def build_tools(
     return CoreToolRegistry(tools)
 
 
+def inventory_tool_registry(
+    backends: LoadedBackends,
+    workspace_root: Path | None = None,
+    exec_enabled: bool = False,
+    edit_enabled: bool = False,
+    write_enabled: bool = False,
+) -> CoreToolRegistry:
+    """Build the inventory tool snapshot for regular serve.
+
+    Uses the default backend when it is usable and falls back to the first
+    available backend, so an inert default ID does not block startup. With no
+    usable backend at all the snapshot is empty.
+    """
+
+    backend = backends.backends.get(DEFAULT_BACKEND_ID)
+    if backend is None:
+        backend = next(iter(backends.backends.values()), None)
+    if backend is None:
+        return CoreToolRegistry()
+    return build_tools(backend, workspace_root, exec_enabled, edit_enabled, write_enabled)
+
+
 async def resolve_turn_capabilities(
     agent: AgentConfig,
     context: SkillContext,

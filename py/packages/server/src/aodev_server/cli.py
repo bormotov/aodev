@@ -45,7 +45,7 @@ from loguru import logger
 from aodev_server import hf_cache
 from aodev_server.api.app import create_app
 from aodev_server.api.mappers import message_author
-from aodev_server.composition import build_tools
+from aodev_server.composition import inventory_tool_registry
 from aodev_server.config import (
     DEFAULT_BACKEND_ID,
     ConfigError,
@@ -1321,8 +1321,10 @@ def serve(
         # the workspace root; pass None to defer to the factory.
         tools = None
         # A stable registry snapshot is used only for the inventory endpoint.
-        inventory_tools = build_tools(
-            loaded.select(DEFAULT_BACKEND_ID),
+        # It falls back to any available backend so an inert default ID does
+        # not block regular serve.
+        inventory_tools = inventory_tool_registry(
+            loaded,
             workspace_root,
             exec_enabled,
             edit_enabled,

@@ -14,6 +14,7 @@ from aodev_server.backends import (
     llamacpp_factory,
     ollama_factory,
 )
+from aodev_server.composition import backend_model_bindings
 from aodev_server.config import (
     DEFAULT_SERVER_HOST,
     DEFAULT_SERVER_PORT,
@@ -913,3 +914,47 @@ def test_workspace_write_enabled_rejects_invalid_values_and_missing_root(
     write_config(tmp_path, "[workspace]\nwrite_enabled = true\n")
     with pytest.raises(ConfigError, match="write_enabled requires \\[workspace\\].root"):
         load_workspace_write_enabled(tmp_path / "aodev.toml")
+
+
+# File classification at the loading boundary: inert entries never reach
+# provider factories, the configured inventory or model selection.
+
+
+def test_inert_entries_never_reach_provider_factories() -> None:
+    built: list[str] = []
+    registry = default_registry()
+
+    class RecordingRegistry:
+        def build(self, config):
+            built.append(config.id)
+            return registry.build(config)
+
+    loaded = load_backends_from_data(
+        {
+            "backends": [
+                {"id": "future", "kind": "quantum", "model": "q-1000"},
+                {"id": "local", "kind": "stub", "future_knob": "x"},
+                {"id": "alt", "kind": "stub"},
+            ]
+        },
+        registry=RecordingRegistry(),
+    )
+    assert built == ["alt"]
+    ids = {config.id for config in loaded.configs}
+    assert ids == {"alt"}
+    # The configured inventory and model selection see the same supported set.
+    assert set(backend_model_bindings({config.id: config for config in loaded.configs})) == ids
+
+
+def test_inert_default_id_keeps_explicit_selection() -> None:
+    loaded = load_backends_from_data(
+        {
+            "backends": [
+                {"id": "stub", "kind": "stub", "future_knob": "x"},
+                {"id": "alt", "kind": "stub"},
+            ]
+        }
+    )
+    with pytest.raises(ConfigError, match="unknown backend id 'stub'"):
+        loaded.select("stub")
+    assert loaded.select("alt") is not None

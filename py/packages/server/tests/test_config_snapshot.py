@@ -45,7 +45,7 @@ def test_malformed_config_is_unavailable(tmp_path) -> None:
 def test_valid_config_is_sanitized(tmp_path) -> None:
     path = write_config(
         tmp_path,
-        '[[backends]]\nid = "stub"\nkind = "stub"\n'
+        '[[backends]]\nid = "ollama-local"\nkind = "ollama"\n'
         'base_url = "http://user:secret@localhost:11434"\napi_key_env = "OLLAMA_API_KEY"\n'
         '[server]\nhost = "127.0.0.1"\nport = 8000\n'
         'token_env = "AODEV_TOKEN"\n'
@@ -146,8 +146,8 @@ def test_sanitize_config_keeps_allowlisted_backend_fields() -> None:
     data = {
         "backends": [
             {
-                "id": "stub",
-                "kind": "stub",
+                "id": "ollama-local",
+                "kind": "ollama",
                 "enabled": False,
                 "api_key_env": "MY_KEY",
                 "base_url": "http://x:y@host",
@@ -158,9 +158,26 @@ def test_sanitize_config_keeps_allowlisted_backend_fields() -> None:
     result = sanitize_config(data)
 
     backend = result["backends"][0]
-    assert backend["id"] == "stub"
-    assert backend["kind"] == "stub"
+    assert backend["id"] == "ollama-local"
+    assert backend["kind"] == "ollama"
     assert backend["enabled"] is False
     assert backend["api_key_env"] == "MY_KEY"
     assert "y" not in backend["base_url"]
     assert backend["forbidden"] == "[redacted]"
+
+
+def test_sanitize_config_masks_unsupported_backend_data() -> None:
+    """Wrong-kind and unknown-kind option values are withheld."""
+    data = {
+        "backends": [
+            {"id": "stub", "kind": "stub", "n_ctx": 2048},
+            {"id": "future", "kind": "quantum", "model": "q-1000", "enabled": False},
+        ]
+    }
+    result = sanitize_config(data)
+
+    stub, future = result["backends"]
+    assert stub["n_ctx"] == "[redacted]"  # recognized only for another kind
+    assert future["kind"] == "quantum"  # the offending identifier stays visible
+    assert future["model"] == "[redacted]"  # unsupported value withheld
+    assert future["enabled"] is False

@@ -379,5 +379,5 @@
     }
   },
   "additionalProperties": false,
-  "description": "Partial configuration file. Null removes a managed option. Backend entries merge by id and accept only options for the resolved kind."
+  "description": "Partial configuration file. Null removes a managed option. Backend entries merge by id and accept only options for the resolved kind. Unknown keys, unknown kinds and kind-incompatible options are rejected, including when submitted as null."
 }

@@ -176,9 +176,22 @@ def load_backends_from_data(
     *,
     registry: BackendRegistry | None = None,
 ) -> LoadedBackends:
-    """Build configured backends from a shared resolved settings snapshot."""
+    """Build configured backends from a shared resolved settings snapshot.
+
+    Only supported entries reach the registry: entries with an unregistered
+    kind or with options unrecognized for their kind stay inert and never
+    invoke a provider factory.
+    """
+    from aodev_server.config_validation import is_supported_backend
+
     backend_registry = registry or default_registry()
-    configs = _parse_configs(data, Path("resolved configuration"))
+    entries = data.get("backends")
+    supported = (
+        {**data, "backends": [entry for entry in entries if is_supported_backend(entry)]}
+        if isinstance(entries, list)
+        else data
+    )
+    configs = _parse_configs(supported, Path("resolved configuration"))
     logger.info("backend config source=resolved configuration backends={}", len(configs))
     return _build(configs, backend_registry)
 

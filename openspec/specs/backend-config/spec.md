@@ -63,7 +63,7 @@ A backend with an effective `enabled = false` SHALL retain its identity and opti
 
 ### Requirement: Backends are configured in TOML
 
-The managed file and each explicit TOML source SHALL support `[[backends]]` entries keyed by opaque `id`, with `kind` and kind-specific options. Later layers SHALL override supplied options for that id and preserve other backend entries. A new id SHALL name a kind. Changing the kind for an existing id SHALL use the new kind's defaults and discard previous kind-specific values.
+The managed file and each explicit TOML source SHALL support `[[backends]]` entries keyed by opaque `id`, with `kind` and kind-specific options. Later layers SHALL override supplied options for that id and preserve other backend entries. A new id SHALL name a kind. Changing the kind for an existing id SHALL use the new kind's defaults and discard previous kind-specific values that the binary recognizes. Unrecognized data SHALL be retained under normal source precedence.
 
 #### Scenario: Backend options merge by id
 
@@ -87,6 +87,12 @@ The managed file and each explicit TOML source SHALL support `[[backends]]` entr
 - **WHEN** any `--config` input does not exist
 - **THEN** startup reports that path and exits with code 2
 
+#### Scenario: A later file changes the kind of an existing ID
+
+- **WHEN** a later file changes a backend's kind and the earlier entry contains unrecognized data
+- **THEN** the known previous kind-specific options are reset and unrecognized values survive unless the later layer supplies a value for the same option
+- **AND** runtime eligibility follows the resulting kind and options
+
 ### Requirement: Secrets are referenced, never stored
 
 Backend credentials SHALL be referenced by environment variable name (`api_key_env`), except where a backend explicitly supports a direct `api_key`. Resolved environment values MUST NOT be written to the configuration file. Secret values MUST NOT appear in logs, events, or error messages.
@@ -106,8 +112,7 @@ Backend credentials SHALL be referenced by environment variable name (`api_key_e
 ### Requirement: Backend kinds are resolved through a registry
 
 A backend registry SHALL map a kind string to a factory that builds the backend from its parameters.
-The initial kinds MUST be `stub`, `ollama` and `llamacpp`. An unknown kind MUST fail startup rather
-than fall back to another backend.
+The initial kinds MUST be `stub`, `ollama` and `llamacpp`. An entry with an unregistered kind or with any option unrecognized for its kind SHALL remain inert. Startup SHALL omit it from the runtime registry and backend selection. It SHALL log one warning per offending kind or option per source entry, naming the source, ID and offending identifier with safe formatting and withholding parameter values.
 
 #### Scenario: Known kinds
 
@@ -117,12 +122,24 @@ than fall back to another backend.
 #### Scenario: Unknown kind
 
 - **WHEN** the configuration declares a backend with an unregistered kind
-- **THEN** startup fails with a message naming the kind
-- **AND** the process exits with code 2
+- **THEN** startup continues and warns about the kind
+- **AND** the backend is absent from runtime listing and cannot be selected
+
+#### Scenario: Known kind with an unrecognized option
+
+- **WHEN** a file supplies an unrecognized option for a known kind, including an option valid only for a different kind
+- **THEN** startup warns about that option and preserves the entry in file configuration
+- **AND** the backend is absent from runtime listing and cannot be selected
+
+#### Scenario: The default ID has an unsupported entry
+
+- **WHEN** a file makes the default ID inert
+- **THEN** the server starts and explicit selections of available backends still work
+- **AND** a turn targeting the default ID fails through ordinary backend selection without rerouting
 
 ### Requirement: Invalid configuration fails at startup
 
-Malformed TOML, duplicate backend ids within one source, unknown kinds, missing required identity fields, and invalid option values SHALL fail startup with a source-aware error and exit code 2. Unset model inputs for backends that need external data are valid configuration. Those backends SHALL remain configured and report that the required model input is missing on check or selection for generation.
+Malformed TOML, duplicate backend ids within one source, missing or malformed required identity fields, and invalid values for options recognized for the entry SHALL fail startup with a source-aware error and exit code 2. Recognized values SHALL still be checked when unrelated unsupported content makes an entry inert. Unset model inputs for backends that need external data are valid configuration. Those backends SHALL remain configured and report that the required model input is missing on check or selection for generation.
 
 #### Scenario: Malformed file
 
@@ -144,6 +161,11 @@ Malformed TOML, duplicate backend ids within one source, unknown kinds, missing 
 - **WHEN** Ollama has no model or llama.cpp has neither a model nor a model path
 - **THEN** the application can start, list that backend, and run a stub turn without attempting a model download
 - **AND** checking or using that backend reports a missing model input
+
+#### Scenario: Unknown content accompanies an invalid recognized value
+
+- **WHEN** an entry sets an unrecognized option and supplies a malformed value for a recognized option such as `enabled`
+- **THEN** startup fails with a source-aware error naming the recognized option
 
 ### Requirement: Model can be specified by Hugging Face Hub name
 
@@ -213,7 +235,8 @@ The registry SHALL accept the opt-in `reflection` kind through layered TOML and 
 #### Scenario: Fresh installation has no Reflection backend
 
 - **WHEN** the system starts without configured backend entries
-- **THEN** Reflection is not added to the default backend set
+- **THEN** regular serve with saving enabled adds a disabled Reflection seed and starts without Reflection credentials
+- **AND** startup paths without managed saving add no Reflection seed
 - **AND** the offline stub remains the default backend
 
 #### Scenario: Stage a Reflection backend by ID
@@ -245,7 +268,9 @@ The registry SHALL accept the opt-in `openrouter` kind in layered TOML and manag
 #### Scenario: Start with a legacy or absent managed file
 
 - **WHEN** no active startup layer defines an OpenRouter backend
-- **THEN** startup succeeds without credentials and registers no OpenRouter runtime backend
+- **THEN** startup succeeds without credentials
+- **AND** regular serve with saving enabled adds a disabled OpenRouter seed without initializing its provider
+- **AND** startup paths without managed saving add no OpenRouter seed
 - **AND** the existing default backend selection continues to apply
 
 #### Scenario: Start without a default model
@@ -278,3 +303,30 @@ An enabled OpenRouter entry SHALL require a nonblank `api_key` or a nonblank val
 - **WHEN** startup or managed PATCH would leave an enabled OpenRouter entry without a usable credential
 - **THEN** the operation fails with a safe option diagnostic
 - **AND** an invalid PATCH leaves the managed file unchanged
+
+### Requirement: Supported backend kinds are seeded when startup saves configuration
+
+Regular serve with managed saving enabled SHALL append one disabled entry with code-defined defaults for each supported kind absent from the merged defaults and file layers. Seed IDs SHALL be deterministic and avoid collisions with all configured IDs. Seeded entries SHALL follow the existing per-ID enablement and availability rules.
+
+#### Scenario: A runtime adds a backend kind
+
+- **WHEN** a regular writable serve starts with an older managed file and a supported kind has no entry
+- **THEN** the process and saved file include one entry for that kind with `enabled = false`
+- **AND** startup skips provider initialization and requires no credentials solely for that seed
+
+#### Scenario: An existing entry already represents the kind
+
+- **WHEN** a built-in default or file layer already supplies an entry carrying a supported kind, even if the entry is disabled or inert
+- **THEN** startup adds no seed for that kind and preserves the existing configuration
+
+#### Scenario: A preferred seed ID is already occupied
+
+- **WHEN** an existing entry of a different kind occupies the preferred seed ID
+- **THEN** startup chooses an unused ID deterministically and keeps the occupying entry intact
+- **AND** the next identical startup reuses the persisted seed
+
+#### Scenario: Enable a seeded backend
+
+- **WHEN** the operator supplies any required settings and enables the seed with a managed PATCH
+- **THEN** the running backend stays disabled
+- **AND** after restart the backend follows the ordinary rules for enabled entries

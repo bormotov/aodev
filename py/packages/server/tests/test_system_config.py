@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from aodev_core.domain import BackendConfig
+from aodev_server.api.models.system_config import SystemConfig
 from aodev_server.backends import apple_fm_factory
-from aodev_server.managed_config import resolve_configuration
+from aodev_server.managed_config import resolve_and_save_configuration, resolve_configuration
+from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.system_config import (
     build_system_config,
     build_system_config_sources,
     collect_component_runtime,
+    project_pending_config,
 )
 
 
@@ -274,3 +278,131 @@ def test_component_runtime_none_when_all_eligible(tmp_path: Path) -> None:
     stub = registry.build(BackendConfig(id="stub", kind="stub", params={}))
     components = collect_component_runtime({"stub": stub})
     assert components is None
+
+
+# Unsupported content projection: unknown sections, unknown keys and inert
+# backend entries never become option rows in effective or pending responses.
+
+_OPAQUE_FILE = """\
+[future_section]
+opaque_key = "opaque-section-value"
+
+[server]
+port = 8123
+future_option = "opaque-server-value"
+
+[[backends]]
+id = "quantum-future"
+kind = "quantum"
+model = "q-1000"
+
+[[backends]]
+id = "local"
+kind = "stub"
+future_knob = "opaque-knob-value"
+"""
+
+
+def _opaque_row_paths(rows: list[dict]) -> set[tuple]:
+    return {(row.get("backend_id"), tuple(row["key"])) for row in rows}
+
+
+def test_unknown_configuration_never_creates_an_option_row(tmp_path: Path) -> None:
+    """Unknown sections, unknown keys and inert entries stay out of GET."""
+    source = tmp_path / "future.toml"
+    source.write_text(_OPAQUE_FILE, encoding="utf-8")
+    resolved = resolve_configuration(config_paths=[source], cwd=tmp_path)
+    config = build_system_config(resolved)
+    paths = _opaque_row_paths([option.model_dump() for option in config.options])
+    assert not any(key[:1] == ("future_section",) for _, key in paths)
+    assert (None, ("server", "future_option")) not in paths
+    assert all(backend_id not in {"quantum-future", "local"} for backend_id, _ in paths)
+    # Supported options still report their winning sources.
+    port = next(option for option in config.options if option.key == ["server", "port"])
+    assert (port.value, port.source) == (8123, f"config:{source}")
+
+
+def test_pending_projection_omits_opaque_managed_content(tmp_path: Path) -> None:
+    """Pending rows cover supported staged changes only, and validate."""
+    managed = tmp_path / "aodev.toml"
+    managed.write_text(
+        '[server]\nweb_palette = "brown"\nfuture_option = "opaque-server-value"\n'
+        '[future_section]\nopaque_key = "opaque-section-value"\n'
+        '[[backends]]\nid = "quantum-future"\nkind = "quantum"\nmodel = "q-1000"\n'
+        '[[backends]]\nid = "local"\nkind = "stub"\nfuture_knob = "opaque-knob-value"\n',
+        encoding="utf-8",
+    )
+    startup = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    config = build_system_config(startup)
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    tag, document = store.read()
+
+    pending = project_pending_config(config, startup, document)
+    SystemConfig.model_validate(pending)  # the response schema still validates
+    paths = _opaque_row_paths(pending["options"])
+    assert not any(key[:1] == ("future_section",) for _, key in paths)
+    assert (None, ("server", "future_option")) not in paths
+    assert all(backend_id not in {"quantum-future", "local"} for backend_id, _ in paths)
+    assert "opaque-knob-value" not in json.dumps(pending)
+
+    # A supported staged entry becomes visible as a pending row.
+    store.patch(tag, {"backends": [{"id": "staged", "kind": "ollama"}]})
+    _, document = store.read()
+    pending = project_pending_config(config, startup, document)
+    staged = [row for row in pending["options"] if row.get("backend_id") == "staged"]
+    assert [(row["key"], row["pending_value"]) for row in staged] == [(["kind"], "ollama")]
+    SystemConfig.model_validate(pending)
+
+    # Removing a supported managed value reports an explicit null.
+    store.patch(store.read()[0], {"server": {"web_palette": None}})
+    _, document = store.read()
+    pending = project_pending_config(config, startup, document)
+    palette = next(row for row in pending["options"] if row["key"] == ["server", "web_palette"])
+    assert palette["value"] == "brown"
+    assert palette["pending_value"] is None
+    paths = _opaque_row_paths(pending["options"])
+    assert all(backend_id not in {"quantum-future", "local"} for backend_id, _ in paths)
+
+
+def test_pending_reports_on_disk_changes_with_provenance_and_masking(tmp_path: Path) -> None:
+    """On-disk edits after startup surface as pending with source and masking."""
+    managed = tmp_path / "aodev.toml"
+    managed.write_text(
+        '[server]\nweb_palette = "brown"\n'
+        '[[backends]]\nid = "remote"\nkind = "reflection"\napi_key = "private-startup"\n',
+        encoding="utf-8",
+    )
+    startup = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    config = build_system_config(startup)
+    palette = next(o for o in config.options if o.key == ["server", "web_palette"])
+    assert (palette.value, palette.source) == ("brown", "managed")
+    stored_key = next(
+        o for o in config.options if o.backend_id == "remote" and o.key == ["api_key"]
+    )
+    assert stored_key.value == "[redacted]"
+
+    # The managed file changes after startup: one supported value, one secret,
+    # plus opaque content that must not surface anywhere in the response.
+    managed.write_text(
+        '[server]\nweb_palette = "sand"\n'
+        '[future_section]\nopaque_key = "opaque-section-value"\n'
+        '[[backends]]\nid = "quantum-future"\nkind = "quantum"\nmodel = "q-1000"\n'
+        '[[backends]]\nid = "remote"\nkind = "reflection"\napi_key = "private-second"\n',
+        encoding="utf-8",
+    )
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    _, document = store.read()
+    pending = project_pending_config(config, startup, document)
+    SystemConfig.model_validate(pending)
+    rows = _opaque_row_paths(pending["options"])
+    palette_row = next(row for row in pending["options"] if row["key"] == ["server", "web_palette"])
+    assert palette_row["value"] == "brown"
+    assert palette_row["pending_value"] == "sand"
+    assert palette_row["source"] == "managed"
+    key_row = next(row for row in pending["options"] if row["key"] == ["api_key"])
+    assert key_row["value"] == "[redacted]"
+    assert key_row["pending_value"] == "[redacted]"
+    payload = json.dumps(pending)
+    assert "private-startup" not in payload and "private-second" not in payload
+    assert "opaque-section-value" not in payload
+    assert all(backend_id != "quantum-future" for backend_id, _ in rows)

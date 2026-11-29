@@ -452,9 +452,13 @@ export interface paths {
          *     resolved value under its configuration-file key path, the winning
          *     source for each option, and runtime metadata for components disabled
          *     by a startup check. Secret values are masked before transmission.
-         *     The snapshot is captured during startup and stays stable for the
-         *     lifetime of the process. Servers advertising system-configuration-write
-         *     also return the current managed revision and any pending changes.
+         *     Only supported options are projected: an unknown section, an unknown
+         *     key in a supported section, or an unsupported backend entry never
+         *     creates an option or pending row, and its values are withheld from
+         *     responses and logs. The snapshot is captured during startup and stays
+         *     stable for the lifetime of the process. Servers advertising
+         *     system-configuration-write also return the current managed revision
+         *     and any pending changes to supported options.
          */
         get: operations["getSystemConfig"];
         put?: never;
@@ -464,7 +468,17 @@ export interface paths {
         head?: never;
         /**
          * Stage managed configuration edits for restart
-         * @description Requires system-configuration-write and a specific strong ETag issued by GET or PATCH. Updates the managed file atomically. Running values remain in effect until restart. Backend enablement is staged by backend ID and defaults to true when omitted. For file-backed Python memory, memory.path stages a database location.
+         * @description Requires system-configuration-write and a specific strong ETag issued by GET or PATCH.
+         *     Updates the managed file atomically. Running values remain in effect until restart. Backend
+         *     enablement is staged by backend ID and defaults to true when omitted.
+         *     For file-backed Python memory, memory.path stages a database location.
+         *     Writes are strict: unknown keys, unknown backend kinds, options the
+         *     entry's kind does not accept, and invalid values are rejected with
+         *     400 validation_error even when submitted as null, and edits targeting
+         *     an unsupported backend entry are rejected the same way. A rejected
+         *     patch leaves the managed file, its revision and its backups untouched.
+         *     Unrelated edits preserve unrecognized stored content in the managed
+         *     file; responses and logs omit its values.
          */
         patch: operations["patchSystemConfig"];
         trace?: never;
@@ -1941,6 +1955,7 @@ export interface components {
         /**
          * @description Sanitized startup configuration snapshot served by getSystemConfig.
          *     Running values are captured during bootstrap. Supporting servers also report pending changes.
+         *     Only supported options are projected; unknown configuration never creates an option row.
          */
         SystemConfig: {
             /** @description Managed configuration file path selected at startup. */
@@ -1983,7 +1998,7 @@ export interface components {
             /** @description Sanitized staged managed value, or explicit null for removal. Omitted when there is no pending change. */
             pending_value?: unknown;
         };
-        /** @description Partial configuration file. Null removes a managed option. Backend entries merge by id and accept only options for the resolved kind. */
+        /** @description Partial configuration file. Null removes a managed option. Backend entries merge by id and accept only options for the resolved kind. Unknown keys, unknown kinds and kind-incompatible options are rejected, including when submitted as null. */
         SystemConfigPatch: {
             storage?: {
                 path?: string | null;

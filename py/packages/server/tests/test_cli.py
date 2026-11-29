@@ -1956,7 +1956,12 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
         assert ("system-configuration-write" in capabilities) == (profile != "conformance")
         assert ("openrouter-backend" in capabilities) == (profile != "conformance")
         backends = client.get("/v1/backends").json()["backends"]
-        assert not any(backend["kind"] == "openrouter" for backend in backends)
+        # Saving startup seeds the missing kind as a disabled entry; the
+        # read-only profiles add nothing to the managed file.
+        seeds = [backend for backend in backends if backend["kind"] == "openrouter"]
+        assert [backend["id"] for backend in seeds] == (
+            ["openrouter"] if profile in {"regular", "legacy"} else []
+        )
         if profile == "legacy":
             assert any(backend["id"] == "legacy-stub" for backend in backends)
         if profile == "conformance":
@@ -1971,6 +1976,15 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
         assert (
             client.get("/v1/inventory", headers=auth).json()["memory"]["implementation"] == "sqlite"
         )
+        if profile in {"regular", "legacy"}:
+            rows = [
+                row
+                for row in client.get(url, headers=auth).json()["options"]
+                if row.get("backend_id") == "openrouter"
+            ]
+            kind = next(row for row in rows if row["key"] == ["kind"])
+            enabled = next(row for row in rows if row["key"] == ["enabled"])
+            assert (kind["value"], enabled["value"]) == ("openrouter", False)
         tag = client.get(url, headers=auth).headers["ETag"]
         response = client.patch(
             url,
@@ -1985,6 +1999,18 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
         else:
             assert response.status_code == 200, response.text
             assert response.headers["ETag"] != tag
+
+
+def test_run_is_read_only_and_adds_no_backend_seeds(tmp_path):
+    """A CLI turn resolves configuration read-only: no managed file, no seeds."""
+    log_file = tmp_path / "cli.log"
+    result = runner.invoke(
+        cli.app,
+        ["run", "hello", "--data-dir", str(tmp_path), "--log-file", str(log_file)],
+    )
+    assert result.exit_code == 0, result.output
+    assert not (tmp_path / "aodev.toml").exists()
+    assert not list(tmp_path.glob("aodev.toml.bak-*"))
 
 
 @pytest.mark.parametrize("profile", ["regular", "conformance"])
@@ -2190,3 +2216,19 @@ def test_cli_reads_server_redactions_from_shared_memory_database(tmp_path, monke
     )
     assert result.exit_code == 0, result.output
     assert "Found the shared fact." in result.stdout
+
+
+def test_run_with_inert_default_backend_requires_explicit_selection(tmp_path):
+    """An inert default ID fails through ordinary selection without rerouting."""
+    config = tmp_path / "mixed.toml"
+    config.write_text(
+        '[[backends]]\nid="stub"\nkind="stub"\nfuture_knob="x"\n'
+        '[[backends]]\nid="alt"\nkind="stub"\n',
+        encoding="utf-8",
+    )
+    db = tmp_path / "sessions.db"
+    failed = _run_cli(tmp_path, db, "run", "hello", "--config", str(config))
+    assert failed.exit_code == 2
+    assert "unknown backend id 'stub'" in failed.stderr
+    ok = _run_cli(tmp_path, db, "run", "hello", "--config", str(config), "--backend", "alt")
+    assert ok.exit_code == 0, ok.output

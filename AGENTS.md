@@ -198,8 +198,10 @@ Rules for changing the API contract:
   directory comes from --data-dir, AODEV_DATA_DIR, or ./data. The default session database is
   aodev.db, and the default memory database is memory.db.
   Regular aodev serve validates and saves file-layer settings to the managed TOML with numbered
-  prior-version backups (ten retained). Use --config-no-save for one-off inputs. Conformance mode
-  never saves. Current-directory aodev.toml discovery and AODEV_CONFIG are retired.
+  prior-version backups (ten retained); an identical restart writes nothing. Use --config-no-save for
+  one-off inputs. Conformance mode and the read-only CLI paths (run, chat, sessions, ...) resolve
+  without saving, seeding or rotating backups. Current-directory aodev.toml discovery and
+  AODEV_CONFIG are retired.
 - Backend configuration: backends are named resources defined in layered TOML files. Each
   [[backends]] entry carries an opaque `id`,
   a `kind` (`stub`, `ollama`, `llamacpp`, `apple-fm`, `reflection` or `openrouter`), an optional per-ID boolean `enabled` (defaults to true;
@@ -216,6 +218,20 @@ Rules for changing the API contract:
   catalog exposes exact model IDs, and its readiness check verifies the key and configured default
   without generating. Tool-enabled agents need a tool-capable OpenRouter model. Regular servers
   advertise `openrouter-backend` even when no OpenRouter entry is configured.
+- Tolerated unknown data and startup seeds: a file entry whose kind is unregistered, or that carries an
+  option its kind does not recognize, stays inert. The raw data survives in file layers and managed
+  writes, one safe warning per source entry names only the source, id and offending identifier, and the
+  entry never reaches the runtime registry, backend selection or System option rows; PATCH edits
+  targeting it are rejected. Regular serve with saving enabled appends, under the managed lock before
+  validation and publication, one disabled seed (id = the kind string, `enabled = false`, kind defaults
+  only) for every registered kind that no file-layer entry carries, counting disabled and inert
+  entries as represented. The seed is visible in that process (System rows with source `default`, a
+  disabled runtime state, no provider initialized and no credentials required) and reports the managed
+  source once a restart reads it back from the file; an identical restart creates no write or backup.
+  Enable a seed through the normal managed PATCH (plus any required settings) and restart; it stays
+  disabled until then, and removing the only entry of a seedable kind re-seeds it at the next saving
+  startup. Before downgrading to a binary that rejects a persisted kind or option, remove the
+  incompatible entries or restore a compatible numbered backup, accounting for edits made after it.
 - Workspace tools: an optional `[workspace] root = "/absolute/path"` in the config file enables the
   read-only `cd`, `ls`, `grep` and `read` agent tools for `run`, `chat` and the regular server. The
   root must be an absolute path to an existing directory and is resolved at startup; a relative,
@@ -639,6 +655,7 @@ CONFORMANCE_TOKEN=test-token AODEV_CONFORMANCE_MEMORY=1 uv run python scripts/co
 CONFORMANCE_TOKEN=test-token AODEV_CONFORMANCE_RESTART_CHECK=1 uv run python scripts/conformance_py.py  # Memory conformance plus HTTP persistence check across restart
 AODEV_CONFORMANCE_REFLECTION=1 uv run python scripts/conformance_py.py  # authenticated conformance with a deterministic Reflection fixture
 AODEV_CONFORMANCE_OPENROUTER=1 uv run python scripts/conformance_py.py  # OpenRouter conformance across a restart with a local fixture
+AODEV_CONFORMANCE_CONFIG_SEED=1 uv run python scripts/conformance_py.py  # tolerate-and-seed conformance on a disposable regular server with a missing kind and opaque entries
 uv run aodev run "hello"           # one turn against the default stub backend
 uv run aodev chat                  # one turn per stdin line
 uv run aodev backends list         # list configured backends (id<TAB>kind) to stderr

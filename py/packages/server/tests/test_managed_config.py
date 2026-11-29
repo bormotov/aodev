@@ -1,13 +1,20 @@
 import os
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Barrier
 
 import pytest
-from aodev_server.config import ConfigError
+from aodev_server.backends import default_registry
+from aodev_server.config import ConfigError, load_backends_from_data
 from aodev_server.config_snapshot import capture_config_snapshot_from_text
-from aodev_server.config_validation import ConfigOptionError, validate_file_options
+from aodev_server.config_validation import (
+    ConfigOptionError,
+    UnsupportedDiagnostic,
+    supported_backend_kinds,
+    validate_file_options,
+)
 from aodev_server.managed_config import (
     ManagedRevisionConflict,
     apply_managed_patch,
@@ -20,6 +27,7 @@ from aodev_server.managed_config import (
     setup_resolved_logging,
 )
 from aodev_server.managed_store import ManagedConfigurationStore
+from aodev_server.system_config import build_system_config, project_pending_config
 from loguru import logger
 
 
@@ -279,8 +287,9 @@ def test_backend_enabled_requires_a_toml_boolean(tmp_path: Path, value: str) -> 
     source.write_text(
         f'[[backends]]\nid="custom"\nkind="stub"\nenabled={value}\n', encoding="utf-8"
     )
-    with pytest.raises(ConfigError, match=r"backends\.0\.enabled"):
+    with pytest.raises(ConfigError, match=r"backends\.custom\.enabled") as excinfo:
         resolve_configuration(config_paths=[source], cwd=tmp_path)
+    assert str(source) in str(excinfo.value)
 
 
 def test_duplicate_backend_ids_in_one_source_are_rejected(tmp_path: Path) -> None:
@@ -293,14 +302,12 @@ def test_duplicate_backend_ids_in_one_source_are_rejected(tmp_path: Path) -> Non
         resolve_configuration(config_paths=[source], cwd=tmp_path)
 
 
-def test_invalid_backend_values_and_unknown_kind_are_rejected(tmp_path: Path) -> None:
+def test_invalid_known_backend_value_is_rejected_with_source(tmp_path: Path) -> None:
     source = tmp_path / "invalid-backend.toml"
     source.write_text('[[backends]]\nid="local"\nkind="stub"\nname=4\n', encoding="utf-8")
-    with pytest.raises(ConfigError, match="name"):
+    with pytest.raises(ConfigError, match="name") as excinfo:
         resolve_configuration(config_paths=[source], cwd=tmp_path)
-    source.write_text('[[backends]]\nid="local"\nkind="unknown"\n', encoding="utf-8")
-    with pytest.raises(ConfigError, match="unknown kind"):
-        resolve_configuration(config_paths=[source], cwd=tmp_path)
+    assert str(source) in str(excinfo.value)
 
 
 def test_backend_secret_reference_is_validated_without_logging_value(tmp_path: Path) -> None:
@@ -852,3 +859,692 @@ def test_managed_patch_stages_and_removes_repetition_thresholds(tmp_path: Path) 
         assert restarted.get("repetition_detection", "repeat_count") == expected
         assert startup.get("repetition_detection", "repeat_count") == 8
     assert "repeat_count" not in store.read()[1].get("repetition_detection", {})
+
+
+# Opaque fixture content shared by the raw-preservation checks below: one entry
+# with an unregistered kind, one known-kind entry with an unrecognized option,
+# and unknown configuration outside the backend array. These mirror the managed
+# file of the documented config-seed conformance fixture.
+_OPAQUE_MANAGED_FIXTURE = """\
+[future_section]
+opaque_key = "opaque-section-value"
+
+[server]
+future_option = "opaque-server-value"
+
+[[backends]]
+id = "quantum-future"
+kind = "quantum"
+model = "q-1000"
+
+[[backends]]
+id = "ollama-future"
+kind = "ollama"
+base_url = "http://localhost:21434"
+future_knob = "opaque-knob-value"
+"""
+
+
+def _assert_opaque_content_preserved(managed: Path) -> dict:
+    saved = tomllib.loads(managed.read_text(encoding="utf-8"))
+    entries = {entry["id"]: entry for entry in saved.get("backends", [])}
+    assert entries["quantum-future"]["kind"] == "quantum"
+    assert entries["quantum-future"]["model"] == "q-1000"
+    assert entries["ollama-future"]["future_knob"] == "opaque-knob-value"
+    assert entries["ollama-future"]["base_url"] == "http://localhost:21434"
+    assert saved["future_section"] == {"opaque_key": "opaque-section-value"}
+    assert saved["server"]["future_option"] == "opaque-server-value"
+    return saved
+
+
+def test_unsupported_backend_content_survives_startup_save(tmp_path: Path) -> None:
+    """Regular startup saves retain unsupported entries and unknown keys raw."""
+    managed = tmp_path / "aodev.toml"
+    managed.write_text(_OPAQUE_MANAGED_FIXTURE, encoding="utf-8")
+    resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    _assert_opaque_content_preserved(managed)
+
+
+def test_unrelated_managed_write_preserves_unsupported_content(tmp_path: Path) -> None:
+    """A managed write to a supported option keeps opaque content raw."""
+    managed = tmp_path / "aodev.toml"
+    managed.write_text(_OPAQUE_MANAGED_FIXTURE, encoding="utf-8")
+    startup = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    revision, _ = store.read()
+    result = store.patch(revision, {"server": {"web_palette": "brown"}})
+    assert result.changes
+    saved = _assert_opaque_content_preserved(managed)
+    assert saved["server"]["web_palette"] == "brown"
+
+
+def test_managed_read_tolerates_stored_unknown_data(tmp_path: Path) -> None:
+    """Reads expose the raw stored document, opaque entries and keys included."""
+    managed = tmp_path / "aodev.toml"
+    managed.write_text(_OPAQUE_MANAGED_FIXTURE, encoding="utf-8")
+    startup = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    tag, document = store.read()
+    assert tag
+    entries = {entry["id"]: entry for entry in document["backends"]}
+    assert entries["quantum-future"] == {
+        "id": "quantum-future",
+        "kind": "quantum",
+        "model": "q-1000",
+    }
+    assert entries["ollama-future"]["future_knob"] == "opaque-knob-value"
+    assert document["future_section"] == {"opaque_key": "opaque-section-value"}
+    assert document["server"]["future_option"] == "opaque-server-value"
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"backends": [{"id": "quantum-future", "model": "changed"}]},
+        {"backends": [{"id": "quantum-future", "enabled": False}]},
+        {"backends": [{"id": "ollama-future", "enabled": None}]},
+        {"backends": [{"id": "ollama-future", "base_url": "http://elsewhere:11434"}]},
+    ],
+)
+def test_patch_rejects_edits_targeting_inert_entries(tmp_path: Path, edits: dict) -> None:
+    """Replace, enable, update or remove attempts on an inert entry all fail."""
+    managed = tmp_path / "aodev.toml"
+    managed.write_text(_OPAQUE_MANAGED_FIXTURE, encoding="utf-8")
+    startup = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    tag, _ = store.read()
+    content = managed.read_bytes()
+    backups = sorted(tmp_path.glob("aodev.toml.bak-*"))
+    with pytest.raises(ConfigOptionError, match="unsupported backend entry") as excinfo:
+        store.patch(tag, edits)
+    assert "future" in excinfo.value.option
+    # The rejected patch changes nothing on disk or in the revision.
+    assert managed.read_bytes() == content
+    assert store.read()[0] == tag
+    assert sorted(tmp_path.glob("aodev.toml.bak-*")) == backups
+
+
+@pytest.mark.parametrize(
+    ("edits", "option"),
+    [
+        ({"backends": [{"id": "ollama-local", "n_ctx": 4096}]}, "backends.ollama-local.n_ctx"),
+        ({"backends": [{"id": "ollama-local", "n_ctx": None}]}, "backends.ollama-local.n_ctx"),
+        ({"backends": [{"id": "stub", "base_url": None}]}, "backends.stub.base_url"),
+        ({"backends": [{"id": "apple-fm", "keep_alive": "5m"}]}, "backends.apple-fm.keep_alive"),
+        ({"backends": [{"id": "llamacpp-local", "options": {"a": 1}}]}, "backends.llamacpp-local"),
+    ],
+)
+def test_patch_strictly_validates_submitted_keys_by_kind(
+    tmp_path: Path, edits: dict, option: str
+) -> None:
+    """Keys the effective kind does not accept fail, null removals included."""
+    startup = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    tag, _ = store.read()
+    content = startup.managed_path.read_bytes()
+    with pytest.raises(ConfigError, match=option):
+        store.patch(tag, edits)
+    assert startup.managed_path.read_bytes() == content
+    assert store.read()[0] == tag
+    assert not list(tmp_path.glob("aodev.toml.bak-*"))
+
+
+def test_patch_null_removal_of_a_kind_compatible_option_succeeds(tmp_path: Path) -> None:
+    """A null removal the entry's kind accepts still drops the stored value."""
+    startup = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    tag, _ = store.read()
+    result = store.patch(tag, {"backends": [{"id": "llamacpp-local", "n_ctx": None}]})
+    assert [change.path for change in result.changes] == [("backends", "llamacpp-local", "n_ctx")]
+    stored = {entry["id"]: entry for entry in store.read()[1]["backends"]}
+    assert "n_ctx" not in stored["llamacpp-local"]
+    restarted = resolve_configuration(data_dir=tmp_path, environ={})
+    entry = next(e for e in restarted.get("backends") if e["id"] == "llamacpp-local")
+    # The managed value is gone; the code default wins again after restart.
+    assert restarted.source("backends", "llamacpp-local", "n_ctx") == "built-in default"
+    assert entry["n_ctx"] == 4096
+
+
+def test_rejected_and_noop_patches_preserve_file_revision_and_backups(tmp_path: Path) -> None:
+    """Rejected and no-op writes leave the file, revision and backup set alone."""
+    managed = tmp_path / "aodev.toml"
+    managed.write_text(_OPAQUE_MANAGED_FIXTURE, encoding="utf-8")
+    startup = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    tag, _ = store.read()
+    valid = store.patch(tag, {"server": {"web_palette": "sand"}})
+    assert valid.publication.outcome == "committed"
+    content = managed.read_bytes()
+    backups = sorted(tmp_path.glob("aodev.toml.bak-*"))
+    assert backups  # the valid patch rotated one prior version
+
+    for rejected in (
+        {"backends": [{"id": "quantum-future", "enabled": False}]},
+        {"backends": [{"id": "ollama-local", "n_ctx": None}]},
+        {"server": {"web_palette": "unknown-palette"}},
+    ):
+        with pytest.raises(ConfigError):
+            store.patch(valid.etag, rejected)
+        assert managed.read_bytes() == content
+        assert store.read()[0] == valid.etag
+        assert sorted(tmp_path.glob("aodev.toml.bak-*")) == backups
+    _assert_opaque_content_preserved(managed)
+
+    # A patch that changes nothing is reported as skipped with no new backup.
+    noop = store.patch(valid.etag, {"server": {"web_palette": "sand"}})
+    assert noop.etag == valid.etag
+    assert noop.publication.outcome == "skipped"
+    assert noop.changes == ()
+    assert managed.read_bytes() == content
+    assert sorted(tmp_path.glob("aodev.toml.bak-*")) == backups
+
+
+# File classification: unsupported kinds and options stay inert with one safe
+# warning per source entry, while shape, identity and recognized values keep
+# failing startup with source-aware errors.
+
+
+def test_unknown_kind_is_tolerated_and_inert(tmp_path: Path) -> None:
+    """An unregistered kind stays inert and warns once for the kind."""
+    source = tmp_path / "future.toml"
+    source.write_text(
+        '[[backends]]\nid="future"\nkind="quantum"\nmodel="q-1000"\n', encoding="utf-8"
+    )
+    resolved = resolve_configuration(config_paths=[source], cwd=tmp_path)
+    assert "future" not in {entry["id"] for entry in resolved.get("backends")}
+    raw = {entry["id"]: entry for entry in resolved.file_values["backends"]}
+    assert raw["future"] == {"id": "future", "kind": "quantum", "model": "q-1000"}
+    assert resolved.unsupported == (UnsupportedDiagnostic(str(source), "future", "quantum", True),)
+
+
+def test_unknown_option_makes_entry_inert_with_one_warning_per_source(tmp_path: Path) -> None:
+    first = tmp_path / "first.toml"
+    second = tmp_path / "second.toml"
+    first.write_text(
+        '[[backends]]\nid="local"\nkind="stub"\nfuture_knob="hidden-1"\n', encoding="utf-8"
+    )
+    second.write_text('[[backends]]\nid="local"\nfuture_knob="hidden-2"\n', encoding="utf-8")
+    resolved = resolve_configuration(config_paths=[first, second], cwd=tmp_path)
+    assert "local" not in {entry["id"] for entry in resolved.get("backends")}
+    raw = {entry["id"]: entry for entry in resolved.file_values["backends"]}
+    assert raw["local"]["future_knob"] == "hidden-2"  # later layer wins by precedence
+    assert resolved.unsupported == (
+        UnsupportedDiagnostic(str(first), "local", "future_knob", False),
+        UnsupportedDiagnostic(str(second), "local", "future_knob", False),
+    )
+
+
+def test_unknown_data_is_tolerated_from_managed_and_explicit_sources(tmp_path: Path) -> None:
+    managed = tmp_path / "aodev.toml"
+    managed.write_text(
+        '[future_section]\nopaque_key = "from-managed"\n'
+        '[[backends]]\nid="managed-future"\nkind="quantum"\nmodel="q-1000"\n',
+        encoding="utf-8",
+    )
+    explicit = tmp_path / "explicit.toml"
+    explicit.write_text(
+        '[server]\nfuture_option = "from-explicit"\n'
+        '[[backends]]\nid="explicit-future"\nkind="ollama"\nfuture_knob="knob"\n',
+        encoding="utf-8",
+    )
+    resolved = resolve_and_save_configuration(
+        data_dir=tmp_path, config_paths=[explicit], environ={}
+    )
+    ids = {entry["id"] for entry in resolved.get("backends")}
+    assert "managed-future" not in ids
+    assert "explicit-future" not in ids
+    raw = {entry["id"]: entry for entry in resolved.file_values["backends"]}
+    assert raw["managed-future"]["model"] == "q-1000"
+    assert raw["explicit-future"]["future_knob"] == "knob"
+    assert resolved.file_values["future_section"]["opaque_key"] == "from-managed"
+    assert resolved.file_values["server"]["future_option"] == "from-explicit"
+    assert resolved.unsupported == (
+        UnsupportedDiagnostic(str(managed), "managed-future", "quantum", True),
+        UnsupportedDiagnostic(str(explicit), "explicit-future", "future_knob", False),
+    )
+
+
+def test_partial_entries_classify_under_inherited_kind(tmp_path: Path) -> None:
+    first = tmp_path / "first.toml"
+    second = tmp_path / "second.toml"
+    first.write_text('[[backends]]\nid="local"\nkind="quantum"\n', encoding="utf-8")
+    second.write_text('[[backends]]\nid="local"\nmodel="m"\n', encoding="utf-8")
+    resolved = resolve_configuration(config_paths=[first, second], cwd=tmp_path)
+    assert "local" not in {entry["id"] for entry in resolved.get("backends")}
+    assert resolved.unsupported == (
+        UnsupportedDiagnostic(str(first), "local", "quantum", True),
+        UnsupportedDiagnostic(str(second), "local", "quantum", True),
+    )
+
+
+def test_kind_change_resets_recognized_settings_and_retains_unrecognized(
+    tmp_path: Path,
+) -> None:
+    first = tmp_path / "first.toml"
+    second = tmp_path / "second.toml"
+    first.write_text(
+        '[[backends]]\nid="local"\nkind="stub"\nname="label"\nthink=true\nfuture_knob="keep"\n',
+        encoding="utf-8",
+    )
+    second.write_text('[[backends]]\nid="local"\nkind="ollama"\n', encoding="utf-8")
+    resolved = resolve_configuration(config_paths=[first, second], cwd=tmp_path)
+    raw = {entry["id"]: entry for entry in resolved.file_values["backends"]}
+    entry = raw["local"]
+    assert entry["kind"] == "ollama"
+    assert "name" not in entry  # recognized for the previous kind: reset
+    assert entry["think"] is True  # unrecognized before: retained
+    assert entry["future_knob"] == "keep"
+    assert "local" not in {item["id"] for item in resolved.get("backends")}  # still inert
+    # Retained leaves keep their provenance from the layer that set them.
+    assert resolved.source("backends", "local", "think") == str(first)
+    assert resolved.source("backends", "local", "base_url") == "built-in default"
+
+
+def test_kind_change_reclassifies_retained_values_under_the_new_kind(tmp_path: Path) -> None:
+    first = tmp_path / "first.toml"
+    second = tmp_path / "second.toml"
+    first.write_text(
+        '[[backends]]\nid="local"\nkind="stub"\nn_ctx=128\nstale="x"\nfuture_knob="keep"\n'
+        '[[backends]]\nid="clean"\nkind="stub"\nn_ctx=256\n',
+        encoding="utf-8",
+    )
+    second.write_text(
+        '[[backends]]\nid="local"\nkind="llamacpp"\nfuture_knob="override"\n'
+        '[[backends]]\nid="clean"\nkind="llamacpp"\n',
+        encoding="utf-8",
+    )
+    resolved = resolve_configuration(config_paths=[first, second], cwd=tmp_path)
+    raw = {entry["id"]: entry for entry in resolved.file_values["backends"]}
+    assert raw["local"]["n_ctx"] == 128  # retained and now recognized for llamacpp
+    assert raw["local"]["stale"] == "x"
+    assert raw["local"]["future_knob"] == "override"  # unless the later layer supplies it
+    effective = {entry["id"]: entry for entry in resolved.get("backends")}
+    assert effective["clean"]["n_ctx"] == 256  # recognized data survives the change
+    assert resolved.source("backends", "clean", "n_ctx") == str(first)
+
+
+def test_opaque_toml_values_are_tolerated_and_preserved(tmp_path: Path) -> None:
+    source = tmp_path / "opaque.toml"
+    source.write_text(
+        '[[backends]]\nid="local"\nkind="stub"\n'
+        "when = 2026-01-02T03:04:05Z\n"
+        'table = { nested = "value" }\n'
+        "list = [1, 2, 3]\n",
+        encoding="utf-8",
+    )
+    resolved = resolve_configuration(config_paths=[source], cwd=tmp_path)
+    assert "local" not in {entry["id"] for entry in resolved.get("backends")}
+    raw = {entry["id"]: entry for entry in resolved.file_values["backends"]}
+    assert raw["local"]["when"] == datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert raw["local"]["table"] == {"nested": "value"}
+    assert raw["local"]["list"] == [1, 2, 3]
+    assert [item.identifier for item in resolved.unsupported] == ["when", "table", "list"]
+
+
+def test_malformed_identity_and_missing_kind_are_rejected(tmp_path: Path) -> None:
+    source = tmp_path / "identity.toml"
+    source.write_text('[[backends]]\nid="bad id!"\nkind="stub"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="malformed 'id'"):
+        resolve_configuration(config_paths=[source], cwd=tmp_path)
+    source.write_text('[[backends]]\nkind="stub"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="non-empty string 'id'"):
+        resolve_configuration(config_paths=[source], cwd=tmp_path)
+    source.write_text('[[backends]]\nid="fresh"\n', encoding="utf-8")
+    with pytest.raises(ConfigOptionError, match="required option"):
+        resolve_configuration(config_paths=[source], cwd=tmp_path)
+    source.write_text('[[backends]]\nid="local"\nkind=7\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="invalid 'kind'"):
+        resolve_configuration(config_paths=[source], cwd=tmp_path)
+
+
+def test_recognized_values_and_credentials_checked_even_when_inert(tmp_path: Path) -> None:
+    source = tmp_path / "mixed.toml"
+    source.write_text(
+        '[[backends]]\nid="local"\nkind="stub"\nname=4\nfuture_knob="x"\n', encoding="utf-8"
+    )
+    with pytest.raises(ConfigError, match="name") as excinfo:
+        resolve_configuration(config_paths=[source], cwd=tmp_path)
+    assert str(source) in str(excinfo.value)
+    source.write_text(
+        '[[backends]]\nid="remote"\nkind="ollama"\nfuture_knob="x"\napi_key_env="SERVICE_KEY"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="SERVICE_KEY"):
+        resolve_configuration(config_paths=[source], environ={}, cwd=tmp_path)
+
+
+def test_inert_entries_are_omitted_from_effective_values_and_audit(tmp_path: Path) -> None:
+    source = tmp_path / "mixed.toml"
+    source.write_text(
+        '[[backends]]\nid="local"\nkind="stub"\nfuture_knob="knob-secret"\n',
+        encoding="utf-8",
+    )
+    resolved = resolve_configuration(config_paths=[source], cwd=tmp_path)
+    assert "local" not in {entry["id"] for entry in resolved.get("backends")}
+    assert "local" in {entry["id"] for entry in resolved.file_values["backends"]}
+    # Per-option provenance survives; audit changes carry no inert paths.
+    assert resolved.source("backends", "local", "future_knob") == str(source)
+    assert all(
+        not (len(change.path) > 1 and change.path[:2] == ("backends", "local"))
+        for change in resolved.changes
+    )
+
+
+def test_unsupported_warnings_replay_safe_and_mask_logs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "future.toml"
+    source.write_text(
+        '[future_section]\nopaque_key = "section-secret"\n'
+        '[[backends]]\nid="future"\nkind="quantum"\nmodel="q-secret"\n'
+        '[[backends]]\nid="local"\nkind="stub"\nfuture_knob="knob-secret"\n',
+        encoding="utf-8",
+    )
+    resolved = resolve_configuration(config_paths=[source], cwd=tmp_path)
+    logs: list[str] = []
+    sink_id = logger.add(lambda message: logs.append(str(message)), level="DEBUG")
+    try:
+        replay_configuration_logs(resolved)
+    finally:
+        logger.remove(sink_id)
+    joined = "".join(logs)
+    warnings = [line for line in logs if "config unsupported backend" in line]
+    assert len(warnings) == 2  # one kind and one option, once per source entry
+    kind_warning = next(line for line in warnings if 'kind="quantum"' in line)
+    option_warning = next(line for line in warnings if 'option="future_knob"' in line)
+    assert f"source={source}" in kind_warning
+    assert 'id="future"' in kind_warning
+    assert f"source={source}" in option_warning
+    assert 'id="local"' in option_warning
+    # Unsupported values stay out of the logs entirely.
+    for secret in ("q-secret", "knob-secret", "section-secret"):
+        assert secret not in joined
+    assert capsys.readouterr().out == ""
+
+
+# Startup seeding: regular writable startup appends one disabled entry for
+# each registered kind the merged file layers do not represent, inside the
+# existing managed lock, before validation and publication.
+
+
+def _stored_backends(managed: Path) -> dict[str, dict]:
+    saved = tomllib.loads(managed.read_text(encoding="utf-8"))
+    return {entry["id"]: entry for entry in saved.get("backends", [])}
+
+
+def test_startup_seeds_every_registered_kind(tmp_path: Path) -> None:
+    """Every registered kind is represented after a saving startup; seeds are disabled."""
+    baseline = resolve_configuration(data_dir=tmp_path, environ={})
+    default_kinds = {entry["kind"] for entry in baseline.get("backends")}
+    managed = tmp_path / "aodev.toml"
+    assert not managed.exists()
+
+    resolved = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    stored = _stored_backends(managed)
+    seed_kinds = set(supported_backend_kinds()) - default_kinds
+    for kind in supported_backend_kinds():
+        matching = [entry for entry in stored.values() if entry["kind"] == kind]
+        assert matching, f"no entry represents {kind!r}"
+        if kind not in seed_kinds:
+            continue
+        # Deterministic seed: the kind string as id, disabled, kind defaults only.
+        assert [entry["id"] for entry in matching] == [kind]
+        assert matching[0]["enabled"] is False
+        # Visible in this process's snapshot with default provenance on insertion.
+        assert resolved.source("backends", kind, "enabled") == "built-in default"
+        runtime = {entry["id"]: entry for entry in resolved.get("backends")}
+        assert runtime[kind]["enabled"] is False
+    # Seeds are appended in stable kind order.
+    seed_ids = [entry["id"] for entry in stored.values() if entry["kind"] in seed_kinds]
+    assert seed_ids == sorted(seed_ids)
+
+
+def test_existing_and_inert_entries_suppress_seeds(tmp_path: Path) -> None:
+    """Represented kinds count disabled and inert entries; unknown kinds seed nothing."""
+    managed = tmp_path / "aodev.toml"
+    managed.write_text(
+        '[[backends]]\nid = "refl-a"\nkind = "reflection"\nenabled = false\n'
+        '[[backends]]\nid = "refl-inert"\nkind = "reflection"\nenabled = false\n'
+        'future_knob = "opaque"\n'
+        '[[backends]]\nid = "or-a"\nkind = "openrouter"\nenabled = false\n'
+        '[[backends]]\nid = "future"\nkind = "quantum"\nmodel = "q-1000"\n',
+        encoding="utf-8",
+    )
+    resolved = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    stored = _stored_backends(managed)
+    assert set(stored) == {
+        "stub",
+        "ollama-local",
+        "llamacpp-local",
+        "apple-fm",
+        "refl-a",
+        "refl-inert",
+        "or-a",
+        "future",
+    }
+    assert stored["refl-inert"]["future_knob"] == "opaque"
+    runtime_ids = {entry["id"] for entry in resolved.get("backends")}
+    # Inert entries still suppress a seed for their kind but stay out of runtime.
+    assert "refl-inert" not in runtime_ids
+    assert "refl-a" in runtime_ids
+
+
+def test_seed_id_collision_is_deterministic_and_reused(tmp_path: Path) -> None:
+    """An occupied preferred id is skipped; the next identical startup reuses the seed."""
+    managed = tmp_path / "aodev.toml"
+    managed.write_text(
+        '[[backends]]\nid = "openrouter"\nkind = "reflection"\nenabled = false\n'
+        '[[backends]]\nid = "reflection"\nkind = "reflection"\nenabled = false\n',
+        encoding="utf-8",
+    )
+    resolved = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    stored = _stored_backends(managed)
+    assert stored["openrouter"]["kind"] == "reflection"  # occupant intact
+    seed = stored.get("openrouter-2")
+    assert seed is not None
+    assert (seed["kind"], seed["enabled"]) == ("openrouter", False)
+    assert resolved.source("backends", "openrouter-2", "enabled") == "built-in default"
+
+    content = managed.read_bytes()
+    backups = sorted(tmp_path.glob("aodev.toml.bak-*"))
+    again = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    assert managed.read_bytes() == content
+    assert sorted(tmp_path.glob("aodev.toml.bak-*")) == backups
+    assert again.source("backends", "openrouter-2", "enabled") == str(managed)
+    assert "openrouter-2" in {entry["id"] for entry in again.get("backends")}
+
+
+def test_seeding_an_existing_managed_file_rotates_one_backup(tmp_path: Path) -> None:
+    """Seeds use the normal atomic publication: one backup, none on an identical restart."""
+    managed = tmp_path / "aodev.toml"
+    managed.write_text('[server]\nweb_palette = "brown"\n', encoding="utf-8")
+    resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    backups = sorted(tmp_path.glob("aodev.toml.bak-*"))
+    assert len(backups) == 1
+    previous = tomllib.loads(backups[0].read_text(encoding="utf-8"))
+    assert previous == {"server": {"web_palette": "brown"}}  # pre-seed content
+    stored = _stored_backends(managed)
+    assert stored["openrouter"]["enabled"] is False
+
+    content = managed.read_bytes()
+    resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    assert managed.read_bytes() == content
+    assert sorted(tmp_path.glob("aodev.toml.bak-*")) == backups
+
+
+def test_restart_reports_seed_from_managed_without_new_write(tmp_path: Path) -> None:
+    """After restart the seed reports managed provenance with no pending rows or write."""
+    managed = tmp_path / "aodev.toml"
+    resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    content = managed.read_bytes()
+    backups = sorted(tmp_path.glob("aodev.toml.bak-*"))
+
+    restarted = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    for kind in ("reflection", "openrouter"):
+        assert restarted.source("backends", kind, "kind") == str(managed)
+        assert restarted.source("backends", kind, "enabled") == str(managed)
+    assert managed.read_bytes() == content
+    assert sorted(tmp_path.glob("aodev.toml.bak-*")) == backups
+
+    config = build_system_config(restarted)
+    kind_row = next(
+        option
+        for option in config.options
+        if option.backend_id == "openrouter" and option.key == ["kind"]
+    )
+    enabled_row = next(
+        option
+        for option in config.options
+        if option.backend_id == "openrouter" and option.key == ["enabled"]
+    )
+    assert (kind_row.value, kind_row.source) == ("openrouter", "managed")
+    assert (enabled_row.value, enabled_row.source) == (False, "managed")
+    store = ManagedConfigurationStore(restarted, read_only=False, auth_enabled=True)
+    _, document = store.read()
+    pending = project_pending_config(config, restarted, document)
+    for row in pending["options"]:
+        if row.get("backend_id") in {"reflection", "openrouter"}:
+            assert "pending_value" not in row
+
+
+# 4.2: publication rules and the paths that must not seed.
+
+
+def test_startup_publication_failure_leaves_the_file_intact(tmp_path: Path, monkeypatch) -> None:
+    from aodev_server import managed_config
+
+    managed = tmp_path / "aodev.toml"
+    managed.write_text('[server]\nweb_palette = "brown"\n', encoding="utf-8")
+    content = managed.read_bytes()
+    real_replace = managed_config.os.replace
+
+    def fail_replace(source, destination) -> None:
+        if Path(destination) == managed:
+            raise OSError("injected startup publication failure")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(managed_config.os, "replace", fail_replace)
+    with pytest.raises(ConfigError, match="injected startup publication failure"):
+        resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    monkeypatch.undo()
+    assert managed.read_bytes() == content
+    assert not list(tmp_path.glob("aodev.toml.bak-*"))
+    assert not list(tmp_path.glob(".aodev-config-*"))
+
+
+def test_startup_saves_rotate_the_backup_set(tmp_path: Path) -> None:
+    """Repeated saving startups keep the most recent ten previous versions."""
+    extra = tmp_path / "extra.toml"
+    for port in range(8100, 8112):
+        extra.write_text(f"[server]\nport = {port}\n", encoding="utf-8")
+        resolve_and_save_configuration(data_dir=tmp_path, config_paths=[extra], environ={})
+    backups = sorted(tmp_path.glob("aodev.toml.bak-*"))
+    assert len(backups) == 10
+    ports = {
+        tomllib.loads(backup.read_text(encoding="utf-8"))["server"]["port"] for backup in backups
+    }
+    assert ports == set(range(8101, 8111))
+
+
+def test_no_save_startup_adds_no_seeds_or_managed_file(tmp_path: Path) -> None:
+    captured: dict = {}
+    resolved = resolve_and_save_configuration(
+        data_dir=tmp_path,
+        environ={},
+        no_save=True,
+        validate=lambda current: captured.update(resolved=current),
+    )
+    assert captured["resolved"] is resolved
+    assert not (tmp_path / "aodev.toml").exists()
+    assert not list(tmp_path.glob("aodev.toml.bak-*"))
+    kinds = {entry["kind"] for entry in resolved.get("backends")}
+    assert "reflection" not in kinds and "openrouter" not in kinds
+
+
+def test_read_only_resolution_adds_no_seeds(tmp_path: Path) -> None:
+    """Conformance startup and read-only CLI paths share the seeding-free resolver."""
+    resolved = resolve_configuration(data_dir=tmp_path, environ={})
+    kinds = {entry["kind"] for entry in resolved.get("backends")}
+    assert "reflection" not in kinds and "openrouter" not in kinds
+    assert not (tmp_path / "aodev.toml").exists()
+
+
+def test_startup_initializes_no_provider_for_a_disabled_seed(tmp_path: Path) -> None:
+    resolved = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    built: list[str] = []
+    registry = default_registry()
+
+    class RecordingRegistry:
+        def build(self, config):
+            built.append(config.id)
+            return registry.build(config)
+
+    loaded = load_backends_from_data(resolved.values, registry=RecordingRegistry())
+    assert "reflection" not in built and "openrouter" not in built
+    for seed in ("reflection", "openrouter"):
+        backend = loaded.backends[seed]
+        assert getattr(backend, "_disabled_reason", None), seed
+
+
+def test_staged_enablement_of_a_seed_applies_after_restart(tmp_path: Path) -> None:
+    managed = tmp_path / "aodev.toml"
+    startup = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    runtime = {entry["id"]: entry for entry in startup.get("backends")}
+    assert runtime["reflection"]["enabled"] is False
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    tag, _ = store.read()
+    result = store.patch(
+        tag,
+        {"backends": [{"id": "reflection", "enabled": True, "api_key": "seed-stage-key"}]},
+    )
+    assert result.changes
+    stored = _stored_backends(managed)
+    assert stored["reflection"]["enabled"] is True
+    assert stored["reflection"]["api_key"] == "seed-stage-key"
+    # The running process keeps the disabled seed until restart.
+    runtime = {entry["id"]: entry for entry in startup.get("backends")}
+    assert runtime["reflection"]["enabled"] is False
+
+    restarted = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    entry = {e["id"]: e for e in restarted.get("backends")}["reflection"]
+    assert entry["enabled"] is True
+    assert entry["api_key"] == "seed-stage-key"
+    loaded = load_backends_from_data(restarted.values)
+    backend = loaded.backends["reflection"]
+    assert getattr(backend, "_disabled_reason", None) is None  # provider initialized
+
+
+def test_removing_the_only_entry_of_a_seedable_kind_reseeds(tmp_path: Path) -> None:
+    managed = tmp_path / "aodev.toml"
+    startup = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    store = ManagedConfigurationStore(startup, read_only=False, auth_enabled=True)
+    tag, _ = store.read()
+    removal = store.patch(
+        tag,
+        {
+            "backends": [
+                {
+                    "id": "reflection",
+                    "kind": None,
+                    "enabled": None,
+                    "model": None,
+                    "connect_timeout": None,
+                    "read_timeout": None,
+                    "api_key": None,
+                    "api_key_env": None,
+                }
+            ]
+        },
+    )
+    assert removal.changes
+    stored = _stored_backends(managed)
+    assert "reflection" not in stored
+
+    restarted = resolve_and_save_configuration(data_dir=tmp_path, environ={})
+    entry = {e["id"]: e for e in restarted.get("backends")}["reflection"]
+    assert entry["enabled"] is False
+    stored = _stored_backends(managed)
+    assert (stored["reflection"]["kind"], stored["reflection"]["enabled"]) == (
+        "reflection",
+        False,
+    )

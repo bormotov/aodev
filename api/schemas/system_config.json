@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://aodev.dev/schemas/system_config.json",
   "title": "SystemConfig",
-  "description": "Sanitized startup configuration snapshot served by getSystemConfig.",
+  "description": "Sanitized startup configuration snapshot served by getSystemConfig. Running values are captured during bootstrap. Supporting servers also report pending changes. Only supported options are projected; unknown configuration never creates an option row.",
   "type": "object",
   "required": ["managed_path", "options"],
   "properties": {

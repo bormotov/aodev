@@ -8,6 +8,7 @@ import os
 import re
 import stat
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -50,12 +51,33 @@ _BACKEND_FIELDS = {
     "openrouter": HOSTED_CHAT_KEYS,
 }
 _BACKEND_OPTIONS = frozenset().union(*_BACKEND_FIELDS.values(), {"kind", "enabled"})
+_BACKEND_COMMON_FIELDS = frozenset({"id", "kind", "enabled"})
+_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+@dataclass(frozen=True, slots=True)
+class UnsupportedDiagnostic:
+    """One unknown backend kind or option recorded for one source entry."""
+
+    source: str
+    """Absolute path of the file layer the entry was read from."""
+
+    backend_id: str
+    """Opaque backend identifier of the offending entry."""
+
+    identifier: str
+    """The offending kind or option name, never a parameter value."""
+
+    is_kind: bool
+    """True when ``identifier`` is an unregistered kind, else an unknown option."""
 
 
 class ConfigOptionError(ConfigError):
     """An invalid option with a location safe to include in a problem."""
 
-    def __init__(self, path: tuple[str | int, ...], reason: str) -> None:
+    def __init__(
+        self, path: tuple[str | int, ...], reason: str, *, source: str | None = None
+    ) -> None:
         self.option = (
             ".".join(
                 str(part) if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(part)) else "?"
@@ -64,13 +86,55 @@ class ConfigOptionError(ConfigError):
             or "configuration"
         )
         separator = " " if reason.startswith("must ") else ": "
-        super().__init__(f"{self.option}{separator}{reason}")
+        prefix = f"{source}: " if source else ""
+        super().__init__(f"{prefix}{self.option}{separator}{reason}")
 
 
 def is_known_option(path: tuple[str, ...]) -> bool:
     if path[0] == "backends":
         return len(path) == 3 and path[2] in _BACKEND_OPTIONS
     return len(path) == 2 and path[1] in _FILE_FIELDS.get(path[0], {})
+
+
+def backend_option_fields(kind: Any) -> frozenset[str] | None:
+    """Recognized option names for a registered kind; None when unregistered."""
+    return _BACKEND_FIELDS.get(kind) if isinstance(kind, str) else None
+
+
+def supported_backend_kinds() -> tuple[str, ...]:
+    """Registered backend kinds in stable order.
+
+    This is the same metadata validation and loading use to recognize an
+    entry's options, so every consumer agrees on which kinds this binary
+    supports (for example, startup seeding).
+    """
+    return tuple(sorted(_BACKEND_FIELDS))
+
+
+def entry_offenses(entry: Mapping[str, Any]) -> tuple[tuple[bool, str], ...]:
+    """Offending identifiers for one backend entry under its resolved kind.
+
+    Returns one ``(is_kind, identifier)`` offense for an unregistered kind,
+    otherwise one offense per option name unrecognized for the kind. Wrong-kind
+    options are unrecognized even when another kind accepts the same name.
+    Parameter values are never part of the result. Common fields (``id``,
+    ``kind`` and ``enabled``) are recognized for every kind.
+    """
+    kind = entry.get("kind")
+    fields = backend_option_fields(kind)
+    if fields is None:
+        return ((True, str(kind)),)
+    offenses: list[tuple[bool, str]] = []
+    for name in entry:
+        if name in _BACKEND_COMMON_FIELDS or name in fields:
+            continue
+        offenses.append((False, str(name)))
+    return tuple(offenses)
+
+
+def is_supported_backend(entry: Mapping[str, Any]) -> bool:
+    """Whether this binary can use the entry: a registered kind with no unknown options."""
+    return not entry_offenses(entry)
 
 
 def supported_option_paths(data: Mapping[str, Any]) -> Iterator[tuple[str, ...]]:
@@ -82,6 +146,31 @@ def supported_option_paths(data: Mapping[str, Any]) -> Iterator[tuple[str, ...]]
         yield "backends", entry["id"], "enabled"
         for field in sorted(_BACKEND_FIELDS.get(entry["kind"], ())):
             yield "backends", entry["id"], field
+
+
+def is_supported_option_path(path: tuple[str, ...], data: Mapping[str, Any]) -> bool:
+    """Whether one leaf path is a supported option of this configuration document.
+
+    Known keys in known sections always qualify. A backend path qualifies only
+    for an entry this binary can use (a registered kind with no unrecognized
+    options) and only for a key recognized for that kind or common to every
+    kind. Unknown sections, unknown keys and inert backend entries never
+    qualify, so consumers projecting a stored document omit them entirely.
+    """
+    if not path:
+        return False
+    if path[0] == "backends":
+        if len(path) != 3 or not isinstance(data, Mapping):
+            return False
+        for entry in data.get("backends") or ():
+            if not isinstance(entry, Mapping) or entry.get("id") != path[1]:
+                continue
+            if not is_supported_backend(entry):
+                return False
+            fields = backend_option_fields(entry.get("kind"))
+            return fields is not None and (path[2] in _BACKEND_COMMON_FIELDS or path[2] in fields)
+        return False
+    return len(path) == 2 and path[1] in _FILE_FIELDS.get(path[0], {})
 
 
 def validate_configuration_relationships(data: dict[str, Any], *, auth_enabled: bool) -> None:
@@ -134,7 +223,13 @@ def resolve_memory_path(
 
 
 def validate_file_options(data: Any, *, patch: bool = False, verify_paths: bool = True) -> None:
-    """Validate recognized values and, for PATCH, require recognized keys."""
+    """Validate options; for PATCH require recognized keys, for files validate sections.
+
+    Backend entries are not routed through the strict PATCH model for file
+    sources: they are classified and validated per entry against the resolved
+    kind by :func:`validate_backend_entry`, so unrecognized content can pass
+    through while recognized values stay checked.
+    """
     if not isinstance(data, dict):
         raise ConfigOptionError((), "expected a configuration object")
 
@@ -154,8 +249,9 @@ def validate_file_options(data: Any, *, patch: bool = False, verify_paths: bool 
     for section, options in known.items():
         if options is None:
             raise ConfigOptionError((section,), "expected a configuration section")
+    modeled = known if patch else {key: value for key, value in known.items() if key != "backends"}
     try:
-        SystemConfigPatch.model_validate_json(json.dumps(known, allow_nan=False), strict=True)
+        SystemConfigPatch.model_validate_json(json.dumps(modeled, allow_nan=False), strict=True)
     except ValidationError as exc:
         error = exc.errors(include_input=False, include_context=False)[0]
         reason = {
@@ -182,11 +278,15 @@ def validate_file_options(data: Any, *, patch: bool = False, verify_paths: bool 
 
     seen: set[str] = set()
     for entry in known.get("backends", ()):
-        backend_id = entry["id"]
+        if not isinstance(entry, Mapping):
+            continue
+        backend_id = entry.get("id")
+        if not isinstance(backend_id, str) or not backend_id:
+            continue
         if backend_id in seen:
             raise ConfigOptionError(("backends", backend_id, "id"), "duplicate backend id")
         seen.add(backend_id)
-        if entry.get("options") is not None:
+        if patch and entry.get("options") is not None:
             _validate_option_value(entry["options"], ("backends", backend_id, "options"))
     level = known.get("logging", {}).get("level")
     if level is not None:
@@ -313,51 +413,78 @@ def _validate_option_value(value: Any, path: tuple[str, ...]) -> None:
             _validate_option_value(child, path)
 
 
-def validate_backend_options(
-    entry: dict[str, Any], environment_presence: Mapping[str, bool]
+def validate_backend_entry(
+    entry: dict[str, Any],
+    environment_presence: Mapping[str, bool],
+    *,
+    source: str | None = None,
 ) -> None:
-    """Check backend options without constructing a runtime backend."""
+    """Validate one merged backend entry without constructing a runtime backend.
+
+    Identity, common fields, recognized values and credential rules are
+    enforced even when unrecognized content makes the entry unsupported. An
+    unregistered kind leaves its options opaque: only identity and common
+    fields apply to it.
+    """
     backend_id = entry["id"]
     prefix = ("backends", backend_id)
     kind = entry.get("kind")
-    if kind not in _BACKEND_FIELDS:
-        raise ConfigOptionError((*prefix, "kind"), "unknown kind or missing kind")
+    if not isinstance(kind, str) or not kind:
+        raise ConfigOptionError((*prefix, "kind"), "must be a non-empty string", source=source)
+    if "enabled" in entry and not isinstance(entry.get("enabled"), bool):
+        raise ConfigOptionError((*prefix, "enabled"), "must be a boolean", source=source)
+    fields = _BACKEND_FIELDS.get(kind)
     params = {key: value for key, value in entry.items() if key not in {"id", "kind", "enabled"}}
-    unknown = sorted(params.keys() - _BACKEND_FIELDS[kind])
-    if unknown:
-        raise ConfigOptionError((*prefix, unknown[0]), "option is invalid for backend kind")
-    direct_api_key = params.pop("api_key", None)
+    if fields is None:
+        # Unregistered kind: the entry stays inert and its options opaque.
+        return
+    recognized = {key: value for key, value in params.items() if key in fields}
+    for key, value in recognized.items():
+        if value is not None:
+            _validate_option_value(value, (*prefix, key))
+    direct_api_key = recognized.pop("api_key", None)
     if direct_api_key is not None and (
         not isinstance(direct_api_key, str) or not direct_api_key.strip()
     ):
-        raise ConfigOptionError((*prefix, "api_key"), "must be a non-blank string")
-    secret_name = params.pop("api_key_env", None)
+        raise ConfigOptionError((*prefix, "api_key"), "must be a non-blank string", source=source)
+    secret_name = recognized.pop("api_key_env", None)
     if kind in {"reflection", "openrouter"}:
         enabled = entry.get("enabled", True)
         if secret_name is not None and (
             not isinstance(secret_name, str) or not secret_name.strip()
         ):
-            raise ConfigOptionError((*prefix, "api_key_env"), "must be a non-empty string")
+            raise ConfigOptionError(
+                (*prefix, "api_key_env"), "must be a non-empty string", source=source
+            )
         if enabled and direct_api_key is None:
             if secret_name is None:
                 raise ConfigOptionError(
-                    (*prefix, "api_key"), "must provide a non-blank api_key or api_key_env"
+                    (*prefix, "api_key"),
+                    "must provide a non-blank api_key or api_key_env",
+                    source=source,
                 )
             if secret_name not in environment_presence:
                 raise ConfigOptionError(
-                    (*prefix, "api_key_env"), f"environment variable {secret_name!r} is not set"
+                    (*prefix, "api_key_env"),
+                    f"environment variable {secret_name!r} is not set",
+                    source=source,
                 )
             if kind == "openrouter" and not environment_presence[secret_name]:
                 raise ConfigOptionError(
-                    (*prefix, "api_key_env"), f"environment variable {secret_name!r} is blank"
+                    (*prefix, "api_key_env"),
+                    f"environment variable {secret_name!r} is blank",
+                    source=source,
                 )
     elif secret_name is not None and (not secret_name or secret_name not in environment_presence):
         raise ConfigOptionError(
-            (*prefix, "api_key_env"), f"environment variable {secret_name!r} is not set"
+            (*prefix, "api_key_env"),
+            f"environment variable {secret_name!r} is not set",
+            source=source,
         )
     if kind == "stub":
-        if not params.get("name", backend_id):
-            raise ConfigOptionError((*prefix, "name"), "expected a non-empty string")
+        name = recognized.get("name", backend_id)
+        if not isinstance(name, str) or not name:
+            raise ConfigOptionError((*prefix, "name"), "expected a non-empty string", source=source)
         return
     parser = {
         "ollama": OllamaParams,
@@ -367,8 +494,8 @@ def validate_backend_options(
         "openrouter": HostedChatParams,
     }[kind]
     try:
-        parser.from_mapping(params)
+        parser.from_mapping(recognized)
     except (ValueError, OverflowError) as exc:
         match = re.match(r"^'([a-z_]+)'", str(exc))
-        key = match[1] if match and match[1] in _BACKEND_FIELDS[kind] else "options"
-        raise ConfigOptionError((*prefix, key), "invalid option value") from None
+        key = match[1] if match and match[1] in fields else "options"
+        raise ConfigOptionError((*prefix, key), "invalid option value", source=source) from None

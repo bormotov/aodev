@@ -89,8 +89,21 @@ and leave the memory database untouched.
 
 Regular aodev serve validates and writes file settings to the managed file.
 Changed files are published atomically and the previous ten versions are kept
-as numbered backups. Use --config-no-save for one-off inputs. Current-directory
+as numbered backups. It also seeds missing backends: every supported kind that
+no file layer represents is appended as a disabled entry whose id is the kind
+(for example `id = "openrouter"`, `enabled = false`). The seed is visible in
+that run as a disabled backend, needs no credentials, and an identical restart
+writes nothing. Use --config-no-save for one-off inputs; it adds no seeds, and
+with it, in conformance mode, and on read-only commands such as `run` and
+`chat` the managed file and its backups never change. Current-directory
 auto-discovery and AODEV_CONFIG are no longer used.
+
+Entries whose kind is unknown, or whose option their kind does not
+recognize, are preserved as-is in the files but stay inert: they never enter
+the runtime backend list or System option rows, and PATCH edits targeting
+them are rejected. Before downgrading to an older binary that rejects a
+newer kind or option (including a seed), remove those entries or restore a
+numbered backup the older binary accepts.
 
 Authenticated clients can stage managed changes with `PATCH /v1/system/config`.
 Send the current `ETag` from GET in `If-Match`. Omit options to keep their
@@ -103,8 +116,12 @@ Startup can also save explicit file values back into the managed file.
 With `--config-no-save`, GET still reports the managed revision and PATCH
 returns `403 config_read_only`. Successful edits log each changed option
 and the persistence and backup outcome at INFO with sensitive values masked.
-Existing unknown file keys are preserved and masked. PATCH accepts recognized
-options.
+Existing unknown file keys and unsupported entries are preserved on disk,
+omitted from configuration reads, and kept out of the logs. PATCH accepts
+only recognized options: unknown keys, unknown kinds, kind-incompatible
+options (including when sent as `null`) and edits targeting an unsupported
+entry return `400 validation_error` without changing the file, its revision
+or backups, while unrelated edits keep unrecognized stored content intact.
 
 For example, with the ollama backend configured and Ollama running:
 
@@ -130,8 +147,11 @@ loaded when the WebUI opens and cannot be changed from within the UI.
 
 ### Configure OpenRouter
 
-Add an entry of kind `openrouter` to the managed TOML or to an explicit
-configuration file using the OpenRouter block in [the example](docs/aodev.example.toml).
+A regular server seeds a disabled `openrouter` entry automatically, so you can
+set a credential and enable it in System, then restart. To configure it
+yourself instead, add an entry of kind `openrouter` to the managed TOML or to
+an explicit configuration file using the OpenRouter block in
+[the example](docs/aodev.example.toml).
 Set `OPENROUTER_API_KEY` in the aodev process environment and reference its name
 with `api_key_env`. You can also set `api_key` in TOML or stage it with
 `PATCH /v1/system/config`. A direct key takes precedence and is masked in

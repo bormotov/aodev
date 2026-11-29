@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import fcntl
 import os
+import re
 import stat
 import tempfile
 import tomllib
@@ -40,8 +41,14 @@ from aodev_server.config import (
 )
 from aodev_server.config_redaction import audit_value
 from aodev_server.config_validation import (
+    _BACKEND_COMMON_FIELDS,
     ConfigOptionError,
-    validate_backend_options,
+    UnsupportedDiagnostic,
+    backend_option_fields,
+    entry_offenses,
+    is_supported_backend,
+    supported_backend_kinds,
+    validate_backend_entry,
     validate_file_options,
 )
 
@@ -67,6 +74,8 @@ class ResolvedConfiguration:
     explicit_layers: tuple[tuple[str, dict[str, Any]], ...]
     environment_presence: Mapping[str, bool]
     process_overrides: dict[tuple[str, ...], Any]
+    unsupported: tuple[UnsupportedDiagnostic, ...] = ()
+    """Unknown backend kinds and options recorded once per source entry."""
 
     def get(self, *path: str, default: Any = None) -> Any:
         value: Any = self.values
@@ -212,19 +221,20 @@ def _merge(
     source: str,
     sources: dict[tuple[str, ...], Source],
     prefix: tuple[str, ...] = (),
+    diagnostics: list[UnsupportedDiagnostic] | None = None,
 ) -> None:
     for key, value in layer.items():
         key = str(key)
         path = (*prefix, key)
         if key == "backends" and not prefix:
-            target[key] = _merge_backends(target.get(key, []), value, source, sources)
+            target[key] = _merge_backends(target.get(key, []), value, source, sources, diagnostics)
             continue
         if isinstance(value, Mapping):
             current = target.get(key)
             if not isinstance(current, dict):
                 current = {}
                 target[key] = current
-            _merge(current, value, source, sources, path)
+            _merge(current, value, source, sources, path, diagnostics)
         else:
             target[key] = value
             sources[path] = source
@@ -235,8 +245,9 @@ def _merge_backends(
     entries: Any,
     source: str,
     sources: dict[tuple[str, ...], Source],
+    diagnostics: list[UnsupportedDiagnostic] | None = None,
 ) -> list[dict[str, Any]]:
-    """Merge backend array tables by id, rejecting ambiguous source entries."""
+    """Merge backend array tables by id, retaining unrecognized data."""
     if not isinstance(entries, list):
         raise ConfigError(f"{source}: 'backends' must be an array of tables")
     merged = {
@@ -251,31 +262,48 @@ def _merge_backends(
         kind = entry.get("kind")
         if not isinstance(backend_id, str) or not backend_id:
             raise ConfigError(f"{source}: backend #{index} must have a non-empty string 'id'")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", backend_id):
+            raise ConfigError(f"{source}: backend #{index} has a malformed 'id'")
         if backend_id in seen:
             raise ConfigError(f"{source}: duplicate backend id {backend_id!r}")
         seen.add(backend_id)
-        previous = merged.get(backend_id)
-        if previous is None and (not isinstance(kind, str) or not kind):
-            raise ConfigOptionError(("backends", backend_id, "kind"), "required option")
         if kind is not None and (not isinstance(kind, str) or not kind):
             raise ConfigError(f"{source}: backend {backend_id!r} has an invalid 'kind'")
+        if "enabled" in entry and not isinstance(entry.get("enabled"), bool):
+            raise ConfigOptionError(
+                ("backends", backend_id, "enabled"), "must be a boolean", source=source
+            )
+        previous = merged.get(backend_id)
+        if previous is None and (not isinstance(kind, str) or not kind):
+            raise ConfigOptionError(
+                ("backends", backend_id, "kind"), "required option", source=source
+            )
         if previous is not None and (kind is None or kind == previous.get("kind")):
             current = previous
         else:
-            # Kind changed (or a new backend with an explicit kind): reset to
-            # kind defaults and discard stale per-option provenance from the
-            # previous kind so a backend changing kind never inherits the
-            # earlier kind's source labels.
-            current = copy.deepcopy(kind_defaults.get(kind, {"kind": kind}))
-            current["id"] = backend_id
+            # A new entry or a kind change uses the new kind's defaults and
+            # keeps per-ID enablement. Previous settings the binary recognizes
+            # for the previous kind are discarded with their provenance;
+            # unrecognized leaves survive under normal source precedence and
+            # are reclassified under the resolved kind below.
+            retained: dict[str, Any] = {}
             if previous is not None:
-                if "enabled" in previous:
-                    current["enabled"] = previous["enabled"]
+                recognized = (backend_option_fields(previous.get("kind")) or frozenset()) | {
+                    "id",
+                    "kind",
+                    "enabled",
+                }
+                retained = {k: v for k, v in previous.items() if k not in recognized}
                 for option in previous:
-                    if option not in {"id", "kind", "enabled"}:
+                    if option not in retained and option not in {"id", "kind", "enabled"}:
                         sources.pop(("backends", backend_id, option), None)
                 sources.pop(("backends", backend_id, "kind"), None)
                 sources.pop(("backends", backend_id, "id"), None)
+            current = copy.deepcopy(kind_defaults.get(kind, {"kind": kind}))
+            current["id"] = backend_id
+            current.update(retained)
+            if previous is not None and "enabled" in previous:
+                current["enabled"] = previous["enabled"]
         for option, option_value in entry.items():
             if option not in {"id", "kind"}:
                 current[str(option)] = option_value
@@ -285,6 +313,18 @@ def _merge_backends(
             sources[("backends", backend_id, "kind")] = source
         sources[("backends", backend_id, "id")] = source
         merged[backend_id] = current
+        if diagnostics is not None:
+            probe = dict(entry)
+            probe["kind"] = current.get("kind")
+            for is_kind, identifier in entry_offenses(probe):
+                diagnostics.append(
+                    UnsupportedDiagnostic(
+                        source=source,
+                        backend_id=backend_id,
+                        identifier=identifier,
+                        is_kind=is_kind,
+                    )
+                )
     return list(merged.values())
 
 
@@ -322,6 +362,14 @@ def _parse_env(name: str, value: str, exemplar: Any) -> Any:
         raise ConfigError(f"{name}: invalid value: {exc}") from None
 
 
+def _log_identifier(value: str) -> str:
+    """Quote an identifier so unsafe characters cannot forge log lines."""
+
+    import json
+
+    return json.dumps(str(value), ensure_ascii=True)
+
+
 def replay_configuration_logs(resolved: ResolvedConfiguration) -> None:
     """Emit captured source and option records after Loguru has been configured."""
     logger.info("read config from built-in defaults")
@@ -338,6 +386,16 @@ def replay_configuration_logs(resolved: ResolvedConfiguration) -> None:
         )
     for entry in resolved.values.get("backends", []):
         logger.info("backend configured id={} kind={}", entry.get("id"), entry.get("kind"))
+    for diagnostic in resolved.unsupported:
+        # One safe warning per offending kind or option per source entry:
+        # identifiers only, parameter values withheld.
+        logger.warning(
+            "config unsupported backend source={} id={} {}={}",
+            diagnostic.source,
+            _log_identifier(diagnostic.backend_id),
+            "kind" if diagnostic.is_kind else "option",
+            _log_identifier(diagnostic.identifier),
+        )
 
 
 def setup_resolved_logging(resolved: ResolvedConfiguration, *, console: bool = False) -> None:
@@ -621,13 +679,65 @@ def save_managed_configuration(
         return resolved.managed_path
 
 
+def _seed_missing_backends(resolved: ResolvedConfiguration) -> ResolvedConfiguration:
+    """Add one disabled entry per registered kind the file layers don't represent.
+
+    Represented kinds are counted across the merged file layers (defaults,
+    managed file and explicit files), so a kind already carried by a disabled
+    or inert entry receives no seed. Seed ids prefer the kind string and fall
+    back to ``<kind>-2`` and up when any configured id occupies it. Generated
+    values carry default provenance in this process and report the managed
+    source once a later startup reads them back from the file.
+    """
+    raw_entries = resolved.file_values.get("backends") or []
+    entries = [entry for entry in raw_entries if isinstance(entry, Mapping)]
+    represented = {entry.get("kind") for entry in entries}
+    occupied = {entry.get("id") for entry in entries}
+    missing = [kind for kind in supported_backend_kinds() if kind not in represented]
+    if not missing:
+        return resolved
+    file_backends = list(raw_entries)
+    value_backends = list(resolved.values.get("backends") or [])
+    sources = dict(resolved.sources)
+    changes = list(resolved.changes)
+    for kind in missing:
+        backend_id = kind
+        suffix = 1
+        while backend_id in occupied:
+            suffix += 1
+            backend_id = f"{kind}-{suffix}"
+        occupied.add(backend_id)
+        entry = {"id": backend_id, "kind": kind, "enabled": False}
+        # The seed must satisfy the same rules as file content: a disabled
+        # entry needs no credentials and initializes no provider at startup.
+        validate_backend_entry(dict(entry), resolved.environment_presence)
+        file_backends.append(dict(entry))
+        value_backends.append(dict(entry))
+        for option, value in entry.items():
+            path = ("backends", backend_id, option)
+            sources[path] = "built-in default"
+            changes.append(ConfigurationChange(path, None, value, "built-in default"))
+    return replace(
+        resolved,
+        values={**resolved.values, "backends": value_backends},
+        file_values={**resolved.file_values, "backends": file_backends},
+        sources=sources,
+        changes=tuple(changes),
+    )
+
+
 def resolve_and_save_configuration(
     *,
     no_save: bool = False,
     validate: Callable[[ResolvedConfiguration], None] | None = None,
     **inputs: Any,
 ) -> ResolvedConfiguration:
-    """Resolve under the store lock and publish without a stale-read race."""
+    """Resolve under the store lock and publish without a stale-read race.
+
+    On the saving path this is regular writable startup: missing backend kinds
+    are seeded as disabled entries under the lock, then validated and saved
+    together with the file layers. ``no_save`` skips seeds and publication.
+    """
     data_dir = inputs.get("data_dir")
     environ = inputs.get("environ")
     env = os.environ if environ is None else environ
@@ -643,6 +753,9 @@ def resolve_and_save_configuration(
         return resolved
     with managed_configuration_lock(path):
         resolved = resolve_configuration(**inputs)
+        # Seeds join the writable startup transaction: added under the managed
+        # lock before validation and publication, and only on this saving path.
+        resolved = _seed_missing_backends(resolved)
         if validate is not None:
             validate(resolved)
         published = _save_locked(
@@ -688,6 +801,7 @@ def resolve_configuration(
     reads: list[tuple[str, str]] = []
     snapshots: list[tuple[str, str]] = []
     changes: list[ConfigurationChange] = []
+    unsupported: list[UnsupportedDiagnostic] = []
     startup_sources: list[StartupSource] = [
         StartupSource(kind="defaults", location=None, used=True)
     ]
@@ -706,7 +820,9 @@ def resolve_configuration(
             raise ConfigError(f"{managed_path}: {exc}") from None
         managed_values = layer
         before = copy.deepcopy(values)
-        _merge_validated_file(file_values, layer, str(managed_path), {}, environment_presence)
+        _merge_validated_file(
+            file_values, layer, str(managed_path), {}, environment_presence, unsupported
+        )
         _merge(values, layer, str(managed_path), sources)
         _record_layer(before, values, str(managed_path), changes)
         reads.append(("managed", str(managed_path)))
@@ -728,7 +844,7 @@ def resolve_configuration(
         layer, captured = _read_with_text(path, str(path))
         explicit_layers.append((str(path), layer))
         before = copy.deepcopy(values)
-        _merge_validated_file(file_values, layer, str(path), {}, environment_presence)
+        _merge_validated_file(file_values, layer, str(path), {}, environment_presence, unsupported)
         _merge(values, layer, str(path), sources)
         _record_layer(before, values, str(path), changes)
         reads.append(("explicit", str(path)))
@@ -798,6 +914,30 @@ def resolve_configuration(
     )
     startup_sources.append(StartupSource(kind="env", location=None, used=env_used))
     startup_sources.append(StartupSource(kind="cli", location=None, used=cli_used))
+    # Keep only the supported projection in effective values and audit
+    # changes. Inert entries stay raw in file_values for persistence and
+    # managed writes, keep their per-option provenance, and their values never
+    # reach logs or responses.
+    inert_ids = {
+        entry["id"] for entry in values.get("backends", []) if not is_supported_backend(entry)
+    }
+    if inert_ids:
+        values["backends"] = [entry for entry in values["backends"] if entry["id"] not in inert_ids]
+        changes = [
+            change
+            for change in changes
+            if not (
+                len(change.path) > 1
+                and change.path[0] == "backends"
+                and change.path[1] in inert_ids
+            )
+        ]
+    deduped: dict[tuple[str, str, str, bool], UnsupportedDiagnostic] = {}
+    for diagnostic in unsupported:
+        deduped.setdefault(
+            (diagnostic.source, diagnostic.backend_id, diagnostic.identifier, diagnostic.is_kind),
+            diagnostic,
+        )
     log_level = values.get("logging", {}).get("level", DEFAULT_LOG_LEVEL)
     try:
         logger.level(str(log_level))
@@ -819,6 +959,7 @@ def resolve_configuration(
         tuple(explicit_layers),
         environment_presence,
         process_overrides,
+        tuple(deduped.values()),
     )
 
 
@@ -828,11 +969,12 @@ def _merge_validated_file(
     source: str,
     sources: dict[tuple[str, ...], Source],
     environment_presence: Mapping[str, bool],
+    diagnostics: list[UnsupportedDiagnostic] | None = None,
 ) -> None:
     validate_file_options(layer)
-    _merge(target, layer, source, sources)
+    _merge(target, layer, source, sources, diagnostics=diagnostics)
     for entry in target["backends"]:
-        validate_backend_options(entry, environment_presence)
+        validate_backend_entry(entry, environment_presence, source=source)
 
 
 def resolve_managed_candidate(
@@ -843,7 +985,7 @@ def resolve_managed_candidate(
     validate_file_options(managed)
     values = managed_fallback_values(startup, managed)
     for entry in values["backends"]:
-        validate_backend_options(entry, startup.environment_presence)
+        validate_backend_entry(entry, startup.environment_presence)
     for path, layer in startup.explicit_layers:
         _merge_validated_file(values, layer, path, {}, startup.environment_presence)
     for key, value in startup.process_overrides.items():
@@ -863,6 +1005,60 @@ def managed_fallback_values(
     return values
 
 
+def _validated_backend_targets(
+    startup: ResolvedConfiguration, managed: dict[str, Any], patch: dict[str, Any]
+) -> dict[str, Mapping[str, Any]]:
+    """Classify targeted ids from the stored revision merged with startup layers.
+
+    Edits naming an unsupported (inert) entry are rejected outright, and the
+    surviving entries provide the effective kind each submitted key must fit.
+    """
+    targets = patch.get("backends") or ()
+    if not targets:
+        return {}
+    effective = {
+        str(entry["id"]): entry
+        for entry in resolve_managed_candidate(startup, managed).get("backends", ())
+    }
+    for edits in targets:
+        backend_id = edits["id"]
+        entry = effective.get(backend_id)
+        if entry is not None and not is_supported_backend(entry):
+            raise ConfigOptionError(
+                ("backends", backend_id), "unsupported backend entry cannot be edited"
+            )
+    return effective
+
+
+def _reject_kind_incompatible_keys(
+    backend_id: str,
+    edits: Mapping[str, Any],
+    effective: Mapping[str, Mapping[str, Any]],
+) -> None:
+    """Submitted keys must fit the entry's effective kind, null removals included.
+
+    The effective kind is the submitted kind when the patch changes it,
+    otherwise the kind the stored revision and startup layers resolve to. A
+    patch for an id no layer has heard of carries no kind yet; it fails
+    through the existing required-option check when it carries settings.
+    """
+    kind = edits.get("kind")
+    if kind is None:
+        entry = effective.get(backend_id)
+        kind = entry.get("kind") if entry is not None else None
+    if kind is None:
+        return
+    fields = backend_option_fields(kind)
+    for name in edits:
+        if name == "id" or name in _BACKEND_COMMON_FIELDS:
+            continue
+        if fields is None or name not in fields:
+            raise ConfigOptionError(
+                ("backends", backend_id, name),
+                f"unsupported option for kind {kind!r}",
+            )
+
+
 def apply_managed_patch(
     startup: ResolvedConfiguration,
     managed: dict[str, Any],
@@ -871,6 +1067,7 @@ def apply_managed_patch(
     """Apply option-level edits to the managed layer, preserving unstated leaves."""
     validate_file_options(patch, patch=True)
     validate_file_options(managed)
+    targets = _validated_backend_targets(startup, managed, patch)
     candidate = copy.deepcopy(managed)
     for section, options in patch.items():
         if section == "backends":
@@ -887,6 +1084,7 @@ def apply_managed_patch(
     startup_kinds = {entry["id"]: entry["kind"] for entry in startup.values["backends"]}
     for edits in patch.get("backends", ()):
         backend_id = edits["id"]
+        _reject_kind_incompatible_keys(backend_id, edits, targets)
         fallback = defaults.get(backend_id, startup_kinds.get(backend_id))
         table = entries.get(backend_id, {"id": backend_id})
         if len(table) == 1 and all(value is None for key, value in edits.items() if key != "id"):

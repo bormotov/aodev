@@ -9,7 +9,7 @@ from aodev_inference.reflection import ReflectionBackend
 from aodev_server.backends import default_registry
 from aodev_server.config import ConfigError, load_backends, load_backends_from_data
 from aodev_server.config_redaction import audit_value, mask_option
-from aodev_server.config_validation import supported_option_paths
+from aodev_server.config_validation import UnsupportedDiagnostic, supported_option_paths
 from aodev_server.managed_config import (
     apply_managed_patch,
     resolve_configuration,
@@ -206,7 +206,7 @@ def test_disabled_reflection_entry_skips_the_factory(monkeypatch) -> None:
     assert isinstance(loaded.select("on"), ReflectionBackend)
 
 
-def test_invalid_kind_specific_options_are_rejected(tmp_path: Path) -> None:
+def test_invalid_kind_specific_option_value_is_rejected(tmp_path: Path) -> None:
     source = tmp_path / "reflection.toml"
     source.write_text(
         '[[backends]]\nid="refl"\nkind="reflection"\napi_key_env="REFLECTION_API_KEY"\n'
@@ -221,17 +221,23 @@ def test_invalid_kind_specific_options_are_rejected(tmp_path: Path) -> None:
             cwd=tmp_path,
         )
 
+
+def test_option_valid_only_for_another_kind_makes_entry_inert(tmp_path: Path) -> None:
+    source = tmp_path / "reflection.toml"
     source.write_text(
         '[[backends]]\nid="refl"\nkind="reflection"\napi_key_env="REFLECTION_API_KEY"\n'
         "n_ctx=4096\n",
         encoding="utf-8",
     )
-    with pytest.raises(ConfigError, match=r"backends\.refl\.n_ctx"):
-        resolve_configuration(
-            config_paths=[source],
-            environ={"REFLECTION_API_KEY": "fixture-credential"},
-            cwd=tmp_path,
-        )
+    resolved = resolve_configuration(
+        config_paths=[source],
+        environ={"REFLECTION_API_KEY": "fixture-credential"},
+        cwd=tmp_path,
+    )
+    assert "refl" not in {entry["id"] for entry in resolved.get("backends")}
+    raw = {entry["id"]: entry for entry in resolved.file_values["backends"]}
+    assert raw["refl"]["n_ctx"] == 4096
+    assert resolved.unsupported == (UnsupportedDiagnostic(str(source), "refl", "n_ctx", False),)
 
 
 def test_managed_write_shares_startup_validation(tmp_path: Path) -> None:

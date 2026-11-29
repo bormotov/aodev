@@ -397,7 +397,9 @@ def test_patch_system_config_backend_enabled_is_revision_checked(writable_config
     options = current.json()["options"]
     enabled_rows = [row for row in options if row["key"] == ["enabled"] and row.get("backend_id")]
     assert enabled_rows, "regular server must expose enabled for configured backends"
-    row = enabled_rows[0]
+    # Pick an enabled backend: a disabled row (for example a startup seed)
+    # already stores false, so staging false would be a no-op.
+    row = next(candidate for candidate in enabled_rows if candidate["value"] is True)
     backend_id = row["backend_id"]
     assert isinstance(row["value"], bool), row
 
@@ -572,38 +574,28 @@ def test_patch_system_config_stages_memory_save_default(writable_config) -> None
     assert response.json()["changes"][0]["stored_value"] is None
 
 
-# Every backend option key the request schema defines for an entry; nulling
-# all of them removes the entry's managed contribution as a unit.
-_BACKEND_PATCH_KEYS = (
-    "kind",
-    "enabled",
-    "name",
-    "base_url",
-    "model",
-    "model_path",
-    "api_key_env",
-    "api_key",
-    "chat_format",
-    "n_ctx",
-    "n_gpu_layers",
-    "n_batch",
-    "n_threads",
-    "seed",
-    "max_sessions",
-    "connect_timeout",
-    "read_timeout",
-    "supports_tools",
-    "verbose",
-    "keep_alive",
-    "think",
-    "options",
-)
+# Removal-as-unit tests submit the kind plus the option keys the snapshot
+# reports for the entry; the helper below fetches those rows over HTTP.
 
 
-def _null_all_backend_options(backend_id: str) -> dict:
-    return {
-        "backends": [{"id": backend_id, **{key: None for key in _BACKEND_PATCH_KEYS}}],
-    }
+def _null_all_backend_options(client, backend_id: str) -> dict:
+    """Null kind plus every option the snapshot reports for that entry.
+
+    Only keys the entry's kind accepts are submitted: writes are strict per
+    kind, so nulling cross-kind request keys would be rejected instead of
+    dropping the managed contribution as a unit. The reported keys are
+    kind-compatible by construction.
+    """
+    payload = client.get("system/config")
+    assert payload.status_code == 200, payload.text
+    keys = ["kind"] + sorted(
+        {
+            row["key"][-1]
+            for row in payload.json()["options"]
+            if row.get("backend_id") == backend_id and row["key"]
+        }
+    )
+    return {"backends": [{"id": backend_id, **{key: None for key in keys}}]}
 
 
 def _configured_backend_ids(client) -> set[str]:
@@ -700,7 +692,7 @@ def test_patch_system_config_creates_a_backend_entry(writable_config) -> None:
     # Cleanup: the managed entry is removed again as a unit.
     removal = writable_config.patch(
         "system/config",
-        json=_null_all_backend_options(backend_id),
+        json=_null_all_backend_options(writable_config, backend_id),
         headers={"If-Match": new_tag},
     )
     assert removal.status_code == 200, removal.text
@@ -735,7 +727,7 @@ def test_patch_system_config_removes_a_managed_only_backend_entry(writable_confi
 
     removal = writable_config.patch(
         "system/config",
-        json=_null_all_backend_options(backend_id),
+        json=_null_all_backend_options(writable_config, backend_id),
         headers={"If-Match": created_tag},
     )
     assert removal.status_code == 200, removal.text
@@ -781,19 +773,17 @@ def test_patch_system_config_backend_removal_falls_back_to_other_sources(
     assert staged.status_code == 200, staged.text
     staged_tag = staged.headers["ETag"]
     assert staged_tag != tag
-    assert any(
-        change.get("backend_id") == backend_id for change in staged.json()["changes"]
-    ), staged.json()
-    staged_rows = _backend_rows(
-        writable_config.get("system/config").json(), backend_id
+    assert any(change.get("backend_id") == backend_id for change in staged.json()["changes"]), (
+        staged.json()
     )
+    staged_rows = _backend_rows(writable_config.get("system/config").json(), backend_id)
     enabled_row = next(row for row in staged_rows if row["key"] == ["enabled"])
     assert enabled_row["pending_value"] is False, enabled_row
 
     # Nulling every option key removes the managed contribution as a unit.
     removal = writable_config.patch(
         "system/config",
-        json=_null_all_backend_options(backend_id),
+        json=_null_all_backend_options(writable_config, backend_id),
         headers={"If-Match": staged_tag},
     )
     assert removal.status_code == 200, removal.text
@@ -830,7 +820,7 @@ def test_patch_system_config_removing_nothing_is_a_noop(writable_config) -> None
 
     response = writable_config.patch(
         "system/config",
-        json=_null_all_backend_options(backend_id),
+        json=_null_all_backend_options(writable_config, backend_id),
         headers={"If-Match": tag},
     )
     assert response.status_code == 200, response.text
@@ -840,3 +830,140 @@ def test_patch_system_config_removing_nothing_is_a_noop(writable_config) -> None
     after = writable_config.get("system/config")
     assert after.headers["ETag"] == tag
     assert after.json() == baseline.json()
+
+
+# ---------------------------------------------------------------------------
+# Disposable regular-server fixture: tolerated backend configuration and seeds.
+#
+# The documented, opt-in launcher starts a regular server whose managed file
+# carries a missing supported kind and opaque entries, runs these checks, then
+# restarts the server against the same data directory and runs them again:
+#
+#     AODEV_CONFORMANCE_CONFIG_SEED=1 uv run python scripts/conformance_py.py
+#
+# Startup and restart are orchestrated by the launcher, outside these HTTP-only
+# tests. Raw preservation of the opaque fixture values on disk is verified in
+# the Python server tests; these checks observe only the HTTP projection.
+# ---------------------------------------------------------------------------
+
+SEED_FIXTURE_PHASE = "CONFORMANCE_CONFIG_SEED_PHASE"
+SEED_FIXTURE_WRITE_SKIP = "set CONFORMANCE_CONFIG_WRITE=1 for a disposable regular server"
+# Fixture entries that must stay inert: one with an unregistered kind and one
+# known-kind entry carrying an unrecognized option. Neither is ever projected
+# or editable through PATCH.
+OPAQUE_BACKEND_IDS = ("quantum-future", "ollama-future")
+# Unknown fixture configuration outside the backend array.
+OPAQUE_KEY_PATHS = (("future_section", "opaque_key"), ("server", "future_option"))
+# The fixture represents every registered kind but this one, so regular serve
+# with saving enabled seeds exactly one disabled entry for it.
+SEEDED_BACKEND_ID = "openrouter"
+
+
+def _seed_fixture_phase() -> str:
+    phase = os.environ.get(SEED_FIXTURE_PHASE)
+    if phase not in {"started", "restarted"}:
+        pytest.skip("requires the documented config-seed fixture launcher")
+    return phase
+
+
+def _assert_opaque_rows_absent(payload: dict) -> None:
+    for option in payload["options"]:
+        assert option.get("backend_id") not in OPAQUE_BACKEND_IDS, option
+        assert tuple(option["key"]) not in OPAQUE_KEY_PATHS, option
+        assert option["key"][:1] != ["future_section"], option
+
+
+def test_system_config_fixture_opaque_configuration_is_not_projected(base_url: str) -> None:
+    """Unknown sections, keys and inert entries never create option rows."""
+    _seed_fixture_phase()
+    body = _info(base_url)
+    if not _supports_configuration(body):
+        pytest.skip("server does not advertise system-configuration capability")
+    response = _get(base_url, "/system/config")
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    jsonschema.validate(payload, CONFIG_SCHEMA, registry=SCHEMA_REGISTRY)
+    _assert_opaque_rows_absent(payload)
+    # Supported options stay visible alongside the omitted opaque content.
+    keys = {tuple(row["key"]) for row in payload["options"] if row.get("backend_id") is None}
+    assert ("server", "port") in keys
+    listed = _get(base_url, "/backends")
+    assert listed.status_code == 200, listed.text
+    listed_ids = {entry["id"] for entry in listed.json()["backends"]}
+    assert listed_ids.isdisjoint(OPAQUE_BACKEND_IDS), listed_ids
+
+
+def test_system_config_fixture_unrelated_patch_succeeds(writable_config) -> None:
+    """An unrelated supported edit succeeds while opaque rows stay absent."""
+    _seed_fixture_phase()
+    if os.environ.get("CONFORMANCE_CONFIG_WRITE") != "1":
+        pytest.skip(SEED_FIXTURE_WRITE_SKIP)
+    baseline = writable_config.get("system/config")
+    assert baseline.status_code == 200, baseline.text
+    tag = baseline.headers["ETag"]
+    palette = next(
+        row for row in baseline.json()["options"] if row["key"] == ["server", "web_palette"]
+    )
+    staged = next(value for value in ("blue", "brown", "sand") if value != palette["value"])
+    response = writable_config.patch(
+        "system/config", json={"server": {"web_palette": staged}}, headers={"If-Match": tag}
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["ETag"] != tag
+    current = writable_config.get("system/config")
+    assert current.status_code == 200, current.text
+    jsonschema.validate(current.json(), CONFIG_SCHEMA, registry=SCHEMA_REGISTRY)
+    _assert_opaque_rows_absent(current.json())
+
+
+def test_system_config_fixture_unsupported_patch_is_rejected(writable_config) -> None:
+    """Edits targeting an inert entry or unsupported fields fail without a write."""
+    _seed_fixture_phase()
+    if os.environ.get("CONFORMANCE_CONFIG_WRITE") != "1":
+        pytest.skip(SEED_FIXTURE_WRITE_SKIP)
+    baseline = writable_config.get("system/config")
+    assert baseline.status_code == 200, baseline.text
+    tag = baseline.headers["ETag"]
+    for edits in (
+        # Replace, enable, update or remove an unsupported entry.
+        {"backends": [{"id": "quantum-future", "enabled": False}]},
+        {"backends": [{"id": "ollama-future", "enabled": None}]},
+        # Unknown kinds and unknown options, including one submitted as null.
+        {"backends": [{"id": "stub", "kind": "quantum"}]},
+        {"backends": [{"id": "stub", "future_knob": None}]},
+    ):
+        response = writable_config.patch("system/config", json=edits, headers={"If-Match": tag})
+        assert response.status_code == 400, response.text
+        assert response.json()["code"] == "validation_error"
+    after = writable_config.get("system/config")
+    assert after.headers["ETag"] == tag, "a rejected patch must keep the revision"
+    assert after.json() == baseline.json(), "a rejected patch must change nothing"
+
+
+def test_system_config_fixture_seeded_entry_is_disabled(base_url: str) -> None:
+    """The seed for the missing kind is disabled; after restart it is managed."""
+    phase = _seed_fixture_phase()
+    body = _info(base_url)
+    if not _supports_configuration(body):
+        pytest.skip("server does not advertise system-configuration capability")
+    response = _get(base_url, "/system/config")
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    jsonschema.validate(payload, CONFIG_SCHEMA, registry=SCHEMA_REGISTRY)
+    rows = [row for row in payload["options"] if row.get("backend_id") == SEEDED_BACKEND_ID]
+    assert rows, "startup must seed an entry for the missing kind"
+    kind = next(row for row in rows if row["key"] == ["kind"])
+    assert kind["value"] == SEEDED_BACKEND_ID, kind
+    enabled = next(row for row in rows if row["key"] == ["enabled"])
+    assert enabled["value"] is False, enabled
+    components = payload.get("components") or []
+    assert any(
+        entry["backend_id"] == SEEDED_BACKEND_ID and entry["state"] == "disabled"
+        for entry in components
+    ), components
+    if phase == "restarted":
+        # A later restart reads the saved seed from the managed file.
+        assert kind["source"] == "managed", kind
+        assert enabled["source"] == "managed", enabled
+    # A kind the fixture already represents receives no additional seed.
+    assert all(row.get("backend_id") != "reflection" for row in payload["options"])

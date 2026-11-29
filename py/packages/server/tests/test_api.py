@@ -47,6 +47,7 @@ from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_core.tools import StubTool, ToolRegistry
 from aodev_server.api.app import create_app
+from aodev_server.api.models.system_config import SystemConfig
 from aodev_server.config import ServerSettings, load_backends_from_data
 from aodev_server.config_snapshot import capture_config_snapshot
 from aodev_server.integrations import (
@@ -2308,7 +2309,9 @@ def test_system_config_patch_stages_and_projects_running_configuration(config_cl
         "source": "default",
         "pending_value": "for next restart",
     }
-    assert options[None, "server", "legacy_setting"]["value"] == "[redacted]"
+    # Unknown keys in a known section never create an option row, and their
+    # values stay out of the response entirely while the file keeps them.
+    assert (None, "server", "legacy_setting") not in options
     assert "private-legacy-value" not in current.text
     assert "private-legacy-value" in managed.read_text()
     assert client.get(url + "/sources").json() == original_sources
@@ -2439,6 +2442,103 @@ def test_system_config_patch_masks_credentials_in_audit_and_responses(config_cli
     assert reflection_key["pending_value"] == "[redacted]"
     pending_url = next(row for row in read.json()["options"] if row["key"] == ["base_url"])
     assert pending_url["pending_value"] == "http://****@host?[redacted]"
+
+
+_OPAQUE_MANAGED = """\
+[server]
+web_palette = "brown"
+future_option = "opaque-server-value"
+
+[future_section]
+opaque_key = "opaque-section-value"
+
+[[backends]]
+id = "quantum-future"
+kind = "quantum"
+model = "q-1000"
+
+[[backends]]
+id = "ollama-future"
+kind = "ollama"
+future_knob = "opaque-knob-value"
+"""
+
+
+@pytest.fixture
+def opaque_config_client(tmp_path: Path):
+    data = tmp_path / "data"
+    data.mkdir()
+    managed = data / "aodev.toml"
+    managed.write_text(_OPAQUE_MANAGED, encoding="utf-8")
+    startup = resolve_and_save_configuration(data_dir=data, environ={})
+    store = InMemorySessionStore()
+    app = create_app(
+        settings=_settings(),
+        backends={},
+        store=store,
+        turn_store=store,
+        system_config=build_system_config(startup),
+        system_config_sources=build_system_config_sources(startup),
+        managed_config_store=ManagedConfigurationStore(
+            startup, read_only=False, auth_enabled=False
+        ),
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+    with TestClient(app) as client:
+        yield client, managed, tmp_path
+
+
+def test_system_config_omits_opaque_content_and_rejects_targeted_writes(
+    opaque_config_client,
+):
+    """GET omits unsupported content; targeted or kind-incompatible writes fail."""
+    client, managed, data_dir = opaque_config_client
+    url = "/v1/system/config"
+    running = client.get(url)
+    assert running.status_code == 200, running.text
+    payload = running.json()
+    SystemConfig.model_validate(payload)  # the response schema still validates
+    for row in payload["options"]:
+        assert row.get("backend_id") not in {"quantum-future", "ollama-future"}, row
+        assert tuple(row["key"]) not in {
+            ("future_section", "opaque_key"),
+            ("server", "future_option"),
+        }, row
+    for secret in ("opaque-server-value", "opaque-section-value", "opaque-knob-value"):
+        assert secret not in running.text
+        assert secret in managed.read_text(encoding="utf-8")
+
+    tag = running.headers["etag"]
+    changed = client.patch(url, headers={"If-Match": tag}, json={"server": {"web_palette": "sand"}})
+    assert changed.status_code == 200, changed.text
+    saved = tomllib.loads(managed.read_text(encoding="utf-8"))
+    assert saved["server"]["web_palette"] == "sand"
+    assert saved["server"]["future_option"] == "opaque-server-value"
+    assert saved["future_section"] == {"opaque_key": "opaque-section-value"}
+    entries = {entry["id"]: entry for entry in saved["backends"]}
+    assert entries["quantum-future"]["model"] == "q-1000"
+    assert entries["ollama-future"]["future_knob"] == "opaque-knob-value"
+
+    current_tag = changed.headers["etag"]
+    content = managed.read_bytes()
+    backups = sorted(data_dir.glob("data/aodev.toml.bak-*"))
+    for edits in (
+        # Edits targeting an inert entry, with a value and with a null removal.
+        {"backends": [{"id": "quantum-future", "enabled": False}]},
+        {"backends": [{"id": "ollama-future", "enabled": None}]},
+        # A kind-incompatible key, submitted as a value and as a null removal.
+        {"backends": [{"id": "ollama-local", "n_ctx": 4096}]},
+        {"backends": [{"id": "ollama-local", "n_ctx": None}]},
+    ):
+        rejected = client.patch(url, headers={"If-Match": current_tag}, json=edits)
+        assert rejected.status_code == 400, rejected.text
+        assert rejected.json()["code"] == "validation_error"
+        assert rejected.json()["errors"]
+        # A rejected patch keeps the revision, the file and the backup set.
+        assert client.get(url).headers["etag"] == current_tag
+        assert managed.read_bytes() == content
+        assert sorted(data_dir.glob("data/aodev.toml.bak-*")) == backups
 
 
 @pytest.mark.parametrize("mode", [ToolMode.client, ToolMode.native, ToolMode.none])

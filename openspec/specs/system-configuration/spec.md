@@ -37,6 +37,18 @@ The configuration response SHALL include the managed file path and each supporte
 - **THEN** the unset setting is returned as null with its source
 - **AND** the backend option is identifiable by backend ID and its configuration-file key and reports the later file
 
+#### Scenario: Unknown configuration never creates an option row
+
+- **WHEN** a file includes an unknown section, an unknown key in a supported section, or an unsupported backend entry
+- **THEN** the response omits those sections, keys and entries
+- **AND** supported options still report their winning sources and supported unset values remain visible
+
+#### Scenario: Startup inserts a disabled backend
+
+- **WHEN** regular serve saves a seed for a previously unrepresented kind
+- **THEN** the seed appears in that process's startup snapshot with enabled set to false and a disabled runtime state
+- **AND** on a later restart that reads the saved seed, the stored settings report the managed source
+
 ### Requirement: Startup source order is inspectable
 
 The sources response SHALL report defaults, the managed file, each explicit config file in the order supplied, the configuration environment and the CLI in increasing precedence. Each entry SHALL include its kind, a location when applicable, and whether startup read the file or applied the layer. A missing managed file SHALL appear with its intended path and an unread status.
@@ -128,7 +140,7 @@ PATCH SHALL accept a partial JSON configuration with the same keys and nesting a
 
 ### Requirement: Managed backend enablement is visible and writable
 
-GET SHALL include a boolean startup option with `key: ["enabled"]`, its `backend_id`, and its winning source for every configured backend. PATCH SHALL accept a boolean or a managed removal specified as `null` for that option by ID and SHALL use the existing managed revision, validation, precedence and restart rules.
+GET SHALL include a boolean startup option with `key: ["enabled"]`, its `backend_id`, and its winning source for every supported configured backend. PATCH SHALL accept a boolean or a managed removal specified as `null` for that option by ID and SHALL use the existing managed revision, validation, precedence and restart rules.
 
 #### Scenario: A configured-enabled backend fails a prerequisite
 
@@ -161,7 +173,7 @@ GET SHALL include a boolean startup option with `key: ["enabled"]`, its `backend
 
 ### Requirement: Patches use configuration-file validation
 
-The server SHALL validate known options using the startup rules. PATCH SHALL reject unknown keys and invalid values even when an override masks them. Validation failures SHALL return a `400 validation_error` problem naming the offending option and leave the managed file and its backups untouched.
+The server SHALL validate known options using the startup rules. PATCH SHALL reject unknown keys, unsupported kinds, parameters unsupported by the entry's kind, and invalid values even when an override masks them. Validation failures SHALL return a `400 validation_error` problem naming the offending option and leave the managed file and its backups untouched.
 
 #### Scenario: One invalid field rejects a mixed patch
 
@@ -174,15 +186,31 @@ The server SHALL validate known options using the startup rules. PATCH SHALL rej
 - **WHEN** a patch would leave a managed backend without a required setting and no valid fallback supplies it
 - **THEN** the server identifies the missing setting and rejects the patch
 
+#### Scenario: Unsupported fields are submitted through PATCH
+
+- **WHEN** a client supplies an unknown backend kind or an unknown option, including an unknown option set to null
+- **THEN** PATCH returns `400 validation_error` and leaves the managed file, revision and backups untouched
+
 ### Requirement: Managed writes preserve unknown startup options
 
-Unknown keys accepted from startup files SHALL remain loadable and be preserved during unrelated managed writes. Their values SHALL be masked in responses and logs.
+The managed store SHALL preserve unknown sections and options and unsupported backend entries during unrelated writes. PATCH SHALL reject edits targeting an unsupported backend entry with `400 validation_error`. Responses SHALL omit unsupported content, and logs SHALL withhold its values.
 
 #### Scenario: An existing managed file has an unrecognized option
 
 - **WHEN** the managed file contains an unrecognized option and PATCH changes a recognized option
 - **THEN** the write preserves the unrecognized option in the file
-- **AND** configuration responses and logs mask its value
+- **AND** configuration responses omit it and logs omit its value
+
+#### Scenario: An existing managed file has unsupported backend entries
+
+- **WHEN** the managed file contains entries with an unsupported kind or unsupported options and PATCH changes an unrelated supported setting
+- **THEN** the write succeeds and preserves those entries and their values
+- **AND** their values do not appear in the response or audit log
+
+#### Scenario: A PATCH targets an unsupported backend ID
+
+- **WHEN** a patch attempts to replace, enable, update or remove an unsupported entry
+- **THEN** the entire patch is rejected and the managed file, revision and backups are unchanged
 
 ### Requirement: Writes require the current managed revision
 
@@ -231,13 +259,18 @@ For every changed option the success response SHALL report the key path, backend
 
 ### Requirement: GET reports pending managed values
 
-GET SHALL add `pending_value` for each stored value that differs from its running effective value. An option removed from the managed file since startup SHALL use `pending_value: null` if removal changes the managed contribution relative to the running value. An option with no pending change SHALL omit the field.
+GET SHALL add `pending_value` for each supported stored value that differs from its running effective value. An option removed from the managed file since startup SHALL use `pending_value: null` if removal changes the managed contribution relative to the running value. An option with no pending change SHALL omit the field.
 
 #### Scenario: Pending state is visible without applying it
 
 - **WHEN** PATCH changes a managed option, changes a secret to a different value, removes a setting whose fallback differs, or stages an option absent from the running configuration
 - **THEN** GET reports each staged value, masks secrets, and represents the removed value with explicit null
 - **AND** running values and their provenance continue to describe the startup configuration
+
+#### Scenario: Unknown data is present in the current revision
+
+- **WHEN** a managed revision contains unknown sections, options or unsupported entries
+- **THEN** GET can return its current ETag without adding pending rows for that data
 
 ### Requirement: Memory database location is a managed startup option
 
@@ -282,7 +315,6 @@ Regular Python runtimes SHALL accept `memory.digest_budget_bytes` as a nonnegati
 - **THEN** startup fails validation or PATCH returns `400 validation_error`, respectively
 - **AND** a rejected PATCH leaves the managed file and its backups intact
 
-
 ### Requirement: Stream repetition thresholds are configurable startup options
 
 Regular Python servers SHALL expose `repetition_detection.min_fragment_length` and `repetition_detection.repeat_count` with their winning sources. Defaults SHALL be 128 Unicode code points and 8 consecutive copies. Valid integer ranges SHALL be 1 through 4096 and 2 through 32, respectively. The detector SHALL support repeating units up to 4096 code points.
@@ -303,7 +335,7 @@ Regular Python servers SHALL expose `repetition_detection.min_fragment_length` a
 
 ### Requirement: Managed backend entries can be created and removed as units
 
-A PATCH backend array entry whose id is new to the managed layer SHALL create a managed entry that names its kind; the entry resolves with that kind's defaults and applies after restart like other managed values. Removing every managed option of an entry with null SHALL remove the entry from the managed layer. A patch that removes nothing SHALL remain a no-op under the existing revision rules.
+A PATCH backend array entry whose id is new to the managed layer SHALL create a managed entry that names its kind; the entry resolves with that kind's defaults and applies after restart like other managed values. Removing every managed option of a supported entry with null SHALL remove the entry from the managed layer. A patch that removes nothing SHALL remain a no-op under the existing revision rules.
 
 #### Scenario: Create a backend entry
 
@@ -316,7 +348,8 @@ A PATCH backend array entry whose id is new to the managed layer SHALL create a 
 
 - **WHEN** a patch nulls every managed option of an entry that only the managed layer supplies
 - **THEN** the entry is removed from the managed layer
-- **AND** after restart the backend is absent from the running configuration
+- **AND** after restart the removed managed settings no longer contribute to the running configuration
+- **AND** if the kind is now unrepresented and startup saves the managed file, startup inserts a disabled seed with defaults
 
 #### Scenario: Removal falls back to other sources
 
@@ -329,4 +362,3 @@ A PATCH backend array entry whose id is new to the managed layer SHALL create a 
 - **WHEN** a patch nulls options for an id with no managed contribution
 - **THEN** the managed file, its backups and the revision are unchanged
 - **AND** the response reports no changes
-

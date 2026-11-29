@@ -12,7 +12,14 @@ Usage::
     AODEV_CONFORMANCE_OLLAMA=1 uv run python scripts/conformance_py.py
     AODEV_CONFORMANCE_REFLECTION=1 uv run python scripts/conformance_py.py
     AODEV_CONFORMANCE_OPENROUTER=1 uv run python scripts/conformance_py.py
+    AODEV_CONFORMANCE_CONFIG_SEED=1 uv run python scripts/conformance_py.py
     CONFORMANCE_BASE_URL=http://127.0.0.1:9000/v1 uv run python scripts/conformance_py.py
+
+``AODEV_CONFORMANCE_CONFIG_SEED=1`` runs the tolerate-and-seed checks against a
+disposable regular server whose managed file carries a missing supported kind
+and opaque entries. The launcher orchestrates the startup and the restart
+outside the HTTP tests; raw preservation of the opaque values is verified in
+the Python server tests.
 
 Exits with the conformance suite's exit code.
 """
@@ -460,6 +467,9 @@ def main() -> int:
     if env.get("AODEV_CONFORMANCE_OPENROUTER") == "1":
         return _run_openrouter_suite(base_url, port, env)
 
+    if env.get("AODEV_CONFORMANCE_CONFIG_SEED") == "1":
+        return _run_config_seed_suite(base_url, port, env)
+
     restart_data = None
     if env.get("AODEV_CONFORMANCE_RESTART_CHECK") == "1":
         env["AODEV_CONFORMANCE_MEMORY"] = "1"
@@ -545,6 +555,109 @@ def _run_openrouter_suite(base_url: str, port: str, env: dict[str, str]) -> int:
                 _wait_for_server(base_url, process=server)
                 result = subprocess.run(
                     ["uv", "run", "--package", "aodev-conformance", "pytest", test_file],
+                    cwd=ROOT,
+                    env=phase_env,
+                )
+                if result.returncode != 0:
+                    return result.returncode
+            finally:
+                _stop_server(server)
+    return 0
+
+
+CONFIG_SEED_PHASE_ENV = "CONFORMANCE_CONFIG_SEED_PHASE"
+
+# Managed-file fixture for the tolerate-and-seed checks. It represents every
+# registered backend kind but ``openrouter`` (the disabled ``reflection-off``
+# entry represents Reflection), so startup must seed exactly one disabled
+# ``openrouter`` entry. The remaining content is opaque: one entry with an
+# unregistered kind, one known-kind entry with an unrecognized option, and
+# unknown configuration outside the backend array.
+CONFIG_SEED_FIXTURE = """\
+# Managed by aodev. This file is rewritten automatically; manual edits may be lost.
+
+[future_section]
+opaque_key = "opaque-section-value"
+
+[server]
+future_option = "opaque-server-value"
+
+[[backends]]
+id = "quantum-future"
+kind = "quantum"
+model = "q-1000"
+
+[[backends]]
+id = "ollama-future"
+kind = "ollama"
+base_url = "http://localhost:21434"
+future_knob = "opaque-knob-value"
+
+[[backends]]
+id = "reflection-off"
+kind = "reflection"
+enabled = false
+"""
+
+
+def _run_config_seed_suite(base_url: str, port: str, env: dict[str, str]) -> int:
+    """Run the tolerate-and-seed checks on a disposable regular server.
+
+    Starts regular ``aodev serve`` over a data directory whose managed file is
+    the fixture below, runs the gated HTTP checks, then restarts the server
+    against the same data directory and runs them again for the restarted
+    phase. Startup and restart are orchestrated here, outside the HTTP-only
+    tests; raw preservation of the opaque fixture values on disk is verified in
+    the Python server tests.
+    """
+    env = {
+        key: value
+        for key, value in env.items()
+        if not key.startswith("AODEV_") and not key.lower().endswith("_proxy")
+    }
+    env.update(
+        CONFORMANCE_BASE_URL=base_url,
+        CONFORMANCE_TOKEN=secrets.token_urlsafe(),
+        CONFORMANCE_CONFIG_WRITE="1",
+    )
+
+    with tempfile.TemporaryDirectory(prefix="aodev-config-seed-") as temp:
+        data_dir = Path(temp)
+        (data_dir / "aodev.toml").write_text(CONFIG_SEED_FIXTURE, encoding="utf-8")
+        command = [
+            "uv",
+            "run",
+            "aodev",
+            "serve",
+            "--data-dir",
+            str(data_dir),
+            "--log-file",
+            str(data_dir / "aodev.log"),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            port,
+            "--token-env",
+            "CONFORMANCE_TOKEN",
+        ]
+        test_file = "api/conformance/tests/test_system_configuration.py"
+        for phase in ("started", "restarted"):
+            phase_env = {**env, CONFIG_SEED_PHASE_ENV: phase}
+            server = subprocess.Popen(command, cwd=ROOT, env=phase_env)
+            try:
+                _wait_for_server(base_url, process=server)
+                print(f"conformance-py: config-seed phase {phase!r} at {base_url}", flush=True)
+                result = subprocess.run(
+                    [
+                        "uv",
+                        "run",
+                        "--package",
+                        "aodev-conformance",
+                        "pytest",
+                        test_file,
+                        "-k",
+                        "system_config_fixture",
+                    ],
                     cwd=ROOT,
                     env=phase_env,
                 )
