@@ -233,10 +233,12 @@ Rules for changing the API contract:
   startup. Before downgrading to a binary that rejects a persisted kind or option, remove the
   incompatible entries or restore a compatible numbered backup, accounting for edits made after it.
 - Workspace tools: an optional `[workspace] root = "/absolute/path"` in the config file enables the
-  read-only `cd`, `ls`, `grep` and `read` agent tools for `run`, `chat` and the regular server. The
-  root must be an absolute path to an existing directory and is resolved at startup; a relative,
+  read-only `cd`, `ls`, `grep`, `read` and `cat` agent tools for `run`, `chat` and the regular server.
+  The root must be an absolute path to an existing directory and is resolved at startup; a relative,
   missing or non-directory root is a configuration error before any turn runs, and omitting the key
-  keeps the file tools disabled. Only point it at material the model may read.
+  keeps the file tools disabled. Only point it at material the model may read. `cat` returns a
+  bounded whole-file UTF-8 read from the beginning with original line endings and an explicit
+  truncation marker, while `read` serves requested line ranges.
 - Disk Skills: projectless CLI and server sessions use the configured workspace as their default
   Skill context. Internal callers can register a project in a known workspace and associate it with
   a session at creation. Relative project directories resolve from the owning workspace. Each

@@ -1,0 +1,191 @@
+"""Deterministic CLI and HTTP round trips for the ``cat`` workspace tool.
+
+Each test scripts one ``cat`` call, then a final text reply. The CLI case runs
+the wiring graph directly; the HTTP case runs the real server through
+Starlette's test client. Both verify the model is offered ``cat``, the result
+carries the file's whole text and the original call id, and the HTTP inventory
+and tool events name ``cat``.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+
+from aodev_core.domain import (
+    BackendConfig,
+    BackendStatus,
+    Capabilities,
+    Done,
+    TextDelta,
+    ToolCall,
+    ToolCallChunk,
+    ToolMode,
+)
+from aodev_core.events import ToolReturned
+from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+from aodev_server.api.app import create_app
+from aodev_server.composition import build_tools
+from aodev_server.config import LoadedBackends, ServerSettings
+from aodev_server.config_snapshot import capture_config_snapshot
+from aodev_server.wiring import build_graph
+from aodev_store import InMemorySessionStore, StubMemory
+from starlette.testclient import TestClient
+
+FILE_TEXT = "".join(f"line {number}\n" for number in range(1, 251))
+
+
+class CatScriptedBackend:
+    """Issues one ``cat`` call, then replies with text after the tool result."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.tool_names: list[str] = []
+        self.tool_result: str | None = None
+        self.tool_call_id: str | None = None
+
+    async def stream(self, request):
+        self.calls += 1
+        if self.calls == 1:
+            self.tool_names = [tool.name for tool in request.tools]
+            yield ToolCallChunk(
+                ToolCall(id="cat-call-1", name="cat", arguments={"path": "notes.txt"})
+            )
+        else:
+            last = request.messages[-1]
+            self.tool_result = last.text
+            self.tool_call_id = last.tool_call_id
+            yield TextDelta("read the notes")
+        yield Done()
+
+    async def check(self, load: bool = False) -> BackendStatus:
+        return BackendStatus(ok=True, detail="ready")
+
+    async def aclose(self) -> None: ...
+
+
+async def test_cat_tool_call_round_trip_through_a_cli_turn(tmp_path) -> None:
+    (tmp_path / "notes.txt").write_text(FILE_TEXT, encoding="utf-8")
+    backend = CatScriptedBackend()
+    loaded = LoadedBackends(
+        configs=(BackendConfig(id="scripted", kind="stub"),),
+        backends={"scripted": backend},
+    )
+    store = InMemorySessionStore()
+    graph = await build_graph(
+        loaded, store, "scripted", workspace_root=tmp_path, memory=StubMemory()
+    )
+
+    events = [
+        event
+        async for event in graph.loop.run(graph.agent, graph.session_id, user_input="cat the notes")
+    ]
+
+    assert "cat" in backend.tool_names
+    assert backend.tool_call_id == "cat-call-1"
+    assert backend.tool_result == FILE_TEXT
+    returned = next(event for event in events if isinstance(event, ToolReturned))
+    assert returned.result.tool_call_id == "cat-call-1"
+    assert returned.result.content == FILE_TEXT
+
+
+def _settings() -> ServerSettings:
+    return ServerSettings(
+        host="127.0.0.1",
+        port=8000,
+        token_env=None,
+        auth_enabled=False,
+        allowed_hosts=("testserver",),
+        token=None,
+        cors_origins=(),
+        event_retention_seconds=300,
+        max_retained_turns=1000,
+        max_events_per_turn=100_000,
+        max_request_bytes=1_048_576,
+        cancel_wait_seconds=5,
+        shutdown_grace_seconds=10,
+    )
+
+
+def _build_app(tmp_path, backend):
+    (tmp_path / "notes.txt").write_text(FILE_TEXT, encoding="utf-8")
+    store = InMemorySessionStore()
+    return create_app(
+        settings=_settings(),
+        backends={"stub": backend},
+        backend_configs={"stub": BackendConfig(id="stub", kind="stub")},
+        store=store,
+        turn_store=store,
+        tools=None,
+        inventory_tools=build_tools(backend, tmp_path),
+        workspace_root=tmp_path,
+        memory_obj=StubMemory(),
+        config_snapshot=capture_config_snapshot(None),
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+
+
+def _parse_sse_events(text: str) -> list[dict]:
+    return [
+        json.loads(line[len("data: ") :]) for line in text.splitlines() if line.startswith("data: ")
+    ]
+
+
+def _wait_for_terminal(client, session_id, turn_id, timeout: float = 10.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        response = client.get(f"/v1/sessions/{session_id}/turns/{turn_id}")
+        assert response.status_code == 200, response.text
+        status = response.json()["status"]
+        if status != "running":
+            return status
+        time.sleep(0.05)
+    raise AssertionError(f"turn {turn_id} did not reach terminal status")
+
+
+def test_cat_tool_call_round_trip_over_http(tmp_path) -> None:
+    backend = CatScriptedBackend()
+    app = _build_app(tmp_path, backend)
+
+    with TestClient(app) as client:
+        inventory = client.get("/v1/inventory")
+        assert inventory.status_code == 200, inventory.text
+        tools = {tool["name"]: tool for tool in inventory.json()["tools"]}
+        assert tools["cat"]["availability"] == "available"
+
+        response = client.post(
+            "/v1/sessions",
+            json={"system_prompt": "", "backend_id": "stub"},
+        )
+        assert response.status_code == 201, response.text
+        session_id = response.json()["id"]
+        response = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "cat the notes"})
+        assert response.status_code == 202, response.text
+        turn_id = response.json()["id"]
+        assert _wait_for_terminal(client, session_id, turn_id) == "finished"
+
+        with client.stream(
+            "GET",
+            f"/v1/sessions/{session_id}/turns/{turn_id}/events",
+            headers={"Accept": "text/event-stream"},
+        ) as stream:
+            assert stream.status_code == 200
+            events = _parse_sse_events("\n".join(stream.iter_lines()))
+
+        called = next(event for event in events if event["type"] == "tool.called")
+        assert called["tool_call"]["name"] == "cat"
+        assert called["tool_call"]["id"] == "cat-call-1"
+        returned = next(event for event in events if event["type"] == "tool.returned")
+        assert returned["tool_call_id"] == "cat-call-1"
+        assert returned["tool_result"] == FILE_TEXT
+        assert "cat" in backend.tool_names
+
+        messages = client.get(f"/v1/sessions/{session_id}/messages").json()["items"]
+        tool_messages = [message for message in messages if message["role"] == "tool"]
+        assert len(tool_messages) == 1
+        assert tool_messages[0]["tool_call_id"] == "cat-call-1"
+        assert tool_messages[0]["content"][0]["text"] == FILE_TEXT
+        assert tool_messages[0]["author"]["kind"] == "tool"

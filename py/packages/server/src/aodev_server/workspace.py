@@ -692,6 +692,21 @@ class Workspace:
             _close(fd)
         return _fit_output(text)
 
+    def cat_file(self, path: str) -> str:
+        """Read a regular file's UTF-8 text from the beginning, preserving line endings."""
+
+        fd, logical = _walk(self._root, self._cwd, path, final="file")
+        rel = _relative(logical)
+        try:
+            data = _read_whole(fd, rel, _Scan())
+        finally:
+            _close(fd)
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise WorkspaceError(f"{rel}: not valid UTF-8") from None
+        return _fit_output(text)
+
     def search(self, path: str, pattern: str) -> str:
         """Search a file or directory tree for case-sensitive literal matches."""
 
@@ -929,6 +944,39 @@ class ReadTool:
         content = await asyncio.to_thread(
             self._workspace.read_file, arguments["path"], start_line, line_count
         )
+        return ToolResult(tool_call_id=call.id, content=content)
+
+
+class CatTool:
+    """Reads a whole UTF-8 file from its beginning."""
+
+    def __init__(self, workspace: Workspace) -> None:
+        self._workspace = workspace
+        self.spec = ToolSpec(
+            name="cat",
+            description=(
+                "Read a whole UTF-8 file from its beginning; returns the file's "
+                "text with its original line endings, bounded to the output limit "
+                "with an explicit truncation marker. Use 'read' for later ranges."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "File relative to the current working directory.",
+                    },
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+        )
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        arguments = checked_arguments(call, "path")
+        if "path" not in arguments:
+            raise ToolArgumentError("cat requires a 'path' argument")
+        content = await asyncio.to_thread(self._workspace.cat_file, arguments["path"])
         return ToolResult(tool_call_id=call.id, content=content)
 
 

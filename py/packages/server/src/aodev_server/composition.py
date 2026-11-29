@@ -41,6 +41,7 @@ from aodev_server.integrations import IntegrationService
 from aodev_server.skill_discovery import discover_built_in_skills, resolve_effective_agent
 from aodev_server.tools import EchoTool
 from aodev_server.workspace import (
+    CatTool,
     CdTool,
     CreateTool,
     EditTool,
@@ -157,7 +158,13 @@ def build_tools(
     if workspace_root is not None:
         workspace = Workspace(workspace_root)
         tools.extend(
-            [CdTool(workspace), LsTool(workspace), ReadTool(workspace), GrepTool(workspace)]
+            [
+                CdTool(workspace),
+                LsTool(workspace),
+                ReadTool(workspace),
+                CatTool(workspace),
+                GrepTool(workspace),
+            ]
         )
         if edit_enabled:
             tools.append(EditTool(workspace))

@@ -13,6 +13,7 @@ from aodev_server.workspace import (
     MAX_ENTRIES,
     MAX_OUTPUT_BYTES,
     MAX_READ_BYTES,
+    CatTool,
     CdTool,
     GrepTool,
     LsTool,
@@ -25,6 +26,11 @@ from aodev_server.workspace import (
 def build(root: Path) -> tuple[Workspace, CdTool, LsTool, ReadTool, GrepTool]:
     workspace = Workspace(root)
     return workspace, CdTool(workspace), LsTool(workspace), ReadTool(workspace), GrepTool(workspace)
+
+
+def build_cat(root: Path) -> tuple[Workspace, CdTool, CatTool]:
+    workspace = Workspace(root)
+    return workspace, CdTool(workspace), CatTool(workspace)
 
 
 async def invoke(tool, call_id: str = "call-1", **arguments) -> ToolResult:
@@ -392,6 +398,134 @@ async def test_read_truncates_within_the_output_limit(tmp_path: Path) -> None:
     assert len(encoded) <= MAX_OUTPUT_BYTES
     assert "[truncated]" in result.content
     assert result.content.startswith("xxx")
+
+
+# -- cat -------------------------------------------------------------------
+
+
+async def test_cat_returns_the_whole_file_past_the_default_read_line_count(tmp_path: Path) -> None:
+    text = "".join(f"line {number}\n" for number in range(1, 251))
+    (tmp_path / "notes.txt").write_text(text, encoding="utf-8")
+    _, _, cat = build_cat(tmp_path)
+
+    result = await invoke(cat, path="notes.txt")
+
+    assert result.content == text
+    assert result.tool_call_id == "call-1"
+
+
+async def test_cat_preserves_line_endings_and_a_missing_final_newline(tmp_path: Path) -> None:
+    (tmp_path / "crlf.txt").write_bytes(b"one\r\ntwo\r\n")
+    (tmp_path / "no-final.txt").write_text("one\ntwo", encoding="utf-8")
+    _, _, cat = build_cat(tmp_path)
+
+    crlf = await invoke(cat, path="crlf.txt")
+    no_final = await invoke(cat, path="no-final.txt")
+
+    assert crlf.content == "one\r\ntwo\r\n"
+    assert no_final.content == "one\ntwo"
+
+
+async def test_cat_reads_an_empty_file_as_empty_text(tmp_path: Path) -> None:
+    (tmp_path / "empty.txt").write_text("", encoding="utf-8")
+    _, _, cat = build_cat(tmp_path)
+
+    result = await invoke(cat, path="empty.txt")
+
+    assert result.content == ""
+
+
+async def test_cat_resolves_from_the_current_directory(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "notes.txt").write_text("hello\n", encoding="utf-8")
+    _, cd, cat = build_cat(tmp_path)
+    await invoke(cd, path="src")
+
+    result = await invoke(cat, path="notes.txt")
+
+    assert result.content == "hello\n"
+
+
+async def test_cat_reports_malformed_utf8(tmp_path: Path) -> None:
+    (tmp_path / "bad.txt").write_bytes(b"ok\n\xff\xfe\n")
+    _, _, cat = build_cat(tmp_path)
+
+    with pytest.raises(WorkspaceError, match="not valid UTF-8"):
+        await invoke(cat, path="bad.txt")
+
+
+async def test_cat_rejects_a_directory(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    _, _, cat = build_cat(tmp_path)
+
+    with pytest.raises(WorkspaceError, match="not a regular file"):
+        await invoke(cat, path="sub")
+
+
+async def test_cat_rejects_a_special_file(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "pipe")
+    _, _, cat = build_cat(tmp_path)
+
+    with pytest.raises(WorkspaceError, match="not a regular file"):
+        await invoke(cat, path="pipe")
+
+
+async def test_cat_rejects_a_symlink(tmp_path: Path) -> None:
+    (tmp_path / "real.txt").write_text("hi", encoding="utf-8")
+    os.symlink(tmp_path / "real.txt", tmp_path / "link.txt")
+    _, _, cat = build_cat(tmp_path)
+
+    with pytest.raises(WorkspaceError, match="symbolic link"):
+        await invoke(cat, path="link.txt")
+
+
+async def test_cat_missing_file_is_an_error(tmp_path: Path) -> None:
+    _, _, cat = build_cat(tmp_path)
+
+    with pytest.raises(WorkspaceError, match="no such file or directory"):
+        await invoke(cat, path="missing.txt")
+
+
+async def test_cat_rejects_absolute_paths_and_escapes(tmp_path: Path) -> None:
+    _, _, cat = build_cat(tmp_path)
+
+    with pytest.raises(ToolArgumentError, match="absolute paths are not allowed"):
+        await invoke(cat, path="/etc/passwd")
+    with pytest.raises(WorkspaceError, match="escapes the workspace root"):
+        await invoke(cat, path="../outside.txt")
+
+
+async def test_cat_rejects_invalid_arguments(tmp_path: Path) -> None:
+    _, _, cat = build_cat(tmp_path)
+
+    with pytest.raises(ToolArgumentError, match="requires a 'path' argument"):
+        await invoke(cat)
+    with pytest.raises(ToolArgumentError, match="must be a string"):
+        await invoke(cat, path=5)
+    with pytest.raises(ToolArgumentError, match="must not be empty"):
+        await invoke(cat, path="")
+    with pytest.raises(ToolArgumentError, match="unexpected argument 'start_line'"):
+        await invoke(cat, path="notes.txt", start_line=1)
+
+
+async def test_cat_truncates_within_the_output_limit(tmp_path: Path) -> None:
+    (tmp_path / "big.txt").write_text("x" * (MAX_OUTPUT_BYTES + 5000), encoding="utf-8")
+    _, _, cat = build_cat(tmp_path)
+
+    result = await invoke(cat, path="big.txt")
+
+    encoded = result.content.encode("utf-8")
+    assert len(encoded) <= MAX_OUTPUT_BYTES
+    assert "[truncated]" in result.content
+    assert result.content.startswith("xxx")
+
+
+async def test_cat_read_limit_is_an_error(tmp_path: Path) -> None:
+    (tmp_path / "huge.txt").write_bytes(b"x" * (MAX_READ_BYTES + 1))
+    _, _, cat = build_cat(tmp_path)
+
+    with pytest.raises(WorkspaceError, match="read limit"):
+        await invoke(cat, path="huge.txt")
 
 
 def test_limits_match_the_specification() -> None:

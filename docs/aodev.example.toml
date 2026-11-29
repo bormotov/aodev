@@ -101,11 +101,13 @@ max_request_bytes = 1048576
 cancel_wait_seconds = 5
 shutdown_grace_seconds = 10
 
-# Optional workspace root enabling the read-only cd, ls, grep and read agent
+# Optional workspace root enabling the read-only cd, ls, grep, read and cat agent
 # tools. It must be an absolute path to an existing directory; a relative,
 # missing or non-directory value is a startup configuration error, and
 # omitting the table keeps the file tools disabled. Only point it at material
-# the model may read.
+# the model may read. The cat tool reads a whole UTF-8 file from the beginning
+# (preserving line endings, truncated with a marker at the output limit); use
+# read for specific line ranges.
 # [workspace]
 # root = "/absolute/path/to/workspace"
 # The root also selects the active workspace for agent listing and new chats.
