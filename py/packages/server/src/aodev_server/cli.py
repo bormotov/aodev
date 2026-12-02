@@ -22,6 +22,10 @@ import typer
 import uvicorn
 from aodev_core.authors import AGENT_KIND
 from aodev_core.domain import BackendConfig, ReasoningPart, SkillContext, TextPart
+from aodev_core.error_reporting import (
+    enable_server_error_reporting,
+    report_server_error,
+)
 from aodev_core.errors import AmbiguousSessionId, SessionConflict, SessionNotFound, StorageError
 from aodev_core.events import (
     AgentEvent,
@@ -392,8 +396,12 @@ def _resolve_runtime_configuration(
         if not save and validate is not None:
             validate(resolved)
     except (ConfigError, TokenError) as exc:
+        report_server_error("startup", "configuration", error=exc)
         _echo_error(f"configuration error: {exc}")
         raise typer.Exit(2) from None
+    except Exception as exc:
+        report_server_error("startup", "configuration", error=exc)
+        raise
     setup_resolved_logging(resolved, console=verbose)
     return resolved
 
@@ -423,9 +431,17 @@ def _route_uvicorn_logging_to_loguru() -> None:
 
     class _InterceptHandler(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            logger.opt(depth=6, exception=record.exc_info).log(
-                record.levelname, record.getMessage()
-            )
+            if record.levelno >= logging.ERROR:
+                error = record.exc_info[1] if record.exc_info else None
+                report_server_error(
+                    "framework",
+                    record.name,
+                    error=error,
+                    kind=record.levelname,
+                    diagnostic=None if error is not None else record.getMessage(),
+                )
+                return
+            logger.opt(depth=6).log(record.levelname, record.getMessage())
 
     for name in ("uvicorn", "uvicorn.access", "uvicorn.error"):
         uvicorn_logger = logging.getLogger(name)
@@ -1230,6 +1246,7 @@ def serve(
 ) -> None:
     """Start the HTTP API server (``aodev serve``)."""
 
+    enable_server_error_reporting()
     startup: dict[str, Any] = {}
 
     def validate_startup(configuration: ResolvedConfiguration) -> None:
@@ -1291,6 +1308,7 @@ def serve(
         try:
             asyncio.run(memory.initialize())
         except StorageError as exc:
+            report_server_error("storage", "memory_initialize", error=exc)
             _echo_error(str(exc))
             raise typer.Exit(1) from None
     store = InMemorySessionStore() if conformance else SqliteSessionStore(startup["db_path"])

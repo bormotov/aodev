@@ -16,6 +16,7 @@ from aodev_core.domain import (
     ToolCallChunk,
     ToolMode,
 )
+from aodev_core.error_reporting import report_backend_failure
 from aodev_core.errors import BackendError, BackendErrorKind
 from loguru import logger
 
@@ -108,8 +109,13 @@ class OpenRouterBackend:
                         BackendErrorKind.BAD_RESPONSE, "OpenRouter stream ended without [DONE]"
                     )
             finish, calls = state.finish()
+        except BackendError as exc:
+            report_backend_failure(self._backend_id, "generation", exc, secrets=(self._api_key,))
+            raise
         except httpx.HTTPError as exc:
-            raise _transport_error(exc) from None
+            error = _transport_error(exc)
+            report_backend_failure(self._backend_id, "generation", error, secrets=(self._api_key,))
+            raise error from None
 
         for call in calls:
             yield ToolCallChunk(call)
@@ -129,8 +135,12 @@ class OpenRouterBackend:
 
     async def list_models(self) -> tuple[str, ...]:
         """Return exact catalog IDs for models with text input and output."""
-        async with self._client() as client:
-            return await self._list_models(client)
+        try:
+            async with self._client() as client:
+                return await self._list_models(client)
+        except BackendError as exc:
+            report_backend_failure(self._backend_id, "model_catalog", exc, secrets=(self._api_key,))
+            raise
 
     async def check(self, load: bool = False) -> BackendStatus:
         if not self._model:
@@ -143,11 +153,17 @@ class OpenRouterBackend:
                     )
                 models = await self._list_models(client)
         except BackendError as exc:
+            report_backend_failure(self._backend_id, "readiness", exc, secrets=(self._api_key,))
             return BackendStatus(ok=False, detail=exc.detail)
         if self._model not in models:
-            return BackendStatus(
-                ok=False, detail="OpenRouter default model is absent from the catalog"
+            detail = "OpenRouter default model is absent from the catalog"
+            report_backend_failure(
+                self._backend_id,
+                "readiness",
+                BackendError(BackendErrorKind.MODEL_NOT_FOUND, detail),
+                secrets=(self._api_key,),
             )
+            return BackendStatus(ok=False, detail=detail)
         return BackendStatus(ok=True, detail="OpenRouter default model is available")
 
     async def _list_models(self, client: httpx.AsyncClient) -> tuple[str, ...]:

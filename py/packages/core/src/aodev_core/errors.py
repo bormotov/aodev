@@ -33,10 +33,15 @@ class BackendError(RuntimeError):
         kind: BackendErrorKind,
         detail: str,
         status_code: int | None = None,
+        *,
+        diagnostic: str | None = None,
     ) -> None:
         self.kind = kind
         self.detail = detail
         self.status_code = status_code
+        # Safe external metadata (status/code/type/message) retained for
+        # server logs. It never becomes model or client-visible content.
+        self.diagnostic = diagnostic
         super().__init__(detail)
 
 

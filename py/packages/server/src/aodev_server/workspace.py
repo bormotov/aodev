@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Literal
 
 from aodev_core.domain import ToolCall, ToolResult, ToolSpec
+from aodev_core.error_reporting import report_server_error
 
 from aodev_server.tools import ToolArgumentError, checked_arguments
 
@@ -95,6 +96,7 @@ def _fs_error(rel: str, exc: OSError) -> WorkspaceError:
         detail = "permission denied"
     else:
         detail = exc.strerror or f"errno {exc.errno}"
+    report_server_error("workspace", "filesystem", error=exc, diagnostic=detail)
     return WorkspaceError(f"{rel}: {detail}")
 
 
@@ -1223,11 +1225,15 @@ class ExecTool:
                 start_new_session=True,
             )
         except OSError as exc:
+            report_server_error(
+                "workspace", "exec", error=exc, kind="exec_launch", diagnostic=exc.strerror
+            )
             raise ExecError(f"launch failed: {exc.strerror or exc}") from None
 
         try:
             stdout, stderr = proc.communicate(timeout=EXEC_DEADLINE_SECONDS)
         except subprocess.TimeoutExpired:
+            report_server_error("workspace", "exec", kind="timeout", diagnostic="exec deadline")
             proc.kill()
             stdout, stderr = proc.communicate()
             return _ExecResult(None, None, stdout, stderr, True)

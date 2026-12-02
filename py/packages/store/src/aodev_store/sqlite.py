@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sqlite3
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
@@ -39,6 +40,7 @@ from aodev_core.domain import (
     ToolMessage,
     Turn,
 )
+from aodev_core.error_reporting import report_server_error
 from aodev_core.errors import (
     AgentArchived,
     AgentConflict,
@@ -610,16 +612,20 @@ class SqliteSessionStore:
 
     @asynccontextmanager
     async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
-        self._ensure_permissions()
-        conn = await aiosqlite.connect(str(self._path), timeout=5.0)
-        conn.row_factory = aiosqlite.Row
         try:
-            async with self._setup_lock:
-                await self._apply_settings(conn)
-                await self._apply_migrations(conn)
-            yield conn
-        finally:
-            await conn.close()
+            self._ensure_permissions()
+            conn = await aiosqlite.connect(str(self._path), timeout=5.0)
+            conn.row_factory = aiosqlite.Row
+            try:
+                async with self._setup_lock:
+                    await self._apply_settings(conn)
+                    await self._apply_migrations(conn)
+                yield conn
+            finally:
+                await conn.close()
+        except (StorageError, OSError, sqlite3.Error) as exc:
+            report_server_error("storage", "session_database", error=exc)
+            raise
 
     @asynccontextmanager
     async def _agent_transaction(self) -> AsyncIterator[aiosqlite.Connection]:

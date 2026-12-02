@@ -14,6 +14,7 @@ from aodev_core.domain import (
     CompletionRequest,
     ToolMode,
 )
+from aodev_core.error_reporting import diagnostic_from_mapping, report_backend_failure
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.protocols import IdGenerator
 from aodev_core.runtime import Uuid4IdGenerator
@@ -171,65 +172,102 @@ class OllamaBackend:
                             BackendErrorKind.BAD_RESPONSE,
                             "stream ended without a final done message",
                         )
-        except BackendError:
+        except BackendError as exc:
+            await self._log_failure(exc)
             raise
         except httpx.ConnectTimeout as exc:
-            await self._log_failure(started, BackendErrorKind.TIMEOUT, "connect timeout")
-            raise BackendError(
+            error = BackendError(
                 BackendErrorKind.TIMEOUT,
                 f"connect timeout to {self._base_url} after {self._connect_timeout}s",
-            ) from exc
+                diagnostic="transport=connect_timeout",
+            )
+            await self._log_failure(error)
+            raise error from exc
         except httpx.ReadTimeout as exc:
-            await self._log_failure(started, BackendErrorKind.TIMEOUT, "read timeout")
-            raise BackendError(
+            error = BackendError(
                 BackendErrorKind.TIMEOUT,
                 f"read timeout from {self._base_url} after {self._read_timeout}s",
-            ) from exc
+                diagnostic="transport=read_timeout",
+            )
+            await self._log_failure(error)
+            raise error from exc
         except httpx.ConnectError as exc:
-            await self._log_failure(started, BackendErrorKind.UNAVAILABLE, "connection refused")
-            raise BackendError(
+            error = BackendError(
                 BackendErrorKind.UNAVAILABLE,
                 f"cannot connect to {self._base_url}",
-            ) from exc
+                diagnostic="transport=connect",
+            )
+            await self._log_failure(error)
+            raise error from exc
         except httpx.HTTPStatusError as exc:
             kind, detail = self._classify_status(exc.response)
-            await self._log_failure(started, kind, detail)
-            raise BackendError(kind, detail, status_code=exc.response.status_code) from exc
+            diagnostic = diagnostic_from_mapping(
+                self._error_payload(exc.response), secrets=(self._api_key,)
+            )
+            error = BackendError(
+                kind,
+                detail,
+                status_code=exc.response.status_code,
+                diagnostic=diagnostic,
+            )
+            await self._log_failure(error)
+            raise error from exc
         except httpx.HTTPError as exc:
-            await self._log_failure(started, BackendErrorKind.UNAVAILABLE, str(exc))
-            raise BackendError(
+            error = BackendError(
                 BackendErrorKind.UNAVAILABLE,
                 f"transport error: {exc}",
-            ) from exc
+                diagnostic="transport=http_error",
+            )
+            await self._log_failure(error)
+            raise error from exc
 
-    async def _log_failure(self, started: float, kind: BackendErrorKind, detail: str) -> None:
-        logger.warning(
-            "ollama stream failure backend={} kind={} duration_ms={} detail={}",
+    async def _log_failure(self, error: BackendError) -> None:
+        report_backend_failure(
             self._backend_id,
-            kind.value,
-            self._elapsed_ms(started),
-            detail,
+            "generation",
+            error,
+            secrets=(self._api_key,),
         )
 
     async def list_models(self) -> tuple[str, ...]:
         """Read exact model identifiers from the configured Ollama instance."""
         try:
+            return await self._list_models()
+        except BackendError as exc:
+            report_backend_failure(self._backend_id, "model_catalog", exc, secrets=(self._api_key,))
+            raise
+
+    async def _list_models(self) -> tuple[str, ...]:
+        try:
             async with self._client() as client:
                 response = await client.get(f"{self._base_url}/api/tags", headers=self._headers())
         except httpx.TimeoutException:
-            raise BackendError(BackendErrorKind.TIMEOUT, "Ollama model catalog timed out") from None
+            raise BackendError(
+                BackendErrorKind.TIMEOUT,
+                "Ollama model catalog timed out",
+                diagnostic="transport=timeout",
+            ) from None
         except httpx.DecodingError:
             raise BackendError(
-                BackendErrorKind.BAD_RESPONSE, "Ollama model catalog could not be decoded"
+                BackendErrorKind.BAD_RESPONSE,
+                "Ollama model catalog could not be decoded",
+                diagnostic="transport=decoding",
             ) from None
         except httpx.RequestError:
-            raise BackendError(BackendErrorKind.UNAVAILABLE, "Cannot reach Ollama") from None
+            raise BackendError(
+                BackendErrorKind.UNAVAILABLE,
+                "Cannot reach Ollama",
+                diagnostic="transport=request",
+            ) from None
 
         if not response.is_success:
             raise BackendError(
                 BackendErrorKind.BAD_RESPONSE,
                 f"Ollama model catalog returned HTTP {response.status_code}",
                 status_code=response.status_code,
+                diagnostic=diagnostic_from_mapping(
+                    _json_or_none(response), secrets=(self._api_key,)
+                ),
             )
         try:
             data = response.json()
@@ -265,10 +303,24 @@ class OllamaBackend:
             return BackendStatus(ok=False, detail=exc.detail)
         if self._model in model_names or f"{self._model}:latest" in model_names:
             return BackendStatus(ok=True, detail=f"model {self._model} is available")
-        return BackendStatus(ok=False, detail=f"model {self._model} not found")
+        detail = f"model {self._model} not found"
+        report_backend_failure(
+            self._backend_id,
+            "readiness",
+            BackendError(BackendErrorKind.MODEL_NOT_FOUND, detail),
+            secrets=(self._api_key,),
+        )
+        return BackendStatus(ok=False, detail=detail)
 
     def _elapsed_ms(self, started: float) -> int:
         return int((monotonic() - started) * 1000)
+
+    @staticmethod
+    def _error_payload(response: httpx.Response) -> object:
+        try:
+            return response.json()
+        except (ValueError, json.JSONDecodeError):
+            return None
 
     def _classify_status(self, response: httpx.Response) -> tuple[BackendErrorKind, str]:
         detail = self._error_detail_from_read(response)
@@ -312,3 +364,10 @@ class OllamaBackend:
             )
 
     async def aclose(self) -> None: ...
+
+
+def _json_or_none(response: httpx.Response) -> object:
+    try:
+        return response.json()
+    except (ValueError, json.JSONDecodeError):
+        return None

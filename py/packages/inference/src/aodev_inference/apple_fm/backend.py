@@ -41,6 +41,7 @@ from aodev_core.domain import (
     ToolSpec,
     UserMessage,
 )
+from aodev_core.error_reporting import report_backend_failure
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.memory import MemoryPromptMessage
 from loguru import logger
@@ -165,7 +166,9 @@ class AppleFmBackend:
         """Stream one native turn against a reused or rebuilt SDK session."""
 
         if self._disabled_reason is not None:
-            raise BackendError(BackendErrorKind.UNAVAILABLE, self._disabled_reason)
+            error = BackendError(BackendErrorKind.UNAVAILABLE, self._disabled_reason)
+            report_backend_failure(self._backend_id, "generation", error)
+            raise error
 
         wait_started = time.monotonic()
         async with self._generation_lock:
@@ -196,6 +199,15 @@ class AppleFmBackend:
             reason = sdk.Session.get_availability_reason()
             ready = sdk.Session.is_ready()
         except Exception as exc:  # noqa: BLE001 - availability probe is best effort
+            report_backend_failure(
+                self._backend_id,
+                "readiness",
+                BackendError(
+                    BackendErrorKind.UNAVAILABLE,
+                    "apple-foundation-models availability check failed",
+                    diagnostic=_sdk_diagnostic(exc),
+                ),
+            )
             return BackendStatus(
                 ok=False,
                 detail=(
@@ -274,7 +286,9 @@ class AppleFmBackend:
         try:
             return apple_fm_sdk.load_sdk()
         except ImportError as exc:
-            raise BackendError(BackendErrorKind.UNAVAILABLE, _missing_sdk_detail(exc)) from exc
+            error = BackendError(BackendErrorKind.UNAVAILABLE, _missing_sdk_detail(exc))
+            report_backend_failure(self._backend_id, "model_load", error)
+            raise error from exc
 
     async def _stream_locked(
         self, sdk: Any, request: CompletionRequest
@@ -359,11 +373,14 @@ class AppleFmBackend:
             raise
         except Exception as exc:  # noqa: BLE001 - classified into a backend error
             kind = classify_error(exc)
-            logger.warning(
-                "apple-fm generation failed kind={} error={}", kind.value, type(exc).__name__
+            error = BackendError(
+                kind,
+                f"{type(exc).__name__}: {exc}",
+                diagnostic=_sdk_diagnostic(exc),
             )
+            report_backend_failure(self._backend_id, "generation", error)
             logger.debug("apple-fm generation failure detail={}", exc)
-            raise BackendError(kind, f"{type(exc).__name__}: {exc}") from exc
+            raise error from exc
         finally:
             bridge.sink = None
             bridge.executor = None
@@ -403,10 +420,13 @@ class AppleFmBackend:
             )
         except Exception as exc:  # noqa: BLE001 - classified into a backend error
             kind = classify_error(exc)
-            logger.warning(
-                "apple-fm session creation failed kind={} error={}", kind.value, type(exc).__name__
+            error = BackendError(
+                kind,
+                f"{type(exc).__name__}: {exc}",
+                diagnostic=_sdk_diagnostic(exc),
             )
-            raise BackendError(kind, f"{type(exc).__name__}: {exc}") from exc
+            report_backend_failure(self._backend_id, "model_load", error)
+            raise error from exc
         for func, spec in zip(callables, tools, strict=True):
             attach_exact_schema(func, spec)
         return _SessionEntry(session=session, fingerprint=fingerprint, absorbed=(), bridge=bridge)
@@ -431,7 +451,16 @@ class AppleFmBackend:
             aclose = getattr(session, "aclose", None)
             if aclose is not None:
                 await aclose()
-        except Exception:  # noqa: BLE001 - closing must never fail a turn
+        except Exception as exc:  # noqa: BLE001 - closing must never fail a turn
+            report_backend_failure(
+                self._backend_id,
+                "session_close",
+                BackendError(
+                    BackendErrorKind.UNAVAILABLE,
+                    "apple-fm session close failed",
+                    diagnostic=_sdk_diagnostic(exc),
+                ),
+            )
             logger.debug("apple-fm session close failed", exc_info=True)
 
 
@@ -454,3 +483,14 @@ def _missing_sdk_detail(exc: BaseException) -> str:
         "install the optional extra: uv sync --all-packages --extra apple-fm "
         f"(import error: {exc})"
     )
+
+
+def _sdk_diagnostic(exc: BaseException) -> str:
+    """Safe native SDK failure metadata: class plus available status/code."""
+
+    parts = [type(exc).__name__]
+    for attribute in ("status", "status_code", "code", "error_code"):
+        value = getattr(exc, attribute, None)
+        if isinstance(value, (str, int)) and not isinstance(value, bool):
+            parts.append(f"{attribute}={value}")
+    return " ".join(parts)

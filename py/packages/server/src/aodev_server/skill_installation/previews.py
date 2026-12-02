@@ -10,6 +10,7 @@ from time import monotonic
 from typing import Literal
 
 from aodev_core.domain import Author, Skill
+from aodev_core.error_reporting import report_server_error
 from aodev_core.protocols import Clock
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 
@@ -240,8 +241,9 @@ class PreviewRegistry[Result]:
             slot.publication = None
             self._trim_retired()
             raise
-        except BaseException:
+        except BaseException as exc:
             # A failed publication must leave the destination intact. Callers can retry.
+            report_server_error("skills", "installation", error=exc)
             slot.publication = None
             raise
         slot.preview = None

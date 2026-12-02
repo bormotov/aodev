@@ -180,6 +180,16 @@ Rules for changing the API contract:
   additionally emits one `INFO` record per valid candidate with its full canonical absolute path,
   ID, normalized name, scope origin and source layout; it excludes descriptions, bodies and raw
   frontmatter. Message, prompt and tool-argument text is `DEBUG`-only.
+- Server error reporting: once the HTTP server configures logging, every failed operation produces
+  exactly one single-line `ERROR` record through those sinks. A record identifies `component`,
+  `operation`, the safe failure `kind` or HTTP `status`, and applicable backend, request, session
+  and turn IDs. External diagnostics (provider status, code, type, safe message or native SDK error
+  class) stay on the same line, normalized to one physical line and bounded; resolved secrets,
+  message content, prompts, tool arguments and raw payloads are redacted or omitted. Reporting
+  boundaries mark a failure so wrapping layers and the framework bridge do not duplicate it, while
+  independent retries and cleanup failures each keep their own record. Ordinary control signals
+  such as iterator exhaustion and requested cancellation produce no error record. The standalone
+  CLI keeps its existing levels and warning behaviour outside the server runtime.
 - Linting and formatting: `ruff`, configured in the root `pyproject.toml`. A static type checker has
   not been selected yet; choose one via an ADR before adding it to the dev group.
 - CLI: Python entry points use **Typer**. `aodev-server` exposes the `aodev` console script

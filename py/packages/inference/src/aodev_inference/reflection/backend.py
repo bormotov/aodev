@@ -22,6 +22,11 @@ from aodev_core.domain import (
     ToolMode,
     Usage,
 )
+from aodev_core.error_reporting import (
+    diagnostic_from_mapping,
+    report_backend_failure,
+    safe_diagnostic,
+)
 from aodev_core.errors import BackendError, BackendErrorKind
 from loguru import logger
 
@@ -199,56 +204,84 @@ class ReflectionBackend:
                         usage.completion_tokens if usage else None,
                     )
                     yield Done(finish_reason=finish_reason, usage=usage, model=model)
-        except BackendError:
+        except BackendError as exc:
+            report_backend_failure(self._backend_id, "generation", exc, secrets=(self._api_key,))
             raise
         except httpx.TimeoutException as exc:
-            await self._log_failure(started, BackendErrorKind.TIMEOUT)
-            raise BackendError(
+            error = BackendError(
                 BackendErrorKind.TIMEOUT,
                 "Reflection request timed out",
-            ) from exc
+                diagnostic="transport=timeout",
+            )
+            report_backend_failure(self._backend_id, "generation", error, secrets=(self._api_key,))
+            raise error from exc
         except httpx.ConnectError as exc:
-            await self._log_failure(started, BackendErrorKind.UNAVAILABLE)
-            raise BackendError(
+            error = BackendError(
                 BackendErrorKind.UNAVAILABLE,
                 f"cannot connect to {self._base_url}",
-            ) from exc
+                diagnostic="transport=connect",
+            )
+            report_backend_failure(self._backend_id, "generation", error, secrets=(self._api_key,))
+            raise error from exc
         except httpx.RemoteProtocolError as exc:
-            await self._log_failure(started, BackendErrorKind.BAD_RESPONSE)
-            raise BackendError(
+            error = BackendError(
                 BackendErrorKind.BAD_RESPONSE,
                 "Reflection stream terminated unexpectedly",
-            ) from exc
+                diagnostic="transport=remote_protocol",
+            )
+            report_backend_failure(self._backend_id, "generation", error, secrets=(self._api_key,))
+            raise error from exc
         except httpx.HTTPError as exc:
-            await self._log_failure(started, BackendErrorKind.UNAVAILABLE)
-            raise BackendError(
+            error = BackendError(
                 BackendErrorKind.UNAVAILABLE,
                 f"transport error talking to {self._base_url}",
-            ) from exc
+                diagnostic="transport=http_error",
+            )
+            report_backend_failure(self._backend_id, "generation", error, secrets=(self._api_key,))
+            raise error from exc
 
     async def list_models(self) -> tuple[str, ...]:
         """Read exact model identifiers from the Reflection catalog."""
 
+        try:
+            return await self._list_models()
+        except BackendError as exc:
+            report_backend_failure(self._backend_id, "model_catalog", exc, secrets=(self._api_key,))
+            raise
+
+    async def _list_models(self) -> tuple[str, ...]:
         try:
             async with self._client() as client:
                 response = await client.get(
                     f"{self._base_url}/models", headers=self._auth_headers()
                 )
         except httpx.TimeoutException:
-            raise BackendError(BackendErrorKind.TIMEOUT, "Reflection catalog timed out") from None
+            raise BackendError(
+                BackendErrorKind.TIMEOUT,
+                "Reflection catalog timed out",
+                diagnostic="transport=timeout",
+            ) from None
         except httpx.ConnectError:
             raise BackendError(
-                BackendErrorKind.UNAVAILABLE, f"cannot connect to {self._base_url}"
+                BackendErrorKind.UNAVAILABLE,
+                f"cannot connect to {self._base_url}",
+                diagnostic="transport=connect",
             ) from None
         except httpx.HTTPError:
             raise BackendError(
                 BackendErrorKind.UNAVAILABLE,
                 f"transport error talking to {self._base_url}",
+                diagnostic="transport=http_error",
             ) from None
 
         if response.status_code >= 400:
-            kind, detail = self._classify_status(response)
-            raise BackendError(kind, detail, status_code=response.status_code)
+            kind, detail, diagnostic = self._classify_status(response)
+            raise BackendError(
+                kind,
+                detail,
+                status_code=response.status_code,
+                diagnostic=diagnostic,
+            )
         try:
             data = response.json()
         except ValueError:
@@ -280,27 +313,53 @@ class ReflectionBackend:
         if not self._model:
             return BackendStatus(ok=False, detail="Reflection default model is not configured")
         url = f"{self._base_url}/models/{quote(self._model, safe='')}"
+
+        def failed(
+            detail: str,
+            kind: BackendErrorKind,
+            *,
+            status: int | None = None,
+            diagnostic: str | None = None,
+        ) -> BackendStatus:
+            report_backend_failure(
+                self._backend_id,
+                "readiness",
+                BackendError(kind, detail, status, diagnostic=diagnostic),
+                secrets=(self._api_key,),
+            )
+            return BackendStatus(ok=False, detail=detail)
+
         try:
             async with self._client() as client:
                 response = await client.get(url, headers=self._auth_headers())
         except httpx.TimeoutException:
-            return BackendStatus(ok=False, detail="Reflection model check timed out")
+            return failed(
+                "Reflection model check timed out",
+                BackendErrorKind.TIMEOUT,
+                diagnostic="transport=timeout",
+            )
         except httpx.HTTPError:
-            return BackendStatus(
-                ok=False, detail=f"cannot reach {self._base_url} to check the model"
+            return failed(
+                f"cannot reach {self._base_url} to check the model",
+                BackendErrorKind.UNAVAILABLE,
+                diagnostic="transport=http_error",
             )
         if response.status_code >= 400:
-            kind, detail = self._classify_status(response, retrieval=True)
-            return BackendStatus(ok=False, detail=detail)
+            kind, detail, diagnostic = self._classify_status(response, retrieval=True)
+            return failed(detail, kind, status=response.status_code, diagnostic=diagnostic)
         try:
             data = response.json()
         except ValueError:
-            return BackendStatus(ok=False, detail="Reflection model metadata is not valid JSON")
+            return failed(
+                "Reflection model metadata is not valid JSON",
+                BackendErrorKind.BAD_RESPONSE,
+            )
         identified = data.get("id") if isinstance(data, Mapping) else None
         if identified != self._model:
-            return BackendStatus(
-                ok=False,
-                detail="Reflection model metadata did not identify the configured model",
+            return failed(
+                "Reflection model metadata did not identify the configured model",
+                BackendErrorKind.BAD_RESPONSE,
+                diagnostic=f"identified={safe_diagnostic(identified)}",
             )
         return BackendStatus(ok=True, detail=f"model {self._model} is available")
 
@@ -315,13 +374,17 @@ class ReflectionBackend:
         if response.status_code < 400:
             return
         await response.aread()
-        kind, detail = self._classify_status(response)
-        await self._log_failure(started, kind)
-        raise BackendError(kind, detail, status_code=response.status_code)
+        kind, detail, diagnostic = self._classify_status(response)
+        raise BackendError(
+            kind,
+            detail,
+            status_code=response.status_code,
+            diagnostic=diagnostic,
+        )
 
     def _classify_status(
         self, response: httpx.Response, *, retrieval: bool = False
-    ) -> tuple[BackendErrorKind, str]:
+    ) -> tuple[BackendErrorKind, str, str | None]:
         """Classify an HTTP failure from structured metadata and fixed local text."""
 
         code = None
@@ -339,7 +402,12 @@ class ReflectionBackend:
             detail = f"{_DETAILS[kind]} (HTTP {status})"
         else:
             detail = _DETAILS[kind]
-        return kind, detail
+        diagnostic = diagnostic_from_mapping(
+            data if isinstance(data, Mapping) else None,
+            secrets=(self._api_key,),
+            include_message=False,
+        )
+        return kind, detail, diagnostic
 
     def _classify_in_stream_error(self, error: Mapping[str, Any]) -> BackendError:
         """Map a documented in-stream error event without echoing its payload."""
@@ -350,15 +418,8 @@ class ReflectionBackend:
         detail = _DETAILS.get(kind, "Reflection stream reported an error")
         if kind in (BackendErrorKind.REJECTED, BackendErrorKind.SERVER_ERROR):
             detail = f"{detail} (stream error)"
-        return BackendError(kind, detail)
-
-    async def _log_failure(self, started: float, kind: BackendErrorKind) -> None:
-        logger.warning(
-            "reflection request failure backend={} kind={} duration_ms={}",
-            self._backend_id,
-            kind.value,
-            int((monotonic() - started) * 1000),
-        )
+        diagnostic = diagnostic_from_mapping(error, secrets=(self._api_key,), include_message=False)
+        return BackendError(kind, detail, diagnostic=diagnostic)
 
 
 def classify_http_error(

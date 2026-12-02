@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from aodev_core.domain import Skill
+from aodev_core.error_reporting import report_server_error
 from aodev_core.integrations import IntegrationContribution, IntegrationSettings, IntegrationTool
 from aodev_store.sqlite import SqliteSessionStore
 from cryptography.exceptions import InvalidTag
@@ -145,7 +146,8 @@ class IntegrationCredentials:
                 except FileExistsError:
                     pass
             return self._read_key(path)
-        except OSError:
+        except OSError as exc:
+            report_server_error("integrations", "key_file", error=exc)
             raise CredentialUnavailable() from None
 
     @staticmethod
@@ -163,6 +165,12 @@ class IntegrationCredentials:
     def decrypt(self, integration_id: str, settings: IntegrationSettings) -> str:
         data = settings.credential
         if data is None or len(data) <= _NONCE_LENGTH + _AUTH_TAG_LENGTH:
+            report_server_error(
+                "integrations",
+                "credential_decrypt",
+                kind="credential_unavailable",
+                diagnostic=f"integration={integration_id}",
+            )
             raise CredentialUnavailable()
         try:
             cipher = AESGCM(self._key(create=False))
@@ -172,6 +180,12 @@ class IntegrationCredentials:
                 self._associated_data(integration_id, settings.endpoint),
             ).decode()
         except (InvalidTag, UnicodeError):
+            report_server_error(
+                "integrations",
+                "credential_decrypt",
+                kind="credential_unavailable",
+                diagnostic=f"integration={integration_id}",
+            )
             raise CredentialUnavailable() from None
 
 

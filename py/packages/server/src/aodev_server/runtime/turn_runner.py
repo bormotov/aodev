@@ -34,6 +34,7 @@ from aodev_core.domain import (
     Turn,
     UserMessage,
 )
+from aodev_core.error_reporting import report_server_error, server_error_context
 from aodev_core.errors import (
     BackendError,
     BackendErrorKind,
@@ -518,6 +519,12 @@ class TurnRunner:
         backend: InferenceBackend,
         resume_steps: int | None = None,
     ) -> None:
+        reporting_context = server_error_context(
+            session_id=session.id,
+            turn_id=state.turn.id,
+            backend_id=agent.backend_id,
+        )
+        reporting_context.__enter__()
         try:
             context = await session_skill_context(
                 self._store, session, self._skill_context, self._skill_workspace_roots
@@ -667,32 +674,59 @@ class TurnRunner:
             await self._cancelled(state)
             return
         except BackendError as exc:
+            report_server_error(
+                "runtime",
+                "turn",
+                error=exc,
+                backend_id=agent.backend_id,
+                session_id=session.id,
+                turn_id=state.turn.id,
+            )
             await self._fail(
                 state,
                 TurnFailureReason.BACKEND_ERROR,
                 str(exc) or type(exc).__name__,
                 exc.kind.value if exc.kind is not None else None,
                 source=agent_author(agent.id),
+                reported=True,
             )
             return
         except StorageError as exc:
+            report_server_error(
+                "storage",
+                "turn",
+                error=exc,
+                session_id=session.id,
+                turn_id=state.turn.id,
+            )
             await self._fail(
                 state,
                 TurnFailureReason.STORAGE_ERROR,
                 str(exc),
                 None,
                 source=runtime_author("turn-store"),
+                reported=True,
             )
             return
         except Exception as exc:  # noqa: BLE001
+            report_server_error(
+                "runtime",
+                "turn",
+                error=exc,
+                session_id=session.id,
+                turn_id=state.turn.id,
+            )
             await self._fail(
                 state,
                 TurnFailureReason.STORAGE_ERROR,
                 str(exc),
                 None,
                 source=runtime_author("turn-runner"),
+                reported=True,
             )
             return
+        finally:
+            reporting_context.__exit__(None, None, None)
 
     def _interruption_store(self) -> InterruptionStore | None:
         if isinstance(self._store, InterruptionStore):
@@ -1157,6 +1191,13 @@ class TurnRunner:
                         system_default=self._memory_save_on_events,
                     )
                 except Exception as exc:
+                    report_server_error(
+                        "runtime",
+                        "memory_save",
+                        error=exc,
+                        session_id=session_id,
+                        turn_id=request.turn_id,
+                    )
                     logger.bind(session_id=session_id, turn_id=request.turn_id).debug(
                         "memory save worker failed detail={}", exc
                     )
@@ -1174,7 +1215,18 @@ class TurnRunner:
         error_kind: str | None = None,
         *,
         source: Author | None = None,
+        reported: bool = False,
     ) -> None:
+        if not reported:
+            report_server_error(
+                "runtime",
+                "turn",
+                kind=reason.value,
+                status=None,
+                diagnostic=detail,
+                session_id=state.turn.session_id,
+                turn_id=state.turn.id,
+            )
         finalized = await self._finish(
             state,
             "failed",
@@ -1247,7 +1299,10 @@ class TurnRunner:
     async def _janitor_loop(self) -> None:
         while not self._closed:
             await asyncio.sleep(self._settings.event_retention_seconds)
-            self._sweep()
+            try:
+                self._sweep()
+            except Exception as exc:  # noqa: BLE001 - keep the janitor alive
+                report_server_error("runtime", "retention_sweep", error=exc)
 
     def _sweep(self) -> None:
         """Drop retained terminal logs past their retention, capped by count.

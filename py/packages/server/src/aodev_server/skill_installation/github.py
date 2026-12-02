@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
+from aodev_core.error_reporting import report_server_error
 
 _API_ORIGIN = "https://api.github.com"
 _REPOSITORY_PART = re.compile(r"[A-Za-z0-9_.-]+")
@@ -115,6 +116,15 @@ class _Requests:
         self.downloaded = 0
 
     async def get(self, suffix: str = "", *, missing_statuses: tuple[int, ...] = ()) -> dict | None:
+        try:
+            return await self._get(suffix, missing_statuses=missing_statuses)
+        except SkillSourceError as exc:
+            report_server_error("skills", "github_fetch", error=exc, diagnostic=str(exc))
+            raise
+
+    async def _get(
+        self, suffix: str = "", *, missing_statuses: tuple[int, ...] = ()
+    ) -> dict | None:
         if self.remaining <= 0:
             raise InvalidSkillSource("GitHub lookup limit reached. Use a more specific Skill link.")
         self.remaining -= 1
@@ -367,4 +377,6 @@ class GitHubSkillSource:
             except TimeoutError as exc:
                 if not timeout.expired():
                     raise
-                raise SkillSourceTimeout("GitHub request deadline expired.") from exc
+                error = SkillSourceTimeout("GitHub request deadline expired.")
+                report_server_error("skills", "github_fetch", error=error, diagnostic=str(error))
+                raise error from exc

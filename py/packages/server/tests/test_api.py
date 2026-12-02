@@ -40,8 +40,9 @@ from aodev_core.domain import (
     ToolSpec,
     UserMessage,
 )
-from aodev_core.errors import BackendError, BackendErrorKind
+from aodev_core.errors import BackendError, BackendErrorKind, StorageError
 from aodev_core.integrations import IntegrationTool
+from aodev_core.logging import setup_logging
 from aodev_core.memory import MemoryService, MemoryWriteContext
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.skill_refs import SkillAttachment, SkillRef
@@ -3523,3 +3524,57 @@ def test_conformance_ask_user_resolves_through_either_path() -> None:
     _wait_for_turn_status(client, session_id, second_id, "finished")
     assert client.get(f"/v1/sessions/{session_id}/user-input").json()["items"] == []
     assert client.get(f"/v1/sessions/{session_id}").json()["waiting_for_user"] is False
+
+
+def test_server_reports_one_single_line_backend_failure_with_diagnostic(tmp_path: Path) -> None:
+    error = BackendError(
+        BackendErrorKind.REJECTED,
+        "OpenRouter requires available credits",
+        402,
+        diagnostic="status=402 code=payment_required message=Payment required",
+    )
+    backend = FakeBackend(backend_id="failed", error=error)
+    client = TestClient(_build_app(backends={"failed": backend}))
+    log_path = tmp_path / "aodev.log"
+    setup_logging(log_path, level="INFO")
+    try:
+        session_id = _create_session(client, backend_id="failed")
+        response = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "hello"})
+        assert response.status_code == 202, response.text
+        turn = _wait_for_turn_status(client, session_id, response.json()["id"], "failed")
+        assert turn["reason"] == "backend_error"
+    finally:
+        logger.remove()
+
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    errors = [line for line in lines if "| ERROR |" in line]
+    assert len(errors) == 1
+    record = errors[0]
+    assert "component=runtime" in record or "component=inference" in record
+    assert "kind=rejected" in record
+    assert "status=402" in record
+    assert "code=payment_required" in record
+    assert "Payment required" in record
+
+
+def test_server_reports_injected_storage_failure_once() -> None:
+    class FailingStore(InMemorySessionStore):
+        async def get(self, session_id: str):  # type: ignore[override]
+            raise StorageError(f"injected failure for {session_id}")
+
+    client = TestClient(
+        _build_app(store=FailingStore()),
+        raise_server_exceptions=False,
+    )
+    sink = StringIO()
+    sink_id = logger.add(sink, level="ERROR", format="{message}")
+    try:
+        response = client.get("/v1/sessions/session-x")
+        assert response.status_code == 500
+    finally:
+        logger.remove(sink_id)
+
+    records = sink.getvalue().splitlines()
+    assert len(records) == 1
+    assert "component=http" in records[0] or "component=storage" in records[0]
+    assert "StorageError" in records[0]

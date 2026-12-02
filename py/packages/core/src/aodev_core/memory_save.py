@@ -30,6 +30,7 @@ from aodev_core.domain import (
     ToolResult,
     UserMessage,
 )
+from aodev_core.error_reporting import report_server_error
 from aodev_core.errors import BackendError, BackendErrorKind, ToolNotFound
 from aodev_core.memory import MemoryService, encode_prompt_data, resolve_session_memory_context
 from aodev_core.memory_tools import (
@@ -314,13 +315,16 @@ async def save_session_memory(
         outcome = attempt.result()
     except TimeoutError:
         outcome = "timeout"
+        report_server_error("runtime", "memory_save", kind="timeout")
     except _WorkLimit:
         outcome = "work_limit"
+        report_server_error("runtime", "memory_save", kind="work_limit")
     except asyncio.CancelledError:
         outcome = "cancelled"
         raise
     except Exception as exc:
         # Exception text may include a provider echo of supplied memory text.
+        report_server_error("runtime", "memory_save", error=exc)
         log.debug("memory save failed error_type={}", type(exc).__name__)
     finally:
         execution.stopped = True

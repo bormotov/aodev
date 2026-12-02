@@ -19,6 +19,7 @@ from aodev_core.domain import (
     ToolCallChunk,
     ToolMode,
 )
+from aodev_core.error_reporting import report_backend_failure
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.protocols import IdGenerator
 from aodev_core.runtime import Uuid4IdGenerator
@@ -223,12 +224,12 @@ class LlamaCppBackend:
 
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
         if not self._supports_tools and request.tools:
-            raise BackendError(
+            raise self._failure(
                 BackendErrorKind.REJECTED,
                 "tool calling is not supported by this backend",
             )
         if not self._model_path and not self._model:
-            raise BackendError(
+            raise self._failure(
                 BackendErrorKind.MODEL_NOT_FOUND,
                 "no model_path or model specified",
             )
@@ -252,15 +253,15 @@ class LlamaCppBackend:
         except Exception as exc:
             message = str(exc).lower()
             if "not found" in message or "does not exist" in message:
-                await self._log_failure(started, BackendErrorKind.MODEL_NOT_FOUND, message)
-                raise BackendError(
+                raise self._failure(
                     BackendErrorKind.MODEL_NOT_FOUND,
                     f"model file not found: {self._model_path}",
+                    diagnostic=f"{type(exc).__name__}: {message}",
                 ) from exc
-            await self._log_failure(started, BackendErrorKind.LOAD_FAILED, message)
-            raise BackendError(
+            raise self._failure(
                 BackendErrorKind.LOAD_FAILED,
                 f"failed to load model {self._model_path}: {message}",
+                diagnostic=f"{type(exc).__name__}: {message}",
             ) from exc
 
         queue: asyncio.Queue[Any] = asyncio.Queue()
@@ -342,19 +343,16 @@ class LlamaCppBackend:
                     continue
                 if isinstance(chunk, Exception):
                     if isinstance(chunk, BackendError):
-                        await self._log_failure(started, chunk.kind, str(chunk))
+                        report_backend_failure(self._backend_id, "generation", chunk)
                         raise chunk
-                    await self._log_failure(started, BackendErrorKind.LOAD_FAILED, str(chunk))
-                    raise BackendError(
+                    raise self._failure(
                         BackendErrorKind.LOAD_FAILED,
                         f"generation failed: {chunk}",
+                        diagnostic=f"{type(chunk).__name__}: {chunk}",
                     )
                 if chunk is None:
                     if not done_seen.is_set():
-                        await self._log_failure(
-                            started, BackendErrorKind.BAD_RESPONSE, "stream ended without Done"
-                        )
-                        raise BackendError(
+                        raise self._failure(
                             BackendErrorKind.BAD_RESPONSE,
                             "stream ended without a final done message",
                         )
@@ -384,19 +382,23 @@ class LlamaCppBackend:
             except Exception:
                 pass
 
-    async def _log_failure(self, started: float, kind: BackendErrorKind, detail: str) -> None:
-        logger.warning(
-            "llamacpp stream failure backend={} kind={} duration_ms={} detail={}",
-            self._backend_id,
-            kind.value,
-            self._elapsed_ms(started),
-            detail,
-        )
+    def _failure(
+        self,
+        kind: BackendErrorKind,
+        detail: str,
+        *,
+        status: int | None = None,
+        diagnostic: str | None = None,
+    ) -> BackendError:
+        error = BackendError(kind, detail, status, diagnostic=diagnostic)
+        report_backend_failure(self._backend_id, "generation", error)
+        return error
 
     async def check(self, load: bool = False) -> BackendStatus:
         try:
             model_path = await asyncio.to_thread(self._resolved_model_path)
         except BackendError as exc:
+            report_backend_failure(self._backend_id, "readiness", exc)
             return BackendStatus(ok=False, detail=str(exc))
 
         def _check_sync() -> tuple[bool, str]:
@@ -412,6 +414,11 @@ class LlamaCppBackend:
 
         ok, detail = await asyncio.to_thread(_check_sync)
         if not ok:
+            report_backend_failure(
+                self._backend_id,
+                "readiness",
+                BackendError(BackendErrorKind.MODEL_NOT_FOUND, detail),
+            )
             return BackendStatus(ok=False, detail=detail)
 
         gpu_offload = "unknown"
@@ -423,6 +430,15 @@ class LlamaCppBackend:
                 await self._ensure_loaded()
                 detail += f", loaded in {self._load_time_ms}ms, GPU offload: {gpu_offload}"
             except Exception as exc:
+                report_backend_failure(
+                    self._backend_id,
+                    "model_load",
+                    BackendError(
+                        BackendErrorKind.LOAD_FAILED,
+                        "failed to load model",
+                        diagnostic=f"{type(exc).__name__}: {exc}",
+                    ),
+                )
                 return BackendStatus(
                     ok=False,
                     detail=f"failed to load model: {exc}",

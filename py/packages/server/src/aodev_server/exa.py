@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 from aodev_core.domain import ToolCall, ToolResult, ToolSpec
+from aodev_core.error_reporting import report_server_error
 
 from aodev_server.tools import ToolArgumentError, checked_arguments
 
@@ -39,31 +40,70 @@ class ExaTool:
                     json=payload,
                 ) as response:
                     if response.is_redirect:
-                        raise RuntimeError("Exa redirected the request; redirects are disabled.")
+                        raise self._failure(
+                            "Exa redirected the request; redirects are disabled.",
+                            kind="redirect",
+                            status=response.status_code,
+                        )
                     if response.status_code in (401, 403):
-                        raise RuntimeError("Exa rejected the configured API key.")
+                        raise self._failure(
+                            "Exa rejected the configured API key.",
+                            kind="rejected",
+                            status=response.status_code,
+                        )
                     if response.status_code == 429:
-                        raise RuntimeError("Exa rate limit reached. Try again later.")
+                        raise self._failure(
+                            "Exa rate limit reached. Try again later.",
+                            kind="rate_limited",
+                            status=response.status_code,
+                        )
                     if response.status_code >= 500:
-                        raise RuntimeError("Exa is temporarily unavailable.")
+                        raise self._failure(
+                            "Exa is temporarily unavailable.",
+                            kind="unavailable",
+                            status=response.status_code,
+                        )
                     if response.status_code >= 400:
-                        raise RuntimeError("Exa rejected the request.")
+                        raise self._failure(
+                            "Exa rejected the request.",
+                            kind="rejected",
+                            status=response.status_code,
+                        )
                     data = bytearray()
                     async for chunk in response.aiter_bytes():
                         if len(data) + len(chunk) > _MAX_RESPONSE_BYTES:
-                            raise RuntimeError("Exa response exceeded the size limit.")
+                            raise self._failure(
+                                "Exa response exceeded the size limit.",
+                                kind="bad_response",
+                            )
                         data.extend(chunk)
         except httpx.TimeoutException as exc:
-            raise RuntimeError("Exa request timed out.") from exc
+            raise self._failure("Exa request timed out.", kind="timeout") from exc
         except httpx.HTTPError as exc:
-            raise RuntimeError("Exa could not be reached.") from exc
+            raise self._failure("Exa could not be reached.", kind="unavailable") from exc
         try:
             result = json.loads(data)
         except (ValueError, RecursionError) as exc:
-            raise RuntimeError("Exa returned an invalid response.") from exc
+            raise self._failure("Exa returned an invalid response.", kind="bad_response") from exc
         if not isinstance(result, dict):
-            raise RuntimeError("Exa returned an invalid response.")
+            raise self._failure("Exa returned an invalid response.", kind="bad_response")
         return result
+
+    def _failure(
+        self,
+        detail: str,
+        *,
+        kind: str,
+        status: int | None = None,
+    ) -> RuntimeError:
+        report_server_error(
+            "integration",
+            f"exa_{self.operation}",
+            kind=kind,
+            status=status,
+            diagnostic=detail,
+        )
+        return RuntimeError(detail)
 
     @staticmethod
     def _result(call: ToolCall, payload: object) -> ToolResult:

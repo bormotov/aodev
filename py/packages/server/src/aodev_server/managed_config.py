@@ -20,6 +20,7 @@ from datetime import date, time
 from pathlib import Path
 from typing import Any
 
+from aodev_core.error_reporting import report_server_error
 from aodev_core.logging import DEFAULT_LOG_FILE, DEFAULT_LOG_LEVEL, setup_logging
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
@@ -338,9 +339,13 @@ def _read_with_text(path: Path, source: str) -> tuple[dict[str, Any], str]:
         raw = path.read_text(encoding="utf-8")
         data = tomllib.loads(raw)
     except OSError as exc:
-        raise ConfigError(f"cannot read configuration file {path}: {exc}") from None
+        error = ConfigError(f"cannot read configuration file {path}: {exc}")
+        report_server_error("config", "read", error=error)
+        raise error from None
     except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(f"invalid TOML in {path}: {exc}") from None
+        error = ConfigError(f"invalid TOML in {path}: {exc}")
+        report_server_error("config", "parse", error=error)
+        raise error from None
     if not isinstance(data, dict):
         raise ConfigError(f"{source}: configuration must be a TOML table")
     return data, raw
@@ -546,7 +551,9 @@ def read_managed_revision(path: Path) -> ManagedFileRevision:
     except FileNotFoundError:
         return ManagedFileRevision(None)
     except OSError as exc:
-        raise ConfigError(f"cannot read managed configuration {path}: {exc}") from None
+        error = ConfigError(f"cannot read managed configuration {path}: {exc}")
+        report_server_error("config", "managed_read", error=error)
+        raise error from None
     if _file_identity(before) != _file_identity(after):
         raise ManagedRevisionConflict("managed configuration changed during the read")
     return ManagedFileRevision(content, _file_identity(after))
@@ -634,7 +641,9 @@ def publish_managed_configuration(
             committed = True
             revision = ManagedFileRevision(content, _file_identity(os.fstat(published.fileno())))
     except OSError as exc:
-        raise ConfigError(f"cannot save managed configuration {path}: {exc}") from None
+        error = ConfigError(f"cannot save managed configuration {path}: {exc}")
+        report_server_error("config", "managed_write", error=error)
+        raise error from None
     finally:
         if staged is not None and not committed:
             staged.unlink(missing_ok=True)

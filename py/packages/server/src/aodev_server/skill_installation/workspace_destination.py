@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aodev_core.domain import Skill, SkillFile, SkillProvenance
+from aodev_core.error_reporting import report_server_error
 
 from aodev_server.skill_discovery import _SOURCES, _parse
 from aodev_server.skill_installation.bundle import SkillBundle
@@ -428,5 +429,6 @@ def recover_workspace_publications(root: Path) -> None:
                         destination.unlink()
                 shutil.rmtree(stage, ignore_errors=True)
                 journal.unlink(missing_ok=True)
-            except (OSError, ValueError, KeyError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                report_server_error("skills", "installation_recovery", error=exc)
                 continue

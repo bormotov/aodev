@@ -42,6 +42,7 @@ from aodev_core.domain import (
     ToolSpec,
     UserMessage,
 )
+from aodev_core.error_reporting import report_server_error
 from aodev_core.errors import (
     BackendError,
     BackendErrorKind,
@@ -188,6 +189,16 @@ class AgentLoop:
 
         log.info("turn started agent_id={}", agent.id)
 
+        def _report(exc: BaseException) -> None:
+            report_server_error(
+                "runtime",
+                "turn",
+                error=exc,
+                backend_id=agent.backend_id,
+                session_id=session_id,
+                turn_id=resolved_turn_id,
+            )
+
         try:
             session = await self._sessions.get(session_id)
         except SessionNotFound as exc:
@@ -242,6 +253,7 @@ class AgentLoop:
                 )
                 return
             except StorageError as exc:
+                _report(exc)
                 yield self._failure(
                     log,
                     TurnFailureReason.STORAGE_ERROR,
@@ -262,6 +274,7 @@ class AgentLoop:
                 self._sessions, session, self._workspace_id, agent.id, user_id
             )
         except StorageError as exc:
+            _report(exc)
             yield self._failure(
                 log,
                 TurnFailureReason.STORAGE_ERROR,
@@ -279,6 +292,7 @@ class AgentLoop:
             except asyncio.CancelledError:
                 raise
             except BackendError as exc:
+                _report(exc)
                 yield self._failure(
                     log,
                     TurnFailureReason.BACKEND_ERROR,
@@ -378,6 +392,7 @@ class AgentLoop:
                     agent=agent,
                     author=author,
                     session_id=session_id,
+                    turn_id=resolved_turn_id,
                     prompt=prompt,
                     tool_specs=tool_specs,
                     skill_loader=skill_loader,
@@ -455,6 +470,7 @@ class AgentLoop:
                         accumulator.add(chunk)
                 completion = accumulator.completion()
             except BackendError as exc:
+                _report(exc)
                 yield self._failure(
                     log,
                     TurnFailureReason.BACKEND_ERROR,
@@ -497,6 +513,7 @@ class AgentLoop:
                 )
                 return
             except StorageError as exc:
+                _report(exc)
                 yield self._failure(
                     log,
                     TurnFailureReason.STORAGE_ERROR,
@@ -631,6 +648,7 @@ class AgentLoop:
                     )
                     return
                 except StorageError as exc:
+                    _report(exc)
                     yield self._failure(
                         log,
                         TurnFailureReason.STORAGE_ERROR,
@@ -658,6 +676,7 @@ class AgentLoop:
         agent: AgentConfig,
         author: Author,
         session_id: str,
+        turn_id: str,
         prompt: Sequence[Message],
         tool_specs: tuple[ToolSpec, ...],
         skill_loader: LoadSkillTool | None,
@@ -677,6 +696,16 @@ class AgentLoop:
         model receives the real result inline. The initial backend call consumes
         one step and each tool call one further step before execution.
         """
+
+        def _report(exc: BaseException) -> None:
+            report_server_error(
+                "runtime",
+                "turn",
+                error=exc,
+                backend_id=agent.backend_id,
+                session_id=session_id,
+                turn_id=turn_id,
+            )
 
         executor = NativeToolExecutor()
         done: Done | None = None
@@ -807,6 +836,7 @@ class AgentLoop:
             if done is None:
                 raise BackendError(BackendErrorKind.BAD_RESPONSE, "stream ended without Done")
         except BackendError as exc:
+            _report(exc)
             yield self._failure(
                 log,
                 TurnFailureReason.BACKEND_ERROR,
@@ -824,6 +854,7 @@ class AgentLoop:
             )
             return
         except StorageError as exc:
+            _report(exc)
             yield self._failure(
                 log,
                 TurnFailureReason.STORAGE_ERROR,
@@ -861,6 +892,7 @@ class AgentLoop:
             )
             return
         except StorageError as exc:
+            _report(exc)
             yield self._failure(
                 log,
                 TurnFailureReason.STORAGE_ERROR,

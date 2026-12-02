@@ -38,7 +38,9 @@ def provider_error(error: Any, *, status: int | None = None, chat: bool = False)
     message = error.get("message") if isinstance(error, dict) else None
     if isinstance(code, str):
         if kind := _CODE_KINDS.get(code):
-            return BackendError(kind, _DETAILS[kind], status_code=status)
+            return BackendError(
+                kind, _DETAILS[kind], status_code=status, diagnostic=_diagnostic(error, status)
+            )
     if type(code) is int and 400 <= code <= 599 and status is None:
         status = code
     if status == 404 and chat:
@@ -49,15 +51,27 @@ def provider_error(error: Any, *, status: int | None = None, chat: bool = False)
                 BackendErrorKind.REJECTED,
                 "OpenRouter model has no endpoint that supports tools",
                 status,
+                diagnostic=_diagnostic(error, status),
             )
         return BackendError(
-            BackendErrorKind.MODEL_NOT_FOUND, _DETAILS[BackendErrorKind.MODEL_NOT_FOUND], status
+            BackendErrorKind.MODEL_NOT_FOUND,
+            _DETAILS[BackendErrorKind.MODEL_NOT_FOUND],
+            status,
+            diagnostic=_diagnostic(error, status),
         )
     if status == 401:
-        return BackendError(BackendErrorKind.REJECTED, "OpenRouter rejected the API key", status)
+        return BackendError(
+            BackendErrorKind.REJECTED,
+            "OpenRouter rejected the API key",
+            status,
+            diagnostic=_diagnostic(error, status),
+        )
     if status == 402:
         return BackendError(
-            BackendErrorKind.REJECTED, "OpenRouter requires available credits", status
+            BackendErrorKind.REJECTED,
+            "OpenRouter requires available credits",
+            status,
+            diagnostic=_diagnostic(error, status),
         )
     if status is None:
         kind = BackendErrorKind.SERVER_ERROR
@@ -70,4 +84,27 @@ def provider_error(error: Any, *, status: int | None = None, chat: bool = False)
                 kind = BackendErrorKind.SERVER_ERROR
             else:
                 kind = BackendErrorKind.BAD_RESPONSE
-    return BackendError(kind, _DETAILS[kind], status_code=status)
+    return BackendError(
+        kind, _DETAILS[kind], status_code=status, diagnostic=_diagnostic(error, status)
+    )
+
+
+def _diagnostic(error: Any, status: int | None) -> str | None:
+    """Safe structured metadata from a provider error envelope."""
+
+    if not isinstance(error, dict):
+        return f"status={status}" if status is not None else None
+    parts: list[str] = []
+    if status is not None:
+        parts.append(f"status={status}")
+    for key in ("code", "type"):
+        value = error.get(key)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (str, int)):
+            parts.append(f"{key}={value}")
+    message = error.get("message")
+    if isinstance(message, str) and message.strip():
+        text = " ".join(message.split())[:300]
+        parts.append(f"message={text}")
+    return " ".join(parts) or None

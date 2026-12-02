@@ -31,6 +31,7 @@ from aodev_core.domain import (
     MemorySource,
     Page,
 )
+from aodev_core.error_reporting import report_server_error
 from aodev_core.errors import MemoryNotFound, StorageError
 from aodev_core.protocols import Clock, IdGenerator
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
@@ -249,8 +250,13 @@ class SqliteMemoryStore:
                             await self._initialize(conn)
                             self._initialized = True
                 yield conn
+        except StorageError as exc:
+            report_server_error("storage", "memory_database", error=exc)
+            raise
         except (OSError, sqlite3.Error) as exc:
-            raise StorageError(f"could not access memory database: {exc}") from exc
+            error = StorageError(f"could not access memory database: {exc}")
+            report_server_error("storage", "memory_database", error=error)
+            raise error from exc
 
     @asynccontextmanager
     async def _write(self) -> AsyncIterator[aiosqlite.Connection]:

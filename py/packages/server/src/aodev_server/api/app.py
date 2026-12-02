@@ -42,6 +42,11 @@ from aodev_core.domain import (
 from aodev_core.domain import (
     MemoryScope as CoreMemoryScope,
 )
+from aodev_core.error_reporting import (
+    enable_server_error_reporting,
+    report_server_error,
+    server_error_context,
+)
 from aodev_core.errors import (
     AgentArchived,
     AgentNameConflict,
@@ -205,7 +210,12 @@ _OPAQUE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 def _request_id(request: Request) -> str:
-    return request.headers.get("x-request-id") or uuid.uuid4().hex
+    existing = getattr(request.state, "aodev_request_id", None)
+    if isinstance(existing, str) and existing:
+        return existing
+    value = request.headers.get("x-request-id") or uuid.uuid4().hex
+    request.state.aodev_request_id = value
+    return value
 
 
 class _AgentPatchValidationError(Exception):
@@ -221,6 +231,44 @@ class _AgentPatchValidationError(Exception):
         super().__init__(detail)
 
 
+def _report_request_error(
+    request: Request,
+    *,
+    component: str,
+    operation: str,
+    error: BaseException | None = None,
+    kind: str | None = None,
+    status: int | None = None,
+    diagnostic: Any = None,
+    backend_id: str | None = None,
+    session_id: str | None = None,
+    turn_id: str | None = None,
+) -> None:
+    """Account for one request failure and mark the request as reported."""
+
+    request.state.aodev_error_reported = True
+    report_server_error(
+        component,
+        operation,
+        error=error,
+        kind=kind,
+        status=status,
+        diagnostic=diagnostic,
+        backend_id=backend_id,
+        request_id=_request_id(request),
+        session_id=session_id,
+        turn_id=turn_id,
+    )
+
+
+def _request_operation(request: Request) -> str:
+    route = request.scope.get("route")
+    name = getattr(route, "name", None)
+    if isinstance(name, str) and name:
+        return name
+    return f"{request.method} {request.url.path}"
+
+
 def _problem_response(
     request: Request,
     *,
@@ -232,6 +280,15 @@ def _problem_response(
     headers: Mapping[str, str] | None = None,
     errors: list[str] | None = None,
 ) -> JSONResponse:
+    if status >= 500 and not getattr(request.state, "aodev_error_reported", False):
+        _report_request_error(
+            request,
+            component="http",
+            operation=_request_operation(request),
+            kind=f"http_{status}",
+            status=status,
+            diagnostic=f"code={code}",
+        )
     body = problem_dto(
         typ=typ,
         title=title,
@@ -391,6 +448,31 @@ def _prefers_html(accept: str) -> bool:
         qualities.get("application/problem+json", application),
     )
     return html > 0 and html > other
+
+
+class _ServerErrorReportingMiddleware:
+    """Report an unhandled request failure once before Starlette renders 500."""
+
+    def __init__(self, app) -> None:
+        self._app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        request = Request(scope, receive)
+        try:
+            with server_error_context(request_id=_request_id(request)):
+                await self._app(scope, receive, send)
+        except Exception as exc:
+            _report_request_error(
+                request,
+                component="http",
+                operation=_request_operation(request),
+                error=exc,
+                status=500,
+            )
+            raise
 
 
 class _AuthMiddleware:
@@ -697,13 +779,13 @@ def create_app(
     backend's declared tool mode and the configured workspace root. ``inventory_tools``,
     when given, is used for the protected inventory endpoint; otherwise the
     default backend's registry is used.
-
     When ``system_config`` is supplied (a sanitized ``SystemConfig`` snapshot
     captured at startup), the protected ``getSystemConfig`` and
     ``getSystemConfigSources`` routes are registered and the
     ``system-configuration`` capability is advertised.
     """
 
+    enable_server_error_reporting()
     resolved_skill_context = resolve_skill_context(workspace_root, skill_context)
     active_workspace_id = resolved_skill_context.workspace_id
     project_workspace_root = (
@@ -755,13 +837,21 @@ def create_app(
     @asynccontextmanager
     async def _lifespan(app: Starlette) -> AsyncIterator[None]:
         """Reconcile orphaned turns on startup and shut down gracefully."""
-        if workspace_root is not None:
-            await run_in_threadpool(recover_workspace_publications, workspace_root)
-        await runner.start()
+        try:
+            if workspace_root is not None:
+                await run_in_threadpool(recover_workspace_publications, workspace_root)
+            await runner.start()
+        except Exception as exc:
+            report_server_error("startup", "lifespan", error=exc)
+            raise
         try:
             yield
         finally:
-            await runner.shutdown(settings.shutdown_grace_seconds)
+            try:
+                await runner.shutdown(settings.shutdown_grace_seconds)
+            except Exception as exc:
+                report_server_error("shutdown", "lifespan", error=exc)
+                raise
 
     # The shared store doubles as the agent store when it implements the agent
     # operations; both the in-memory and SQLite stores do. Agent routes and the
@@ -886,7 +976,24 @@ def create_app(
         dto = inventory_models.Inventory.model_validate(payload)
         return _json_response(request, dto.model_dump(mode="json"))
 
-    def _memory_problem(request: Request, status: int, code: str, title: str) -> JSONResponse:
+    def _memory_problem(
+        request: Request,
+        status: int,
+        code: str,
+        title: str,
+        *,
+        error: BaseException | None = None,
+        operation: str = "memory",
+    ) -> JSONResponse:
+        if status >= 500:
+            _report_request_error(
+                request,
+                component="memory",
+                operation=operation,
+                error=error,
+                kind=code,
+                status=status,
+            )
         return _problem_response(
             request,
             typ=f"https://aodev.dev/problems/{code.replace('_', '-')}",
@@ -987,8 +1094,8 @@ def create_app(
             )
         except ValueError:
             return _memory_problem(request, 400, "validation_error", "Validation error")
-        except (StorageError, OSError):
-            return _memory_problem(request, 500, "internal_error", "Internal error")
+        except (StorageError, OSError) as error:
+            return _memory_problem(request, 500, "internal_error", "Internal error", error=error)
 
     async def create_session_memory_entry_v2(request: Request) -> Response:
         try:
@@ -1029,8 +1136,8 @@ def create_app(
             )
         except ValueError:
             return _memory_problem(request, 400, "validation_error", "Validation error")
-        except (StorageError, OSError):
-            return _memory_problem(request, 500, "internal_error", "Internal error")
+        except (StorageError, OSError) as error:
+            return _memory_problem(request, 500, "internal_error", "Internal error", error=error)
 
     async def retire_memory_write(request: Request) -> Response:
         return _problem_response(
@@ -1055,8 +1162,8 @@ def create_app(
             return _json_response(request, payload)
         except (ValueError, ValidationError):
             return _memory_problem(request, 400, "validation_error", "Validation error")
-        except StorageError:
-            return _memory_problem(request, 500, "internal_error", "Internal error")
+        except StorageError as error:
+            return _memory_problem(request, 500, "internal_error", "Internal error", error=error)
 
     async def get_memory_entry(request: Request) -> Response:
         try:
@@ -1068,8 +1175,8 @@ def create_app(
             return _memory_problem(request, 404, "memory_not_found", "Memory entry not found")
         except (ValueError, ValidationError):
             return _memory_problem(request, 400, "validation_error", "Validation error")
-        except StorageError:
-            return _memory_problem(request, 500, "internal_error", "Internal error")
+        except StorageError as error:
+            return _memory_problem(request, 500, "internal_error", "Internal error", error=error)
 
     async def update_memory_entry_v2(request: Request) -> Response:
         try:
@@ -1095,8 +1202,8 @@ def create_app(
             return _memory_problem(request, 404, "memory_not_found", "Memory entry not found")
         except (ValueError, ValidationError):
             return _memory_problem(request, 400, "validation_error", "Validation error")
-        except StorageError:
-            return _memory_problem(request, 500, "internal_error", "Internal error")
+        except StorageError as error:
+            return _memory_problem(request, 500, "internal_error", "Internal error", error=error)
 
     async def delete_memory_entry(request: Request) -> Response:
         try:
@@ -1104,8 +1211,8 @@ def create_app(
             return Response(status_code=204)
         except MemoryNotFound:
             return _memory_problem(request, 404, "memory_not_found", "Memory entry not found")
-        except StorageError:
-            return _memory_problem(request, 500, "internal_error", "Internal error")
+        except StorageError as error:
+            return _memory_problem(request, 500, "internal_error", "Internal error", error=error)
 
     async def search_memory_entries(request: Request) -> Response:
         try:
@@ -1118,16 +1225,16 @@ def create_app(
             return _json_response(request, dto.model_dump(mode="json"))
         except (ValueError, ValidationError):
             return _memory_problem(request, 400, "validation_error", "Validation error")
-        except StorageError:
-            return _memory_problem(request, 500, "internal_error", "Internal error")
+        except StorageError as error:
+            return _memory_problem(request, 500, "internal_error", "Internal error", error=error)
 
     async def get_memory_stats(request: Request) -> Response:
         try:
             stats = await memory_service.statistics()
             dto = MemoryStats.model_validate(stats)
             return _json_response(request, dto.model_dump(mode="json"))
-        except (StorageError, ValidationError):
-            return _memory_problem(request, 500, "internal_error", "Internal error")
+        except (StorageError, ValidationError) as error:
+            return _memory_problem(request, 500, "internal_error", "Internal error", error=error)
 
     async def get_system_config(request: Request) -> Response:
         """Protected effective startup configuration snapshot with provenance."""
@@ -1151,7 +1258,15 @@ def create_app(
         try:
             etag, managed = await run_in_threadpool(managed_config_store.read)
             content = project_pending_config(system_config, managed_config_store.startup, managed)
-        except (ConfigError, OSError, RecursionError):
+        except (ConfigError, OSError, RecursionError) as error:
+            _report_request_error(
+                request,
+                component="config",
+                operation=_request_operation(request),
+                error=error,
+                kind="managed_configuration",
+                status=500,
+            )
             return _managed_config_problem(
                 request, 500, "internal_error", "Managed configuration unavailable"
             )
@@ -1212,7 +1327,15 @@ def create_app(
                 "Invalid configuration patch",
                 errors=[error.option],
             )
-        except (ConfigError, OSError, RecursionError):
+        except (ConfigError, OSError, RecursionError) as error:
+            _report_request_error(
+                request,
+                component="config",
+                operation=_request_operation(request),
+                error=error,
+                kind="managed_configuration",
+                status=500,
+            )
             return _managed_config_problem(
                 request, 500, "internal_error", "Managed configuration unavailable"
             )
@@ -1339,12 +1462,27 @@ def create_app(
         try:
             return await backend.list_models(), None
         except BackendError as error:
+            _report_request_error(
+                request,
+                component="inference",
+                operation="model_catalog",
+                error=error,
+                status=error.status_code,
+                backend_id=backend_id,
+            )
             return None, _catalog_problem(
                 request,
                 unavailable=error.kind in {BackendErrorKind.UNAVAILABLE, BackendErrorKind.TIMEOUT},
             )
-        except Exception:
-            logger.exception("backend model catalog failed backend={}", backend_id)
+        except Exception as error:  # noqa: BLE001 - mapped to a safe 503
+            _report_request_error(
+                request,
+                component="inference",
+                operation="model_catalog",
+                error=error,
+                status=503,
+                backend_id=backend_id,
+            )
             return None, _catalog_problem(request, unavailable=True)
 
     async def list_backend_models(request: Request) -> Response:
@@ -1835,10 +1973,24 @@ def create_app(
                 request, 422, "skill_install_invalid_source", "Invalid Skill source", str(exc)
             )
         except SkillSourceTimeout as exc:
+            _report_request_error(
+                request,
+                component="skills",
+                operation="preview",
+                error=exc,
+                status=504,
+            )
             return _install_problem(
                 request, 504, "skill_install_source_timeout", "GitHub request timed out", str(exc)
             )
         except SkillSourceUnavailable as exc:
+            _report_request_error(
+                request,
+                component="skills",
+                operation="preview",
+                error=exc,
+                status=502,
+            )
             return _install_problem(
                 request,
                 502,
@@ -3350,6 +3502,7 @@ def create_app(
         routes.append(Route("/{path:path}", static_file, methods=["GET", "HEAD"]))
 
     middleware = [
+        Middleware(_ServerErrorReportingMiddleware),
         Middleware(_RequestLoggingMiddleware),
         Middleware(_RequestSizeMiddleware, max_bytes=settings.max_request_bytes),
         Middleware(_AuthMiddleware, settings=settings, routes=routes),
