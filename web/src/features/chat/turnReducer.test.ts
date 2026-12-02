@@ -53,11 +53,18 @@ describe("turn reducer", () => {
       reasoning: "think",
       author: { kind: "agent", id: "agent-1" },
     });
-    expect(state.tools).toMatchObject([{ id: "c1", result: "ok" }]);
+    // The result is stored independently of its call.
+    expect(state.results.map((r) => ({ id: r.id, result: r.result }))).toEqual([
+      { id: "c1", result: "ok" },
+    ]);
+    expect(state.tools).toMatchObject([{ id: "c1" }]);
     expect(state.steps[1].text).toBe("final");
+    // The call keeps its call position and the result keeps its return
+    // position, even though the result arrived between the two steps.
     expect(state.order).toEqual([
       { kind: "step", index: 0 },
       { kind: "tool", id: "c1" },
+      { kind: "tool-result", toolId: "c1" },
       { kind: "step", index: 1 },
     ]);
   });
@@ -114,14 +121,16 @@ describe("turn reducer", () => {
         id: "c1",
         caller,
         executor,
-        resultAuthor: diagnostic,
-        result: "diagnostic",
       },
+    ]);
+    expect(state.results).toEqual([
+      { id: "c1", result: "diagnostic", author: diagnostic },
     ]);
     expect(state.order).toEqual([
       { kind: "step", index: 0 },
       { kind: "tool", id: "c1" },
       { kind: "step", index: 1 },
+      { kind: "tool-result", toolId: "c1" },
     ]);
   });
   it("records terminal cancellation and failure", () => {
@@ -172,5 +181,42 @@ describe("turn reducer", () => {
     });
     expect(state.steps[0].text).toBe("Hello world!");
     expect(state.steps[0].message?.content).toHaveLength(2);
+  });
+  it("keeps a result without a matching call as a standalone row", () => {
+    const state = reduceTurn(emptyTurn, 1, {
+      type: "tool.returned",
+      tool_call_id: "orphan",
+      tool_result: "no call ever made",
+    });
+    expect(state.tools).toEqual([]);
+    expect(state.results).toEqual([
+      { id: "orphan", result: "no call ever made" },
+    ]);
+    expect(state.order).toEqual([{ kind: "tool-result", toolId: "orphan" }]);
+  });
+  it("places a late result after intervening steps and keeps call association", () => {
+    let state = reduceTurn(emptyTurn, 1, {
+      type: "tool.called",
+      tool_call: { id: "c1", name: "exec" },
+    });
+    state = reduceTurn(state, 2, {
+      type: "model.delta",
+      step: 2,
+      part: "text",
+      text: "intervening text",
+    });
+    state = reduceTurn(state, 3, {
+      type: "tool.returned",
+      tool_call_id: "c1",
+      tool_result: "done",
+    });
+    expect(state.results.map((r) => ({ id: r.id, result: r.result }))).toEqual([
+      { id: "c1", result: "done" },
+    ]);
+    expect(state.order).toEqual([
+      { kind: "tool", id: "c1" },
+      { kind: "step", index: 0 },
+      { kind: "tool-result", toolId: "c1" },
+    ]);
   });
 });

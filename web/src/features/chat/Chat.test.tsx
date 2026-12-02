@@ -569,6 +569,132 @@ it("renders interleaved producers in order and replaces drafts with persisted me
   expect(screen.queryByText("Second draft")).toBeNull();
 });
 
+it("shows one author heading across consecutive steps by the same agent", async () => {
+  const original = mocks.get.getMockImplementation();
+  if (!original) throw new Error("Missing mock implementation");
+  const author = { kind: "agent", id: "agent-1" };
+  let onFrame: ((frame: { id: string; data: string }) => boolean) | undefined;
+  mocks.get.mockImplementation(async (path: string, options: unknown) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "",
+          active_turn_id: "active",
+          participants: [{ kind: "agent", id: "agent-1", label: "Writer" }],
+        },
+      };
+    return original(path, options);
+  });
+  mocks.stream.mockImplementation(
+    async (options: { onFrame: NonNullable<typeof onFrame> }) => {
+      onFrame = options.onFrame;
+    },
+  );
+  async function emit(id: number, event: Event) {
+    await act(async () => {
+      if (!onFrame) throw new Error("Stream has not attached");
+      onFrame({ id: String(id), data: JSON.stringify(event) });
+    });
+  }
+  renderChat();
+  await waitFor(() => expect(onFrame).toBeDefined());
+  await emit(1, {
+    type: "model.delta",
+    step: 1,
+    part: "reasoning",
+    author,
+    text: "Working it out",
+  });
+  const thinking = screen.getByTitle("Thinking");
+  expect(thinking.getAttribute("data-pulsing")).toBe("true");
+  await emit(2, {
+    type: "model.delta",
+    step: 1,
+    part: "text",
+    author,
+    text: "First draft",
+  });
+  expect(thinking.hasAttribute("data-pulsing")).toBe(false);
+  await emit(3, {
+    type: "model.delta",
+    step: 2,
+    part: "text",
+    author,
+    text: "Second draft",
+  });
+  const headings = document.querySelectorAll(".transcript-author-heading");
+  expect(headings).toHaveLength(1);
+  expect(headings[0].textContent).toContain("Writer");
+  expect(screen.getByText("First draft")).toBeTruthy();
+  expect(screen.getByText("Second draft")).toBeTruthy();
+});
+
+it("starts a new author heading when the agent author changes", async () => {
+  const original = mocks.get.getMockImplementation();
+  if (!original) throw new Error("Missing mock implementation");
+  const first = { kind: "agent", id: "agent-1" };
+  const second = { kind: "agent", id: "agent-2" };
+  let onFrame: ((frame: { id: string; data: string }) => boolean) | undefined;
+  mocks.get.mockImplementation(async (path: string, options: unknown) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "",
+          active_turn_id: "active",
+          participants: [
+            { kind: "agent", id: "agent-1", label: "Writer" },
+            { kind: "agent", id: "agent-2", label: "Editor" },
+          ],
+        },
+      };
+    return original(path, options);
+  });
+  mocks.stream.mockImplementation(
+    async (options: { onFrame: NonNullable<typeof onFrame> }) => {
+      onFrame = options.onFrame;
+    },
+  );
+  async function emit(id: number, event: Event) {
+    await act(async () => {
+      if (!onFrame) throw new Error("Stream has not attached");
+      onFrame({ id: String(id), data: JSON.stringify(event) });
+    });
+  }
+  renderChat();
+  await waitFor(() => expect(onFrame).toBeDefined());
+  await emit(1, {
+    type: "model.delta",
+    step: 1,
+    part: "text",
+    author: first,
+    text: "First draft",
+  });
+  await emit(2, {
+    type: "model.delta",
+    step: 2,
+    part: "text",
+    author: second,
+    text: "Second draft",
+  });
+  const headings = document.querySelectorAll(".transcript-author-heading");
+  expect(headings).toHaveLength(2);
+  expect(headings[0].textContent).toContain("Writer");
+  expect(headings[1].textContent).toContain("Editor");
+});
+
+it("renders the user role accessibly without a visible heading", async () => {
+  renderChat();
+  await screen.findByText("Hello, how are you?");
+  const userMessage = screen
+    .getByText("Hello, how are you?")
+    .closest("article");
+  expect(userMessage?.getAttribute("aria-label")).toBe("human:local-human");
+  // No visible role heading is rendered for any message.
+  expect(document.querySelectorAll("article strong")).toHaveLength(0);
+});
+
 it("polls and refreshes when replay events have expired", async () => {
   const original = mocks.get.getMockImplementation();
   if (!original) throw new Error("Missing mock implementation");

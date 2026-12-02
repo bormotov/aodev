@@ -114,7 +114,7 @@ test("conversation header stays compact at a narrow viewport", async ({
 });
 
 for (const width of [600, 1280]) {
-  test(`transcript bands form one continuous document at ${width}px`, async ({
+  test(`transcript shows the user band and document surface at ${width}px`, async ({
     page,
     request,
   }) => {
@@ -124,42 +124,275 @@ for (const width of [600, 1280]) {
     const composer = page.getByLabel("Message", { exact: true });
     await composer.fill("/think First paragraph.\n\nSecond paragraph.");
     await composer.press("Enter");
-    await expect(page.locator(".transcript article small")).toBeVisible();
+    // Generation details only render for persisted messages, so their visible
+    // summary confirms history loaded (the disclosure itself starts collapsed).
+    await expect(
+      page.getByTitle("Generation details", { exact: true }),
+    ).toBeVisible();
 
-    await page.locator(".transcript").evaluate((transcript) => {
-      const column = transcript.getBoundingClientRect();
+    const layout = await page.evaluate(() => {
+      const transcript = document.querySelector(".transcript");
+      if (!transcript) throw new Error("missing transcript");
+      const surface = getComputedStyle(transcript).backgroundColor;
+      const background = (selector: string) => {
+        const node = transcript.querySelector(selector);
+        return node ? getComputedStyle(node).backgroundColor : null;
+      };
+      // The persisted user message carries a distinct full-width band; agent
+      // prose and activity sit on the document background (transparent over the
+      // shared surface).
+      const userBand =
+        background("article.transcript-message-user") ??
+        background(".transcript-block-user");
+      const agentBg = background(".transcript-block-assistant");
+      const activityBg = background(".transcript-block-auxiliary");
       const articles = Array.from(transcript.querySelectorAll("article"));
-      const bands = articles.flatMap((article) => Array.from(article.children));
-      const boxes = bands.map((band) => band.getBoundingClientRect());
-      for (const [index, box] of boxes.entries()) {
-        if (
-          box.left !== column.left ||
-          box.right !== column.right ||
-          (index > 0 && box.top !== boxes[index - 1].bottom)
-        ) {
-          throw new Error(`Band ${index} does not meet the document edges`);
-        }
-      }
-      for (const element of [...articles, ...bands]) {
-        const style = getComputedStyle(element);
-        if (style.padding !== "0px" || style.borderWidth !== "0px") {
-          throw new Error(
-            `Unexpected padding or border on ${element.outerHTML}`,
-          );
-        }
-      }
+      // Articles and their rows carry no padding or border of their own, so the
+      // band stays full width and the prose keeps the shared left edge.
+      const padded = [
+        ...articles,
+        ...articles.flatMap((article) => Array.from(article.children)),
+      ]
+        .filter((element) => {
+          const style = getComputedStyle(element);
+          return style.padding !== "0px" || style.borderWidth !== "0px";
+        })
+        .map((element) => element.outerHTML.slice(0, 60));
+      // User and agent prose share one left edge, type size and foreground.
+      const userProse = transcript.querySelector(".transcript-block-user");
+      const agentProse = transcript.querySelector(
+        ".transcript-block-assistant",
+      );
+      const prose =
+        userProse && agentProse
+          ? {
+              sameLeft:
+                userProse.getBoundingClientRect().left ===
+                agentProse.getBoundingClientRect().left,
+              sameFont:
+                getComputedStyle(userProse).fontSize ===
+                getComputedStyle(agentProse).fontSize,
+              sameColor:
+                getComputedStyle(userProse).color ===
+                getComputedStyle(agentProse).color,
+            }
+          : null;
+      // Activity rows indent one level under the prose left edge.
+      const auxiliary = transcript.querySelector(".transcript-block-auxiliary");
+      const indent =
+        userProse && auxiliary
+          ? auxiliary.getBoundingClientRect().left -
+            userProse.getBoundingClientRect().left
+          : null;
+      return {
+        surface,
+        userBand,
+        agentBg,
+        activityBg,
+        padded,
+        prose,
+        indent,
+      };
     });
 
-    const prose = page.locator(".transcript-block-assistant");
-    const paragraphs = prose.locator("p");
-    await expect(paragraphs).toHaveCount(2);
-    const [first, second] = await paragraphs.evaluateAll((nodes) =>
-      nodes.map((node) => {
-        const { top, bottom } = node.getBoundingClientRect();
-        return { top, bottom };
-      }),
+    expect(layout.surface).not.toBe("rgba(0, 0, 0, 0)");
+    // The persisted user message has a real band distinct from the surface.
+    expect(layout.userBand).toBeTruthy();
+    expect(layout.userBand).not.toBe("rgba(0, 0, 0, 0)");
+    expect(layout.userBand).not.toBe(layout.surface);
+    // Agent prose and activity use the document background.
+    expect(
+      [layout.agentBg, layout.activityBg].every(
+        (bg) => bg === "rgba(0, 0, 0, 0)" || bg === layout.surface,
+      ),
+    ).toBe(true);
+    expect(layout.padded).toEqual([]);
+    expect(layout.prose?.sameLeft).toBe(true);
+    expect(layout.prose?.sameFont).toBe(true);
+    expect(layout.prose?.sameColor).toBe(true);
+    expect(layout.indent ?? 0).toBeGreaterThan(0);
+
+    // Contributions are separated by spacing, not borders.
+    const tops = await page
+      .locator(".transcript article")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => node.getBoundingClientRect().top),
+      );
+    expect(tops.length).toBeGreaterThanOrEqual(2);
+    expect(tops[1]).toBeGreaterThan(tops[0]);
+
+    // Paragraph spacing inside one contribution is preserved.
+    const paragraphs = await page
+      .locator(".transcript-block-assistant p")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const { top, bottom } = node.getBoundingClientRect();
+          return { top, bottom };
+        }),
+      );
+    expect(paragraphs.length).toBeGreaterThanOrEqual(2);
+    expect(paragraphs[1].top).toBeGreaterThan(paragraphs[0].bottom);
+  });
+}
+
+for (const width of [600, 1280]) {
+  test(`activity chevron stays visible beside a clipped preview at ${width}px`, async ({
+    page,
+    request,
+  }) => {
+    await seedSessions(request, 1);
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/#token=e2e-secret");
+    const composer = page.getByLabel("Message", { exact: true });
+    // A long tool name forces its one-line disclosure label to clip.
+    await composer.fill(`/tool ${"a".repeat(200)}`);
+    await composer.press("Enter");
+    const summary = page.locator(".transcript-disclosure").first();
+    await expect(summary).toBeVisible();
+    const metrics = await summary.evaluate((node) => {
+      const chevron = node.querySelector(".transcript-chevron");
+      const label = node.querySelector("span");
+      if (!chevron || !label) throw new Error("missing chevron or label");
+      const row = node.getBoundingClientRect();
+      const chevronRect = chevron.getBoundingClientRect();
+      const labelRect = label.getBoundingClientRect();
+      const style = getComputedStyle(label);
+      return {
+        ellipsis:
+          style.textOverflow === "ellipsis" && style.overflow === "hidden",
+        labelClipped: label.scrollWidth > label.clientWidth,
+        chevronVisible:
+          chevronRect.width > 0 &&
+          chevronRect.height > 0 &&
+          chevronRect.right <= row.right + 0.5 &&
+          chevronRect.left >= row.left,
+        chevronAfterLabel: chevronRect.left >= labelRect.right - 1,
+      };
+    });
+    expect(metrics.ellipsis).toBe(true);
+    expect(metrics.labelClipped).toBe(true);
+    expect(metrics.chevronVisible).toBe(true);
+    expect(metrics.chevronAfterLabel).toBe(true);
+  });
+}
+
+/** Capture the transcript hierarchy that both live and reloaded views share. */
+const captureTranscriptHierarchy = (page: import("@playwright/test").Page) =>
+  page.evaluate(() => {
+    const transcript = document.querySelector(".transcript");
+    if (!transcript) throw new Error("missing transcript");
+    const headings = Array.from(
+      transcript.querySelectorAll(".transcript-author-heading"),
+    ).map((node) => node.textContent?.trim() ?? "");
+    const labels = Array.from(
+      transcript.querySelectorAll(".transcript-disclosure > span"),
+    ).map((node) => node.textContent?.trim() ?? "");
+    const toolLabels = Array.from(
+      transcript.querySelectorAll(
+        'summary[title="Tool"], summary[title="Tool result"]',
+      ),
+    ).map((node) => node.textContent?.trim() ?? "");
+    const proseTexts = Array.from(
+      transcript.querySelectorAll(
+        ".transcript-block-user, .transcript-block-assistant",
+      ),
+    ).map((node) => node.textContent?.trim() ?? "");
+    const surface = getComputedStyle(transcript).backgroundColor;
+    const userBlock = transcript.querySelector(".transcript-block-user");
+    const userBg = userBlock
+      ? getComputedStyle(userBlock).backgroundColor
+      : null;
+    const prose = transcript.querySelector(
+      ".transcript-block-user, .transcript-block-assistant",
     );
-    expect(second.top).toBeGreaterThan(first.bottom);
+    const activity = transcript.querySelector(".transcript-block-auxiliary");
+    const proseRect = prose?.getBoundingClientRect();
+    return {
+      headings,
+      toolLabels,
+      labels: [...labels].sort(),
+      proseTexts,
+      surface,
+      userBg,
+      proseLeft: proseRect ? Math.round(proseRect.left) : null,
+      indented:
+        proseRect && activity
+          ? activity.getBoundingClientRect().left > proseRect.left
+          : false,
+    };
+  });
+
+for (const [label, width] of [
+  ["desktop", 1280],
+  ["mobile", 600],
+] as const) {
+  test(`live tool turn matches the reloaded conversation at ${label} width`, async ({
+    page,
+    request,
+  }) => {
+    await seedSessions(request, 1);
+    await page.setViewportSize({ width, height: 800 });
+    // Hold the messages refetch that follows the turn so the live draft stays
+    // rendered long enough to capture its hierarchy.
+    let holdMessages = false;
+    await page.route("**/messages*", async (route) => {
+      if (holdMessages) {
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+      }
+      await route.continue();
+    });
+    await page.goto("/#token=e2e-secret");
+    const composer = page.getByLabel("Message", { exact: true });
+    holdMessages = true;
+    await composer.fill("/tool echo hello");
+    await composer.press("Enter");
+
+    // The live draft renders the tool call and result directly under the
+    // transcript (persisted ones always sit inside an article). The final
+    // reply step is empty but carries generation details, so those appearing
+    // twice (first step + final step) signal the whole turn has streamed.
+    await expect(page.locator(".transcript > details")).toHaveCount(2);
+    await expect(
+      page.getByTitle("Generation details", { exact: true }),
+    ).toHaveCount(2);
+    const live = await captureTranscriptHierarchy(page);
+    // The optimistic user message already carries the user band.
+    expect(live.userBg).toBeTruthy();
+    expect(live.userBg).not.toBe("rgba(0, 0, 0, 0)");
+    expect(live.userBg).not.toBe(live.surface);
+
+    // The delayed refetch lets the turn settle into persisted messages: the
+    // optimistic user message reconciles with the stored one in place.
+    await expect(page.locator(".transcript > details")).toHaveCount(0);
+    const reconciled = await captureTranscriptHierarchy(page);
+    expect(reconciled.userBg).toBe(live.userBg);
+    holdMessages = false;
+
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+    // Wait for the persisted transcript to load before capturing.
+    await expect(
+      page.getByTitle("Tool", { exact: true }).first(),
+    ).toBeVisible();
+    await expect(
+      page.getByTitle("Generation details", { exact: true }),
+    ).toHaveCount(2);
+    await expect(page.locator(".transcript > details")).toHaveCount(0);
+    const persisted = await captureTranscriptHierarchy(page);
+
+    expect(persisted).toEqual(live);
+    // The band stays visible on the reloaded persisted message too.
+    expect(persisted.userBg).toBe(live.userBg);
+
+    // Legibility at this width: no horizontal overflow and a visible chevron.
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth,
+      ),
+    ).toBe(false);
+    await expect(
+      page.locator(".transcript-disclosure .transcript-chevron").first(),
+    ).toBeVisible();
   });
 }
 
@@ -197,12 +430,12 @@ test("uses the blue palette when the runtime bootstrap is unavailable", async ({
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
   const palette = await page.evaluate(() => ({
     name: document.documentElement.dataset.palette,
-    userTone: getComputedStyle(document.documentElement).getPropertyValue(
-      "--chat-user-bg",
+    surface: getComputedStyle(document.documentElement).getPropertyValue(
+      "--chat-surface",
     ),
   }));
   expect(palette.name).toBeUndefined();
-  expect(palette.userTone.trim()).toBe("#e8efff");
+  expect(palette.surface.trim()).toBe("#fff");
 });
 
 test("hover does not resize a session row", async ({ page, request }) => {
@@ -263,6 +496,12 @@ for (const palette of ["blue", "brown", "sand"] as const) {
       ).toBeVisible();
       await composer.fill("/tool echo palette");
       await page.keyboard.press("Enter");
+      // The result row starts collapsed; open it so the scan covers its output.
+      const resultDisclosure = page
+        .getByTitle("Tool result", { exact: true })
+        .first();
+      await expect(resultDisclosure).toBeVisible();
+      await resultDisclosure.click();
       await expect(
         page.locator(".transcript-block-tool").first(),
       ).toBeVisible();

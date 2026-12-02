@@ -1,5 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUp, Copy } from "lucide-react";
+import {
+  ArrowDownToLine,
+  ArrowUp,
+  Bot,
+  ChevronRight,
+  Copy,
+  FileText,
+  Lightbulb,
+  Wrench,
+} from "lucide-react";
 import {
   Fragment,
   forwardRef,
@@ -28,6 +37,8 @@ import {
 import { QuestionFormCard, QuestionHistoryCard } from "./QuestionCard";
 import { buildQuestionPlan, type MessageQuestions } from "./questionPlan";
 import {
+  type DraftStep,
+  type DraftTool,
   type Event,
   emptyTurn,
   reduceTurn,
@@ -48,6 +59,10 @@ type Author = components["schemas"]["Author"];
  * fills the optimistic placeholder shown until the real message arrives.
  */
 const VIEWER: Author = { kind: "human", id: "local-human" };
+
+function authorsEqual(a?: Author, b?: Author): boolean {
+  return Boolean(a && b && a.kind === b.kind && a.id === b.id);
+}
 
 function formatToolResult(text: string): string {
   try {
@@ -113,11 +128,49 @@ function contentBlocks(content: Message["content"]): ContentBlock[] {
   return blocks;
 }
 
+/**
+ * Group persisted messages into transcript contributions.
+ *
+ * Consecutive assistant messages by the same author form one contribution
+ * with a single author heading. Tool results belong to the current agent
+ * contribution and do not start a new heading. A user message or any other
+ * role starts a fresh contribution.
+ */
+function buildTranscriptGroups(messages: Message[]) {
+  const groups: Array<{ author?: Author; messages: Message[] }> = [];
+  let current: { author?: Author; messages: Message[] } | null = null;
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      if (current?.author && authorsEqual(current.author, message.author)) {
+        current.messages.push(message);
+      } else {
+        if (current) groups.push(current);
+        current = { author: message.author, messages: [message] };
+      }
+    } else if (message.role === "tool") {
+      if (current) {
+        current.messages.push(message);
+      } else {
+        groups.push({ author: undefined, messages: [message] });
+      }
+    } else {
+      if (current) groups.push(current);
+      current = null;
+      groups.push({ author: undefined, messages: [message] });
+    }
+  }
+  if (current) groups.push(current);
+  return groups;
+}
+
 export function TranscriptMessage({
   message,
   questions,
   questionNodes,
   sourceLabel,
+  showAuthorHeading = true,
+  authorLabel,
+  callNames,
 }: {
   message: Message;
   /** Question classification for this message, when it carries any. */
@@ -131,78 +184,78 @@ export function TranscriptMessage({
   questionNodes?: Map<string, ReactNode | null>;
   /** Participant label attributed on rendered question cards. */
   sourceLabel?: string;
+  /** Whether to render the author heading. Grouped contributions show it once. */
+  showAuthorHeading?: boolean;
+  /** Resolved display label for the message author, used in author headings. */
+  authorLabel?: string;
+  /** Call id -> call name, so tool results identify their matching call. */
+  callNames?: Map<string, string>;
 }) {
   if (questions?.hideResult) return null;
+  const author = message.author;
   const text = message.content
     .filter((p) => p.type === "text" && typeof p.text === "string")
     .map((p) => p.text as string)
     .join("");
   const generation =
     message.role === "assistant" ? message.generation : undefined;
+  // User contributions begin with their text and keep the author available to
+  // assistive technology without a visible role heading.
+  const userAriaLabel =
+    message.role === "user" && author
+      ? `${author.kind}:${author.id}`
+      : undefined;
   return (
     <article
       className={`transcript-message transcript-message-${message.role}`}
       data-message-role={message.role}
+      aria-label={userAriaLabel}
     >
-      <strong>{message.role}</strong>
+      {message.role === "assistant" && showAuthorHeading && (
+        <TranscriptAuthorHeading author={author} label={authorLabel} />
+      )}
       {message.role === "assistant" ? (
         contentBlocks(message.content).map((block) =>
           block.kind === "reasoning" ? (
-            <details
+            <TranscriptThinking
               key={`${message.id}-${block.key}`}
-              className="transcript-block transcript-block-auxiliary"
-            >
-              <summary>{ui.thinking}</summary>
-              {block.text}
-            </details>
+              text={block.text}
+            />
           ) : block.kind === "unknown" ? (
-            <details
+            <TranscriptUnknownPart
               key={`${message.id}-${block.key}`}
-              className="transcript-block transcript-block-auxiliary"
-            >
-              <summary>{ui.unsupportedContent(block.type)}</summary>
-            </details>
+              type={block.type}
+            />
           ) : (
-            <div
+            <TranscriptProse
               key={`${message.id}-${block.key}`}
-              className="transcript-block transcript-block-assistant"
-            >
-              <MarkdownText value={block.text} />
-            </div>
+              text={block.text}
+            />
           ),
         )
       ) : message.role === "tool" ? (
         <>
-          {text && (
-            <details className="transcript-block transcript-block-tool">
-              <summary>{ui.toolResult}</summary>
-              <pre>{formatToolResult(text)}</pre>
-            </details>
-          )}
+          <TranscriptToolResult
+            key={`${message.id}-text`}
+            result={text}
+            callName={callNames?.get(message.tool_call_id ?? "") ?? author?.id}
+          />
           {contentBlocks(message.content)
             .filter((block) => block.kind === "unknown")
             .map((block) => (
-              <details
+              <TranscriptUnknownPart
                 key={`${message.id}-${block.key}`}
-                className="transcript-block transcript-block-auxiliary"
-              >
-                <summary>
-                  {ui.unsupportedContent(
-                    block.kind === "unknown" ? block.type : "unknown",
-                  )}
-                </summary>
-              </details>
+                type={block.kind === "unknown" ? block.type : "unknown"}
+              />
             ))}
         </>
       ) : (
         contentBlocks(message.content).map((block) =>
           block.kind === "unknown" ? (
-            <details
+            <TranscriptUnknownPart
               key={`${message.id}-${block.key}`}
-              className="transcript-block transcript-block-auxiliary"
-            >
-              <summary>{ui.unsupportedContent(block.type)}</summary>
-            </details>
+              type={block.type}
+            />
           ) : (
             <div
               key={`${message.id}-${block.key}`}
@@ -231,33 +284,244 @@ export function TranscriptMessage({
               <Fragment key={call.id}>{questionNodes.get(call.id)}</Fragment>
             );
           return (
-            <details
+            <TranscriptToolCall
               key={call.id}
-              className="transcript-block transcript-block-auxiliary"
-            >
-              <summary>{ui.toolName(call.name)}</summary>
-              <pre>{JSON.stringify(call.arguments, null, 2)}</pre>
-            </details>
+              name={call.name}
+              arguments={call.arguments}
+            />
           );
         })}
-      {generation && (
-        <small className="transcript-block transcript-block-auxiliary">
-          {[
-            generation.backend_id,
-            generation.model,
-            generation.finish_reason,
-            generation.usage?.prompt_tokens != null
-              ? `${generation.usage.prompt_tokens} ${ui.inputTokens}`
-              : undefined,
-            generation.usage?.completion_tokens != null
-              ? `${generation.usage.completion_tokens} ${ui.outputTokens}`
-              : undefined,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </small>
-      )}
+      {generation && <TranscriptGenerationDetails generation={generation} />}
     </article>
+  );
+}
+
+function TranscriptAuthorHeading({
+  author,
+  label,
+}: {
+  author?: Author;
+  label?: string;
+}) {
+  return (
+    <div className="transcript-author-heading">
+      <Bot size={16} aria-hidden="true" />
+      <span>{label ?? (author?.id || ui.agent)}</span>
+    </div>
+  );
+}
+
+/** Truncate text to a one-line preview, adding an ellipsis when shortened. */
+function truncatePreview(text: string): string {
+  const max = 40;
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1).trimEnd()}…`;
+}
+
+/** One-line preview of a tool call's arguments when short and useful. */
+function previewToolCall(
+  name: string,
+  args?: Record<string, unknown>,
+): string | null {
+  if (!args) return null;
+  if (name === "exec") {
+    const command = args.command;
+    if (typeof command === "string" && command.trim()) return command.trim();
+  }
+  for (const key of ["path", "file", "target", "directory"]) {
+    const value = args[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+/** One-line preview of a tool result when short and useful. */
+function previewToolResult(result: string): string | null {
+  const trimmed = result.trim();
+  if (!trimmed) return null;
+  // The built-in exec result envelope: surface a meaningful stdout line, or
+  // the visible failure outcome (nonzero exit, signal, timeout).
+  if (trimmed.startsWith("exit_code=")) return previewExecEnvelope(trimmed);
+  const firstLine = trimmed.split("\n")[0];
+  // A structural-only line (the start of pretty-printed JSON) cannot stand on
+  // its own, so the row stays label-only.
+  if (/^[{}[\],:]+$/.test(firstLine)) return null;
+  return firstLine || null;
+}
+
+/** Preview for the built-in exec result envelope produced by the server. */
+function previewExecEnvelope(result: string): string | null {
+  const lines = result.split("\n");
+  const exitCode = lines[0].slice("exit_code=".length);
+  const signal = lines
+    .find((line) => line.startsWith("signal="))
+    ?.slice("signal=".length);
+  const timedOut = lines.some((line) => line.startsWith("timeout="));
+  const stdoutStart = lines.indexOf("stdout:");
+  const stderrStart = lines.indexOf("stderr:");
+  const stdoutLines =
+    stdoutStart >= 0
+      ? lines.slice(
+          stdoutStart + 1,
+          stderrStart > stdoutStart ? stderrStart : undefined,
+        )
+      : [];
+  const stdoutLine = stdoutLines.find(
+    (line) => line.trim() && line !== "(empty)",
+  );
+  const failed =
+    timedOut || signal !== undefined || (exitCode !== "" && exitCode !== "0");
+  if (failed) {
+    const outcome = timedOut
+      ? "timeout"
+      : signal !== undefined
+        ? `signal ${signal}`
+        : `exit ${exitCode}`;
+    return stdoutLine ? `${outcome}: ${stdoutLine}` : outcome;
+  }
+  return stdoutLine ?? null;
+}
+
+function TranscriptDisclosure({
+  icon: Icon,
+  label,
+  title,
+  showChevron = Boolean(label),
+  pulsing = false,
+  children,
+}: {
+  icon?: React.ElementType;
+  label?: string;
+  title?: string;
+  showChevron?: boolean;
+  pulsing?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <details className="transcript-block transcript-block-auxiliary">
+      <summary
+        className="transcript-disclosure"
+        title={title}
+        aria-label={title && (label ? `${title} — ${label}` : title)}
+        data-pulsing={pulsing || undefined}
+      >
+        {Icon && (
+          <Icon className="transcript-activity-icon" aria-hidden="true" />
+        )}
+        {label && <span>{label}</span>}
+        {showChevron && (
+          <ChevronRight
+            size={13}
+            className="transcript-chevron"
+            aria-hidden="true"
+          />
+        )}
+      </summary>
+      {children}
+    </details>
+  );
+}
+
+function TranscriptThinking({
+  text,
+  pulsing,
+}: {
+  text: string;
+  pulsing?: boolean;
+}) {
+  if (!text.trim()) return null;
+  return (
+    <TranscriptDisclosure
+      icon={Lightbulb}
+      title={ui.thinking}
+      showChevron
+      pulsing={pulsing}
+    >
+      <div className="transcript-reasoning">{text}</div>
+    </TranscriptDisclosure>
+  );
+}
+
+function TranscriptUnknownPart({ type }: { type: string }) {
+  return <TranscriptDisclosure label={ui.unsupportedContent(type)} />;
+}
+
+function TranscriptProse({ text }: { text: string }) {
+  return (
+    <div className="transcript-block transcript-block-assistant">
+      <MarkdownText value={text} />
+    </div>
+  );
+}
+
+function TranscriptToolCall({
+  name,
+  arguments: args,
+}: {
+  name: string;
+  arguments?: Record<string, unknown>;
+}) {
+  const preview = previewToolCall(name, args);
+  return (
+    <TranscriptDisclosure
+      icon={Wrench}
+      title={ui.tool}
+      label={preview ? `${name}: ${truncatePreview(preview)}` : name}
+    >
+      <pre>{JSON.stringify(args, null, 2)}</pre>
+    </TranscriptDisclosure>
+  );
+}
+
+function TranscriptToolResult({
+  result,
+  callName,
+}: {
+  result: string;
+  callName?: string;
+}) {
+  const preview = previewToolResult(result);
+  const label =
+    callName && preview
+      ? `${callName}: ${truncatePreview(preview)}`
+      : callName || (preview ? truncatePreview(preview) : undefined);
+  return (
+    <TranscriptDisclosure
+      icon={ArrowDownToLine}
+      title={ui.toolResult}
+      label={label}
+    >
+      <pre className="transcript-block transcript-block-tool">
+        {formatToolResult(result)}
+      </pre>
+    </TranscriptDisclosure>
+  );
+}
+
+function TranscriptGenerationDetails({
+  generation,
+}: {
+  generation: components["schemas"]["GenerationInfo"];
+}) {
+  const parts = [
+    generation.backend_id,
+    generation.model,
+    generation.finish_reason,
+    generation.usage?.prompt_tokens != null
+      ? `${generation.usage.prompt_tokens} ${ui.inputTokens}`
+      : undefined,
+    generation.usage?.completion_tokens != null
+      ? `${generation.usage.completion_tokens} ${ui.outputTokens}`
+      : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <TranscriptDisclosure icon={FileText} title={ui.generationDetails}>
+      <small className="transcript-block transcript-block-auxiliary">
+        {parts}
+      </small>
+    </TranscriptDisclosure>
   );
 }
 
@@ -764,11 +1028,30 @@ export function Chat({
   const agentLabel = sessionData?.agent_id
     ? agentParticipant?.label || sessionData.agent_id
     : "";
+  const participantLabelsMap = new Map(
+    (sessionData?.participants ?? []).map((participant) => [
+      participant.id,
+      participant.label || participant.id,
+    ]),
+  );
   const storedMessages = messages.data;
   const questionPlan = useMemo(
     () => buildQuestionPlan(storedMessages ?? []),
     [storedMessages],
   );
+  // Result labels identify their matching call by name, so persisted tool
+  // messages resolve the call name from tool_call_id instead of the tool's
+  // registry author identity (which differs for builtin tools).
+  const callNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const message of storedMessages ?? []) {
+      if (message.role !== "assistant") continue;
+      for (const call of message.tool_calls ?? []) {
+        map.set(call.id, call.name);
+      }
+    }
+    return map;
+  }, [storedMessages]);
   const interactiveRequest = userInput.pendingRequest;
   const waitingForUser =
     userInputEnabled &&
@@ -800,7 +1083,7 @@ export function Chat({
       };
     const draftBoundary = draft.tools.find(
       (tool) =>
-        tool.result === undefined &&
+        !draft.results.some((result) => result.id === tool.id) &&
         tool.name === ASK_USER_TOOL_NAME &&
         !questionPlan.knownCallIds.has(tool.id) &&
         parseAskUserArguments(tool.arguments) !== null,
@@ -843,6 +1126,40 @@ export function Chat({
     (interactiveRequest ? 1 : 0) +
     draft.order.length +
     draft.steps.reduce((n, s) => n + s.text.length + s.reasoning.length, 0);
+  // One author heading per consecutive run of live steps by the same author.
+  const liveBlocks: Array<{
+    kind: "step" | "tool" | "tool-result";
+    step?: DraftStep;
+    stepIndex?: number;
+    tool?: DraftTool;
+    toolId?: string;
+    showHeading?: boolean;
+  }> = [];
+  let lastStepAuthor: Author | undefined;
+  for (const block of draft.order) {
+    if (block.kind === "step") {
+      const step = draft.steps[block.index];
+      if (!step) continue;
+      // A persisted message already shows this completed step.
+      if (step.message?.id && persistedIds.has(step.message.id)) continue;
+      liveBlocks.push({
+        kind: "step",
+        step,
+        stepIndex: block.index,
+        showHeading:
+          !lastStepAuthor || !authorsEqual(lastStepAuthor, step.author),
+      });
+      lastStepAuthor = step.author;
+    } else if (block.kind === "tool") {
+      const tool = draft.tools.find((item) => item.id === block.id);
+      if (!tool) continue;
+      // The stored transcript already shows this call.
+      if (questionPlan.knownCallIds.has(tool.id)) continue;
+      liveBlocks.push({ kind: "tool", tool });
+    } else {
+      liveBlocks.push({ kind: "tool-result", toolId: block.toolId });
+    }
+  }
   // biome-ignore lint/correctness/useExhaustiveDependencies: Scrolling depends on rendered transcript content, not on the ref.
   useEffect(() => {
     const element = contentRef.current;
@@ -1124,96 +1441,147 @@ export function Chat({
         ) : shown.length === 0 && !pending ? (
           <p>{ui.noMessages}</p>
         ) : null}
-        {shown.map((m) => (
-          <TranscriptMessage
-            key={m.id}
-            message={m}
-            questions={questionPlan.byMessage.get(m.id)}
-            questionNodes={questionNodes(m)}
-            sourceLabel={agentLabel || undefined}
-          />
+        {buildTranscriptGroups(shown).map((group) => (
+          <Fragment key={group.messages.map((m) => m.id).join("-")}>
+            {group.author && (
+              <TranscriptAuthorHeading
+                author={group.author}
+                label={participantLabelsMap.get(group.author.id)}
+              />
+            )}
+            {group.messages.map((m) => (
+              <TranscriptMessage
+                key={m.id}
+                message={m}
+                questions={questionPlan.byMessage.get(m.id)}
+                questionNodes={questionNodes(m)}
+                sourceLabel={agentLabel || undefined}
+                showAuthorHeading={!group.author}
+                authorLabel={
+                  m.author ? participantLabelsMap.get(m.author.id) : undefined
+                }
+                callNames={callNames}
+              />
+            ))}
+          </Fragment>
         ))}
         {pending && !shown.some((m) => m.id === pending.id) && (
           <TranscriptMessage message={pending} />
         )}
         {turnId &&
-          draft.order.map((block) =>
-            block.kind === "step"
-              ? (() => {
-                  const step = draft.steps[block.index];
-                  if (!step) return null;
-                  // A persisted message already shows this completed step.
-                  if (step.message?.id && persistedIds.has(step.message.id))
-                    return null;
-                  return (
-                    <article
-                      className="transcript-message transcript-message-assistant"
-                      data-message-role="assistant"
-                      key={`step-${block.index}`}
-                    >
-                      <strong>{ui.assistant}</strong>
-                      {step.reasoning && (
-                        <details className="transcript-block transcript-block-auxiliary">
-                          <summary>{ui.thinking}</summary>
-                          {step.reasoning}
-                        </details>
-                      )}
-                      <div className="transcript-block transcript-block-assistant">
-                        <p>{step.text || ui.waiting}</p>
-                      </div>
-                    </article>
-                  );
-                })()
-              : (() => {
-                  const tool = draft.tools.find((item) => item.id === block.id);
-                  if (!tool) return null;
-                  // The stored transcript already shows this call.
-                  if (questionPlan.knownCallIds.has(tool.id)) return null;
-                  if (tool.name === ASK_USER_TOOL_NAME) {
-                    const questions = parseAskUserArguments(tool.arguments);
-                    if (questions) {
-                      if (tool.result !== undefined) {
-                        const outcome = parseAskUserResult(tool.result);
-                        if (outcome)
-                          return (
-                            <QuestionHistoryCard
-                              key={`tool-${tool.id}`}
-                              questions={questions}
-                              outcome={outcome}
-                              sourceLabel={agentLabel || undefined}
-                            />
-                          );
-                      } else if (
-                        placement?.kind === "draft" &&
-                        placement.id === tool.id
-                      ) {
-                        return (
-                          <Fragment key={`tool-${tool.id}`}>
-                            {interactiveNode}
-                          </Fragment>
-                        );
-                      } else {
-                        // Pending without its form: keep raw arguments hidden.
-                        return null;
+          liveBlocks.map((block) => {
+            if (block.kind === "step") {
+              const step = block.step;
+              if (!step) return null;
+              return (
+                <article
+                  className="transcript-message transcript-message-assistant"
+                  data-message-role="assistant"
+                  key={`step-${block.stepIndex}`}
+                >
+                  {block.showHeading && (
+                    <TranscriptAuthorHeading
+                      author={step.author}
+                      label={
+                        step.author
+                          ? participantLabelsMap.get(step.author.id)
+                          : undefined
                       }
-                    }
-                  }
+                    />
+                  )}
+                  {step.reasoning && (
+                    <TranscriptThinking
+                      text={step.reasoning}
+                      pulsing={
+                        block === liveBlocks.at(-1) &&
+                        !step.message &&
+                        !step.text &&
+                        !draft.terminal &&
+                        !waitingForUser
+                      }
+                    />
+                  )}
+                  {/* While streaming, show accumulated text or the waiting
+                      placeholder; once the authoritative message arrives, show
+                      its text and keep an empty step empty like history. */}
+                  {step.message ? (
+                    step.text ? (
+                      <TranscriptProse text={step.text} />
+                    ) : null
+                  ) : (
+                    <TranscriptProse text={step.text || ui.waiting} />
+                  )}
+                  {step.message?.role === "assistant" &&
+                    step.message.generation && (
+                      <TranscriptGenerationDetails
+                        generation={step.message.generation}
+                      />
+                    )}
+                </article>
+              );
+            }
+            if (block.kind === "tool-result") {
+              // A result at its own arrival position, associated with its call
+              // by tool_call_id. Results without a matching call render as
+              // standalone result rows.
+              const tool = draft.tools.find((item) => item.id === block.toolId);
+              const result = draft.results.find(
+                (entry) => entry.id === block.toolId,
+              );
+              // Question results are rendered by their question cards.
+              if (tool?.name === ASK_USER_TOOL_NAME) return null;
+              return (
+                <TranscriptToolResult
+                  key={`tool-result-${block.toolId}`}
+                  result={result?.result ?? ""}
+                  callName={tool?.name}
+                />
+              );
+            }
+            const tool = block.tool;
+            if (!tool) return null;
+            // The stored transcript already shows this call.
+            if (questionPlan.knownCallIds.has(tool.id)) return null;
+            if (tool.name === ASK_USER_TOOL_NAME) {
+              const questions = parseAskUserArguments(tool.arguments);
+              if (questions) {
+                const result = draft.results.find(
+                  (entry) => entry.id === tool.id,
+                );
+                if (result) {
+                  const outcome = parseAskUserResult(result.result);
+                  if (outcome)
+                    return (
+                      <QuestionHistoryCard
+                        key={`tool-${tool.id}`}
+                        questions={questions}
+                        outcome={outcome}
+                        sourceLabel={agentLabel || undefined}
+                      />
+                    );
+                } else if (
+                  placement?.kind === "draft" &&
+                  placement.id === tool.id
+                ) {
                   return (
-                    <details
-                      key={`tool-${tool.id}`}
-                      className="transcript-block transcript-block-auxiliary"
-                    >
-                      <summary>{ui.toolName(tool.name)}</summary>
-                      <pre>{JSON.stringify(tool.arguments, null, 2)}</pre>
-                      {tool.result !== undefined && (
-                        <pre className="transcript-block transcript-block-tool">
-                          {formatToolResult(tool.result)}
-                        </pre>
-                      )}
-                    </details>
+                    <Fragment key={`tool-${tool.id}`}>
+                      {interactiveNode}
+                    </Fragment>
                   );
-                })(),
-          )}
+                } else {
+                  // Pending without its form: keep raw arguments hidden.
+                  return null;
+                }
+              }
+            }
+            return (
+              <TranscriptToolCall
+                key={`tool-call-${tool.id}`}
+                name={tool.name}
+                arguments={tool.arguments}
+              />
+            );
+          })}
         {placement?.kind === "tail" && interactiveNode}
         {draft.terminal?.status === "failed" && (
           <p role="alert">

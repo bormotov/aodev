@@ -8,6 +8,7 @@ import type { components } from "../../api/schema";
 import { text as ui } from "../../strings";
 import { Chat } from "./Chat";
 import type { Event } from "./turnReducer";
+import { CANCELLED_RESULT_TEXT } from "./userInput";
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -771,6 +772,74 @@ it("shows the waiting label with the composer disabled and Stop available", asyn
   expect(screen.getByRole("status")).toHaveTextContent(ui.waitingForUser);
   expect(screen.getByLabelText(ui.message)).toBeDisabled();
   expect(screen.getByRole("button", { name: ui.stop })).toBeTruthy();
+});
+
+it("keeps an actionable card out of disclosures while generation details stay collapsed", async () => {
+  const withGeneration = {
+    ...storedCall,
+    generation: {
+      backend_id: "stub",
+      model: "model-x",
+      finish_reason: "stop",
+      usage: { prompt_tokens: 3, completion_tokens: 2 },
+    },
+  };
+  mockServer({ pending: [waitRequest], messages: [withGeneration] });
+  renderChat();
+  const form = await screen.findByRole("form", {
+    name: "Questions from the agent",
+  });
+  // The card is directly actionable in the document, not behind a disclosure.
+  expect(form.closest("details")).toBeNull();
+  expect(form.closest(".transcript")).toBeTruthy();
+  // The same contribution keeps its generation metadata collapsed in place.
+  const genSummary = screen.getByTitle(ui.generationDetails);
+  const genDetails = genSummary.closest("details");
+  expect(genDetails).not.toBeNull();
+  expect(genDetails?.open).toBe(false);
+  // Expanding it reveals the routine metadata.
+  genDetails?.querySelector("summary")?.click();
+  expect(genDetails?.open).toBe(true);
+  expect(genDetails?.textContent).toContain("stub · model-x · stop");
+});
+
+it("keeps resolved and cancelled cards directly in the chronological history", async () => {
+  const secondCall = {
+    id: "m-call-2",
+    role: "assistant",
+    author: { kind: "agent", id: "agent-1" },
+    content: [{ type: "text", text: "Asking again." }],
+    tool_calls: [
+      { id: "call-2", name: "ask_user", arguments: askArgs as never },
+    ],
+  };
+  const cancelledResult = {
+    id: "m-cancelled",
+    role: "tool",
+    author: { kind: "tool", id: "ask_user" },
+    tool_call_id: "call-2",
+    content: [{ type: "text", text: CANCELLED_RESULT_TEXT }],
+  };
+  mockServer({
+    messages: [storedCall, storedResult, secondCall, cancelledResult],
+  });
+  renderChat();
+  const answered = await screen.findByText(ui.questionOutcomeAnswered);
+  const cancelled = await screen.findByText(ui.questionOutcomeCancelled);
+  // Both outcome cards sit directly in the document, not behind a disclosure.
+  expect(answered.closest("details")).toBeNull();
+  expect(cancelled.closest("details")).toBeNull();
+  // Each outcome stays at its own call position in chronological order.
+  expect(
+    screen.getByText("Let me ask.").compareDocumentPosition(answered) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    screen.getByText("Asking again.").compareDocumentPosition(cancelled) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  // The consumed results are not duplicated as generic rows.
+  expect(screen.queryByTitle("Tool result")).toBeNull();
 });
 
 it("transitions from waiting to running and idle in the open chat", async () => {

@@ -14,22 +14,35 @@ export interface DraftTool {
   id: string;
   name: string;
   arguments?: Record<string, unknown>;
-  result?: string;
   caller?: Author;
   executor?: Author;
-  resultAuthor?: Author;
+}
+/** A tool result at its own arrival position, associated with its call. */
+export interface DraftToolResult {
+  id: string; // tool_call_id the result belongs to
+  result: string;
+  author?: Author;
 }
 export interface TurnState {
   lastId: number;
   steps: DraftStep[];
   tools: DraftTool[];
-  order: ({ kind: "step"; index: number } | { kind: "tool"; id: string })[];
+  results: DraftToolResult[];
+  order: (
+    | {
+        kind: "step";
+        index: number;
+      }
+    | { kind: "tool"; id: string }
+    | { kind: "tool-result"; toolId: string }
+  )[];
   terminal?: components["schemas"]["Turn"];
 }
 export const emptyTurn: TurnState = {
   lastId: 0,
   steps: [],
   tools: [],
+  results: [],
   order: [],
 };
 
@@ -44,6 +57,7 @@ export function reduceTurn(
     lastId: id,
     steps: state.steps.map((step) => ({ ...step })),
     tools: state.tools.map((tool) => ({ ...tool })),
+    results: [...state.results],
     order: [...state.order],
   };
   if (
@@ -98,17 +112,22 @@ export function reduceTurn(
     next.order.push({ kind: "tool", id: event.tool_call.id });
   }
   if (event.type === "tool.returned" && event.tool_call_id) {
-    const tool = next.tools.find((entry) => entry.id === event.tool_call_id);
-    if (tool) {
-      tool.resultAuthor = event.author ?? event.message?.author;
-      tool.result =
-        event.message?.role === "tool"
-          ? event.message.content
-              .filter((p) => p.type === "text" && typeof p.text === "string")
-              .map((p) => p.text as string)
-              .join("")
-          : event.tool_result;
-    }
+    const resultText =
+      (event.message?.role === "tool"
+        ? event.message.content
+            .filter((p) => p.type === "text" && typeof p.text === "string")
+            .map((p) => p.text as string)
+            .join("")
+        : event.tool_result) ?? "";
+    // A result occupies its own arrival position in the draft, associated with
+    // its call by tool_call_id. Results without a matching call stay visible as
+    // standalone result rows.
+    next.results.push({
+      id: event.tool_call_id,
+      result: resultText,
+      author: event.author ?? event.message?.author,
+    });
+    next.order.push({ kind: "tool-result", toolId: event.tool_call_id });
   }
   if (
     ["turn.finished", "turn.failed", "turn.cancelled"].includes(event.type) &&

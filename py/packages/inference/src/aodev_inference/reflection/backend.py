@@ -314,6 +314,7 @@ class ReflectionBackend:
     async def _raise_for_status(self, response: httpx.Response, started: float) -> None:
         if response.status_code < 400:
             return
+        await response.aread()
         kind, detail = self._classify_status(response)
         await self._log_failure(started, kind)
         raise BackendError(kind, detail, status_code=response.status_code)

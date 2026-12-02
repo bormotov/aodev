@@ -26,17 +26,56 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(page.getByText("hello", { exact: true })).toHaveCount(2);
 
-  await composer.fill("/think private");
+  await composer.fill("/think private\nsecond line");
   await page.keyboard.press("Enter");
   const thinking = page
     .locator("details")
-    .filter({ has: page.getByText("Thinking", { exact: true }) })
+    .filter({ has: page.getByTitle("Thinking", { exact: true }) })
     .first();
   await expect(thinking).toBeVisible();
   await expect(thinking).not.toHaveAttribute("open", "");
+  const thinkingControl = thinking.getByTitle("Thinking");
+  await expect(thinkingControl).toHaveAccessibleName("Thinking");
+  await expect(thinkingControl).toHaveText("");
+  await expect(thinkingControl.locator(".transcript-chevron")).toBeVisible();
+  await expect(thinkingControl).not.toHaveAttribute("data-pulsing");
+  const lightbulb = thinkingControl.locator(".transcript-activity-icon");
+  await expect(lightbulb).toHaveCSS("animation-name", "none");
+  for (const [reducedMotion, animation] of [
+    ["no-preference", "transcript-thinking-pulse"],
+    ["reduce", "none"],
+  ] as const) {
+    await page.emulateMedia({ reducedMotion });
+    // Check the active style on one DOM node even if history reconciles.
+    const activeAnimation = await lightbulb.evaluate((icon) => {
+      const summary = icon.closest("summary");
+      summary?.setAttribute("data-pulsing", "true");
+      const name = getComputedStyle(icon).animationName;
+      summary?.removeAttribute("data-pulsing");
+      return name;
+    });
+    expect(activeAnimation).toBe(animation);
+  }
+  await expect(
+    page.getByRole("button", { name: "Send", exact: true }),
+  ).toBeVisible();
+  const reasoning = thinking.locator(".transcript-reasoning");
+  await expect(reasoning).toBeHidden();
+  await thinkingControl.click();
+  await expect(reasoning).toBeVisible();
+  await expect(reasoning).toHaveText("private second line");
+  await expect(reasoning).toHaveCSS("white-space", "pre-wrap");
   // The generation label reports more than the backend id: the model and the
   // token usage the stub reports (finish_reason is covered by the data-level
-  // tests in py/ — the label shows backend, model and usage).
+  // tests in py/ — the label shows backend, model and usage). Generation
+  // details start collapsed, so open them before reading the metadata.
+  const generationDetails = page
+    .getByTitle("Generation details", { exact: true })
+    .first();
+  await expect(generationDetails).toBeVisible();
+  await expect(generationDetails).toHaveAccessibleName("Generation details");
+  await expect(generationDetails).toHaveText("");
+  await generationDetails.press("Enter");
   await expect(
     page
       .locator("article small")
@@ -49,7 +88,7 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
 
   await composer.fill("/tool echo hello");
   await page.keyboard.press("Enter");
-  await expect(page.getByText("Tool: echo").first()).toBeVisible();
+  await expect(page.getByTitle("Tool", { exact: true }).first()).toBeVisible();
 
   await composer.fill("/fail");
   await page.keyboard.press("Enter");

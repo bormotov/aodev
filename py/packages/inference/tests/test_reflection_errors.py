@@ -38,7 +38,10 @@ def error_transport(status: int, payload: dict):
 
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
-            status, content=content, headers={"content-type": "application/json"}, request=request
+            status,
+            stream=httpx.ByteStream(content),
+            headers={"content-type": "application/json"},
+            request=request,
         )
 
     return httpx.MockTransport(handler)

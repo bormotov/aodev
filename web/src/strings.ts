@@ -249,6 +249,7 @@ export const text = {
   loadingMessages: "Loading messages…",
   noMessages: "No messages yet.",
   thinking: "Thinking",
+  generationDetails: "Generation details",
   inputTokens: "input tokens",
   outputTokens: "output tokens",
   waiting: "Waiting for response…",
@@ -262,7 +263,6 @@ export const text = {
   invalidUrl:
     "Enter an HTTP(S) server URL without credentials, query or fragment.",
   turnOutcome: (outcome: string) => `Turn ${outcome}.`,
-  toolName: (name: string) => `Tool: ${name}`,
   httpStatus: (status: number) => `HTTP ${status}`,
   assistant: "assistant",
   missingStream: "Missing event stream",

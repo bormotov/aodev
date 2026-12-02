@@ -72,13 +72,259 @@ it("collapses reasoning and unknown parts and displays generation metadata", () 
   expect(
     container.querySelectorAll(".transcript-block-auxiliary").length,
   ).toBeGreaterThanOrEqual(3);
-  expect(screen.getByText("Tool: search").parentElement?.tagName).toBe(
-    "DETAILS",
-  );
+  expect(screen.getByText("search").closest("details")).toBeTruthy();
   const unsupported = screen.getByText("Unsupported content: future");
-  expect(unsupported.parentElement?.tagName).toBe("DETAILS");
+  expect(unsupported.closest("details")).toBeTruthy();
   expect(container.querySelector(".transcript-block-auxiliary")).toBeTruthy();
   expect(container.textContent).not.toContain("private unknown payload");
+});
+
+it("starts all disclosures collapsed and opens them independently by keyboard", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "m",
+        role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
+        content: [
+          { type: "reasoning", text: "private thought" },
+          { type: "reasoning", text: " \n\t " },
+          { type: "text", text: "answer" },
+        ],
+        generation: {
+          backend_id: "stub",
+          model: "model-x",
+          finish_reason: "stop",
+        },
+        tool_calls: [
+          { id: "call-1", name: "search", arguments: { q: "test" } },
+        ],
+      }}
+    />,
+  );
+  for (const title of ["Thinking", "Generation details"]) {
+    const disclosure = screen.getByTitle(title);
+    expect(disclosure.getAttribute("aria-label")).toBe(title);
+    expect(disclosure.textContent).toBe("");
+  }
+  expect(
+    screen.getByTitle("Thinking").querySelector(".transcript-chevron"),
+  ).toBeTruthy();
+  const details = container.querySelectorAll("details");
+  // Thinking, tool call, and generation details each render a disclosure.
+  expect(details.length).toBeGreaterThanOrEqual(3);
+  // Every disclosure starts collapsed.
+  for (const node of details) expect(node.open).toBe(false);
+  // Opening one disclosure does not open the others.
+  const thinking = details.item(0);
+  expect(thinking).not.toBeNull();
+  if (!thinking) return;
+  const summary = thinking.querySelector("summary");
+  expect(summary).not.toBeNull();
+  if (summary) fireEvent.click(summary);
+  expect(thinking.open).toBe(true);
+  for (const node of details) {
+    if (node !== thinking) expect(node.open).toBe(false);
+  }
+  // Expanded disclosure retains its full details.
+  expect(container.textContent).toContain("private thought");
+  expect(container.textContent).toContain("stub · model-x · stop");
+});
+
+it("shows a short exec command as the call preview", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "m",
+        role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
+        content: [],
+        tool_calls: [
+          {
+            id: "call-1",
+            name: "exec",
+            arguments: { command: "uv run script --arg1" },
+          },
+        ],
+      }}
+    />,
+  );
+  expect(screen.getByText("exec: uv run script --arg1")).toBeTruthy();
+  expect(container.textContent).toContain("uv run script --arg1");
+});
+
+it("shows a path argument as the call preview", () => {
+  render(
+    <TranscriptMessage
+      message={{
+        id: "m",
+        role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
+        content: [],
+        tool_calls: [
+          {
+            id: "call-1",
+            name: "read",
+            arguments: { path: "openspec/changes/x/tasks.md" },
+          },
+        ],
+      }}
+    />,
+  );
+  expect(screen.getByText("read: openspec/changes/x/tasks.md")).toBeTruthy();
+});
+
+it("shows the first line of a short result as the result preview", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "exec" },
+        tool_call_id: "call-1",
+        content: [{ type: "text", text: "Change archived.\nsecond line" }],
+      }}
+    />,
+  );
+  expect(screen.getByText("exec: Change archived.")).toBeTruthy();
+  // Full output retained on disclosure.
+  expect(container.textContent).toContain("second line");
+});
+
+it("truncates long previews with an ellipsis but keeps full content expanded", () => {
+  const long = "a".repeat(60);
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "exec" },
+        tool_call_id: "call-1",
+        content: [{ type: "text", text: long }],
+      }}
+    />,
+  );
+  const summary = container.querySelector(".transcript-disclosure span");
+  expect(summary?.textContent).toMatch(/^exec: a{39}…$/);
+  expect(container.textContent).toContain(long);
+});
+
+it("renders a label-only row for an empty or ambiguous result", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "exec" },
+        tool_call_id: "call-1",
+        content: [{ type: "text", text: "" }],
+      }}
+    />,
+  );
+  expect(
+    screen.getByText(
+      (content, element) => element?.tagName === "SPAN" && content === "exec",
+    ),
+  ).toBeTruthy();
+  // No preview row, but the result disclosure still exists.
+  expect(container.querySelectorAll("details")).toHaveLength(1);
+});
+
+it("shows the first meaningful stdout line of a builtin exec result", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "exec" },
+        tool_call_id: "call-1",
+        content: [
+          {
+            type: "text",
+            text: "exit_code=0\nstdout:\nArchive succeeded.\nsecond line\nstderr:\n(empty)",
+          },
+        ],
+      }}
+    />,
+  );
+  expect(
+    screen.getByText(
+      (content, element) =>
+        element?.tagName === "SPAN" && content === "exec: Archive succeeded.",
+    ),
+  ).toBeTruthy();
+  // Full output retained on disclosure.
+  expect(container.textContent).toContain("second line");
+  expect(container.textContent).toContain("exit_code=0");
+});
+
+it("exposes a nonzero exec exit, signal and timeout as visible outcomes", () => {
+  const cases: Array<[string, string]> = [
+    ["exit_code=1\nstdout:\n(empty)\nstderr:\ncommand not found", "exit 1"],
+    ["exit_code=-9\nsignal=9\nstdout:\n(empty)\nstderr:\n(empty)", "signal 9"],
+    [
+      "exit_code=\ntimeout=30s\n[timeout] process group stopped\nstdout:\n",
+      "timeout",
+    ],
+  ];
+  for (const [text, outcome] of cases) {
+    cleanup();
+    render(
+      <TranscriptMessage
+        message={{
+          id: "tool-message",
+          role: "tool",
+          author: { kind: "tool", id: "exec" },
+          tool_call_id: "call-1",
+          content: [{ type: "text", text }],
+        }}
+      />,
+    );
+    expect(
+      screen.getByText(
+        (content, element) =>
+          element?.tagName === "SPAN" && content.startsWith(`exec: ${outcome}`),
+      ),
+    ).toBeTruthy();
+  }
+});
+
+it("keeps a structural-only preview label-only while retaining full output", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "exec" },
+        tool_call_id: "call-1",
+        content: [
+          { type: "text", text: '{\n  "ok": true,\n  "detail": "done"\n}' },
+        ],
+      }}
+    />,
+  );
+  expect(
+    screen.getByText(
+      (content, element) => element?.tagName === "SPAN" && content === "exec",
+    ),
+  ).toBeTruthy();
+  // Full structured output retained on disclosure.
+  expect(container.textContent).toContain('"detail": "done"');
+});
+
+it("renders an unmatched result as its own standalone row", () => {
+  render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "orphan" },
+        tool_call_id: "no-such-call",
+        content: [{ type: "text", text: "standalone result" }],
+      }}
+    />,
+  );
+  expect(screen.getByText("orphan: standalone result")).toBeTruthy();
 });
 
 it("marks tool results as their own transcript block kind", () => {
@@ -241,8 +487,8 @@ it("renders accepted option labels as a read-only card at the call position", ()
   expect(screen.getByText("Unit tests")).toBeTruthy();
   expect(screen.getByText("Integration tests")).toBeTruthy();
   // The call and its result no longer render as generic transcript blocks.
-  expect(screen.queryByText("Tool: ask_user")).toBeNull();
-  expect(screen.queryByText("Tool result")).toBeNull();
+  expect(screen.queryByText("ask_user")).toBeNull();
+  expect(screen.queryByTitle("Tool result")).toBeNull();
   expect(container.querySelectorAll("details")).toHaveLength(0);
   // Read-only: no answer controls.
   expect(container.querySelector("input, button")).toBeNull();
@@ -306,7 +552,7 @@ it("keeps a question closed by cancellation visible without answer controls", ()
     screen.getByText("Which environment should I deploy to?"),
   ).toBeTruthy();
   expect(container.querySelector("input")).toBeNull();
-  expect(screen.queryByText("Tool result")).toBeNull();
+  expect(screen.queryByTitle("Tool result")).toBeNull();
 });
 
 it("links a call and its result across messages and pages", () => {
@@ -336,7 +582,7 @@ it("pairs repeated call ids with their own results in transcript order", () => {
   expect(screen.getByText("Dismissed")).toBeTruthy();
   expect(screen.getAllByText("Questions from Writer")).toHaveLength(2);
   // Both linked results are consumed by their own card.
-  expect(screen.queryByText("Tool result")).toBeNull();
+  expect(screen.queryByTitle("Tool result")).toBeNull();
 });
 
 it("falls back to generic rendering for unrelated or malformed tool output", () => {
@@ -361,10 +607,10 @@ it("falls back to generic rendering for unrelated or malformed tool output", () 
     callMessage("m-no-result", "call-open"),
   ]);
   // Unrelated tool call and result keep their generic blocks.
-  expect(screen.getByText("Tool: search")).toBeTruthy();
-  expect(screen.getAllByText("Tool result")).toHaveLength(2);
+  expect(screen.getByText("search")).toBeTruthy();
+  expect(screen.getAllByTitle("Tool result")).toHaveLength(2);
   // Malformed ask_user arguments, an unrecognized result shape and an
   // unresolved call all keep their generic rendering.
-  expect(screen.getAllByText("Tool: ask_user")).toHaveLength(3);
+  expect(screen.getAllByText("ask_user")).toHaveLength(3);
   expect(screen.queryByText("Answered")).toBeNull();
 });

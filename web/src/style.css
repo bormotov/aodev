@@ -58,10 +58,8 @@
 }
 :root:not([data-palette]),
 :root[data-palette="blue"] {
+  --chat-surface: #fff;
   --chat-user-bg: #e8efff;
-  --chat-assistant-bg: #fff;
-  --chat-tool-bg: #e6ecf4;
-  --chat-auxiliary-bg: #eef1f6;
   --chat-ink: #1e2632;
   --chat-muted: #526176;
   --chat-link: #254eaa;
@@ -69,40 +67,32 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-palette]),
   :root[data-palette="blue"] {
+    --chat-surface: #1b2533;
     --chat-user-bg: #23365b;
-    --chat-assistant-bg: #1b2533;
-    --chat-tool-bg: #27364a;
-    --chat-auxiliary-bg: #202c3d;
     --chat-ink: #e7edf5;
     --chat-muted: #b5c2d4;
     --chat-link: #aec3ff;
   }
 }
 :root[data-palette="brown"] {
+  --chat-surface: #f2e7dc;
   --chat-user-bg: #e5d5c5;
-  --chat-assistant-bg: #f2e7dc;
-  --chat-tool-bg: #e9dbcd;
-  --chat-auxiliary-bg: #eee3d7;
   --chat-ink: #30251d;
   --chat-muted: #5d4b3d;
   --chat-link: #684522;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-palette="brown"] {
+    --chat-surface: #34271f;
     --chat-user-bg: #493626;
-    --chat-assistant-bg: #34271f;
-    --chat-tool-bg: #49382c;
-    --chat-auxiliary-bg: #3d2e24;
     --chat-ink: #f2e7dc;
     --chat-muted: #d4c0aa;
     --chat-link: #edbe91;
   }
 }
 :root[data-palette="sand"] {
+  --chat-surface: #f7efde;
   --chat-user-bg: #eee2c7;
-  --chat-assistant-bg: #f7efde;
-  --chat-tool-bg: #e8dcc1;
-  --chat-auxiliary-bg: #f1e8d5;
   --chat-ink: #332b1d;
   --chat-muted: #655943;
   --chat-link: #604b1c;
@@ -188,9 +178,6 @@ a {
 }
 .transcript button:hover {
   background: color-mix(in srgb, var(--chat-ink) 8%, transparent);
-}
-.transcript .transcript-block-auxiliary {
-  color: var(--chat-muted);
 }
 .btn {
   display: inline-flex;
@@ -864,16 +851,113 @@ a {
   border-top: 1px solid var(--border);
   background: var(--panel);
 }
+/* One palette-derived document surface shared by every transcript fragment,
+   with a distinct full-width band for user messages. */
+.transcript {
+  background: var(--chat-surface);
+  color: var(--chat-ink);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-md);
+}
+/* The user band spans the transcript content width without card borders and
+   keeps the text on the shared left edge. */
+.transcript article.transcript-message-user,
+.transcript .transcript-block-user {
+  background: var(--chat-user-bg);
+}
+/* Spacing distinguishes contributions without card borders or role bands. */
+.transcript article + article {
+  margin-top: var(--space-3);
+}
 .transcript .transcript-block {
   margin: 0;
 }
-/* Keep Markdown margins inside the band and let its edges touch the next band. */
+/* Keep Markdown margins inside the block and let prose share one left edge. */
 .transcript div.transcript-block {
   display: flow-root;
 }
-.transcript article > strong,
 .transcript small.transcript-block {
   display: block;
+}
+/* One author heading per consecutive contribution. The agent icon and name
+   appear once at the start of a run of steps by the same participant. */
+.transcript-author-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-title);
+  color: var(--chat-muted);
+}
+.transcript-author-heading svg {
+  flex: none;
+}
+/* Disclosures without a text label keep a compact focus and pointer target. */
+.transcript-disclosure {
+  --disclosure-icon-column: calc(0.875rem + var(--space-1));
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  list-style: none;
+  cursor: pointer;
+}
+.transcript-disclosure:not(:has(> span)) {
+  width: max-content;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+}
+.transcript-disclosure:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.transcript-disclosure::-webkit-details-marker {
+  display: none;
+}
+.transcript-activity-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex: none;
+}
+details[open] > .transcript-disclosure > .transcript-activity-icon:only-child {
+  color: var(--chat-ink);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .transcript-disclosure[data-pulsing] > .transcript-activity-icon {
+    animation: transcript-thinking-pulse 2.8s ease-in-out infinite;
+  }
+}
+@keyframes transcript-thinking-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.65;
+  }
+}
+/* The label clips to one line with an ellipsis so the trailing chevron stays
+   visible; icon-less rows pad their label onto the shared icon column. */
+.transcript-disclosure > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.transcript-disclosure > span:first-child {
+  padding-inline-start: var(--disclosure-icon-column);
+}
+.transcript-chevron {
+  flex: none;
+  transition: transform 0.2s ease;
+}
+details[open] > .transcript-disclosure .transcript-chevron {
+  transform: rotate(90deg);
+}
+.transcript-reasoning {
+  max-width: var(--measure);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 .transcript .transcript-block > pre {
   margin: 0;
@@ -884,26 +968,18 @@ a {
 .transcript .transcript-block > :last-child {
   margin-block-end: 0;
 }
-.transcript article.transcript-message-user,
-.transcript .transcript-block-user {
-  background: var(--chat-user-bg);
-}
-.transcript article.transcript-message-assistant,
-.transcript .transcript-block-assistant {
-  background: var(--chat-assistant-bg);
-}
-.transcript article.transcript-message-tool,
-.transcript .transcript-block-tool {
-  background: var(--chat-tool-bg);
+.transcript article {
   color: var(--chat-ink);
 }
-.transcript article.transcript-message-user,
-.transcript article.transcript-message-assistant,
-.transcript article.transcript-message-tool {
-  color: var(--chat-ink);
-}
+/* Auxiliary activity rows indent one level under their contribution and share
+   the document background; a shared icon column keeps call and result labels
+   aligned. */
 .transcript .transcript-block-auxiliary {
-  background: var(--chat-auxiliary-bg);
+  margin-inline-start: var(--space-5);
+  color: var(--chat-muted);
+}
+.transcript .transcript-block-tool {
+  color: var(--chat-ink);
 }
 .transcript :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
   max-width: var(--measure);
@@ -939,7 +1015,7 @@ a {
   padding: var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--chat-assistant-bg);
+  background: var(--chat-surface);
   color: var(--chat-ink);
   font-size: var(--text-ui);
   line-height: var(--leading-ui);
