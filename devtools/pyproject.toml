@@ -8,6 +8,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "aodev-inference",
+    "aodev-server",
     "datamodel-code-generator>=0.93.0",
     "jsonschema>=4.20.0",
     "openapi-spec-validator>=0.7.0",
@@ -20,3 +21,6 @@ aodev-devtools = "aodev_devtools:main"
 [build-system]
 requires = ["uv_build>=0.11.21,<0.12.0"]
 build-backend = "uv_build"
+
+[tool.uv.sources]
+aodev-server = { workspace = true }

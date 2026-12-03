@@ -5,13 +5,16 @@ from collections.abc import Sequence
 from aodev_core.authors import memory_author
 from aodev_core.domain import (
     DEFAULT_MEMORY_QUERY,
+    MemoryContext,
     MemoryInput,
     MemoryPatch,
     MemoryQuery,
     MemoryRecord,
+    MemoryScopeKind,
     Page,
 )
 from aodev_core.errors import MemoryNotFound
+from aodev_core.memory import ContextualMemoryCounts
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 
 STUB_TIMESTAMP = "1970-01-01T00:00:00+00:00"
@@ -61,3 +64,9 @@ class StubMemory:
         self, limit: int, cursor: str | None = None, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
     ) -> Page[MemoryRecord]:
         return Page(items=())
+
+    async def contextual_counts(self, context: MemoryContext) -> ContextualMemoryCounts:
+        return ContextualMemoryCounts(
+            total=0,
+            by_scope={kind.value: 0 for kind in MemoryScopeKind},
+        )

@@ -442,3 +442,41 @@ def test_agent_memory_save_override(agents_client: httpx.Client, backend: dict) 
             break
         params["cursor"] = page["next_cursor"]
     assert listed == {inherited["id"]: None, explicit["id"]: None}
+
+
+def test_agent_system_information_opt_in(agents_client: httpx.Client, backend: dict) -> None:
+    client = agents_client
+    info = assert_json(client.get("/info"), 200, "info")
+    if "agent-system-information" not in info["capabilities"]:
+        pytest.skip("implementation does not advertise agent-system-information")
+
+    field = "system_information_enabled"
+    default = create_agent(client, backend["id"])
+    enabled = create_agent(client, backend["id"], system_information_enabled=True)
+    assert default[field] is False
+    assert enabled[field] is True
+    path = f"/agents/{enabled['id']}"
+
+    updated = assert_json(
+        client.patch(path, json={"max_steps": 4}, headers=MERGE_PATCH), 200, "agent"
+    )
+    assert updated[field] is True
+    updated = assert_json(
+        client.patch(path, json={field: False}, headers=MERGE_PATCH), 200, "agent"
+    )
+    assert updated[field] is False
+    assert assert_json(client.get(path), 200, "agent") == updated
+
+    existing = list_agent_ids(client)
+    payload = {"name": f"Agent {uuid4().hex}", "backend_id": backend["id"]}
+    for invalid in (None, "true", 1, []):
+        assert_problem(
+            client.post("/agents", json={**payload, field: invalid}), 400, "validation_error"
+        )
+        assert_problem(
+            client.patch(path, json={field: invalid, "max_steps": 5}, headers=MERGE_PATCH),
+            400,
+            "validation_error",
+        )
+    assert assert_json(client.get(path), 200, "agent") == updated
+    assert list_agent_ids(client) == existing

@@ -1500,3 +1500,92 @@ it("cancels archive without mutation and keeps the row active after a failed arc
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
 });
+
+it("offers the system information opt-in only when the capability is advertised", async () => {
+  connection.capabilities = ["agents", "agent-system-information"];
+  mocks.post.mockResolvedValue({
+    data: { id: "new" },
+    response: { status: 201 },
+  });
+  mocks.patch.mockResolvedValue({
+    data: { id: "agent" },
+    response: { status: 200 },
+  });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "System agent" },
+  });
+  const toggle = await screen.findByLabelText<HTMLInputElement>(
+    /Read-only system inspection/,
+  );
+  expect(toggle.checked).toBe(false);
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: expect.objectContaining({ system_information_enabled: true }),
+    }),
+  );
+
+  mocks.post.mockClear();
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === "/backends"
+        ? { data: { backends: [{ id: "stub" }] } }
+        : {
+            data: {
+              items: [
+                {
+                  id: "agent",
+                  name: "System agent",
+                  backend_id: "stub",
+                  model: null,
+                  system_prompt: "",
+                  max_steps: 10,
+                  archived: false,
+                  system_information_enabled: true,
+                },
+              ],
+              next_cursor: null,
+            },
+          },
+    ),
+  );
+  cleanup();
+  renderAgents();
+  await screen.findByText("System agent");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  const saved = await screen.findByLabelText<HTMLInputElement>(
+    /Read-only system inspection/,
+  );
+  expect(saved.checked).toBe(true);
+  fireEvent.click(saved);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/agents/{agent_id}",
+      expect.objectContaining({
+        body: { system_information_enabled: false },
+      }),
+    ),
+  );
+});
+
+it("omits the system information control and field without the capability", async () => {
+  mocks.post.mockResolvedValue({
+    data: { id: "new" },
+    response: { status: 201 },
+  });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  expect(screen.queryByLabelText(/Read-only system inspection/)).toBeNull();
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Plain agent" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(mocks.post).toHaveBeenCalled());
+  expect(mocks.post.mock.calls[0][1].body).not.toHaveProperty(
+    "system_information_enabled",
+  );
+});

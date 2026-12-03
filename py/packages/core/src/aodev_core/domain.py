@@ -477,6 +477,11 @@ def _validate_memory_tools(tools: tuple[str, ...]) -> None:
         raise ValueError("memory tool names must be unique")
 
 
+def _validate_system_information_enabled(value: bool) -> None:
+    if type(value) is not bool:
+        raise ValueError("system_information_enabled must be a boolean")
+
+
 @dataclass(frozen=True, slots=True)
 class AgentConfig:
     """Resolved agent settings, with optional turn-local overrides."""
@@ -495,10 +500,12 @@ class AgentConfig:
     integration_ids: tuple[str, ...] = ()
     memory_tools: tuple[str, ...] = ()
     memory_save_on_events: bool | None = None
+    system_information_enabled: bool = False
 
     def __post_init__(self) -> None:
         _validate_integration_ids(self.integration_ids)
         _validate_memory_tools(self.memory_tools)
+        _validate_system_information_enabled(self.system_information_enabled)
         if self.memory_save_on_events is not None and type(self.memory_save_on_events) is not bool:
             raise ValueError("memory_save_on_events must be a boolean or null")
         if not isinstance(self.skills, tuple) or not all(
@@ -545,6 +552,7 @@ class Agent:
     integration_ids: tuple[str, ...] = ()
     memory_tools: tuple[str, ...] = ()
     memory_save_on_events: bool | None = None
+    system_information_enabled: bool = False
 
     def is_eligible_in_workspace(self, workspace_id: str | None) -> bool:
         return self.workspace_id is None or self.workspace_id == workspace_id
@@ -552,6 +560,7 @@ class Agent:
     def __post_init__(self) -> None:
         _validate_integration_ids(self.integration_ids)
         _validate_memory_tools(self.memory_tools)
+        _validate_system_information_enabled(self.system_information_enabled)
         if self.memory_save_on_events is not None and type(self.memory_save_on_events) is not bool:
             raise ValueError("memory_save_on_events must be a boolean or null")
         if not self.id:
@@ -624,6 +633,7 @@ class Agent:
             integration_ids=snapshot.integration_ids,
             memory_tools=snapshot.memory_tools,
             memory_save_on_events=snapshot.memory_save_on_events,
+            system_information_enabled=snapshot.system_information_enabled,
         )
 
     def snapshot(
@@ -646,6 +656,7 @@ class Agent:
             integration_ids=self.integration_ids,
             memory_tools=self.memory_tools,
             memory_save_on_events=self.memory_save_on_events,
+            system_information_enabled=self.system_information_enabled,
         )
 
 

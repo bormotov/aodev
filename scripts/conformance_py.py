@@ -443,6 +443,7 @@ def _serve_authenticated() -> None:
         ),
         memory_obj=memory,
         memory_tools_enabled=False,
+        system_information_enabled=False,
         system_config=system_config,
         system_config_sources=system_config_sources,
         managed_config_store=managed_config_store,

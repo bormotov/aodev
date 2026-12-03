@@ -1417,6 +1417,7 @@ def serve(
         memory_obj=memory,
         memory_digest_budget_bytes=resolved.values["memory"]["digest_budget_bytes"],
         memory_save_on_events=resolved.values["memory"]["save_on_events"],
+        system_information_enabled=not conformance,
         repetition_min_fragment_length=resolved.values["repetition_detection"][
             "min_fragment_length"
         ],

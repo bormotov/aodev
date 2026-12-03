@@ -33,6 +33,7 @@ from aodev_core.domain import (
 )
 from aodev_core.error_reporting import report_server_error
 from aodev_core.errors import MemoryNotFound, StorageError
+from aodev_core.memory import ContextualMemoryCounts
 from aodev_core.protocols import Clock, IdGenerator
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 
@@ -503,3 +504,25 @@ class SqliteMemoryStore:
             "storage_location": location,
             "storage_size_bytes": size,
         }
+
+    async def contextual_counts(self, context: MemoryContext) -> ContextualMemoryCounts:
+        """Count active entries visible under the contextual recall predicate."""
+        query = MemoryQuery(context=context, mode=MemoryMode.relevant)
+        predicate, params = _visibility(query)
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            async with conn.execute(
+                f"""
+                SELECT m.scope_kind, COUNT(*) AS scope_count
+                FROM memory_entries m
+                WHERE {predicate}
+                GROUP BY m.scope_kind
+                """,
+                params,
+            ) as cursor:
+                rows = await cursor.fetchall()
+            await conn.commit()
+        counts = {kind.value: 0 for kind in MemoryScopeKind}
+        for row in rows:
+            counts[row["scope_kind"]] = row["scope_count"]
+        return ContextualMemoryCounts(total=sum(counts.values()), by_scope=counts)

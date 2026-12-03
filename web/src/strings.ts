@@ -45,6 +45,9 @@ export const text = {
   integrationSaveError: "Could not save integration settings.",
   agentIntegrations: "Integrations",
   agentMemoryTools: "Memory tools",
+  agentSystemInformation: "System information tools",
+  agentSystemInformationReadOnly:
+    "Read-only system inspection, scoped to this chat",
   memorySearchTool: "Search memory",
   memoryReadTool: "Read memory entry",
   memoryAddTool: "Add memory entry",

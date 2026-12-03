@@ -46,6 +46,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "system-configuration-write",
         "agents",
         "agent-scope",
+        "agent-system-information",
         "agent-memory-tools",
         "agent-memory-save-events",
         "skills",

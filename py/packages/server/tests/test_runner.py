@@ -46,6 +46,7 @@ from aodev_core.errors import (
     StorageError,
 )
 from aodev_core.events import TurnFailureReason
+from aodev_core.loop import SYSTEM_INFORMATION_TOOL_NAMES
 from aodev_core.memory import MemoryService
 from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger
 from aodev_core.runtime import Uuid4IdGenerator
@@ -68,6 +69,7 @@ from aodev_server.skill_discovery import (
     discover_skills,
     resolve_skill_context,
 )
+from aodev_server.system_tools import SystemInformationFactory
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from aodev_store import sqlite as sqlite_store
 
@@ -259,6 +261,7 @@ def _build_runner(
     memory_tools_enabled=True,
     built_in_skill_roots=(),
     user_input_guide_enabled=True,
+    system_information_factory=None,
 ) -> TurnRunner:
     return TurnRunner(
         store=store,
@@ -271,6 +274,7 @@ def _build_runner(
         memory_tools_enabled=memory_tools_enabled,
         built_in_skill_roots=built_in_skill_roots,
         user_input_guide_enabled=user_input_guide_enabled,
+        system_information_factory=system_information_factory,
         clock=clock or _utc_clock(),
         ids=Uuid4IdGenerator(),
         settings=settings or _settings(),
@@ -2149,3 +2153,72 @@ async def test_late_cancel_after_commit_completes_the_published_pair():
     assert assistant.generation is not None
     assert assistant.generation.interruption is not None
     assert assistant.generation.interruption.turn_id == turn.id
+
+
+@pytest.mark.asyncio
+async def test_system_information_tools_follow_the_durable_agent_setting():
+    store = InMemorySessionStore()
+    agent = await store.create_agent(Agent("agent", "Agent", system_information_enabled=True))
+    session = await store.create_for_agent(agent.id)
+    backend = ScriptedBackend(Completion(content="first"), Completion(content="second"))
+    factory = SystemInformationFactory(
+        store=store,
+        backends={"stub": backend},
+        configs={},
+        catalog_backend_ids=set(),
+        capabilities=("agents", "agent-system-information"),
+        workspace_roots={},
+        built_in_roots=(),
+        memory=None,
+        config=None,
+    )
+    runner = _build_runner(
+        store=store,
+        backends={"stub": backend},
+        tools=ToolRegistry(),
+        system_information_factory=factory,
+    )
+
+    turn = await runner.start_turn(session.id, _user_message("inspect"))
+    await _wait_for_terminal(runner, turn.id)
+    names = {tool.name for tool in backend.requests[0].tools}
+    assert set(SYSTEM_INFORMATION_TOOL_NAMES) <= names
+
+    await store.update_agent(
+        replace(await store.get_agent(agent.id), system_information_enabled=False)
+    )
+    later = await runner.start_turn(session.id, _user_message("again", "msg-2"))
+    await _wait_for_terminal(runner, later.id)
+    names = {tool.name for tool in backend.requests[1].tools}
+    assert not set(SYSTEM_INFORMATION_TOOL_NAMES) & names
+
+
+@pytest.mark.asyncio
+async def test_system_information_suite_is_absent_without_tool_calling():
+    store = InMemorySessionStore()
+    agent = await store.create_agent(Agent("agent", "Agent", system_information_enabled=True))
+    session = await store.create_for_agent(agent.id)
+    backend = ScriptedBackend(Completion(content="reply"))
+    backend.capabilities = replace(backend.capabilities, tool_mode=ToolMode.none)
+    factory = SystemInformationFactory(
+        store=store,
+        backends={"stub": backend},
+        configs={},
+        catalog_backend_ids=set(),
+        capabilities=(),
+        workspace_roots={},
+        built_in_roots=(),
+        memory=None,
+        config=None,
+    )
+    runner = _build_runner(
+        store=store,
+        backends={"stub": backend},
+        tools=ToolRegistry(),
+        system_information_factory=factory,
+    )
+    turn = await runner.start_turn(session.id, _user_message())
+    await _wait_for_terminal(runner, turn.id)
+    assert not {tool.name for tool in backend.requests[0].tools} & set(
+        SYSTEM_INFORMATION_TOOL_NAMES
+    )

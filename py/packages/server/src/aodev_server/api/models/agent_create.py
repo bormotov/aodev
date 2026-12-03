@@ -91,6 +91,9 @@ class AgentCreate(BaseModel):
             "Requires agent-memory-save-events. Null or omission inherits the system default."
         ),
     )
+    system_information_enabled: bool | None = Field(
+        None, description=("Requires agent-system-information. Omission defaults to false.")
+    )
     memory_tools: list[MemoryTool] | None = Field(
         None, description=("Requires agent-memory-tools. Omission defaults to an empty array.")
     )

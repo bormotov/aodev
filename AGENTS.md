@@ -115,7 +115,8 @@ Rules for changing the API contract:
 - Request bodies are strict (`additionalProperties: false`); unknown request fields are rejected.
 - A breaking change requires a new API version (e.g. `/v2`), not a change within `v1`.
 - `just api-lint` must pass: it validates `api/openapi.yaml` is OpenAPI 3.1, every `$ref` resolves,
-  every example validates against its schema, and every conformance `operationId` exists.
+  every example validates against its schema, every conformance `operationId` exists, and the
+  installed system description matches a fresh generation (`aodev-devtools api gen-system-info`).
 
 ## 5. Python (`uv`)
 
@@ -371,6 +372,24 @@ Rules for changing the API contract:
   The `agent-scope` capability adds a nullable Agent `workspace_id` and Info `active_workspace_id`.
   Global agents use null. Lists and new sessions by reference include global agents and agents in the
   active workspace. Scope edits preserve existing chat references and history.
+- Agent system information: regular Python servers that wire the suite advertise
+  `agent-system-information`. Agent create/read/patch carry the optional strict boolean
+  `system_information_enabled`; omission on create and older records mean false, patch omission
+  preserves it, and null or non-boolean values are rejected atomically. When an enabled Agent runs
+  a tool-capable regular turn, the turn is offered the read-only `system_describe`, `system_list`,
+  `system_get`, `system_list_models`, `system_get_config`, and `system_memory_stats` tools.
+  CLI, conformance, and non-tool-calling turns never receive them. Inspection reads global state
+  plus at most the session's eligible workspace and active project: Agents, workspaces, projects,
+  Skills (origin, effective visibility, availability), integrations, capabilities, backends, live
+  model catalogs on explicit request, effective startup configuration with edit locations, and
+  aggregate contextual memory counts. Project sessions derive workspace ownership from the stored
+  project; missing projects or unavailable workspaces fall back to global-only. Unsafe credential
+  fields, unknown options, foreign roots, pending configuration, provider diagnostics, secrets and
+  signed URL parameters never enter results. Outputs are allowlisted, escaped prompt-data blocks
+  bounded to 8 KiB, with authenticated cursors bound to scope, Agent, tool, query and text version.
+  Historical system information results are replaced by a fixed placeholder when replaying turns.
+  The installed description projection is generated from `api/schemas` and managed option
+  definitions with `aodev-devtools api gen-system-info`; `just api-lint` rejects a stale file.
 - `llama-cpp-python` is a required dependency of `aodev-inference`, installed by default with
   `uv sync`. It is imported lazily, only when a `llamacpp` backend is created.
 - Backend capabilities and error policy: every `InferenceBackend` declares a `Capabilities`
@@ -669,6 +688,8 @@ just sync          # uv sync
 just sync-apple-fm # uv sync --all-packages --extra apple-fm (Apple Foundation Models SDK)
 just up            # build and serve the UI and API
 just dev           # run the API and Vite development server
+just api-lint      # validate the contract and generated system description
+uv run --package aodev-devtools aodev-devtools api gen-system-info  # regenerate the installed description
 just py-test       # uv run pytest
 just py-test-integration  # uv run pytest -m integration
 just py-lint       # uv run ruff check . && uv run ruff format --check .

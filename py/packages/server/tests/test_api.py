@@ -48,7 +48,7 @@ from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_core.tools import StubTool, ToolRegistry
 from aodev_server.api.app import create_app
-from aodev_server.api.models.system_config import SystemConfig
+from aodev_server.api.models.system_config import SystemConfig, SystemConfigOption
 from aodev_server.config import ServerSettings, load_backends_from_data
 from aodev_server.config_snapshot import capture_config_snapshot
 from aodev_server.integrations import (
@@ -99,6 +99,42 @@ class FakeBackend:
 
     async def check(self, load: bool = False) -> BackendStatus:
         return BackendStatus(ok=True, detail="ready")
+
+
+class InspectionBackend(FakeBackend):
+    """Runs scripted system information calls before a final answer."""
+
+    def __init__(self, calls: list[ToolCall]) -> None:
+        super().__init__()
+        self._calls = list(calls)
+        self.requests: list[CompletionRequest] = []
+
+    async def stream(self, request):
+        self.requests.append(request)
+        if self._calls:
+            yield ToolCallChunk(self._calls.pop(0))
+            yield Done()
+            return
+        yield TextDelta("done")
+        yield Done()
+
+
+class CountingMemory(StubMemory):
+    """Stub memory with deterministic aggregate counts for suite tests."""
+
+    async def contextual_counts(self, context):
+        from aodev_core.memory import ContextualMemoryCounts
+
+        return ContextualMemoryCounts(
+            total=2,
+            by_scope={
+                "system": 1,
+                "workspace": 1,
+                "project": 0,
+                "agent": 0,
+                "user": 0,
+            },
+        )
 
 
 class CatalogBackend(FakeBackend):
@@ -181,6 +217,8 @@ def _build_app(
     skill_context=None,
     skill_install_source=None,
     skill_install_enabled=True,
+    system_information_enabled=True,
+    system_config=None,
 ):
     store = store or InMemorySessionStore()
     return create_app(
@@ -198,6 +236,8 @@ def _build_app(
         skill_context=skill_context,
         memory_obj=memory_obj,
         memory_tools_enabled=memory_tools_enabled,
+        system_information_enabled=system_information_enabled,
+        system_config=system_config,
         clock=SystemClock(),
         ids=Uuid4IdGenerator(),
     )
@@ -1029,6 +1069,7 @@ def test_get_info(client_and_store):
         "agents",
         "agent-scope",
         "agent-memory-tools",
+        "agent-system-information",
         "skills",
         "skill-references",
         "skill-installation",
@@ -3026,6 +3067,79 @@ def test_agent_memory_save_override_is_unavailable_without_runtime_memory_tools(
     assert response.status_code == 400
 
 
+def test_agent_system_information_is_hidden_in_conformance_mode():
+    client = TestClient(
+        _build_app(
+            backends={"stub": FakeBackend()},
+            system_information_enabled=False,
+        )
+    )
+    assert "agent-system-information" not in client.get("/v1/info").json()["capabilities"]
+    created = client.post("/v1/agents", json={"name": "Agent", "backend_id": "stub"})
+    assert created.status_code == 201, created.text
+    assert "system_information_enabled" not in created.json()
+    response = client.post(
+        "/v1/agents",
+        json={
+            "name": "Other",
+            "backend_id": "stub",
+            "system_information_enabled": True,
+        },
+    )
+    assert response.status_code == 400
+
+
+def test_agent_system_information_opt_in():
+    client = TestClient(_build_app(backends={"stub": FakeBackend()}))
+    capabilities = client.get("/v1/info").json()["capabilities"]
+    assert "agent-system-information" in capabilities
+
+    payload = {"name": "Agent", "backend_id": "stub"}
+    created = client.post("/v1/agents", json=payload)
+    assert created.status_code == 201, created.text
+    assert created.json()["system_information_enabled"] is False
+    agent_id = created.json()["id"]
+
+    enabled = client.post(
+        "/v1/agents", json={**payload, "name": "Enabled", "system_information_enabled": True}
+    )
+    assert enabled.status_code == 201, enabled.text
+    assert enabled.json()["system_information_enabled"] is True
+    path = f"/v1/agents/{enabled.json()['id']}"
+
+    preserved = client.patch(path, headers=MERGE_PATCH, json={"max_steps": 4})
+    assert preserved.status_code == 200, preserved.text
+    assert preserved.json()["system_information_enabled"] is True
+    assert (
+        client.patch(path, headers=MERGE_PATCH, json={"system_information_enabled": False}).json()[
+            "system_information_enabled"
+        ]
+        is False
+    )
+    assert client.get(path).json()["system_information_enabled"] is False
+
+    invalid = {"name": "Still fine", "system_information_enabled": None}
+    assert client.patch(path, headers=MERGE_PATCH, json=invalid).status_code == 400
+    for value in (None, "true", 1, []):
+        assert (
+            client.post(
+                "/v1/agents",
+                json={**payload, "name": f"Bad {value}", "system_information_enabled": value},
+            ).status_code
+            == 400
+        )
+        response = client.patch(
+            path,
+            headers=MERGE_PATCH,
+            json={"system_information_enabled": value, "name": "Should not apply"},
+        )
+        assert response.status_code == 400
+    current = client.get(path).json()
+    assert current["name"] == "Enabled"
+    assert current["system_information_enabled"] is False
+    assert client.get(f"/v1/agents/{agent_id}").json()["system_information_enabled"] is False
+
+
 # -- user input (durable waits) ------------------------------------------
 
 ASK_QUESTIONS = [
@@ -3578,3 +3692,104 @@ def test_server_reports_injected_storage_failure_once() -> None:
     assert len(records) == 1
     assert "component=http" in records[0] or "component=storage" in records[0]
     assert "StorageError" in records[0]
+
+
+def test_system_information_turn_explains_project_binding_and_scope(tmp_path):
+    root = tmp_path / "workspace"
+    foreign_root = tmp_path / "foreign"
+    root.mkdir()
+    foreign_root.mkdir()
+    store = InMemorySessionStore()
+    asyncio.run(store.create_project(Project("p1", "w1", "Project")))
+    asyncio.run(store.create_agent(Agent("w2-agent", "Foreign", workspace_id="w2")))
+    agent = asyncio.run(
+        store.create_agent(
+            Agent(
+                "agent",
+                "Project agent",
+                backend_id="stub",
+                model="tiny",
+                system_information_enabled=True,
+            )
+        )
+    )
+    memory = CountingMemory()
+    config = SystemConfig(
+        managed_path=str(tmp_path / "aodev.toml"),
+        options=[
+            SystemConfigOption(key=["server", "host"], value="127.0.0.1", source="default"),
+            SystemConfigOption(
+                key=["disk_skills", "workspace_roots"],
+                value=[str(root), str(foreign_root)],
+                source="managed",
+            ),
+            SystemConfigOption(key=["workspace", "root"], value=str(root), source="managed"),
+        ],
+    )
+    backend = InspectionBackend(
+        [
+            ToolCall("c1", "system_describe", {"topic": "agent"}),
+            ToolCall("c2", "system_get", {"kind": "agents", "id": agent.id}),
+            ToolCall("c3", "system_memory_stats", {}),
+            ToolCall("c4", "system_list", {"kind": "agents"}),
+            ToolCall("c5", "system_get_config", {}),
+        ]
+    )
+    client = TestClient(
+        _build_app(
+            backends={"stub": backend},
+            store=store,
+            workspace_root=root,
+            skill_context=SkillContext("w1", str(root)),
+            memory_obj=memory,
+            system_config=config,
+        )
+    )
+    created = client.post(
+        "/v1/sessions",
+        json={"agent_id": agent.id, "project_id": "p1"},
+    )
+    assert created.status_code == 201, created.text
+    session_id = created.json()["id"]
+    events = _run_turn_to_completion(client, session_id, "How is this chat configured?")
+    assert events[-1]["turn"]["status"] == "finished"
+    assert len(backend.requests) == 6
+
+    def result_payload(index: int) -> dict:
+        tools = [
+            message.text
+            for message in backend.requests[index].messages
+            if isinstance(message, ToolMessage)
+        ]
+        assert tools
+        content = tools[-1]
+        start = content.index("<system-information>\n") + len("<system-information>\n")
+        end = content.index("\n</system-information>")
+        return json.loads(content[start:end])
+
+    description = result_payload(1)
+    assert description["topic"] == "agent"
+    assert any(field["name"] == "backend_id" for field in description["fields"])
+    assert description["ui"]["route"] == "#/agents"
+
+    detail = result_payload(2)
+    assert detail["item"]["id"] == "agent"
+    assert detail["item"]["backend_id"] == "stub"
+    assert detail["item"]["model"] == "tiny"
+
+    stats = result_payload(3)
+    assert stats["total"] == 2
+    assert stats["by_scope"]["workspace"] == 1
+    assert "w2" not in json.dumps(stats)
+
+    agents = result_payload(4)
+    names = [item["name"] for item in agents["items"]]
+    assert "Project agent" in names
+    assert "Foreign" not in names
+    assert "w2-agent" not in json.dumps(agents)
+
+    settings = result_payload(5)
+    rows = {tuple(row["path"]): row for row in settings["items"]}
+    assert rows[("server", "host")]["location"]["route"] == "#/system#server"
+    assert rows[("workspace", "root")]["value"] == str(root)
+    assert str(foreign_root) not in json.dumps(settings)

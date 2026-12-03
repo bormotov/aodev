@@ -74,6 +74,15 @@ class Agent(BaseModel):
             "ertised."
         ),
     )
+    system_information_enabled: bool | None = Field(
+        None,
+        description=(
+            "Whether the read-only, session-s"
+            "coped system information tools a"
+            "re enabled. Present when agent-s"
+            "ystem-information is advertised."
+        ),
+    )
     memory_tools: list[MemoryTool] | None = Field(
         None,
         description=(

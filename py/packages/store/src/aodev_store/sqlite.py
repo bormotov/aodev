@@ -405,6 +405,8 @@ def _agent_to_json(agent: Agent | AgentConfig) -> str:
         data["memory_tools"] = list(agent.memory_tools)
     if agent.memory_save_on_events is not None:
         data["memory_save_on_events"] = agent.memory_save_on_events
+    if agent.system_information_enabled:
+        data["system_information_enabled"] = True
     if isinstance(agent, AgentConfig):
         data["skill_names"] = list(agent.skill_names)
         if agent.skills:
@@ -438,6 +440,7 @@ def _agent_from_json(text: str | None) -> AgentConfig | None:
         integration_ids=tuple(data.get("integration_ids", ())),
         memory_tools=tuple(data.get("memory_tools", ())),
         memory_save_on_events=data.get("memory_save_on_events"),
+        system_information_enabled=data.get("system_information_enabled") is True,
     )
 
 

@@ -490,6 +490,7 @@ class InMemorySessionStore:
                 integration_ids=current.integration_ids,
                 memory_tools=current.memory_tools,
                 memory_save_on_events=current.memory_save_on_events,
+                system_information_enabled=current.system_information_enabled,
             )
         return record
 

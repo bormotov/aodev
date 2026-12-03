@@ -241,6 +241,12 @@ function AgentForm({
     connection.capabilities.includes("integrations");
   const memoryToolsSupported =
     connection.capabilities.includes("agent-memory-tools");
+  const systemInformationSupported = connection.capabilities.includes(
+    "agent-system-information",
+  );
+  const [systemInformation, setSystemInformation] = useState(
+    agent?.system_information_enabled ?? false,
+  );
   const integrationCatalogue = useQuery({
     queryKey: ["integrations", connection.baseUrl],
     enabled: integrationsSupported,
@@ -455,6 +461,9 @@ function AgentForm({
           ...(memoryToolsSupported
             ? { memory_tools: memoryToolSelection }
             : {}),
+          ...(systemInformationSupported
+            ? { system_information_enabled: systemInformation }
+            : {}),
         };
         const result = await api.POST("/agents", {
           body,
@@ -479,6 +488,11 @@ function AgentForm({
           body.integration_ids = integrationSelection;
         if (memoryToolsSupported && memoryToolsChanged)
           body.memory_tools = memoryToolSelection;
+        if (
+          systemInformationSupported &&
+          systemInformation !== (agent.system_information_enabled ?? false)
+        )
+          body.system_information_enabled = systemInformation;
         if (Object.keys(body).length) {
           const result = await api.PATCH("/agents/{agent_id}", {
             params: { path: { agent_id: agent.id } },
@@ -808,6 +822,19 @@ function AgentForm({
                 <span>{label}</span>
               </label>
             ))}
+          </fieldset>
+        )}
+        {systemInformationSupported && (
+          <fieldset className="skill-selector">
+            <legend>{ui.agentSystemInformation}</legend>
+            <label className="skill-option">
+              <input
+                type="checkbox"
+                checked={systemInformation}
+                onChange={(event) => setSystemInformation(event.target.checked)}
+              />
+              <span>{ui.agentSystemInformationReadOnly}</span>
+            </label>
           </fieldset>
         )}
         {catalogSupported && (

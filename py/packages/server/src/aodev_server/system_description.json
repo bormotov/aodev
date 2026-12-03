@@ -1,0 +1,1279 @@
+{
+  "version": 1,
+  "entities": {
+    "agent": {
+      "description": "Agent resource.",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "description": ""
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "Display name."
+        },
+        {
+          "name": "backend_id",
+          "type": "string",
+          "required": true,
+          "description": "Configured backend identifier."
+        },
+        {
+          "name": "model",
+          "type": "string | null",
+          "required": true,
+          "description": "Configured model reference. Null selects the backend default."
+        },
+        {
+          "name": "system_prompt",
+          "type": "string",
+          "required": true,
+          "description": "System prompt prepended to every turn."
+        },
+        {
+          "name": "max_steps",
+          "type": "integer",
+          "required": true,
+          "description": "Maximum number of backend calls per turn."
+        },
+        {
+          "name": "archived",
+          "type": "boolean",
+          "required": true,
+          "description": ""
+        },
+        {
+          "name": "workspace_id",
+          "type": "string | null",
+          "required": false,
+          "description": "Workspace binding. Null means global. Present when agent-scope is advertised."
+        },
+        {
+          "name": "skill_ids",
+          "type": "array",
+          "required": false,
+          "description": "Ordered attached managed Skill IDs. Present when skills is advertised."
+        },
+        {
+          "name": "skill_refs",
+          "type": "array",
+          "required": false,
+          "description": "Ordered logical Skill attachments. Built-in references use /!/<encoded-name>. Present when skill-references is advertised."
+        },
+        {
+          "name": "memory_save_on_events",
+          "type": "boolean | null",
+          "required": false,
+          "description": "Agent override for event-triggered memory saving. Null inherits the system default. Present when agent-memory-save-events is advertised."
+        },
+        {
+          "name": "system_information_enabled",
+          "type": "boolean",
+          "required": false,
+          "description": "Whether the read-only, session-scoped system information tools are enabled. Present when agent-system-information is advertised."
+        },
+        {
+          "name": "memory_tools",
+          "type": "array",
+          "required": false,
+          "description": "Selected built-in memory tools. Present when agent-memory-tools is advertised."
+        },
+        {
+          "name": "integration_ids",
+          "type": "array",
+          "required": false,
+          "description": "Ordered selected integration IDs. Present when integrations is advertised."
+        }
+      ],
+      "relationships": [
+        "A Session references one durable Agent and resolves its current settings each turn.",
+        "An Agent belongs to an optional workspace; global Agents are eligible everywhere.",
+        "An Agent selects one backend and an optional model; null selects that backend's default.",
+        "The Agent form sets the backend and optional model.",
+        "An Agent attaches ordered Skills and integrations."
+      ],
+      "ui": {
+        "page": "Agents",
+        "route": "#/agents",
+        "editor": "Agent form"
+      }
+    },
+    "session": {
+      "description": "A conversation context and its ordered history. The session references an agent and resolves its current configuration when read.",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "description": "Opaque session identifier."
+        },
+        {
+          "name": "agent_id",
+          "type": "string",
+          "required": false,
+          "description": "Persisted agent identifier. Present when the agents capability is advertised."
+        },
+        {
+          "name": "agent",
+          "type": "object | null",
+          "required": false,
+          "description": "Current configuration of the referenced agent, or null when no agent can be resolved."
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "required": true,
+          "description": "User-facing session title."
+        },
+        {
+          "name": "active_turn_id",
+          "type": "string | null",
+          "required": false,
+          "description": "Id of the currently active turn, if any."
+        },
+        {
+          "name": "waiting_for_user",
+          "type": "boolean",
+          "required": false,
+          "description": "True while a structured input request awaits the intended user on the active turn. Present when the user-input capability is advertised."
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "required": true,
+          "description": "Session creation time, RFC 3339 UTC."
+        },
+        {
+          "name": "updated_at",
+          "type": "string",
+          "required": true,
+          "description": "Last update time, RFC 3339 UTC."
+        },
+        {
+          "name": "message_count",
+          "type": "integer",
+          "required": true,
+          "description": "Number of messages in the session history."
+        },
+        {
+          "name": "participants",
+          "type": "array",
+          "required": true,
+          "description": ""
+        },
+        {
+          "name": "project_id",
+          "type": "string | null",
+          "required": false,
+          "description": "Stored project membership, or null. Present when projects is advertised."
+        }
+      ],
+      "relationships": [
+        "A Session references one Agent and may belong to one workspace-owned project.",
+        "A Session's project determines its workspace and project Skill context."
+      ],
+      "ui": {
+        "page": "Chat",
+        "route": "#/sessions/<session_id>",
+        "editor": "Chat"
+      }
+    },
+    "project": {
+      "description": "Project resource.",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "description": "Opaque project identifier."
+        },
+        {
+          "name": "workspace_id",
+          "type": "string",
+          "required": true,
+          "description": "Opaque identifier of the owning workspace."
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "Display name. Writes trim surrounding whitespace and compare names case-sensitively within the workspace."
+        },
+        {
+          "name": "directory",
+          "type": "string | null",
+          "required": true,
+          "description": "Relative to the owning workspace. Null means the project has no directory."
+        }
+      ],
+      "relationships": [
+        "A Project belongs to one workspace and has a workspace-relative optional directory.",
+        "Sessions may reference a Project; the project supplies the workspace.",
+        "Projects management sets project fields."
+      ],
+      "ui": {
+        "page": "Projects",
+        "route": "#/projects",
+        "editor": "Project form"
+      }
+    },
+    "skill": {
+      "description": "Skill resource.",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "description": ""
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes."
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "required": true,
+          "description": ""
+        },
+        {
+          "name": "body",
+          "type": "string",
+          "required": true,
+          "description": ""
+        },
+        {
+          "name": "project_label",
+          "type": "string | null",
+          "required": true,
+          "description": "Reserved metadata."
+        },
+        {
+          "name": "skill_ref",
+          "type": "string",
+          "required": false,
+          "description": "Canonical managed attachment path when skill-references is advertised."
+        },
+        {
+          "name": "provenance",
+          "type": "object",
+          "required": false,
+          "description": ""
+        }
+      ],
+      "relationships": [
+        "A Skill is global, workspace-scoped, project-scoped, or built-in.",
+        "Agents attach Skills by managed ID or qualified reference."
+      ],
+      "ui": {
+        "page": "Skills",
+        "route": "#/skills",
+        "editor": "Skill editor"
+      }
+    },
+    "integration": {
+      "description": "Integration resource.",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "description": ""
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": ""
+        },
+        {
+          "name": "endpoint",
+          "type": "string",
+          "required": true,
+          "description": "HTTPS base endpoint without credentials, query, or fragment."
+        },
+        {
+          "name": "skill_id",
+          "type": "string | null",
+          "required": true,
+          "description": ""
+        },
+        {
+          "name": "skill_body",
+          "type": "string | null",
+          "required": true,
+          "description": "Current body of the linked managed Skill, or null when detached."
+        },
+        {
+          "name": "has_api_key",
+          "type": "boolean",
+          "required": true,
+          "description": ""
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "required": true,
+          "description": ""
+        }
+      ],
+      "relationships": [
+        "An Integration provides external tools to Agents that select it.",
+        "Integration credentials are write-only and never appear in reads."
+      ],
+      "ui": {
+        "page": "Integrations",
+        "route": "#/integrations",
+        "editor": "Integration settings"
+      }
+    },
+    "backend": {
+      "description": "A named inference backend resource.",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "description": "Opaque backend identifier."
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "required": true,
+          "description": "Backend kind (e.g. stub, ollama, llamacpp)."
+        },
+        {
+          "name": "model",
+          "type": "string | null",
+          "required": false,
+          "description": "The model id the backend serves, if any."
+        },
+        {
+          "name": "supports_model_catalog",
+          "type": "boolean",
+          "required": false,
+          "description": "Whether this backend supports live model discovery."
+        },
+        {
+          "name": "node",
+          "type": "string | null",
+          "required": false,
+          "description": "Optional node hosting the backend; omitted when not applicable."
+        },
+        {
+          "name": "capabilities",
+          "type": "object",
+          "required": false,
+          "description": "Optional capability metadata (tool_mode, stateful, reports_usage)."
+        }
+      ],
+      "relationships": [
+        "A Backend is a named inference resource referenced by Agents.",
+        "A Backend may expose a live model catalog and a configured default model.",
+        "System's Backends tab exposes managed backend options."
+      ],
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editor": "Backend settings"
+      }
+    },
+    "capability": {
+      "description": "Server capability identifiers advertised by Info.",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "description": "Capability identifier."
+        }
+      ],
+      "relationships": [
+        "A capability describes optional behavior this server supports.",
+        "An Agent's selections are separate from advertised capabilities."
+      ],
+      "ui": {
+        "page": "System",
+        "section": "system",
+        "route": "#/system#system",
+        "editor": "System overview"
+      },
+      "values": [
+        "sessions",
+        "turns",
+        "turn-events-resume",
+        "backends",
+        "system-inventory",
+        "system-configuration",
+        "system-configuration-write",
+        "agents",
+        "agent-scope",
+        "agent-system-information",
+        "backend-model-catalog",
+        "skills",
+        "disk-skills",
+        "built-in-skills",
+        "skill-references",
+        "skill-installation",
+        "projects",
+        "project-skill-catalog",
+        "memory",
+        "memory-scope-filter",
+        "memory-write-v2",
+        "integrations",
+        "agent-memory-tools",
+        "agent-memory-save-events",
+        "user-input",
+        "stream-repetition-detection",
+        "openrouter-backend"
+      ]
+    }
+  },
+  "settings": [
+    {
+      "path": [
+        "storage",
+        "path"
+      ],
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "storage",
+        "route": "#/system#storage",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "memory",
+        "path"
+      ],
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "memory",
+        "route": "#/system#memory",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "memory",
+        "digest_budget_bytes"
+      ],
+      "type": "integer",
+      "ui": {
+        "page": "System",
+        "section": "memory",
+        "route": "#/system#memory",
+        "editable": false,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "memory",
+        "save_on_events"
+      ],
+      "type": "boolean",
+      "ui": {
+        "page": "System",
+        "section": "memory",
+        "route": "#/system#memory",
+        "editable": false,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "logging",
+        "file"
+      ],
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "logging",
+        "route": "#/system#logging",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "logging",
+        "level"
+      ],
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "logging",
+        "route": "#/system#logging",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "repetition_detection",
+        "min_fragment_length"
+      ],
+      "type": "integer",
+      "ui": {
+        "page": "System",
+        "section": "repetition_detection",
+        "route": "#/system#repetition_detection",
+        "editable": false,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "repetition_detection",
+        "repeat_count"
+      ],
+      "type": "integer",
+      "ui": {
+        "page": "System",
+        "section": "repetition_detection",
+        "route": "#/system#repetition_detection",
+        "editable": false,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "host"
+      ],
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "token_env"
+      ],
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "web_dir"
+      ],
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "event_retention_seconds"
+      ],
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "max_retained_turns"
+      ],
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "max_events_per_turn"
+      ],
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "max_request_bytes"
+      ],
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "cancel_wait_seconds"
+      ],
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "shutdown_grace_seconds"
+      ],
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "port"
+      ],
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "cors_origins"
+      ],
+      "type": "array",
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": false,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "allowed_hosts"
+      ],
+      "type": "value",
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": false,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "web_palette"
+      ],
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "workspace",
+        "root"
+      ],
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "workspace",
+        "route": "#/system#workspace",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "workspace",
+        "exec_enabled"
+      ],
+      "type": "boolean",
+      "ui": {
+        "page": "System",
+        "section": "workspace",
+        "route": "#/system#workspace",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "workspace",
+        "edit_enabled"
+      ],
+      "type": "boolean",
+      "ui": {
+        "page": "System",
+        "section": "workspace",
+        "route": "#/system#workspace",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "workspace",
+        "write_enabled"
+      ],
+      "type": "boolean",
+      "ui": {
+        "page": "System",
+        "section": "workspace",
+        "route": "#/system#workspace",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "disk_skills",
+        "built_in_roots"
+      ],
+      "type": "array",
+      "ui": {
+        "page": "System",
+        "section": "disk_skills",
+        "route": "#/system#disk_skills",
+        "editable": false,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "disk_skills",
+        "workspace_roots"
+      ],
+      "type": "array",
+      "ui": {
+        "page": "System",
+        "section": "disk_skills",
+        "route": "#/system#disk_skills",
+        "editable": false,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "disk_skills",
+        "project_roots"
+      ],
+      "type": "array",
+      "ui": {
+        "page": "System",
+        "section": "disk_skills",
+        "route": "#/system#disk_skills",
+        "editable": false,
+        "restart_required": true
+      }
+    }
+  ],
+  "backend_settings": [
+    {
+      "kind": "apple-fm",
+      "name": "enabled",
+      "type": "boolean",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "apple-fm",
+      "name": "max_sessions",
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "apple-fm",
+      "name": "model",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "llamacpp",
+      "name": "enabled",
+      "type": "boolean",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "llamacpp",
+      "name": "chat_format",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "llamacpp",
+      "name": "model",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "llamacpp",
+      "name": "model_path",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "llamacpp",
+      "name": "n_batch",
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "llamacpp",
+      "name": "n_ctx",
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "llamacpp",
+      "name": "n_gpu_layers",
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "llamacpp",
+      "name": "n_threads",
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "llamacpp",
+      "name": "seed",
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "llamacpp",
+      "name": "supports_tools",
+      "type": "boolean",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "llamacpp",
+      "name": "verbose",
+      "type": "boolean",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "ollama",
+      "name": "enabled",
+      "type": "boolean",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "ollama",
+      "name": "api_key_env",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "ollama",
+      "name": "base_url",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "ollama",
+      "name": "connect_timeout",
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "ollama",
+      "name": "keep_alive",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "ollama",
+      "name": "model",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "ollama",
+      "name": "options",
+      "type": "value",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": false,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "ollama",
+      "name": "read_timeout",
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "ollama",
+      "name": "think",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "openrouter",
+      "name": "enabled",
+      "type": "boolean",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "openrouter",
+      "name": "api_key",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "openrouter",
+      "name": "api_key_env",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "openrouter",
+      "name": "connect_timeout",
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "openrouter",
+      "name": "model",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "openrouter",
+      "name": "read_timeout",
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "reflection",
+      "name": "enabled",
+      "type": "boolean",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "reflection",
+      "name": "api_key",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "reflection",
+      "name": "api_key_env",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "reflection",
+      "name": "connect_timeout",
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "reflection",
+      "name": "model",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "reflection",
+      "name": "read_timeout",
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "stub",
+      "name": "enabled",
+      "type": "boolean",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "stub",
+      "name": "name",
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    }
+  ]
+}

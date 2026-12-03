@@ -163,6 +163,25 @@ class MemoryStatistics(Protocol):
     async def statistics(self) -> dict[str, object]: ...
 
 
+@runtime_checkable
+class MemoryContextCounter(Protocol):
+    async def contextual_counts(self, context: MemoryContext) -> "ContextualMemoryCounts": ...
+
+
+@dataclass(frozen=True, slots=True)
+class ContextualMemoryCounts:
+    """Aggregate-only counts eligible for contextual recall in one session."""
+
+    total: int
+    by_scope: Mapping[str, int]
+
+    def __post_init__(self) -> None:
+        if type(self.total) is not int or self.total < 0:
+            raise ValueError("memory total must be a non-negative integer")
+        if any(type(value) is not int or value < 0 for value in self.by_scope.values()):
+            raise ValueError("memory scope counts must be non-negative integers")
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryAddOutcome(MemoryAddResult):
     redacted_kinds: tuple[str, ...]
@@ -302,3 +321,9 @@ class MemoryService:
         if not isinstance(self._store, MemoryStatistics):
             raise StorageError("memory statistics are unavailable")
         return await self._store.statistics()
+
+    async def contextual_counts(self, context: MemoryContext) -> ContextualMemoryCounts:
+        """Count active entries eligible under the contextual recall predicate."""
+        if not isinstance(self._store, MemoryContextCounter):
+            raise StorageError("contextual memory statistics are unavailable")
+        return await self._store.contextual_counts(context)

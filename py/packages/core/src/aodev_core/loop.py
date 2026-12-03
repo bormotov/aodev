@@ -103,6 +103,20 @@ from aodev_core.user_input import (
 
 LOAD_SKILL_AUTHOR = builtin_tool_author(LoadSkillTool.spec.name)
 ASK_USER_AUTHOR = builtin_tool_author(ASK_USER_TOOL_NAME)
+SYSTEM_INFORMATION_TOOL_NAMES = (
+    "system_describe",
+    "system_list",
+    "system_get",
+    "system_list_models",
+    "system_get_config",
+    "system_memory_stats",
+)
+SYSTEM_INFORMATION_PLACEHOLDER = (
+    "[System information result omitted. Call the tool again to read current state.]"
+)
+SYSTEM_INFORMATION_AUTHORS = frozenset(
+    builtin_tool_author(name) for name in SYSTEM_INFORMATION_TOOL_NAMES
+)
 
 
 def _failure_detail(exc: BaseException) -> str:
@@ -229,12 +243,19 @@ class AgentLoop:
         # reads here are for transcript history; never replace that stable
         # turn configuration with a later read that can race with an edit.
         skills = agent.skills
-        # Retain tool-call linkage in the prompt while deferring old skill bodies again.
+        # Retain tool-call linkage in the prompt while deferring historical
+        # payloads that could contain previously authorized inspection state.
         messages: list[Message] = [
             replace(
-                message, content=(TextPart("[Skill body omitted. Call load_skill to reload.]"),)
+                message,
+                content=(
+                    TextPart("[Skill body omitted. Call load_skill to reload.]")
+                    if message.author == LOAD_SKILL_AUTHOR
+                    else TextPart(SYSTEM_INFORMATION_PLACEHOLDER),
+                ),
             )
-            if isinstance(message, ToolMessage) and message.author == LOAD_SKILL_AUTHOR
+            if isinstance(message, ToolMessage)
+            and message.author in {LOAD_SKILL_AUTHOR, *SYSTEM_INFORMATION_AUTHORS}
             else message
             for message in session.messages
         ]

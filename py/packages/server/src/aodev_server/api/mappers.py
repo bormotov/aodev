@@ -128,6 +128,7 @@ def agent_to_dto(agent: Agent) -> agent_models.Agent:
         integration_ids=list(agent.integration_ids),
         memory_tools=list(agent.memory_tools),
         memory_save_on_events=agent.memory_save_on_events,
+        system_information_enabled=agent.system_information_enabled,
     )
 
 

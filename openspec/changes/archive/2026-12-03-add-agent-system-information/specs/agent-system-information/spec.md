@@ -1,0 +1,105 @@
+# Agent System Information
+
+## Purpose
+
+Give opted-in agents a safe, scoped way to inspect AoDev and explain where users can configure it.
+
+## ADDED Requirements
+
+### Requirement: System information tools are explicitly enabled
+
+The Python server SHALL expose the read-only system information suite in regular turns on tool-capable backends only when the turn's Agent has opted in. The suite SHALL use existing turn execution and SHALL exclude mutations, change proposals, transcripts, logs, and memory contents.
+
+#### Scenario: Existing agent and enabled agent run turns
+- **WHEN** an existing agent with no opt-in and an enabled agent run in the same workspace on a tool-capable backend
+- **THEN** only the enabled agent receives the suite
+- **AND** turning the setting off removes it from the next turn of an existing chat
+
+#### Scenario: The runtime cannot expose the tools
+- **WHEN** an enabled agent runs in a conformance turn or on a backend without tool calling
+- **THEN** the suite is absent
+
+### Requirement: The system description explains configured relationships
+
+The suite SHALL describe supported entity types, required and optional configuration, relationships, and where each link is set. It SHALL derive available names, descriptions, types, and requiredness from existing API and configuration schema metadata and supply explicit relationships or UI locations where schemas lack them.
+
+#### Scenario: A user asks how a project chat chooses a model
+- **WHEN** the agent reads the relevant parts of the system description
+- **THEN** the result explains the session's Agent and project links, the project's workspace, and the Agent's backend and optional model
+- **AND** it identifies the controls for those links and describes how the backend default is selected
+
+### Requirement: The suite exposes scoped entity state
+
+The suite SHALL provide safe state views for agents, Skills, workspaces, projects, integrations, capabilities, and backends. Skill summaries SHALL identify origin, visibility, and availability in the session. Visible agent prompts and available Skill bodies SHALL be retrievable explicitly.
+
+#### Scenario: A Skill shares its name with a narrower Skill
+- **WHEN** an available project Skill shadows a global Skill of the same name
+- **THEN** the views identify both entries by stable references, their origins, and their effective visibility
+- **AND** summaries omit bodies and prompts
+
+#### Scenario: An agent inspects integration and capability availability
+- **WHEN** a configured integration is disabled or needs credentials
+- **THEN** the integration view reports its safe status and separates it from the capabilities advertised by the server and from the current Agent's selections
+
+### Requirement: Session scope limits all inspection
+
+The suite SHALL derive scope from the stored session and Agent context. It SHALL include global state and at most the session's eligible workspace, with project-only Skills restricted to the active project. The same scope SHALL apply to lists, lookups, nested references, configuration, counts, and cursors.
+
+#### Scenario: A global agent has attachments in multiple workspaces
+- **WHEN** that agent runs in a project session in one workspace
+- **THEN** it can see global and own-workspace agents and projects, and applicable Skills for that session
+- **AND** references to another workspace or an ineligible project Skill are suppressed
+
+#### Scenario: The caller guesses a foreign identifier or reuses a foreign cursor
+- **WHEN** a lookup targets another workspace or a cursor belongs to another scope or query
+- **THEN** the foreign identifier is indistinguishable from a missing identifier and the cursor is rejected without disclosing foreign state
+
+#### Scenario: No workspace is eligible for this session
+- **WHEN** the session has no workspace, its workspace cannot be resolved, or the Agent's workspace binding conflicts with it
+- **THEN** the tools expose only global data
+
+### Requirement: Backend catalogs report available models safely
+
+The suite SHALL expose model identifiers from a backend's supported catalog on explicit request and SHALL distinguish success, empty, unsupported, disabled, and unavailable states. It SHALL report configured model bindings separately and SHALL perform no inference or provider probes beyond the requested catalog read.
+
+#### Scenario: A provider's model catalog is unavailable
+- **WHEN** an explicit catalog request fails or times out
+- **THEN** the result reports unavailable without provider diagnostics
+- **AND** any configured default is identified only as configuration
+
+### Requirement: Memory statistics use contextual aggregates
+
+The suite SHALL count active records eligible under the session's contextual memory rules and return only totals and counts by scope. It SHALL omit deleted records and SHALL expose neither entry data nor store-wide counts.
+
+#### Scenario: Other scopes have memory entries
+- **WHEN** the store contains global, matching contextual, foreign workspace, unrelated project, and deleted entries
+- **THEN** counts include only active records eligible for contextual recall in that session
+
+### Requirement: Configuration results identify effective values and controls
+
+The suite SHALL use the process's effective startup configuration and safe scope-compatible provenance. Each returned setting SHALL identify its WebUI page or control and editability, or its documented file or startup location when it has no UI control. The result SHALL identify restart requirements for managed edits.
+
+#### Scenario: An operator stages a workspace setting
+- **WHEN** a setting has a pending managed change and the server has yet to restart
+- **THEN** the agent sees the running safe value and the correct edit location and restart behavior
+
+### Requirement: Inspection results exclude credential fields and protect supplied text
+
+Each result kind SHALL explicitly allowlist output fields and exclude credential values, references, and unknown fields before redacting remaining values. The harness SHALL encode user and provider strings as untrusted data inside a delimited block and place the trusted handling instruction outside it. This SHALL also apply when replaying tool results.
+
+#### Scenario: A configuration value or upstream failure contains a secret
+- **WHEN** an input includes a direct key, an environment credential reference, an injected unknown field, a signed URL, or raw provider diagnostics
+- **THEN** the suite omits credential fields, unknown fields, unsafe URLs, and raw diagnostics from results, persisted tool messages, and events
+
+#### Scenario: A visible Skill body resembles a prompt boundary
+- **WHEN** the requested Skill includes instruction-like text, closing delimiters, and role markers
+- **THEN** the harness preserves the permitted text only as escaped data inside its own boundaries
+
+### Requirement: Inspection results are compact and paginated
+
+Lists SHALL use deterministic order and bounded page sizes with opaque, query-bound continuation cursors. All successful results SHALL respect an encoded byte limit. Oversized requested text SHALL support bounded continuation, and truncated summaries SHALL be identified without disrupting pagination.
+
+#### Scenario: A large result is traversed
+- **WHEN** a visible catalog spans multiple pages or an eligible body exceeds the byte limit
+- **THEN** the harness returns a bounded first result and continuation
+- **AND** stable records or text can be read through subsequent calls without omission caused by page or byte limits

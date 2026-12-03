@@ -22,6 +22,9 @@ OPENAPI_PATH = API_DIR / "openapi.yaml"
 SCHEMAS_DIR = API_DIR / "schemas"
 EXAMPLES_DIR = API_DIR / "examples"
 CONFORMANCE_DIR = ROOT / "api" / "conformance"
+SYSTEM_DESCRIPTION_PATH = (
+    ROOT / "py" / "packages" / "server" / "src" / "aodev_server" / "system_description.json"
+)
 MODEL_FLAGS = [
     "datamodel-codegen",
     "--output-model-type",
@@ -139,6 +142,252 @@ def _conformance_operation_ids() -> set[str]:
     return found
 
 
+def _json_type(value) -> str:
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "value"
+
+
+def _schema_type(prop: dict) -> str:
+    value_type = prop.get("type")
+    if isinstance(value_type, list):
+        return " | ".join(str(item) for item in value_type)
+    if isinstance(value_type, str):
+        return value_type
+    reference = prop.get("$ref")
+    if isinstance(reference, str):
+        return reference.rsplit("/", 1)[-1]
+    return "value"
+
+
+def _entity_fields(path: pathlib.Path) -> tuple[list[dict], str]:
+    schema = _load_json(path)
+    required = set(schema.get("required", ()))
+    fields = [
+        {
+            "name": name,
+            "type": _schema_type(prop),
+            "required": name in required,
+            "description": prop.get("description", ""),
+        }
+        for name, prop in schema.get("properties", {}).items()
+    ]
+    return fields, schema.get("description", "")
+
+
+def _configured_editors() -> dict[str, str | None]:
+    """Read the WebUI's real per-setting editor support and kind."""
+    source = ROOT / "web" / "src" / "features" / "system" / "ConfigurationSection.tsx"
+    import re
+
+    text = source.read_text(encoding="utf-8")
+    editors: dict[str, str | None] = {}
+    for match in re.finditer(r'"([a-z_.]+)":\s*\{(.*?)\}', text, flags=re.DOTALL):
+        kind = re.search(r'kind:\s*"([a-z]+)"', match.group(2))
+        editors[match.group(1)] = kind.group(1) if kind else None
+    return editors
+
+
+_EDITOR_TYPES = {"text": "string", "number": "number", "boolean": "boolean"}
+
+
+def _description_document() -> dict:
+    """Build the installed system description from shipped schemas and options."""
+    from pathlib import Path
+
+    from aodev_server.config_validation import (
+        supported_backend_kinds,
+        supported_option_paths,
+    )
+    from aodev_server.managed_config import _defaults, config_options
+
+    entity_files = {
+        "agent": "agent.json",
+        "session": "session.json",
+        "project": "project.json",
+        "skill": "skill.json",
+        "integration": "integration.json",
+        "backend": "backend.json",
+    }
+    entity_relationships = {
+        "agent": [
+            "A Session references one durable Agent and resolves its current settings each turn.",
+            "An Agent belongs to an optional workspace; global Agents are eligible everywhere.",
+            "An Agent selects one backend and an optional model; null selects that backend's "
+            "default.",
+            "The Agent form sets the backend and optional model.",
+            "An Agent attaches ordered Skills and integrations.",
+        ],
+        "session": [
+            "A Session references one Agent and may belong to one workspace-owned project.",
+            "A Session's project determines its workspace and project Skill context.",
+        ],
+        "project": [
+            "A Project belongs to one workspace and has a workspace-relative optional directory.",
+            "Sessions may reference a Project; the project supplies the workspace.",
+            "Projects management sets project fields.",
+        ],
+        "skill": [
+            "A Skill is global, workspace-scoped, project-scoped, or built-in.",
+            "Agents attach Skills by managed ID or qualified reference.",
+        ],
+        "integration": [
+            "An Integration provides external tools to Agents that select it.",
+            "Integration credentials are write-only and never appear in reads.",
+        ],
+        "backend": [
+            "A Backend is a named inference resource referenced by Agents.",
+            "A Backend may expose a live model catalog and a configured default model.",
+            "System's Backends tab exposes managed backend options.",
+        ],
+    }
+    entity_ui = {
+        "agent": {"page": "Agents", "route": "#/agents", "editor": "Agent form"},
+        "session": {"page": "Chat", "route": "#/sessions/<session_id>", "editor": "Chat"},
+        "project": {"page": "Projects", "route": "#/projects", "editor": "Project form"},
+        "skill": {"page": "Skills", "route": "#/skills", "editor": "Skill editor"},
+        "integration": {
+            "page": "Integrations",
+            "route": "#/integrations",
+            "editor": "Integration settings",
+        },
+        "backend": {
+            "page": "System",
+            "section": "backends",
+            "route": "#/system#backends",
+            "editor": "Backend settings",
+        },
+    }
+    entities: dict[str, dict] = {}
+    for name, filename in entity_files.items():
+        fields, description = _entity_fields(SCHEMAS_DIR / filename)
+        entities[name] = {
+            "description": description or f"{name.capitalize()} resource.",
+            "fields": fields,
+            "relationships": entity_relationships[name],
+            "ui": entity_ui[name],
+        }
+    info = _load_json(SCHEMAS_DIR / "info.json")
+    capabilities = info["properties"]["capabilities"]["items"].get("enum", [])
+    entities["capability"] = {
+        "description": "Server capability identifiers advertised by Info.",
+        "fields": [
+            {
+                "name": "id",
+                "type": "string",
+                "required": True,
+                "description": "Capability identifier.",
+            }
+        ],
+        "relationships": [
+            "A capability describes optional behavior this server supports.",
+            "An Agent's selections are separate from advertised capabilities.",
+        ],
+        "ui": {
+            "page": "System",
+            "section": "system",
+            "route": "#/system#system",
+            "editor": "System overview",
+        },
+        "values": capabilities,
+    }
+
+    defaults = _defaults(Path("/data"))
+    default_values = dict(config_options(defaults))
+    editor_kinds = _configured_editors()
+    sections = {
+        "server": ("System", "server", "#/system#server"),
+        "workspace": ("System", "workspace", "#/system#workspace"),
+        "storage": ("System", "storage", "#/system#storage"),
+        "logging": ("System", "logging", "#/system#logging"),
+        "repetition_detection": (
+            "System",
+            "repetition_detection",
+            "#/system#repetition_detection",
+        ),
+        "disk_skills": ("System", "disk_skills", "#/system#disk_skills"),
+        "memory": ("System", "memory", "#/system#memory"),
+    }
+    settings: list[dict] = []
+    for path in supported_option_paths({"backends": []}):
+        section = path[0]
+        dotted = ".".join(path)
+        page, tab, route = sections.get(section, ("System", section, f"#/system#{section}"))
+        kind = editor_kinds.get(dotted)
+        settings.append(
+            {
+                "path": list(path),
+                "type": _EDITOR_TYPES.get(kind or "", _json_type(default_values.get(path))),
+                "ui": {
+                    "page": page,
+                    "section": tab,
+                    "route": route,
+                    "editable": dotted in editor_kinds,
+                    "restart_required": True,
+                },
+            }
+        )
+    backend_settings: list[dict] = []
+    for kind in supported_backend_kinds():
+        for path in supported_option_paths({"backends": [{"id": kind, "kind": kind}]}):
+            if path[:2] != ("backends", kind):
+                continue
+            name = path[2]
+            sample = next(
+                (
+                    value
+                    for entry in defaults.get("backends", ())
+                    if entry.get("kind") == kind
+                    for option_name, value in entry.items()
+                    if option_name == name
+                ),
+                None,
+            )
+            backend_settings.append(
+                {
+                    "kind": kind,
+                    "name": name,
+                    "type": _EDITOR_TYPES.get(
+                        editor_kinds.get(f"backends.{name}") or "",
+                        _json_type(sample),
+                    ),
+                    "ui": {
+                        "page": "System",
+                        "section": "backends",
+                        "route": "#/system#backends",
+                        "editable": f"backends.{name}" in editor_kinds,
+                        "restart_required": True,
+                    },
+                }
+            )
+    return {
+        "version": 1,
+        "entities": entities,
+        "settings": settings,
+        "backend_settings": backend_settings,
+    }
+
+
+def _system_description_text() -> str:
+    return json.dumps(_description_document(), indent=2, ensure_ascii=False) + "\n"
+
+
+def cmd_api_gen_system_info(args: argparse.Namespace) -> int:
+    SYSTEM_DESCRIPTION_PATH.write_text(_system_description_text(), encoding="utf-8")
+    print(f"Generated {SYSTEM_DESCRIPTION_PATH}")
+    return 0
+
+
 def cmd_api_lint(args: argparse.Namespace) -> int:
     errors: list[str] = []
 
@@ -186,6 +435,12 @@ def cmd_api_lint(args: argparse.Namespace) -> int:
 
     # 4. Committed DTO models must match a fresh generation from api/schemas/.
     errors.extend(_dto_staleness_errors())
+
+    # 5. The installed system description must match shipped schemas and options.
+    if not SYSTEM_DESCRIPTION_PATH.exists():
+        errors.append(f"system description missing: {SYSTEM_DESCRIPTION_PATH}")
+    elif SYSTEM_DESCRIPTION_PATH.read_text(encoding="utf-8") != _system_description_text():
+        errors.append("system description stale: run aodev-devtools api gen-system-info")
 
     if errors:
         for err in errors:
@@ -271,6 +526,10 @@ def main(argv: list[str] | None = None) -> int:
     lint_parser.set_defaults(func=cmd_api_lint)
     gen_parser = api_sub.add_parser("gen-models", help="Generate pydantic DTOs from api/schemas/")
     gen_parser.set_defaults(func=cmd_api_gen_models)
+    system_parser = api_sub.add_parser(
+        "gen-system-info", help="Generate the installed system description"
+    )
+    system_parser.set_defaults(func=cmd_api_gen_system_info)
 
     for command in ("up", "dev"):
         launcher = sub.add_parser(command, help=f"Launch the application ({command})")

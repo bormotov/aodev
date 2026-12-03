@@ -26,6 +26,7 @@ from aodev_core.domain import (
     TextPart,
     ToolCall,
     ToolCallChunk,
+    ToolMessage,
     ToolMode,
     ToolResult,
     ToolSpec,
@@ -822,3 +823,36 @@ def test_classify_error_maps_sdk_exception_names() -> None:
 def test_classify_error_falls_back_to_message_then_server_error() -> None:
     assert classify_error(RuntimeError("Rate limit exceeded")) is BackendErrorKind.RATE_LIMITED
     assert classify_error(RuntimeError("boom")) is BackendErrorKind.SERVER_ERROR
+
+
+async def test_placeholder_replay_cannot_reuse_cached_inspection_payload() -> None:
+    from aodev_core.authors import builtin_tool_author
+
+    sdk = _FakeSdk(scripts=[[("text", "first")], [("text", "second")]])
+    backend = AppleFmBackend(backend_id="apple-1", sdk=sdk)
+    call = ToolCall(id="call-1", name="system_list", arguments={"kind": "agents"})
+    author = builtin_tool_author("system_list")
+
+    def messages(result: str):
+        return (
+            UserMessage(id="m1", content=(TextPart("inspect"),)),
+            AssistantMessage(id="a1", content=(), tool_calls=(call,)),
+            ToolMessage(
+                id="t1",
+                tool_call_id=call.id,
+                content=(TextPart(result),),
+                author=author,
+            ),
+            UserMessage(id="m2", content=(TextPart("next"),)),
+        )
+
+    first = CompletionRequest(messages=messages("old workspace payload"), conversation_id="conv")
+    [chunk async for chunk in backend.stream(first)]
+    second = CompletionRequest(
+        messages=messages("[System information result omitted.]"), conversation_id="conv"
+    )
+    [chunk async for chunk in backend.stream(second)]
+
+    assert len(sdk.sessions) == 2
+    assert sdk.sessions[0].closed is True
+    assert "old workspace payload" not in "\n".join(sdk.sessions[1].prompts)

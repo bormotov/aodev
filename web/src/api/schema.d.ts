@@ -1366,6 +1366,8 @@ export interface components {
             memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
             /** @description Agent override for event-triggered memory saving. Null inherits the system default. Present when agent-memory-save-events is advertised. */
             memory_save_on_events?: boolean | null;
+            /** @description Whether the read-only, session-scoped system information tools are enabled. Present when agent-system-information is advertised. */
+            system_information_enabled?: boolean;
             /** @description Ordered selected integration IDs. Present when integrations is advertised. */
             integration_ids?: string[];
         };
@@ -1399,6 +1401,8 @@ export interface components {
             memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
             /** @description Requires agent-memory-save-events. Null or omission inherits the system default. */
             memory_save_on_events?: boolean | null;
+            /** @description Requires agent-system-information. Omission defaults to false. */
+            system_information_enabled?: boolean;
             /** @description Requires integrations. Omission defaults to an empty array. */
             integration_ids?: string[];
         };
@@ -1423,6 +1427,8 @@ export interface components {
             memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
             /** @description Requires agent-memory-save-events. Null inherits the system default. Omission preserves the override. */
             memory_save_on_events?: boolean | null;
+            /** @description Requires agent-system-information. Omission preserves the setting. Null is rejected. */
+            system_information_enabled?: boolean;
             /** @description Requires integrations. Omission preserves the selection. An empty array clears it. */
             integration_ids?: string[];
         };
@@ -1890,8 +1896,8 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend")[];
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;

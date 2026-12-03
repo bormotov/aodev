@@ -205,6 +205,7 @@ from aodev_server.skill_installation.workspace_destination import (
     workspace_install_eligible,
 )
 from aodev_server.system_config import project_config_changes, project_pending_config
+from aodev_server.system_tools import SystemInformationFactory
 
 _OPAQUE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
@@ -764,6 +765,7 @@ def create_app(
     memory_save_on_events: bool = False,
     repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
     repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
+    system_information_enabled: bool = True,
     config_snapshot: ConfigSnapshot | None = None,
     system_config: SystemConfig | None = None,
     system_config_sources: SystemConfigSources | None = None,
@@ -809,50 +811,7 @@ def create_app(
         and memory_service.supports_agent_tools
         and isinstance(store, MemorySaveStore)
     )
-    runner = TurnRunner(
-        store=store,
-        turn_store=turn_store,
-        backends=backends,
-        memory=memory_service,
-        memory_tools_enabled=memory_tools_enabled,
-        memory_digest_budget_bytes=memory_digest_budget_bytes,
-        memory_save_on_events=memory_save_on_events,
-        repetition_min_fragment_length=repetition_min_fragment_length,
-        repetition_repeat_count=repetition_repeat_count,
-        tools=tools,
-        integrations=integrations,
-        workspace_root=workspace_root,
-        skill_context=resolved_skill_context,
-        skill_workspace_roots=skill_workspace_roots,
-        built_in_skill_roots=built_in_skill_roots,
-        user_input_guide_enabled=user_input_guide_enabled,
-        exec_enabled=exec_enabled,
-        edit_enabled=edit_enabled,
-        write_enabled=write_enabled,
-        clock=clock,
-        ids=ids,
-        settings=settings,
-    )
-
-    @asynccontextmanager
-    async def _lifespan(app: Starlette) -> AsyncIterator[None]:
-        """Reconcile orphaned turns on startup and shut down gracefully."""
-        try:
-            if workspace_root is not None:
-                await run_in_threadpool(recover_workspace_publications, workspace_root)
-            await runner.start()
-        except Exception as exc:
-            report_server_error("startup", "lifespan", error=exc)
-            raise
-        try:
-            yield
-        finally:
-            try:
-                await runner.shutdown(settings.shutdown_grace_seconds)
-            except Exception as exc:
-                report_server_error("shutdown", "lifespan", error=exc)
-                raise
-
+    system_information_supported = agents_supported and system_information_enabled
     # The shared store doubles as the agent store when it implements the agent
     # operations; both the in-memory and SQLite stores do. Agent routes and the
     # ``agents`` capability are only wired when the feature is present.
@@ -890,9 +849,7 @@ def create_app(
         or (config.kind in {"ollama", "reflection", "openrouter"} and not config.enabled)
     }
 
-    # ------------------------------------------------------------------ routes
-
-    async def get_info(request: Request) -> Response:
+    def advertised_capabilities() -> list[str]:
         capabilities = [
             "sessions",
             "turns",
@@ -903,6 +860,8 @@ def create_app(
         if agents_supported:
             capabilities.extend(("agents", "agent-scope"))
             capabilities.append("agent-memory-tools")
+        if system_information_supported:
+            capabilities.append("agent-system-information")
         if memory_save_supported:
             capabilities.append("agent-memory-save-events")
         if integrations is not None:
@@ -936,6 +895,75 @@ def create_app(
             capabilities.append("user-input")
         if isinstance(store, InterruptionStore):
             capabilities.append("stream-repetition-detection")
+        return capabilities
+
+    system_information_factory = None
+    if system_information_supported:
+        system_information_factory = SystemInformationFactory(
+            store=store,
+            backends=backends,
+            configs=effective_backend_configs,
+            catalog_backend_ids=catalog_backend_ids,
+            capabilities=tuple(advertised_capabilities()),
+            workspace_roots=project_workspace_roots(resolved_skill_context, skill_workspace_roots),
+            built_in_roots=built_in_skill_roots,
+            memory=memory_service,
+            config=system_config,
+            integrations=integrations,
+            config_editable=(
+                managed_config_store is not None and not managed_config_store.read_only
+            ),
+        )
+
+    runner = TurnRunner(
+        store=store,
+        turn_store=turn_store,
+        backends=backends,
+        memory=memory_service,
+        memory_tools_enabled=memory_tools_enabled,
+        memory_digest_budget_bytes=memory_digest_budget_bytes,
+        memory_save_on_events=memory_save_on_events,
+        repetition_min_fragment_length=repetition_min_fragment_length,
+        repetition_repeat_count=repetition_repeat_count,
+        tools=tools,
+        integrations=integrations,
+        workspace_root=workspace_root,
+        skill_context=resolved_skill_context,
+        skill_workspace_roots=skill_workspace_roots,
+        built_in_skill_roots=built_in_skill_roots,
+        user_input_guide_enabled=user_input_guide_enabled,
+        exec_enabled=exec_enabled,
+        edit_enabled=edit_enabled,
+        write_enabled=write_enabled,
+        system_information_factory=system_information_factory,
+        clock=clock,
+        ids=ids,
+        settings=settings,
+    )
+
+    @asynccontextmanager
+    async def _lifespan(app: Starlette) -> AsyncIterator[None]:
+        """Reconcile orphaned turns on startup and shut down gracefully."""
+        try:
+            if workspace_root is not None:
+                await run_in_threadpool(recover_workspace_publications, workspace_root)
+            await runner.start()
+        except Exception as exc:
+            report_server_error("startup", "lifespan", error=exc)
+            raise
+        try:
+            yield
+        finally:
+            try:
+                await runner.shutdown(settings.shutdown_grace_seconds)
+            except Exception as exc:
+                report_server_error("shutdown", "lifespan", error=exc)
+                raise
+
+    # ------------------------------------------------------------------ routes
+
+    async def get_info(request: Request) -> Response:
+        capabilities = advertised_capabilities()
         return _json_response(
             request,
             info_dto(
@@ -1685,10 +1713,26 @@ def create_app(
             )
         return None
 
+    def validate_system_information_override(
+        request: Request, payload: AgentCreate | AgentPatch
+    ) -> JSONResponse | None:
+        if (
+            not system_information_supported
+            and "system_information_enabled" in payload.model_fields_set
+        ):
+            return _agent_validation_problem(
+                request,
+                "system_information_enabled is unavailable",
+                ["system_information_enabled"],
+            )
+        return None
+
     async def _agent_json(agents: tuple[Agent, ...]) -> list[dict[str, object]]:
         exclude = {"skill_refs"}
         if not memory_save_supported:
             exclude.add("memory_save_on_events")
+        if not system_information_supported:
+            exclude.add("system_information_enabled")
         if integrations is None:
             exclude.add("integration_ids")
         if not skills_supported:
@@ -2239,7 +2283,9 @@ def create_app(
             return error
         if (error := validate_memory_save_override(request, payload)) is not None:
             return error
-        for field in ("system_prompt", "max_steps", "skill_ids"):
+        if (error := validate_system_information_override(request, payload)) is not None:
+            return error
+        for field in ("system_prompt", "max_steps", "skill_ids", "system_information_enabled"):
             if field in payload.model_fields_set and getattr(payload, field) is None:
                 return _agent_validation_problem(request, f"{field} must not be null", [field])
         if payload.skill_ids is not None and len({item.root for item in payload.skill_ids}) != len(
@@ -2282,6 +2328,7 @@ def create_app(
             integration_ids=tuple(item.root for item in (payload.integration_ids or ())),
             memory_tools=tuple(item.value for item in (payload.memory_tools or ())),
             memory_save_on_events=payload.memory_save_on_events,
+            system_information_enabled=payload.system_information_enabled is True,
         )
         try:
             if resolve_attachments is None:
@@ -2368,7 +2415,16 @@ def create_app(
             return error
         if (error := validate_memory_save_override(request, patch)) is not None:
             return error
-        for field in ("name", "backend_id", "system_prompt", "max_steps", "skill_ids"):
+        if (error := validate_system_information_override(request, patch)) is not None:
+            return error
+        for field in (
+            "name",
+            "backend_id",
+            "system_prompt",
+            "max_steps",
+            "skill_ids",
+            "system_information_enabled",
+        ):
             if field in patch.model_fields_set and getattr(patch, field) is None:
                 return _agent_validation_problem(request, f"{field} must not be null", [field])
 
@@ -2472,6 +2528,8 @@ def create_app(
                 updates["integration_ids"] = tuple(item.root for item in patch.integration_ids)
             if "memory_save_on_events" in patch.model_fields_set:
                 updates["memory_save_on_events"] = patch.memory_save_on_events
+            if "system_information_enabled" in patch.model_fields_set:
+                updates["system_information_enabled"] = patch.system_information_enabled
             if patch.memory_tools is not None:
                 updates["memory_tools"] = tuple(item.value for item in patch.memory_tools)
             if patch.skill_ids is not None:

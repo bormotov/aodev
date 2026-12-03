@@ -96,6 +96,7 @@ version = "0.1.0"
 source = { editable = "devtools" }
 dependencies = [
     { name = "aodev-inference" },
+    { name = "aodev-server" },
     { name = "datamodel-code-generator" },
     { name = "jsonschema" },
     { name = "openapi-spec-validator" },
@@ -105,6 +106,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aodev-inference", editable = "py/packages/inference" },
+    { name = "aodev-server", editable = "py/packages/server" },
     { name = "datamodel-code-generator", specifier = ">=0.93.0" },
     { name = "jsonschema", specifier = ">=4.20.0" },
     { name = "openapi-spec-validator", specifier = ">=0.7.0" },

@@ -2230,3 +2230,26 @@ async def test_native_interruption_releases_blocked_callbacks() -> None:
     assert len(results) == 1
     assert results[0].content.startswith("[aborted]")
     assert not any(isinstance(event, ToolCalled) for event in events)
+
+
+async def test_historical_system_information_results_are_replaced_in_prompts() -> None:
+    from aodev_core.loop import SYSTEM_INFORMATION_PLACEHOLDER
+
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
+    store = FakeStore()
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session = await store.create(agent)
+    stored = ToolMessage(
+        id="tool-1",
+        tool_call_id="call-1",
+        content=(TextPart("previous inspection payload"),),
+        author=builtin_tool_author("system_list"),
+    )
+    await store.append(session.id, [stored])
+    loop = build_loop(backend, store=store)
+
+    assert [event async for event in loop.run(agent, session.id, user_input="next")]
+    prompt_texts = [message.text for message in backend.requests[0].messages]
+    assert SYSTEM_INFORMATION_PLACEHOLDER in prompt_texts
+    assert "previous inspection payload" not in prompt_texts
+    assert (await store.get(session.id)).messages[0].text == "previous inspection payload"

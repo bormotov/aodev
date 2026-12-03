@@ -70,6 +70,10 @@
       "type": ["boolean", "null"],
       "description": "Requires agent-memory-save-events. Null or omission inherits the system default."
     },
+    "system_information_enabled": {
+      "type": "boolean",
+      "description": "Requires agent-system-information. Omission defaults to false."
+    },
     "memory_tools": {
       "type": "array",
       "uniqueItems": true,

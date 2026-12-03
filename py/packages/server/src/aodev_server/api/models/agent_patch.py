@@ -89,6 +89,12 @@ class AgentPatch(BaseModel):
             "ride."
         ),
     )
+    system_information_enabled: bool | None = Field(
+        None,
+        description=(
+            "Requires agent-system-information. Omission preserves the setting. Null is rejected."
+        ),
+    )
     memory_tools: list[MemoryTool] | None = Field(
         None,
         description=(

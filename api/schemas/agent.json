@@ -77,6 +77,10 @@
       "type": ["boolean", "null"],
       "description": "Agent override for event-triggered memory saving. Null inherits the system default. Present when agent-memory-save-events is advertised."
     },
+    "system_information_enabled": {
+      "type": "boolean",
+      "description": "Whether the read-only, session-scoped system information tools are enabled. Present when agent-system-information is advertised."
+    },
     "memory_tools": {
       "type": "array",
       "uniqueItems": true,

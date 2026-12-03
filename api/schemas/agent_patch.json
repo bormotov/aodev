@@ -63,6 +63,10 @@
       "type": ["boolean", "null"],
       "description": "Requires agent-memory-save-events. Null inherits the system default. Omission preserves the override."
     },
+    "system_information_enabled": {
+      "type": "boolean",
+      "description": "Requires agent-system-information. Omission preserves the setting. Null is rejected."
+    },
     "memory_tools": {
       "type": "array",
       "uniqueItems": true,

@@ -31,6 +31,7 @@ from aodev_core.domain import (
     SkillContext,
     TextPart,
     ToolMessage,
+    ToolMode,
     Turn,
     UserMessage,
 )
@@ -78,6 +79,7 @@ from aodev_server.config import ServerSettings
 from aodev_server.integrations import IntegrationService
 from aodev_server.projects import project_workspace_roots, session_skill_context
 from aodev_server.skill_discovery import resolve_skill_context
+from aodev_server.system_tools import CombinedToolRegistry
 
 AGENT_ID = "agent-1"
 AGENT_NAME = "aodev"
@@ -209,6 +211,7 @@ class TurnRunner:
         write_enabled: bool = False,
         repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
         repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
+        system_information_factory=None,
         clock,
         ids,
         settings: ServerSettings,
@@ -236,6 +239,7 @@ class TurnRunner:
         self._write_enabled = write_enabled
         self._repetition_min_fragment_length = repetition_min_fragment_length
         self._repetition_repeat_count = repetition_repeat_count
+        self._system_information_factory = system_information_factory
         self._clock = clock
         self._ids = ids
         self._settings = settings
@@ -556,6 +560,16 @@ class TurnRunner:
                     and ask_user_available(_HUMAN_INPUT, backend.capabilities.tool_mode)
                 ),
             )
+            if (
+                self._system_information_factory is not None
+                and agent.system_information_enabled
+                and backend.capabilities.tool_mode is not ToolMode.none
+            ):
+                extra = await self._system_information_factory.tools(
+                    session, agent, context, backend
+                )
+                if extra:
+                    tools = CombinedToolRegistry(tools, extra)
             loop = AgentLoop(
                 backend=backend,
                 sessions=self._store,
