@@ -28,6 +28,13 @@ import { ConfirmDialog, Menu } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
+import {
+  changePlanScope,
+  supportsChangePlanReview,
+  useChangePlanApi,
+  usePendingChangePlans,
+} from "../changePlans/queries";
+import { SessionChangePlans } from "../changePlans/SessionChangePlans";
 import type { ConnectionInfo } from "../connection/Connection";
 import { useProject } from "../projects/useProjects";
 import {
@@ -741,6 +748,9 @@ export function Chat({
     [connection, onUnauthorized],
   );
   const cache = useQueryClient();
+  const planApi = useChangePlanApi(connection, onUnauthorized);
+  const pendingChangePlans = usePendingChangePlans(planApi, connection);
+  const changePlanSectionRef = useRef<HTMLElement>(null);
   const [input, setInput] = useState("");
   const [backend, setBackend] = useState("");
   const [turnId, setTurnId] = useState("");
@@ -1020,6 +1030,9 @@ export function Chat({
   const shown = messages.data || [];
   const persistedIds = new Set(shown.map((message) => message.id));
   const sessionData = session.data;
+  const hasPendingChangePlan =
+    supportsChangePlanReview(connection) &&
+    pendingChangePlans.data?.some((plan) => plan.session_id === sessionId);
   const backendId = sessionData?.agent?.backend_id;
   const agentParticipant = sessionData?.participants?.find(
     (participant) =>
@@ -1211,6 +1224,15 @@ export function Chat({
           <span>{formatMessageCount(sessionData.message_count)}</span>
           <span>{formatLastActivity(sessionData.updated_at)}</span>
         </>
+      )}
+      {sessionData && hasPendingChangePlan && (
+        <button
+          type="button"
+          className="chip pending-plan-chip"
+          onClick={() => changePlanSectionRef.current?.focus()}
+        >
+          {ui.pendingChangePlan}
+        </button>
       )}
       <Menu.Root>
         <Menu.Trigger asChild>
@@ -1427,6 +1449,17 @@ export function Chat({
       {waitingForUser && (
         <output className="waiting-for-user">{ui.waitingForUser}</output>
       )}
+      {supportsChangePlanReview(connection) && pendingChangePlans.isError && (
+        <p role="alert">
+          {ui.loadPendingChangePlansError}{" "}
+          <button
+            type="button"
+            onClick={() => void pendingChangePlans.refetch()}
+          >
+            {ui.retry}
+          </button>
+        </p>
+      )}
       <div className="transcript">
         {messages.isError && (
           <p role="alert">
@@ -1589,6 +1622,24 @@ export function Chat({
           </p>
         )}
         {draft.terminal?.status === "cancelled" && <p>{ui.cancelled}</p>}
+        {sessionData && supportsChangePlanReview(connection) && (
+          <SessionChangePlans
+            key={`${changePlanScope(connection)}/${sessionId}`}
+            api={planApi}
+            connection={connection}
+            sessionId={sessionId}
+            pending={pendingChangePlans.data}
+            participantLabels={
+              new Map(
+                sessionData.participants
+                  ?.filter((participant) => participant.kind === "agent")
+                  .map((participant) => [participant.id, participant.label]),
+              )
+            }
+            onUnauthorized={onUnauthorized}
+            sectionRef={changePlanSectionRef}
+          />
+        )}
       </div>
     </Page>
   );

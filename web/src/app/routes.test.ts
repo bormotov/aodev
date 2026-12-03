@@ -11,6 +11,8 @@ it.each([
   ["#/agents", { name: "agents" }],
   ["#/skills", { name: "skills" }],
   ["#/projects", { name: "projects" }],
+  ["#/change-plans", { name: "change-plans" }],
+  ["#/change-plans/plan%2D1", { name: "change-plan", planId: "plan-1" }],
   ["#/integrations", { name: "integrations" }],
   ["#/system", { name: "system" }],
   ["#/system#backends", { name: "system", section: "backends" }],
@@ -29,6 +31,8 @@ it.each([
   "#/sessions/not%20an%20id",
   "#/system/backends/",
   "#/system/backends/a/b",
+  "#/change-plans/a/b",
+  "#/change-plans/a%20b",
 ])("treats %s as not found", (hash) => {
   expect(resolveRoute(hash).name).toBe("not-found");
 });
@@ -43,6 +47,8 @@ it("keeps the route table and href builder in sync", () => {
       "agents",
       "skills",
       "projects",
+      "change-plans",
+      "change-plan",
       "integrations",
       "system",
       "backend",
@@ -55,6 +61,8 @@ it.each([
   [{ name: "new" } as const, "#/new"],
   [{ name: "agents" } as const, "#/agents"],
   [{ name: "skills" } as const, "#/skills"],
+  [{ name: "change-plans" } as const, "#/change-plans"],
+  [{ name: "change-plan", planId: "plan-1" } as const, "#/change-plans/plan-1"],
   [{ name: "projects" } as const, "#/projects"],
   [{ name: "integrations" } as const, "#/integrations"],
   [{ name: "session", sessionId: "a b" } as const, "#/sessions/a%20b"],
@@ -76,7 +84,9 @@ it("round-trips every canonical href", () => {
         ? ({ name: "session", sessionId: "s-1" } as const)
         : definition.name === "backend"
           ? ({ name: "backend", backendId: "b-1" } as const)
-          : ({ name: definition.name } as const);
+          : definition.name === "change-plan"
+            ? ({ name: "change-plan", planId: "plan-1" } as const)
+            : ({ name: definition.name } as const);
     expect(resolveRoute(routeHref(sample))).toEqual(sample);
   }
 });

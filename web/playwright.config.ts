@@ -34,6 +34,8 @@ export default defineConfig({
       CONFORMANCE_TOKEN: "e2e-secret",
       AODEV_SERVER_WEB_DIR: "web/dist",
       AODEV_LOG_LEVEL: "WARNING",
+      // The authorized deterministic proposer the change-plan review spec needs.
+      AODEV_E2E_CHANGE_PLANS: "1",
     },
   },
 });

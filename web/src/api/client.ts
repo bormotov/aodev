@@ -63,27 +63,26 @@ export function createApi(
   baseUrl: string,
   token: string,
   onUnauthorized: () => void,
+  { reportStatus = true } = {},
 ) {
   const headers: Record<string, string> = token
     ? { Authorization: `Bearer ${token}` }
     : {};
   const fetchApi: typeof fetch = async (request, init) => {
-    requestStarted();
+    if (reportStatus) requestStarted();
     try {
       const response = await fetch(request, init);
-      if (response.status === 401) {
+      const signal = request instanceof Request ? request.signal : init?.signal;
+      if (response.status === 401 && !signal?.aborted) {
         onUnauthorized();
-        requestFailed();
-        return response;
       }
-      if (!response.ok) {
-        requestFailed();
-        return response;
+      if (reportStatus) {
+        if (response.ok) requestSucceeded();
+        else requestFailed();
       }
-      requestSucceeded();
       return response;
     } catch (e) {
-      requestFailed();
+      if (reportStatus) requestFailed();
       throw e;
     }
   };

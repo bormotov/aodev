@@ -256,12 +256,14 @@ class ChangePlanStore(Protocol):
     async def list_change_plans_page(
         self,
         reviewer_id: str,
-        status: ChangePlanStatus,
+        status: ChangePlanStatus | None,
         *,
         session_id: str | None = None,
         limit: int = 50,
         cursor: str | None = None,
-    ) -> Page[ChangePlanMetadata]: ...
+    ) -> Page[ChangePlanMetadata]:
+        """Page plan metadata. A null status includes all states within a session."""
+        ...
 
     async def get_change_plan(self, plan_id: str, reviewer_id: str) -> ChangePlanDetail | None: ...
 

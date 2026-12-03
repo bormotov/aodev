@@ -7,10 +7,11 @@ export interface StreamOptions {
   token: string;
   signal: AbortSignal;
   onFrame: (frame: SSEFrame) => boolean;
+  onOpen?: () => void;
   /**
    * Called when replay fails with `410 events_expired`. Returning
-   * `"reconnect"` reopens the stream without the expired cursor so the server
-   * replays from its start; anything else stops the stream.
+   * `"reconnect"` reopens the stream without the expired cursor. Anything else
+   * stops the stream.
    */
   onExpired: () => Promise<"reconnect" | "stop" | undefined>;
   onUnauthorized: () => void;
@@ -34,7 +35,7 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-export async function streamTurn(options: StreamOptions): Promise<void> {
+export async function streamEvents(options: StreamOptions): Promise<void> {
   let lastId = "";
   let attempt = 0;
   while (!options.signal.aborted) {
@@ -46,6 +47,7 @@ export async function streamTurn(options: StreamOptions): Promise<void> {
         headers,
         signal: options.signal,
       });
+      if (options.signal.aborted) return;
       if (response.status === 401) {
         options.onUnauthorized();
         return;
@@ -53,8 +55,6 @@ export async function streamTurn(options: StreamOptions): Promise<void> {
       if (response.status === 410) {
         const action = await options.onExpired();
         if (action === "reconnect") {
-          // Reopen without the expired cursor: the server replays from the
-          // start of its retained log.
           lastId = "";
           attempt = 0;
           continue;
@@ -66,9 +66,10 @@ export async function streamTurn(options: StreamOptions): Promise<void> {
       const parser = new SSEParser();
       const reader = response.body.getReader();
       try {
-        while (true) {
+        options.onOpen?.();
+        while (!options.signal.aborted) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done || options.signal.aborted) break;
           for (const frame of parser.push(value)) {
             const terminal = options.onFrame(frame);
             if (frame.id) lastId = frame.id;
@@ -92,6 +93,7 @@ export async function streamTurn(options: StreamOptions): Promise<void> {
         return;
       }
     }
+    if (options.signal.aborted) return;
     options.onDisconnect();
     try {
       await wait(retryDelay(attempt++), options.signal);
@@ -100,3 +102,5 @@ export async function streamTurn(options: StreamOptions): Promise<void> {
     }
   }
 }
+
+export { streamEvents as streamTurn };

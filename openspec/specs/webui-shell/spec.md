@@ -22,7 +22,7 @@ The page header SHALL contain the page title, breadcrumbs for nested pages and a
 - **AND** the app-name header remains compact
 
 ### Requirement: Responsive navigation
-The authenticated shell SHALL place capability-dependent Agents, Skills, and Projects links in that order in the top navigation bar alongside the System link. Integrations SHALL be accessible through System. System and Sign out SHALL be aligned at the right side of that bar. The sidebar SHALL be dedicated to conversation navigation, offering New chat first, followed by the Sessions heading, the session text filter, and then the existing session links and list. When available, the project filter SHALL remain in the sidebar after the session text filter. The sidebar collapsed state SHALL persist on wide screens. On narrow screens the sidebar SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
+The authenticated shell SHALL place capability-dependent Agents, Skills, and Projects links in that order in the top navigation bar alongside the System link. When the server advertises `change-plan-review`, the shell SHALL offer an Applied change plans link after the available Agents, Skills, and Projects links. Integrations SHALL be accessible through System. System and Sign out SHALL be aligned at the right side of that bar. The sidebar SHALL be dedicated to conversation navigation, offering New chat first, followed by the Sessions heading, the session text filter, and then the existing session links and list. When available, the project filter SHALL remain in the sidebar after the session text filter. The sidebar collapsed state SHALL persist on wide screens. On narrow screens the sidebar SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
 
 #### Scenario: Desktop navigation placement
 - **WHEN** an authenticated user views the application on a wide screen
@@ -60,6 +60,11 @@ The authenticated shell SHALL place capability-dependent Agents, Skills, and Pro
 
 - **WHEN** a user selects Projects in the narrow-screen drawer on a server with project support
 - **THEN** the drawer closes and focus moves to the Projects page title
+
+#### Scenario: Navigate to applied plan history
+- **WHEN** a reviewer selects Applied change plans in the top navigation or drawer
+- **THEN** the history opens and focus moves to its title
+- **AND** when the server omits `change-plan-review` the link is hidden
 
 ### Requirement: Compact sidebar layout
 The expanded desktop sidebar SHALL default to 260 CSS pixels. It SHALL show a compact primary New chat link, a Sessions heading, an accessible session filter with a visible placeholder, and then the existing session links and grouped sessions. When projects are available, the project filter SHALL appear after the session text filter. Sticky date headings and distinguishable active, hovered, and focused session states SHALL remain available.
@@ -113,7 +118,7 @@ A non-authentication failure of the landing lookup SHALL open the new-chat page 
 - **THEN** New chat remains usable when the server supports agents and retry repeats the lookup
 
 ### Requirement: Hash routes
-The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `#/projects`, `#/system`, `#/system#<tab>` and `#/system/backends/<id>` through a shared route table and render unknown routes inside the authenticated shell. Reloading a route SHALL retain that destination. The legacy `#/integrations` route SHALL replace its history entry with `#/system#integrations`. A System route with an unknown or unavailable tab SHALL display the default System tab.
+The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `#/projects`, `#/system`, `#/system#<tab>` and `#/system/backends/<id>` through a shared route table as well as `#/change-plans` and `#/change-plans/<id>`, and render unknown routes inside the authenticated shell. Reloading a route SHALL retain that destination. The legacy `#/integrations` route SHALL replace its history entry with `#/system#integrations`. A System route with an unknown or unavailable tab SHALL display the default System tab.
 
 #### Scenario: Unknown route
 - **WHEN** an authenticated user opens an unrecognized hash route
@@ -149,6 +154,11 @@ The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `
 - **WHEN** an authenticated user opens `#/integrations`
 - **THEN** the browser shows `#/system#integrations` and System opens with Integrations selected if available
 - **AND** Back returns to the preceding history entry
+
+#### Scenario: Open or reload an applied plan detail
+- **WHEN** an authenticated user opens or reloads `#/change-plans/<id>`
+- **THEN** a supporting server's applied plan detail or its error state opens inside the shell
+- **AND** on a server without enhanced plan review the shell shows an unavailable state and issues no plan request
 
 ### Requirement: Filter the session sidebar by project
 

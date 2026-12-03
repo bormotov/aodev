@@ -37,6 +37,14 @@ def proposer(plans_api: httpx.Client) -> dict:
     return assert_json(plans_api.get(f"/agents/{agent_id}"), 200, "agent")
 
 
+@pytest.fixture
+def review_api(plans_api: httpx.Client) -> httpx.Client:
+    info = assert_json(plans_api.get("/info"), 200, "info")
+    if "change-plan-review" not in info["capabilities"]:
+        pytest.skip("implementation does not advertise change-plan-review")
+    return plans_api
+
+
 def session_plans(session_id: str) -> str:
     return f"/sessions/{session_id}/change-plans"
 
@@ -331,3 +339,113 @@ def test_live_and_replayed_session_events(plans_api: httpx.Client, proposer: dic
         == 4
     )
     assert list_plans(client, session_plans(session_id)) == []
+
+
+def test_review_projection_preview_and_apply(review_api: httpx.Client, proposer: dict) -> None:
+    client = review_api
+    session_id = create_session(client, agent_id=proposer["id"])["id"]
+    nonce = uuid4().hex
+    early = skill_item("early", f"Early {nonce}")
+    late = skill_item("late", f"Late {nonce}")
+    helper = {
+        "key": "helper",
+        "kind": "agent",
+        "name": f"Helper {nonce}",
+        "workspace": None,
+        "backend_id": proposer["backend_id"],
+        "system_prompt": "<p>Use the guide.</p>",
+        "skills": [{"kind": "item", "key": "early"}],
+    }
+    plan = submit(client, session_id, [helper, early, late])
+    occupied = create_skill(client, name=early["name"], body="Preserve this")
+    path = plan_path(plan)
+    try:
+        detail = assert_json(client.get(path), 200, "change_plan_detail")
+        assert detail["proposed_items"] == [
+            {**helper, "model": None},
+            {**early, "description": ""},
+            {**late, "description": ""},
+        ]
+        assert detail["conflict_preview"] == [
+            {"key": "helper", "state": "skipped_dependency", "missing_dependencies": ["early"]},
+            {"key": "early", "state": "conflict", "reason": "skill_name_conflict"},
+            {"key": "late", "state": "no_conflict_detected"},
+        ]
+        assert detail["status"] == "pending_review"
+        assert not {"approver_id", "items"} & detail.keys()
+        assert assert_json(client.get(path), 200, "change_plan_detail") == detail
+        assert list_plans(client, session_plans(session_id)) == [plan]
+        assert assert_json(client.get(f"/skills/{occupied['id']}"), 200, "skill") == occupied
+
+        if auth_headers():
+            unauthorized = {"Authorization": f"Bearer invalid-{nonce}"}
+            for resource in (path, session_plans(session_id)):
+                assert_problem(client.get(resource, headers=unauthorized), 401, "unauthorized")
+        late_collision = create_skill(client, name=late["name"], body="Preserve this too")
+        try:
+            applied = assert_json(client.post(f"{path}/apply"), 200, "change_plan_detail")
+            assert applied["proposed_items"] == detail["proposed_items"]
+            assert "conflict_preview" not in applied
+            assert [(item["key"], item["state"]) for item in applied["items"]] == [
+                ("helper", "skipped_dependency"),
+                ("early", "conflict"),
+                ("late", "conflict"),
+            ]
+            assert (
+                assert_json(client.get(f"/skills/{late_collision['id']}"), 200, "skill")
+                == late_collision
+            )
+        finally:
+            assert client.delete(f"/skills/{late_collision['id']}").status_code == 204
+    finally:
+        assert client.delete(f"/skills/{occupied['id']}").status_code == 204
+
+
+def test_review_session_history_and_cursor_binding(
+    review_api: httpx.Client, proposer: dict
+) -> None:
+    client = review_api
+    session_id = create_session(client, agent_id=proposer["id"])["id"]
+    other_id = create_session(client, agent_id=proposer["id"])["id"]
+    nonce = uuid4().hex
+    applied = submit(client, session_id, [skill_item("applied", f"Applied {nonce}")])
+    result = assert_json(client.post(f"{plan_path(applied)}/apply"), 200, "change_plan_detail")
+    resource_id = result["items"][0]["resource_id"]
+    declined = submit(client, session_id, [skill_item("declined", f"Declined {nonce}")])
+    declined_path = plan_path(declined)
+    before = assert_json(client.get(declined_path), 200, "change_plan_detail")
+    decision = assert_json(client.post(f"{declined_path}/decline"), 200, "change_plan_detail")
+    assert decision["proposed_items"] == before["proposed_items"]
+    assert "conflict_preview" not in decision
+    pending = submit(client, session_id, [skill_item("pending", f"Pending {nonce}")])
+
+    path = session_plans(session_id)
+    try:
+        assert list_plans(client, path) == [pending]
+        assert [item["id"] for item in list_plans(client, path, status="applied")] == [
+            applied["id"]
+        ]
+        assert [
+            (item["id"], item["status"]) for item in list_plans(client, path, status="all", limit=1)
+        ] == [
+            (pending["id"], "pending_review"),
+            (declined["id"], "declined"),
+            (applied["id"], "applied"),
+        ]
+        page = assert_json(
+            client.get(path, params={"status": "all", "limit": 1}), 200, "change_plan_page"
+        )
+        cursor = page["next_cursor"]
+        assert cursor
+        assert_problem(client.get(path, params={"cursor": cursor}), 400, "validation_error")
+        assert_problem(
+            client.get(session_plans(other_id), params={"status": "all", "cursor": cursor}),
+            400,
+            "validation_error",
+        )
+        assert_problem(
+            client.get("/change-plans", params={"status": "all"}), 400, "validation_error"
+        )
+    finally:
+        assert_json(client.post(f"{plan_path(pending)}/decline"), 200, "change_plan_detail")
+        assert client.delete(f"/skills/{resource_id}").status_code == 204

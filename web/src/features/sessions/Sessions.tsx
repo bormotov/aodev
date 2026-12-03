@@ -6,6 +6,11 @@ import { ConfirmDialog, Menu } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
+import {
+  supportsChangePlanReview,
+  useChangePlanApi,
+  usePendingChangePlans,
+} from "../changePlans/queries";
 import type { ConnectionInfo } from "../connection/Connection";
 import { projectWorkspaceId, useProjects } from "../projects/useProjects";
 import {
@@ -26,13 +31,15 @@ const groupLabel: Record<SessionGroupKey, string> = {
   older: ui.groupOlder,
 };
 
-function sessionAccessibleName(item: {
-  id: string;
-  title: string;
-  message_count: number;
-  updated_at: string;
-  waiting_for_user?: boolean;
-}): string {
+function sessionAccessibleName(
+  item: {
+    title: string;
+    message_count: number;
+    updated_at: string;
+    waiting_for_user?: boolean;
+  },
+  hasPendingPlan: boolean,
+): string {
   const parts = [
     item.title || ui.untitled,
     formatMessageCount(item.message_count),
@@ -41,6 +48,7 @@ function sessionAccessibleName(item: {
     ? ui.waitingForUserLabel
     : formatLastActivity(item.updated_at);
   if (activity) parts.push(activity);
+  if (hasPendingPlan) parts.push(ui.pendingChangePlan);
   return parts.join(", ");
 }
 
@@ -72,6 +80,13 @@ export function Sessions({
 }) {
   const api = createApi(connection.baseUrl, connection.token, onUnauthorized);
   const client = useQueryClient();
+  const planApi = useChangePlanApi(connection, onUnauthorized);
+  const pendingPlans = usePendingChangePlans(planApi, connection, true);
+  const pendingSessionIds = new Set(
+    supportsChangePlanReview(connection)
+      ? pendingPlans.data?.map((plan) => plan.session_id)
+      : undefined,
+  );
   const [filter, setFilter] = useState("");
   const [projectSelection, setProjectSelection] = useState<{
     workspaceId: string | null;
@@ -245,6 +260,14 @@ export function Sessions({
           </Button>
         </p>
       )}
+      {supportsChangePlanReview(connection) && pendingPlans.isError && (
+        <p role="alert">
+          {ui.loadPendingChangePlansError}{" "}
+          <Button size="sm" onClick={() => void pendingPlans.refetch()}>
+            {ui.retry}
+          </Button>
+        </p>
+      )}
       {!sessions.isPending && !sessions.isError && loaded.length === 0 && (
         <EmptyState title={ui.noSessions} headingLevel={3} />
       )}
@@ -265,14 +288,27 @@ export function Sessions({
                     href={routeHref({ name: "session", sessionId: item.id })}
                     className="session-open"
                     aria-current={selected === item.id ? "page" : undefined}
-                    aria-label={sessionAccessibleName(item)}
+                    aria-label={sessionAccessibleName(
+                      item,
+                      pendingSessionIds.has(item.id),
+                    )}
                     onClick={(event) => {
                       event.preventDefault();
                       onSelect(item.id);
                     }}
                   >
-                    <span className="session-title">
-                      {item.title || ui.dash}
+                    <span className="session-row-heading">
+                      <span className="session-title">
+                        {item.title || ui.dash}
+                      </span>
+                      {pendingSessionIds.has(item.id) && (
+                        <span
+                          className="session-plan-indicator"
+                          aria-hidden="true"
+                        >
+                          {ui.pendingChangePlanShort}
+                        </span>
+                      )}
                     </span>
                     <span className="session-meta">
                       {item.waiting_for_user ? (

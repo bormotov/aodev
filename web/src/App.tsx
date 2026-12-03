@@ -11,6 +11,11 @@ import {
 } from "./app/routes";
 import { Shell } from "./app/Shell";
 import { Agents } from "./features/agents/Agents";
+import {
+  AppliedChangePlan,
+  AppliedChangePlans,
+} from "./features/changePlans/AppliedChangePlans";
+import { supportsChangePlanReview } from "./features/changePlans/queries";
 import { Chat } from "./features/chat/Chat";
 import {
   Connection,
@@ -153,6 +158,7 @@ export function App() {
     client.clear();
     setConnection(null);
   };
+  const changePlanReviewAvailable = supportsChangePlanReview(connection);
   let content: ReactNode;
   switch (route.name) {
     case "not-found":
@@ -221,6 +227,25 @@ export function App() {
       );
       break;
     }
+    case "change-plans":
+    case "change-plan":
+      content = !changePlanReviewAvailable ? (
+        <Page title={ui.appliedChangePlans}>
+          <p>{ui.appliedChangePlansUnavailable}</p>
+        </Page>
+      ) : route.name === "change-plan" ? (
+        <AppliedChangePlan
+          connection={connection}
+          planId={route.planId}
+          onUnauthorized={unauthorized}
+        />
+      ) : (
+        <AppliedChangePlans
+          connection={connection}
+          onUnauthorized={unauthorized}
+        />
+      );
+      break;
     case "system":
     case "integrations": {
       const section =
@@ -268,6 +293,7 @@ export function App() {
       agentsAvailable={connection.capabilities.includes("agents")}
       skillsAvailable={connection.capabilities.includes("skills")}
       projectsAvailable={projectWorkspaceId(connection) !== null}
+      changePlanReviewAvailable={changePlanReviewAvailable}
       sidebar={(closeNavigation) => (
         <Sessions
           connection={connection}

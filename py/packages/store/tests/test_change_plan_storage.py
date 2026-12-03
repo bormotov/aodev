@@ -214,6 +214,40 @@ async def test_change_plan_keyset_scopes_and_orders_by_actual_submission_time(tm
         await store.list_change_plans_page("foreign", pending, cursor=first.cursor)
 
 
+async def test_all_change_plan_states_page_existing_records_after_reopen(tmp_path, decision_plan):
+    path = tmp_path / "session.db"
+    store = SqliteSessionStore(path)
+    plan = decision_plan
+    states = ["pending_review", "applying", "applied", "declined"]
+    for state in (*states, "foreign"):
+        record = replace(
+            plan, id=state, reviewer_id="foreign" if state == "foreign" else plan.reviewer_id
+        )
+        assert await store.create_change_plan(record)
+    for state in ("applying", "applied"):
+        assert await store.record_change_plan_approval(
+            ChangePlanApproval(state, plan.reviewer_id, plan.created_at)
+        )
+    assert await store.append_change_plan_item(
+        PlanJournalEntry("applied", "item", 0, PlanItemState.CREATED, '{"resource_id":"new"}')
+    )
+    assert await store.finalize_change_plan("applied", plan.reviewer_id)
+    assert await store.decline_change_plan("declined", plan.reviewer_id)
+
+    reopened = SqliteSessionStore(path)
+    filters = {"session_id": plan.session_id, "limit": 2}
+    first = await reopened.list_change_plans_page(plan.reviewer_id, None, **filters)
+    assert first.cursor is not None
+    second = await reopened.list_change_plans_page(
+        plan.reviewer_id, None, cursor=first.cursor, **filters
+    )
+    combined = [(item.id, item.status) for item in (*first.items, *second.items)]
+    assert combined == [(state, ChangePlanStatus(state)) for state in sorted(states, reverse=True)]
+    assert second.cursor is None
+    with pytest.raises(ValueError, match="all change plan statuses require a session"):
+        await reopened.list_change_plans_page(plan.reviewer_id, None)
+
+
 @pytest.fixture
 def decision_plan() -> PendingChangePlan:
     return PendingChangePlan(

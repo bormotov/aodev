@@ -2,6 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import info from "../../../api/examples/info.example.json";
 import problem from "../../../api/examples/problem.example.json";
 import {
+  __resetRequestStatusForTesting,
+  readRequestStatus,
+} from "../features/connection/requestStatus";
+import {
   apiBaseUrl,
   compatible,
   createApi,
@@ -52,6 +56,31 @@ describe("API boundary", () => {
       "/sessions",
     );
     expect(unauthorized).toHaveBeenCalledOnce();
+  });
+  it("keeps background read errors local while honoring active 401 responses", async () => {
+    __resetRequestStatusForTesting();
+    const unauthorized = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(null, { status: 500 }))
+        .mockResolvedValueOnce(new Response(null, { status: 401 }))
+        .mockResolvedValueOnce(new Response(null, { status: 401 })),
+    );
+    const api = createApi("https://example.test/v1", "token", unauthorized, {
+      reportStatus: false,
+    });
+    await api.GET("/change-plans");
+    expect(readRequestStatus()).toBe("unknown");
+    const canceled = new AbortController();
+    const detached = api.GET("/change-plans", { signal: canceled.signal });
+    canceled.abort();
+    await detached;
+    expect(unauthorized).not.toHaveBeenCalled();
+    await api.GET("/change-plans");
+    expect(unauthorized).toHaveBeenCalledOnce();
+    expect(readRequestStatus()).toBe("unknown");
   });
   it("allows a network failure to be retried explicitly", async () => {
     const request = vi

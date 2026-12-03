@@ -15,6 +15,11 @@ Usage::
     AODEV_CONFORMANCE_CONFIG_SEED=1 uv run python scripts/conformance_py.py
     CONFORMANCE_BASE_URL=http://127.0.0.1:9000/v1 uv run python scripts/conformance_py.py
 
+``AODEV_E2E_CHANGE_PLANS=1`` adds the authorized deterministic proposer (the
+``plan-proposer`` Agent, its host-managed creation grant and the
+``plan-fixture`` backend) to ``--serve-authenticated``, which the WebUI
+end-to-end suite uses to review live change plans in the browser.
+
 ``AODEV_CONFORMANCE_CONFIG_SEED=1`` runs the tolerate-and-seed checks against a
 disposable regular server whose managed file carries a missing supported kind
 and opaque entries. The launcher orchestrates the startup and the restart
@@ -315,6 +320,81 @@ def _reflection_fixture() -> Iterator[str]:
             thread.join()
 
 
+# Test-deployment convention from ``api/conformance/README.md``: a user message
+# that starts with this prefix carries the complete plan JSON object.
+PLAN_FIXTURE_PREFIX = "/change-plan-fixture "
+PLAN_PROPOSER_ID = "plan-proposer"
+PLAN_FIXTURE_BACKEND_ID = "plan-fixture"
+
+
+def _change_plan_fixture_backend():
+    """Build the deterministic proposer backend for browser plan review checks.
+
+    The first completion of a turn whose user message starts with
+    ``/change-plan-fixture `` calls ``submit_change_plan`` once with the parsed
+    object; the completion that carries the tool result finishes the turn with a
+    short reply. Every other message gets that reply directly.
+    """
+    from aodev_core.domain import (
+        BackendStatus,
+        Capabilities,
+        Done,
+        TextDelta,
+        ToolCall,
+        ToolCallChunk,
+        ToolMode,
+    )
+
+    class ChangePlanFixtureBackend:
+        """Deterministic tool-capable backend that proposes stored plans."""
+
+        capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
+        def __init__(self, backend_id: str = PLAN_FIXTURE_BACKEND_ID) -> None:
+            self.backend_id = backend_id
+
+        async def stream(self, request):
+            last = request.messages[-1] if request.messages else None
+            text = last.text if last is not None and last.role == "user" else ""
+            if text.startswith(PLAN_FIXTURE_PREFIX):
+                arguments = json.loads(text[len(PLAN_FIXTURE_PREFIX) :])
+                yield ToolCallChunk(
+                    ToolCall(
+                        id="plan-fixture-call-1",
+                        name="submit_change_plan",
+                        arguments=arguments,
+                    )
+                )
+            else:
+                yield TextDelta("Plan submitted for review.")
+            yield Done(model="plan-fixture-1", finish_reason="stop")
+
+        async def check(self, load: bool = False) -> BackendStatus:
+            return BackendStatus(ok=True, detail="change plan fixture backend is ready")
+
+        async def aclose(self) -> None: ...
+
+    return ChangePlanFixtureBackend()
+
+
+async def _seed_plan_proposer(store, parent: Path) -> None:
+    """Provision the authorized global proposer the browser plan checks review."""
+    from aodev_core.domain import Agent
+    from aodev_core.errors import AgentNotFound
+
+    try:
+        await store.get_agent(PLAN_PROPOSER_ID)
+    except AgentNotFound:
+        await store.create_agent(
+            Agent(
+                PLAN_PROPOSER_ID,
+                "Plan proposer",
+                backend_id=PLAN_FIXTURE_BACKEND_ID,
+                change_plans_enabled=True,
+            )
+        )
+
+
 def _wait_for_server(
     base_url: str, timeout: float = 30.0, *, process: subprocess.Popen | None = None
 ) -> None:
@@ -407,6 +487,24 @@ def _serve_authenticated() -> None:
     system_config = None
     system_config_sources = None
     managed_config_store = None
+    change_plan_settings = None
+    if os.environ.get("AODEV_E2E_CHANGE_PLANS") == "1":
+        from aodev_server.change_plan_config import ChangePlanSettings
+
+        # Browser review checks need an authorized deterministic proposer: a
+        # global Agent opted in to plan submission, the host-managed creation
+        # grant, and a tool-capable backend that submits the requested plan.
+        workspace_parent = Path(data_dir) / "plan-workspaces"
+        workspace_parent.mkdir(parents=True, exist_ok=True)
+        asyncio.run(_seed_plan_proposer(store, workspace_parent))
+        backends[PLAN_FIXTURE_BACKEND_ID] = _change_plan_fixture_backend()
+        backend_configs[PLAN_FIXTURE_BACKEND_ID] = BackendConfig(
+            id=PLAN_FIXTURE_BACKEND_ID, kind="stub"
+        )
+        change_plan_settings = ChangePlanSettings(
+            workspace_parent=workspace_parent,
+            global_proposer_ids=frozenset({PLAN_PROPOSER_ID}),
+        )
     if os.environ.get("CONFORMANCE_CONFIG_WRITE") == "1":
         from aodev_server.managed_config import resolve_and_save_configuration
         from aodev_server.managed_store import ManagedConfigurationStore
@@ -441,6 +539,7 @@ def _serve_authenticated() -> None:
         integrations=conformance_integrations(
             store, IntegrationCredentials(Path(data_dir) / "conformance.db.integration-key")
         ),
+        change_plan_settings=change_plan_settings,
         memory_obj=memory,
         memory_tools_enabled=False,
         system_information_enabled=False,

@@ -37,6 +37,7 @@ from aodev_core.protocols import (
 from aodev_server.change_plan_application import (
     ApplicationRequest,
     ChangePlanApplication,
+    ChangePlanPreviewItem,
     ChangePlanReport,
 )
 from aodev_server.change_plan_config import ChangePlanSettings
@@ -197,6 +198,18 @@ class ChangePlanService:
     def review_text(plan: PendingChangePlan) -> str:
         """Render the stored immutable payload as an inert plain-text projection."""
         return ChangePlan.parse(json.loads(plan.payload_json)).review_text()
+
+    async def preview(
+        self, stored: PendingChangePlan, plan: ChangePlan, request: ApplicationRequest
+    ) -> list[ChangePlanPreviewItem]:
+        """Read advisory conflicts using the same scope rules as application."""
+        application = ChangePlanApplication(
+            store=self._store,
+            settings=self._settings,
+            clock=self._clock,
+            plan_id=stored.id,
+        )
+        return await application.preview(plan, request)
 
     async def approve(
         self, plan_id: str, *, session_id: str, reviewer_id: str

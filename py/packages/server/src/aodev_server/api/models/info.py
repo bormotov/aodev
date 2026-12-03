@@ -37,6 +37,7 @@ class Capability(Enum):
     stream_repetition_detection = "stream-repetition-detection"
     openrouter_backend = "openrouter-backend"
     change_plans = "change-plans"
+    change_plan_review = "change-plan-review"
 
 
 class Info(BaseModel):
@@ -83,7 +84,11 @@ class Info(BaseModel):
             "any OpenRouter backend is config"
             "ured. Change-plans enables chang"
             "e plan review, decisions, audit "
-            "reads, and session events."
+            "reads, and session events. Chang"
+            "e-plan-review adds structured pr"
+            "oposals, advisory conflict previ"
+            "ews, and full session plan histo"
+            "ry."
         ),
     )
     active_workspace_id: str | None = Field(

@@ -1,20 +1,42 @@
 {
-  "id": "plan-51a",
+  "id": "plan-51b",
   "session_id": "sess-9f2c",
   "turn_id": "turn-3d8e",
   "proposer_id": "agent-12",
   "created_at": "2026-11-11T15:35:00Z",
   "validation_state": "validated",
-  "status": "applied",
-  "summary": "Create managed Skill: Project guide",
-  "approver_id": "local-human",
-  "approved_at": "2026-11-11T15:37:00Z",
-  "items": [
+  "status": "pending_review",
+  "summary": "Create workspace Studio and its Drafts project.",
+  "proposed_items": [
     {
-      "key": "guide",
-      "kind": "skill",
-      "state": "created",
-      "resource_id": "skill-51a"
+      "key": "studio",
+      "kind": "workspace",
+      "name": "Studio",
+      "directory": "studio"
+    },
+    {
+      "key": "drafts",
+      "kind": "project",
+      "name": "Drafts",
+      "workspace": {
+        "kind": "item",
+        "key": "studio"
+      },
+      "directory": null
+    }
+  ],
+  "conflict_preview": [
+    {
+      "key": "studio",
+      "state": "conflict",
+      "reason": "directory_exists"
+    },
+    {
+      "key": "drafts",
+      "state": "skipped_dependency",
+      "missing_dependencies": [
+        "studio"
+      ]
     }
   ]
 }

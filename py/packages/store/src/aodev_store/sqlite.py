@@ -1647,7 +1647,7 @@ class SqliteSessionStore:
     async def list_change_plans_page(
         self,
         reviewer_id: str,
-        status: ChangePlanStatus,
+        status: ChangePlanStatus | None,
         *,
         session_id: str | None = None,
         limit: int = 50,
@@ -1660,6 +1660,8 @@ class SqliteSessionStore:
         """
         if not 1 <= limit <= 200:
             raise ValueError("change plan page limit must be between 1 and 200")
+        if status is None and session_id is None:
+            raise ValueError("all change plan statuses require a session")
         scope = "reviewer_id = ?"
         identifiers = (reviewer_id,)
         if session_id is not None:
@@ -1667,7 +1669,10 @@ class SqliteSessionStore:
             identifiers += (session_id,)
         async with self._connect() as conn:
             await conn.execute("BEGIN")
-            params: tuple[str | int, ...] = (*identifiers, status)
+            status_filter = "AND status = ?" if status is not None else ""
+            params: tuple[str | int, ...] = (
+                identifiers if status is None else (*identifiers, status)
+            )
             after = ""
             if cursor is not None:
                 anchor_query = await conn.execute(
@@ -1683,7 +1688,7 @@ class SqliteSessionStore:
                 f"""
                 SELECT rowid AS cursor_key, id, session_id, turn_id, proposer_id, created_at, status
                 FROM change_plans
-                WHERE {scope} AND status = ? {after}
+                WHERE {scope} {status_filter} {after}
                 ORDER BY sort_created_at DESC, id DESC LIMIT ?
                 """,
                 (*params, limit + 1),

@@ -15,6 +15,8 @@ export type Route =
   | { name: "agents" }
   | { name: "skills" }
   | { name: "projects" }
+  | { name: "change-plans" }
+  | { name: "change-plan"; planId: string }
   | { name: "integrations" }
   | { name: "system"; section?: string }
   | { name: "backend"; backendId: string }
@@ -78,6 +80,18 @@ export const ROUTE_TABLE: readonly RouteDefinition[] = [
     match: (path) => (path === "/projects" ? { name: "projects" } : null),
   },
   {
+    name: "change-plans",
+    match: (path) =>
+      path === "/change-plans" ? { name: "change-plans" } : null,
+  },
+  {
+    name: "change-plan",
+    match: (path) => {
+      const planId = idAfter(path, "/change-plans/");
+      return planId === null ? null : { name: "change-plan", planId };
+    },
+  },
+  {
     name: "integrations",
     match: (path) =>
       path === "/integrations" ? { name: "integrations" } : null,
@@ -132,6 +146,10 @@ export function routeHref(route: Route): string {
       return "#/skills";
     case "projects":
       return "#/projects";
+    case "change-plans":
+      return "#/change-plans";
+    case "change-plan":
+      return `#/change-plans/${encodeURIComponent(route.planId)}`;
     case "integrations":
       return "#/integrations";
     case "system":

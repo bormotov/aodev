@@ -1079,7 +1079,7 @@ export interface paths {
         };
         /**
          * List the viewer's change plans in a session
-         * @description Available when change-plans is advertised. Lists plans bound to the viewer within the session. Ordered by submission time and then by plan ID, both descending. Cursors are bound to the reviewer, list scope, and status filter.
+         * @description Available when change-plans is advertised. Lists plans bound to the viewer within the session. With change-plan-review, status=all includes every lifecycle state. Ordered by submission time and then by plan ID, both descending. Cursors are bound to the reviewer, list scope, and status filter.
          */
         get: operations["listSessionChangePlans"];
         put?: never;
@@ -1099,7 +1099,7 @@ export interface paths {
         };
         /**
          * Read a change plan and its application audit
-         * @description Available when change-plans is advertised. Returns the stored summary and current lifecycle state. Applied detail includes the original approval and terminal outcomes.
+         * @description Available when change-plans is advertised. Returns the stored summary and current lifecycle state. Applied detail includes the original approval and terminal outcomes. With change-plan-review, detail includes proposed items and pending detail includes current advisory conflict assessments.
          */
         get: operations["getChangePlan"];
         put?: never;
@@ -1222,6 +1222,70 @@ export interface components {
             /** @description A recorded residual directory effect as a canonical relative path. */
             residual_directory?: string;
         } & (unknown & unknown & unknown & unknown);
+        ChangePlanItemReference: {
+            /** @constant */
+            kind: "item";
+            key: string;
+        };
+        ChangePlanExistingReference: {
+            /** @constant */
+            kind: "existing";
+            id: string;
+        };
+        ChangePlanQualifiedSkillReference: {
+            /** @constant */
+            kind: "qualified";
+            path: string;
+        };
+        ChangePlanProposedItem: components["schemas"]["ChangePlanProposedWorkspace"] | components["schemas"]["ChangePlanProposedProject"] | components["schemas"]["ChangePlanProposedAgent"] | components["schemas"]["ChangePlanProposedSkill"];
+        ChangePlanProposedWorkspace: {
+            key: string;
+            /** @constant */
+            kind: "workspace";
+            name: string;
+            /** @description Canonical relative path of the proposed directory. */
+            directory: string;
+        };
+        ChangePlanProposedProject: {
+            key: string;
+            /** @constant */
+            kind: "project";
+            name: string;
+            workspace: components["schemas"]["ChangePlanItemReference"] | components["schemas"]["ChangePlanExistingReference"];
+            /** @description Canonical relative path of the proposed directory. */
+            directory: string | null;
+        };
+        ChangePlanProposedAgent: {
+            key: string;
+            /** @constant */
+            kind: "agent";
+            name: string;
+            backend_id: string;
+            /** @description Exact model ID or null for the backend default. */
+            model: string | null;
+            /** @description Literal proposal text. */
+            system_prompt: string;
+            workspace: components["schemas"]["ChangePlanItemReference"] | components["schemas"]["ChangePlanExistingReference"] | null;
+            skills: (components["schemas"]["ChangePlanItemReference"] | components["schemas"]["ChangePlanExistingReference"] | components["schemas"]["ChangePlanQualifiedSkillReference"])[];
+        };
+        ChangePlanProposedSkill: {
+            key: string;
+            /** @constant */
+            kind: "skill";
+            name: string;
+            /** @description Literal proposal text. */
+            description: string;
+            /** @description Literal proposal text. */
+            body: string;
+        };
+        ChangePlanConflictPreviewItem: {
+            key: string;
+            /** @enum {string} */
+            state: "no_conflict_detected" | "conflict" | "skipped_dependency" | "unavailable";
+            /** @enum {string} */
+            reason?: "agent_conflict" | "directory_exists" | "legacy_attachment_conflict" | "project_name_conflict" | "skill_name_conflict" | "workspace_name_conflict";
+            missing_dependencies?: string[];
+        } & (unknown & unknown);
         /** @description Stored proposal and application audit visible to the reviewer. */
         ChangePlanDetail: {
             /** @description Opaque change plan identifier. */
@@ -1249,6 +1313,10 @@ export interface components {
             status: "pending_review" | "applying" | "applied" | "declined";
             /** @description Plain-text review of the stored proposal. Render as literal untrusted text. */
             summary: string;
+            /** @description Immutable proposal in submission order. Included with change-plan-review. Render strings as literal data. */
+            proposed_items?: components["schemas"]["ChangePlanProposedItem"][];
+            /** @description Advisory assessment in proposal order. Included only on pending GET detail with change-plan-review. Apply rechecks current state. */
+            conflict_preview?: components["schemas"]["ChangePlanConflictPreviewItem"][];
             /** @description Identifier of the human viewer who approved the stored proposal. */
             approver_id?: string;
             /**
@@ -1258,7 +1326,7 @@ export interface components {
             approved_at?: string;
             /** @description Terminal outcomes in stored proposal order. */
             items?: components["schemas"]["ChangePlanItemOutcome"][];
-        } & unknown;
+        } & (unknown & unknown);
         /** @description Committed change plan transition carried in a session SSE data field. */
         SessionEvent: {
             /** @enum {string} */
@@ -2114,8 +2182,8 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans")[];
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -2588,6 +2656,7 @@ export interface components {
     parameters: {
         changePlanId: string;
         changePlanStatus: "pending_review" | "applied";
+        sessionChangePlanStatus: "pending_review" | "applied" | "all";
         sessionEventCursor: string;
         /** @description Opaque memory entry identifier. */
         memoryEntryId: string;
@@ -5484,7 +5553,7 @@ export interface operations {
     listSessionChangePlans: {
         parameters: {
             query?: {
-                status?: components["parameters"]["changePlanStatus"];
+                status?: components["parameters"]["sessionChangePlanStatus"];
                 /** @description Maximum number of items to return (1-200, default 50). */
                 limit?: components["parameters"]["limit"];
                 /** @description Opaque cursor for the next page. */
@@ -5547,28 +5616,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "id": "plan-51a",
-                     *       "session_id": "sess-9f2c",
-                     *       "turn_id": "turn-3d8e",
-                     *       "proposer_id": "agent-12",
-                     *       "created_at": "2026-11-11T15:35:00Z",
-                     *       "validation_state": "validated",
-                     *       "status": "applied",
-                     *       "summary": "Create managed Skill: Project guide",
-                     *       "approver_id": "local-human",
-                     *       "approved_at": "2026-11-11T15:37:00Z",
-                     *       "items": [
-                     *         {
-                     *           "key": "guide",
-                     *           "kind": "skill",
-                     *           "state": "created",
-                     *           "resource_id": "skill-51a"
-                     *         }
-                     *       ]
-                     *     }
-                     */
                     "application/json": components["schemas"]["ChangePlanDetail"];
                 };
             };

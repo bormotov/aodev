@@ -10,12 +10,13 @@ entity is a conflict and is left untouched.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NotRequired, TypedDict
 
 from aodev_core.change_plans import (
     DirectoryIdentity,
@@ -53,6 +54,7 @@ from aodev_server.change_plan_files import (
     DirectoryPublicationError,
     UnsafeDirectory,
     directory_identity,
+    directory_target_exists,
     discard_staged_directory,
     publish_staged_directory,
     require_root_identity,
@@ -61,6 +63,7 @@ from aodev_server.change_plan_files import (
 from aodev_server.change_plans import (
     ChangePlan,
     CreateAgent,
+    CreateItem,
     CreateProject,
     CreateSkill,
     CreateWorkspace,
@@ -126,6 +129,13 @@ class ChangePlanReport:
         }
 
 
+class ChangePlanPreviewItem(TypedDict):
+    key: str
+    state: Literal["no_conflict_detected", "conflict", "skipped_dependency", "unavailable"]
+    reason: NotRequired[str]
+    missing_dependencies: NotRequired[list[str]]
+
+
 def _dependencies(item: object) -> set[str]:
     deps: set[str] = set()
     workspace = getattr(item, "workspace", None)
@@ -138,11 +148,11 @@ def _dependencies(item: object) -> set[str]:
     return deps
 
 
-def _execution_order(items: Sequence[object]) -> list[object]:
+def _execution_order(items: Sequence[CreateItem]) -> list[CreateItem]:
     """Order items so every referenced item precedes its dependents."""
     remaining = list(items)
     placed: set[str] = set()
-    ordered: list[object] = []
+    ordered: list[CreateItem] = []
     while remaining:
         progressed = False
         for item in list(remaining):
@@ -185,6 +195,109 @@ class ChangePlanApplication:
     def _resource_id(self, key: str, kind: str) -> str:
         raw = f"{self._plan_id}\x1f{kind}\x1f{key}".encode()
         return hashlib.sha256(raw).hexdigest()[:24]
+
+    async def preview(
+        self, plan: ChangePlan, request: ApplicationRequest
+    ) -> list[ChangePlanPreviewItem]:
+        """Assess currently visible targets without claiming or applying the plan."""
+        results: dict[str, ChangePlanPreviewItem] = {}
+        for item in _execution_order(plan.items):
+            dependencies = _dependencies(item)
+            missing = sorted(
+                key
+                for key in dependencies
+                if results[key]["state"] in ("conflict", "skipped_dependency")
+            )
+            if missing:
+                results[item.key] = {
+                    "key": item.key,
+                    "state": "skipped_dependency",
+                    "missing_dependencies": missing,
+                }
+                continue
+            if any(
+                results[key]["state"] == "unavailable" for key in dependencies
+            ) or not self._authorized(item, request):
+                results[item.key] = {"key": item.key, "state": "unavailable"}
+                continue
+            results[item.key] = await self._preview_target(item, request)
+        return [results[item.key] for item in plan.items]
+
+    async def _preview_target(
+        self, item: CreateItem, request: ApplicationRequest
+    ) -> ChangePlanPreviewItem:
+        key = item.key
+        if isinstance(item, CreateWorkspace):
+            workspaces = await self._store.list_registered_workspaces()
+            if any(workspace.name.strip() == item.name for workspace in workspaces):
+                return {"key": key, "state": "conflict", "reason": "workspace_name_conflict"}
+            parent = self._settings.workspace_parent
+            if parent is None:
+                return {"key": key, "state": "unavailable"}
+            return await self._preview_directory(key, parent, item.directory)
+
+        if isinstance(item, CreateProject):
+            if isinstance(item.workspace, PlanItemRef):
+                # Its workspace has already been assessed and will start empty.
+                return {"key": key, "state": "no_conflict_detected"}
+            target = self._resolve_workspace(item.workspace, request)
+            if target is None:
+                return {"key": key, "state": "unavailable"}
+            workspace_id, root, identity = target
+            projects = await self._store.list_projects()
+            if self._project_name_taken(projects, workspace_id, item.name):
+                return {"key": key, "state": "conflict", "reason": "project_name_conflict"}
+            if item.directory is not None:
+                return await self._preview_directory(key, root, item.directory, identity)
+            return {"key": key, "state": "no_conflict_detected"}
+
+        if isinstance(item, CreateSkill):
+            if await self._legacy_skill_selector(item.name):
+                return {"key": key, "state": "conflict", "reason": "legacy_attachment_conflict"}
+            if any(skill.name.strip() == item.name for skill in await self._store.list_skills()):
+                return {"key": key, "state": "conflict", "reason": "skill_name_conflict"}
+            return {"key": key, "state": "no_conflict_detected"}
+
+        if (
+            isinstance(item.workspace, ExistingRef)
+            and self._resolve_workspace(item.workspace, request) is None
+        ):
+            return {"key": key, "state": "unavailable"}
+        cursor = None
+        while True:
+            page = await self._store.list_agents(
+                limit=200, cursor=cursor, workspace_id=request.skill_context.workspace_id
+            )
+            if any(not agent.archived and agent.name.strip() == item.name for agent in page.items):
+                return {"key": key, "state": "conflict", "reason": "agent_conflict"}
+            cursor = page.cursor
+            if cursor is None:
+                # Name uniqueness spans all workspaces. An absent visible match does not
+                # authorize querying hidden scopes to distinguish absence from a collision.
+                return {"key": key, "state": "unavailable"}
+
+    @staticmethod
+    async def _preview_directory(
+        key: str, root: Path, relative: str, identity: DirectoryIdentity | None = None
+    ) -> ChangePlanPreviewItem:
+        def inspect() -> bool:
+            expected = identity or require_root_identity(root)
+            return directory_target_exists(root, relative, expected_root=expected)
+
+        try:
+            exists = await asyncio.to_thread(inspect)
+        except (DirectoryPublicationError, OSError):
+            return {"key": key, "state": "unavailable"}
+        if exists:
+            return {"key": key, "state": "conflict", "reason": "directory_exists"}
+        return {"key": key, "state": "no_conflict_detected"}
+
+    @staticmethod
+    def _project_name_taken(projects: Sequence[Project], workspace_id: str, name: str) -> bool:
+        return any(
+            project.workspace_id == workspace_id and project.name.strip() == name
+            for project in projects
+        )
 
     async def apply(
         self,
@@ -525,10 +638,7 @@ class ChangePlanApplication:
         projects = await self._store.list_projects()
         if any(project.id == resource_id for project in projects):
             return await self._record(item, CREATED, {"resource_id": resource_id}, next_sequence)
-        if any(
-            project.workspace_id == workspace_id and project.name.strip() == item.name
-            for project in projects
-        ):
+        if self._project_name_taken(projects, workspace_id, item.name):
             return await self._record(
                 item, CONFLICT, {"reason": "project_name_conflict"}, next_sequence
             )

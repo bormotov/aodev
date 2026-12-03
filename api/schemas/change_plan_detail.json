@@ -80,6 +80,24 @@
       },
       "minItems": 1,
       "maxItems": 64
+    },
+    "proposed_items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "description": "Immutable proposal in submission order. Included with change-plan-review. Render strings as literal data.",
+      "items": {
+        "$ref": "#/$defs/ChangePlanProposedItem"
+      }
+    },
+    "conflict_preview": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "description": "Advisory assessment in proposal order. Included only on pending GET detail with change-plan-review. Apply rechecks current state.",
+      "items": {
+        "$ref": "#/$defs/ChangePlanConflictPreviewItem"
+      }
     }
   },
   "additionalProperties": false,
@@ -106,6 +124,382 @@
           ]
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "pending_review"
+          }
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "conflict_preview"
+          ]
+        }
+      }
     }
-  ]
+  ],
+  "$defs": {
+    "ChangePlanItemReference": {
+      "type": "object",
+      "required": [
+        "kind",
+        "key"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "item"
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChangePlanExistingReference": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "existing"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChangePlanQualifiedSkillReference": {
+      "type": "object",
+      "required": [
+        "kind",
+        "path"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "qualified"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChangePlanProposedItem": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ChangePlanProposedWorkspace"
+        },
+        {
+          "$ref": "#/$defs/ChangePlanProposedProject"
+        },
+        {
+          "$ref": "#/$defs/ChangePlanProposedAgent"
+        },
+        {
+          "$ref": "#/$defs/ChangePlanProposedSkill"
+        }
+      ]
+    },
+    "ChangePlanProposedWorkspace": {
+      "type": "object",
+      "required": [
+        "key",
+        "kind",
+        "name",
+        "directory"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "kind": {
+          "type": "string",
+          "const": "workspace"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "directory": {
+          "type": "string",
+          "description": "Canonical relative path of the proposed directory.",
+          "pattern": "^[^/\\\\\\x00-\\x1f\\x7f]+(?:/[^/\\\\\\x00-\\x1f\\x7f]+)*$",
+          "not": {
+            "type": "string",
+            "pattern": "^[A-Za-z]:|(?:^|/)\\.{1,2}(?:/|$)"
+          },
+          "maxLength": 1024
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChangePlanProposedProject": {
+      "type": "object",
+      "required": [
+        "key",
+        "kind",
+        "name",
+        "workspace",
+        "directory"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "kind": {
+          "type": "string",
+          "const": "project"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "workspace": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ChangePlanItemReference"
+            },
+            {
+              "$ref": "#/$defs/ChangePlanExistingReference"
+            }
+          ]
+        },
+        "directory": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Canonical relative path of the proposed directory.",
+          "pattern": "^[^/\\\\\\x00-\\x1f\\x7f]+(?:/[^/\\\\\\x00-\\x1f\\x7f]+)*$",
+          "not": {
+            "type": "string",
+            "pattern": "^[A-Za-z]:|(?:^|/)\\.{1,2}(?:/|$)"
+          },
+          "maxLength": 1024
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChangePlanProposedAgent": {
+      "type": "object",
+      "required": [
+        "key",
+        "kind",
+        "name",
+        "backend_id",
+        "model",
+        "system_prompt",
+        "workspace",
+        "skills"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "kind": {
+          "type": "string",
+          "const": "agent"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "backend_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Exact model ID or null for the backend default."
+        },
+        "system_prompt": {
+          "type": "string",
+          "maxLength": 262144,
+          "description": "Literal proposal text."
+        },
+        "workspace": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ChangePlanItemReference"
+            },
+            {
+              "$ref": "#/$defs/ChangePlanExistingReference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "skills": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ChangePlanItemReference"
+              },
+              {
+                "$ref": "#/$defs/ChangePlanExistingReference"
+              },
+              {
+                "$ref": "#/$defs/ChangePlanQualifiedSkillReference"
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChangePlanProposedSkill": {
+      "type": "object",
+      "required": [
+        "key",
+        "kind",
+        "name",
+        "description",
+        "body"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "kind": {
+          "type": "string",
+          "const": "skill"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 262144,
+          "description": "Literal proposal text."
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 262144,
+          "description": "Literal proposal text."
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChangePlanConflictPreviewItem": {
+      "type": "object",
+      "required": [
+        "key",
+        "state"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "no_conflict_detected",
+            "conflict",
+            "skipped_dependency",
+            "unavailable"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "agent_conflict",
+            "directory_exists",
+            "legacy_attachment_conflict",
+            "project_name_conflict",
+            "skill_name_conflict",
+            "workspace_name_conflict"
+          ]
+        },
+        "missing_dependencies": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "conflict"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "skipped_dependency"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "missing_dependencies"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "missing_dependencies"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
 }

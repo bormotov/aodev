@@ -63,6 +63,139 @@ class ChangePlanItemOutcome(BaseModel):
     )
 
 
+class ChangePlanItemReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["item"]
+    key: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class ChangePlanExistingReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["existing"]
+    id: str = Field(..., max_length=1024, min_length=1)
+
+
+class ChangePlanQualifiedSkillReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["qualified"]
+    path: str = Field(..., max_length=1024, min_length=1)
+
+
+class ChangePlanProposedWorkspace(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    kind: Literal["workspace"]
+    name: str = Field(..., max_length=256, min_length=1)
+    directory: str = Field(
+        ...,
+        description=("Canonical relative path of the proposed directory."),
+        max_length=1024,
+        pattern=("^[^/\\\\\\x00-\\x1f\\x7f]+(?:/[^/\\\\\\x00-\\x1f\\x7f]+)*$"),
+    )
+
+
+class ChangePlanProposedProject(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    kind: Literal["project"]
+    name: str = Field(..., max_length=256, min_length=1)
+    workspace: ChangePlanItemReference | ChangePlanExistingReference
+    directory: str | None = Field(
+        ...,
+        description=("Canonical relative path of the proposed directory."),
+        max_length=1024,
+        pattern=("^[^/\\\\\\x00-\\x1f\\x7f]+(?:/[^/\\\\\\x00-\\x1f\\x7f]+)*$"),
+    )
+
+
+class ChangePlanProposedAgent(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    kind: Literal["agent"]
+    name: str = Field(..., max_length=256, min_length=1)
+    backend_id: str = Field(..., max_length=1024, min_length=1)
+    model: str | None = Field(
+        ...,
+        description=("Exact model ID or null for the backend default."),
+        max_length=1024,
+        min_length=1,
+    )
+    system_prompt: str = Field(..., description="Literal proposal text.", max_length=262144)
+    workspace: ChangePlanItemReference | ChangePlanExistingReference | None
+    skills: list[
+        ChangePlanItemReference | ChangePlanExistingReference | ChangePlanQualifiedSkillReference
+    ] = Field(..., max_length=64)
+
+
+class ChangePlanProposedSkill(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    kind: Literal["skill"]
+    name: str = Field(..., max_length=256, min_length=1)
+    description: str = Field(..., description="Literal proposal text.", max_length=262144)
+    body: str = Field(..., description="Literal proposal text.", max_length=262144)
+
+
+class State1(Enum):
+    no_conflict_detected = "no_conflict_detected"
+    conflict = "conflict"
+    skipped_dependency = "skipped_dependency"
+    unavailable = "unavailable"
+
+
+class Reason(Enum):
+    agent_conflict = "agent_conflict"
+    directory_exists = "directory_exists"
+    legacy_attachment_conflict = "legacy_attachment_conflict"
+    project_name_conflict = "project_name_conflict"
+    skill_name_conflict = "skill_name_conflict"
+    workspace_name_conflict = "workspace_name_conflict"
+
+
+class MissingDependency1(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class ChangePlanConflictPreviewItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    state: State1
+    reason: Reason | None = None
+    missing_dependencies: list[MissingDependency1] | None = Field(None, max_length=64, min_length=1)
+
+
+class ChangePlanProposedItem(
+    RootModel[
+        ChangePlanProposedWorkspace
+        | ChangePlanProposedProject
+        | ChangePlanProposedAgent
+        | ChangePlanProposedSkill
+    ]
+):
+    root: (
+        ChangePlanProposedWorkspace
+        | ChangePlanProposedProject
+        | ChangePlanProposedAgent
+        | ChangePlanProposedSkill
+    )
+
+
 class ChangePlanDetail(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -100,6 +233,29 @@ class ChangePlanDetail(BaseModel):
     items: list[ChangePlanItemOutcome] | None = Field(
         None,
         description=("Terminal outcomes in stored proposal order."),
+        max_length=64,
+        min_length=1,
+    )
+    proposed_items: list[ChangePlanProposedItem] | None = Field(
+        None,
+        description=(
+            "Immutable proposal in submission"
+            " order. Included with change-pla"
+            "n-review. Render strings as lite"
+            "ral data."
+        ),
+        max_length=64,
+        min_length=1,
+    )
+    conflict_preview: list[ChangePlanConflictPreviewItem] | None = Field(
+        None,
+        description=(
+            "Advisory assessment in proposal "
+            "order. Included only on pending "
+            "GET detail with change-plan-revi"
+            "ew. Apply rechecks current state"
+            "."
+        ),
         max_length=64,
         min_length=1,
     )

@@ -6,7 +6,9 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Root } from "./App";
 
@@ -404,4 +406,144 @@ it("does not resolve the landing route on a deep link", async () => {
     await screen.findByRole("button", { name: "Mark missing" }),
   ).toBeTruthy();
   expect(mocks.get).not.toHaveBeenCalled();
+});
+
+const appliedPlan = {
+  id: "previous",
+  session_id: "deleted-chat",
+  turn_id: "turn",
+  proposer_id: "planner-17",
+  approver_id: "reviewer-42",
+  created_at: "2026-12-01T12:00:00Z",
+  approved_at: "2026-12-01T12:15:00Z",
+  validation_state: "validated",
+  status: "applied",
+  summary: "Create a Skill",
+  proposed_items: [
+    {
+      key: "guide",
+      kind: "skill",
+      name: "Guide",
+      description: "",
+      body: "Write clearly.",
+    },
+  ],
+  items: [
+    { key: "guide", kind: "skill", state: "created", resource_id: "skill-1" },
+  ],
+};
+
+it("opens applied-plan history from the drawer by keyboard and pages applied results", async () => {
+  mocks.capabilities = ["agents", "skills", "projects", "change-plan-review"];
+  mocks.workspaceId = "workspace";
+  mocks.get.mockImplementation(async (path, options) => {
+    if (path === "/change-plans") {
+      expect(options.params.query.status).toBe("applied");
+      return {
+        data: options.params.query.cursor
+          ? { items: [{ ...appliedPlan, id: "older" }], next_cursor: null }
+          : { items: [appliedPlan], next_cursor: "older-page" },
+      };
+    }
+    if (path === "/change-plans/{plan_id}") return { data: appliedPlan };
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  window.history.replaceState(null, "", "/#/agents");
+  const user = userEvent.setup();
+  render(<Root />);
+  await user.click(screen.getByRole("button", { name: "Connect" }));
+  const top = within(
+    screen.getByRole("navigation", { name: "Primary navigation" }),
+  );
+  expect(top.getAllByRole("link").map((link) => link.textContent)).toEqual([
+    "Agents",
+    "Skills",
+    "Projects",
+    "Applied change plans",
+  ]);
+  const menu = screen.getByRole("button", { name: "Sessions" });
+  await user.click(menu);
+  expect(menu.getAttribute("aria-expanded")).toBe("true");
+  const drawer = within(screen.getByRole("navigation", { name: "Sessions" }));
+  drawer.getByRole("link", { name: "Applied change plans" }).focus();
+  await user.keyboard("{Enter}");
+  const title = await screen.findByRole("heading", {
+    name: "Applied change plans",
+  });
+  expect(document.activeElement).toBe(title);
+  expect(menu.getAttribute("aria-expanded")).toBe("false");
+  expect(
+    screen.getByRole("link", { name: "Plan previous" }).getAttribute("href"),
+  ).toBe("#/change-plans/previous");
+  await user.click(screen.getByRole("button", { name: "Load more" }));
+  expect(await screen.findByRole("link", { name: "Plan older" })).toBeTruthy();
+  await user.click(screen.getByRole("link", { name: "Plan previous" }));
+  const auditTitle = await screen.findByRole("heading", {
+    name: "Applied change plan",
+  });
+  expect(document.activeElement).toBe(auditTitle);
+  expect(await screen.findByText("reviewer-42")).toBeTruthy();
+});
+
+it("reopens an applied audit URL without loading the deleted source chat", async () => {
+  mocks.capabilities = ["change-plan-review"];
+  mocks.get.mockResolvedValueOnce({ data: appliedPlan });
+  window.history.replaceState(null, "", "/#/change-plans/previous");
+  const first = render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(await screen.findByText("reviewer-42")).toBeTruthy();
+  expect(screen.getByText("planner-17", { exact: false })).toBeTruthy();
+  expect(document.querySelector("time")?.dateTime).toBe(
+    appliedPlan.approved_at,
+  );
+  expect(screen.getByText("skill-1")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", {
+      name: /^(Apply|Decline|Resume application)$/,
+    }),
+  ).toBeNull();
+  first.unmount();
+  mocks.get.mockResolvedValueOnce({ data: appliedPlan });
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(
+    await screen.findByRole("heading", { name: "Skill · Guide" }),
+  ).toBeTruthy();
+  expect(mocks.get.mock.calls.map(([path]) => path)).toEqual([
+    "/change-plans/{plan_id}",
+    "/change-plans/{plan_id}",
+  ]);
+});
+
+it("shows an unavailable audit route without making plan requests when the capability is absent", async () => {
+  window.history.replaceState(null, "", "/#/change-plans/previous");
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(
+    screen.getByText(
+      "Applied change plan history is unavailable on this server.",
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("link", { name: "Applied change plans" }),
+  ).toBeNull();
+  expect(mocks.get).not.toHaveBeenCalled();
+});
+
+it.each([
+  404, 200,
+])("shows a missing audit state for an inaccessible or unapplied plan (%i)", async (status) => {
+  mocks.capabilities = ["change-plan-review"];
+  mocks.get.mockResolvedValueOnce({
+    response: { status },
+    data:
+      status === 200 ? { ...appliedPlan, status: "pending_review" } : undefined,
+  });
+  window.history.replaceState(null, "", "/#/change-plans/previous");
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(
+    await screen.findByText("Applied change plan not found."),
+  ).toBeTruthy();
+  expect(screen.queryByText("reviewer-42")).toBeNull();
 });

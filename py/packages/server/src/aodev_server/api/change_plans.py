@@ -78,9 +78,10 @@ def plan_metadata(plan: ChangePlanMetadata) -> dict:
     }
 
 
-def plan_detail(detail: ChangePlanDetail) -> dict:
+def plan_detail(detail: ChangePlanDetail, plan: ChangePlan | None = None) -> dict:
     stored = detail.plan
-    plan = ChangePlan.parse(json.loads(stored.payload_json))
+    if plan is None:
+        plan = ChangePlan.parse(json.loads(stored.payload_json))
     result = plan_metadata(
         ChangePlanMetadata(
             stored.id,
@@ -92,6 +93,7 @@ def plan_detail(detail: ChangePlanDetail) -> dict:
         )
     )
     result["summary"] = plan.review_text()
+    result["proposed_items"] = [item.model_dump(mode="json") for item in plan.items]
     if detail.approval is not None:
         result["approver_id"] = detail.approval.reviewer_id
         result["approved_at"] = _timestamp(detail.approval.approved_at)

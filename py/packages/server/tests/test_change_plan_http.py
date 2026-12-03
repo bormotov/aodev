@@ -16,11 +16,13 @@ from aodev_core.change_plans import (
     PendingChangePlan,
     PlanItemState,
     PlanJournalEntry,
+    RegisteredWorkspace,
 )
-from aodev_core.domain import Agent, Skill
+from aodev_core.domain import Agent, Project, Skill, SkillContext
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_server.api import app as app_module
 from aodev_server.change_plan_config import ChangePlanSettings
+from aodev_server.change_plan_files import require_root_identity
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from test_change_plan_integration import _Backend, _settings, _SubmitBackend
 
@@ -29,12 +31,14 @@ PLAN = {"items": [{"key": "guide", "kind": "skill", "name": "Guide", "body": "<p
 
 
 def make_app(store, *, enabled=True, settings=None, backend=None, clock=None, **kwargs):
+    kwargs.setdefault(
+        "change_plan_settings", ChangePlanSettings(global_proposer_ids=frozenset({"agent"}))
+    )
     return app_module.create_app(
         settings=settings or _settings(),
         backends={"stub": backend or _Backend()},
         store=store,
         turn_store=store,
-        change_plan_settings=ChangePlanSettings(global_proposer_ids=frozenset({"agent"})),
         change_plans_enabled=enabled,
         clock=clock or SystemClock(),
         ids=Uuid4IdGenerator(),
@@ -70,8 +74,12 @@ async def test_list_and_detail_scope_cursors_and_safe_audit(plan_store, monkeypa
     visible = await seed_plan(plan_store, first.id, key="a" * 128)
     await seed_plan(plan_store, second.id, key="z" * 128)
     hidden = await seed_plan(plan_store, first.id, key="foreign", reviewer="other-viewer")
+    declined = await seed_plan(plan_store, first.id, key="declined")
+    assert await plan_store.decline_change_plan(declined.id, REVIEWER)
     async with http_client(make_app(plan_store)) as client:
-        assert "change-plans" in (await client.get("/v1/info")).json()["capabilities"]
+        assert {"change-plans", "change-plan-review"} <= set(
+            (await client.get("/v1/info")).json()["capabilities"]
+        )
         page = (await client.get("/v1/change-plans", params={"limit": 1})).json()
         assert len(page["items"]) == 1 and "summary" not in page["items"][0]
         cursor = page["next_cursor"]
@@ -81,6 +89,14 @@ async def test_list_and_detail_scope_cursors_and_safe_audit(plan_store, monkeypa
         scoped = f"/v1/sessions/{first.id}/change-plans"
         assert [item["id"] for item in (await client.get(scoped)).json()["items"]] == [visible.id]
         assert (await client.get(scoped, params={"cursor": cursor})).status_code == 400
+        history = (await client.get(scoped, params={"status": "all", "limit": 1})).json()
+        assert [record["id"] for record in history["items"]] == [declined.id]
+        history_cursor = history["next_cursor"]
+        assert history_cursor
+        second_page = (
+            await client.get(scoped, params={"status": "all", "cursor": history_cursor})
+        ).json()
+        assert [record["id"] for record in second_page["items"]] == [visible.id]
         assert (
             await client.get("/v1/change-plans", params={"cursor": cursor, "status": "applied"})
         ).status_code == 400
@@ -99,12 +115,24 @@ async def test_list_and_detail_scope_cursors_and_safe_audit(plan_store, monkeypa
             assert (
                 await client.get("/v1/change-plans", params={"cursor": cursor})
             ).status_code == 400
+            assert (
+                await client.get(scoped, params={"status": "all", "cursor": history_cursor})
+            ).status_code == 400
             assert (await client.get(detail_path)).status_code == 404
             assert (await client.get(f"/v1/change-plans/{hidden.id}")).status_code == 200
 
         assert await plan_store.record_change_plan_approval(
             ChangePlanApproval(visible.id, REVIEWER, "2026-01-01T01:00:00+01:00")
         )
+        applying = (await client.get(detail_path)).json()
+        assert applying["status"] == "applying"
+        assert "conflict_preview" not in applying
+        assert applying["proposed_items"] == [{**PLAN["items"][0], "description": ""}]
+        history = (await client.get(scoped, params={"status": "all"})).json()
+        assert [(item["id"], item["status"]) for item in history["items"]] == [
+            (declined.id, "declined"),
+            (visible.id, "applying"),
+        ]
         assert await plan_store.append_change_plan_item(
             PlanJournalEntry(
                 visible.id,
@@ -130,7 +158,8 @@ async def test_list_and_detail_scope_cursors_and_safe_audit(plan_store, monkeypa
 async def test_unsupported_profiles_omit_plan_routes(plan_store):
     for app in (make_app(plan_store, enabled=False), make_app(InMemorySessionStore())):
         async with http_client(app) as client:
-            assert "change-plans" not in (await client.get("/v1/info")).json()["capabilities"]
+            capabilities = (await client.get("/v1/info")).json()["capabilities"]
+            assert not {"change-plans", "change-plan-review"}.intersection(capabilities)
             assert (await client.get("/v1/change-plans")).status_code == 404
 
 
@@ -196,6 +225,133 @@ async def test_apply_reports_conflict_skip_and_live_reference_failures(plan_stor
                 "code"
             ] == "change_plan_not_pending"
     assert (await plan_store.get_skill("collision")).body == "Keep this"
+
+
+async def test_pending_preview_checks_scoped_targets_without_writing(plan_store, tmp_path):
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "taken").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "occupied").mkdir()
+    (root / "shortcut").symlink_to(outside, target_is_directory=True)
+    workspace = {"kind": "existing", "id": "active"}
+    await plan_store.create_project(Project("local", "active", "Local project"))
+    await plan_store.create_project(Project("foreign", "other", "Foreign project"))
+    await plan_store.create_agent(Agent("visible", "Visible agent", workspace_id="active"))
+    await plan_store.create_agent(Agent("legacy", "Legacy agent", skill_names=("Legacy guide",)))
+    assert await plan_store.create_registered_workspace(
+        RegisteredWorkspace(
+            "registered",
+            "Registered workspace",
+            "workspace",
+            str(tmp_path),
+            require_root_identity(tmp_path),
+            require_root_identity(root),
+        )
+    )
+    session = await plan_store.create_for_agent("agent")
+
+    def project(key, name, directory=None):
+        return {
+            "key": key,
+            "kind": "project",
+            "name": name,
+            "directory": directory,
+            "workspace": workspace,
+        }
+
+    def agent(key, name):
+        return {
+            "key": key,
+            "kind": "agent",
+            "name": name,
+            "backend_id": "stub",
+            "workspace": workspace,
+        }
+
+    plan = await seed_plan(
+        plan_store,
+        session.id,
+        payload={
+            "items": [
+                project("local", "Local project"),
+                project("foreign", "Foreign project"),
+                project("taken", "Taken directory", "taken"),
+                project("unsafe", "Unsafe directory", "shortcut/occupied"),
+                project("missing", "Missing parent", "new/leaf"),
+                agent("visible", "Visible agent"),
+                agent("hidden", "Hidden agent"),
+                {
+                    "key": "duplicate-workspace",
+                    "kind": "workspace",
+                    "name": "Registered workspace",
+                    "directory": "unused",
+                },
+                {
+                    "key": "occupied-workspace",
+                    "kind": "workspace",
+                    "name": "Occupied workspace",
+                    "directory": "outside",
+                },
+                {
+                    "key": "new-project",
+                    "kind": "project",
+                    "name": "New project",
+                    "workspace": {"kind": "item", "key": "occupied-workspace"},
+                },
+                {**PLAN["items"][0], "name": "Legacy guide"},
+            ]
+        },
+    )
+    before_events = await plan_store.list_change_plan_events(session.id, REVIEWER, after=0)
+    async with http_client(
+        make_app(
+            plan_store,
+            skill_context=SkillContext("active", str(root)),
+            change_plan_settings=ChangePlanSettings(tmp_path, frozenset({"agent"})),
+        )
+    ) as client:
+        url = f"/v1/change-plans/{plan.id}"
+        response = await client.get(url)
+        assert response.status_code == 200, response.text
+        detail = response.json()
+        assert detail["conflict_preview"] == [
+            {"key": "local", "state": "conflict", "reason": "project_name_conflict"},
+            {"key": "foreign", "state": "no_conflict_detected"},
+            {"key": "taken", "state": "conflict", "reason": "directory_exists"},
+            {"key": "unsafe", "state": "unavailable"},
+            {"key": "missing", "state": "no_conflict_detected"},
+            {"key": "visible", "state": "conflict", "reason": "agent_conflict"},
+            {"key": "hidden", "state": "unavailable"},
+            {
+                "key": "duplicate-workspace",
+                "state": "conflict",
+                "reason": "workspace_name_conflict",
+            },
+            {"key": "occupied-workspace", "state": "conflict", "reason": "directory_exists"},
+            {
+                "key": "new-project",
+                "state": "skipped_dependency",
+                "missing_dependencies": ["occupied-workspace"],
+            },
+            {"key": "guide", "state": "conflict", "reason": "legacy_attachment_conflict"},
+        ]
+        assert detail["proposed_items"][-2]["directory"] is None
+        assert detail["proposed_items"][-2]["workspace"] == {
+            "kind": "item",
+            "key": "occupied-workspace",
+        }
+        assert str(tmp_path) not in response.text
+        await plan_store.create_agent(Agent("hidden", "Hidden agent", workspace_id="other"))
+        assert (await client.get(url)).json() == detail
+    assert sorted(path.name for path in root.iterdir()) == ["shortcut", "taken"]
+    assert sorted(path.name for path in outside.iterdir()) == ["occupied"]
+    assert not (tmp_path / "unused").exists()
+    assert await plan_store.list_change_plan_items(plan.id) == ()
+    assert await plan_store.list_change_plan_events(session.id, REVIEWER, after=0) == before_events
+    stored = await plan_store.get_change_plan(plan.id, REVIEWER)
+    assert stored is not None and stored.approval is None
 
 
 @pytest.mark.parametrize("revoke", ["archive", "opt-out", "deleted-session"])

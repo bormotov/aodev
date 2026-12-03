@@ -164,6 +164,7 @@ from aodev_server.api.skill_attachments import (
 from aodev_server.api.skill_catalog import catalog_page, discover_catalog_skills
 from aodev_server.change_plan_config import ChangePlanSettings
 from aodev_server.change_plan_service import ChangePlanService
+from aodev_server.change_plans import ChangePlan
 from aodev_server.composition import backend_model_bindings, inline_agent_config
 from aodev_server.config import ServerSettings, _is_loopback
 from aodev_server.config_snapshot import ConfigSnapshot
@@ -933,7 +934,7 @@ def create_app(
         if isinstance(store, InterruptionStore):
             capabilities.append("stream-repetition-detection")
         if plan_store is not None:
-            capabilities.append("change-plans")
+            capabilities.extend(("change-plans", "change-plan-review"))
         return capabilities
 
     system_information_factory = None
@@ -3088,11 +3089,15 @@ def create_app(
             except SessionNotFound:
                 return _session_not_found_problem(request, session_id)
         try:
-            status = ChangePlanStatus(request.query_params.get("status", "pending_review"))
-            if status not in (ChangePlanStatus.PENDING_REVIEW, ChangePlanStatus.APPLIED):
+            status_filter = request.query_params.get("status", "pending_review")
+            if status_filter == "all" and session_id is not None:
+                status = None
+            elif status_filter in ("pending_review", "applied"):
+                status = ChangePlanStatus(status_filter)
+            else:
                 raise ValueError("unsupported change plan filter")
             limit = int(request.query_params.get("limit", "50"))
-            binding = (reviewer_id, session_id, status.value)
+            binding = (reviewer_id, session_id, status_filter)
             cursor = request.query_params.get("cursor")
             page = await plan_store.list_change_plans_page(
                 reviewer_id,
@@ -3114,14 +3119,20 @@ def create_app(
         )
 
     async def get_change_plan(request: Request) -> Response:
-        assert plan_store is not None
+        assert plan_store is not None and plan_service is not None
         plan_id = request.path_params["plan_id"]
         if _OPAQUE_ID.fullmatch(plan_id) is None:
             return _agent_validation_problem(request, "invalid change plan ID", ["plan_id"])
         detail = await plan_store.get_change_plan(plan_id, _viewer_author().id)
         if detail is None:
             return _change_plan_not_found(request)
-        return _json_response(request, plan_detail(detail))
+        if detail.status is not ChangePlanStatus.PENDING_REVIEW:
+            return _json_response(request, plan_detail(detail))
+        plan = ChangePlan.parse(json.loads(detail.plan.payload_json))
+        result = plan_detail(detail, plan)
+        context = await runner.change_plan_application_context(detail.plan)
+        result["conflict_preview"] = await plan_service.preview(detail.plan, plan, context)
+        return _json_response(request, result)
 
     async def decide_change_plan(request: Request) -> Response:
         assert plan_store is not None and plan_service is not None

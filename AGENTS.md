@@ -297,10 +297,12 @@ Rules for changing the API contract:
   `[change_plans]` settings define `global_proposer_ids` and `workspace_parent` using normal
   startup precedence. The grant defaults to empty. Registered roots resolve on demand under the
   configured parent and require the recorded directory identities. See `docs/aodev.example.toml`.
-  Regular servers with durable plan support advertise `change-plans`. The bound reviewer can list
-  and read plans and make decisions over HTTP. The session-level SSE feed spans turns and replays
-  retained transitions for that reviewer. Directory application journals the staged directory and
-  root identities before publishing the directory with an exclusive rename.
+  Regular servers with durable plan support advertise `change-plans` and `change-plan-review`.
+  The bound reviewer can list and read plans and make decisions over HTTP. Enhanced review adds
+  structured proposal items, read-only advisory conflict previews for pending plans, and
+  `status=all` on the session list. The session-level SSE feed spans turns and replays retained
+  transitions for that reviewer. Directory application journals the staged directory and root
+  identities before publishing the directory with an exclusive rename.
 - Workspace execution: an optional `[workspace] exec_enabled = true` in the config file additionally
   enables the `exec` agent tool for `run`, `chat` and the regular server. The root must be an absolute
   path to an existing directory and is resolved at startup; a relative, missing or non-directory
@@ -714,6 +716,8 @@ CONFORMANCE_TOKEN=test-token AODEV_CONFORMANCE_RESTART_CHECK=1 uv run python scr
 AODEV_CONFORMANCE_REFLECTION=1 uv run python scripts/conformance_py.py  # authenticated conformance with a deterministic Reflection fixture
 AODEV_CONFORMANCE_OPENROUTER=1 uv run python scripts/conformance_py.py  # OpenRouter conformance across a restart with a local fixture
 AODEV_CONFORMANCE_CONFIG_SEED=1 uv run python scripts/conformance_py.py  # tolerate-and-seed conformance on a disposable regular server with a missing kind and opaque entries
+AODEV_E2E_CHANGE_PLANS=1 CONFORMANCE_TOKEN=test-token uv run python scripts/conformance_py.py --serve-authenticated 8000  # authenticated server with the authorized deterministic plan proposer used by the WebUI end-to-end suite
+CONFORMANCE_BASE_URL=http://127.0.0.1:8000/v1 CONFORMANCE_TOKEN=test-token CONFORMANCE_CHANGE_PLAN_AGENT_ID=plan-proposer uv run --package aodev-conformance pytest api/conformance/tests/test_change_plans.py  # change-plan conformance against that server
 uv run aodev run "hello"           # one turn against the default stub backend
 uv run aodev chat                  # one turn per stdin line
 uv run aodev backends list         # list configured backends (id<TAB>kind) to stderr

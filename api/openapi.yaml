@@ -2599,13 +2599,13 @@ paths:
       operationId: listSessionChangePlans
       summary: List the viewer's change plans in a session
       description: Available when change-plans is advertised. Lists plans bound to the viewer within the
-        session. Ordered by submission time and then by plan ID, both descending. Cursors are bound to the
+        session. With change-plan-review, status=all includes every lifecycle state. Ordered by submission time and then by plan ID, both descending. Cursors are bound to the
         reviewer, list scope, and status filter.
       security:
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/sessionId'
-        - $ref: '#/components/parameters/changePlanStatus'
+        - $ref: '#/components/parameters/sessionChangePlanStatus'
         - $ref: '#/components/parameters/limit'
         - $ref: '#/components/parameters/cursor'
       responses:
@@ -2640,7 +2640,8 @@ paths:
       operationId: getChangePlan
       summary: Read a change plan and its application audit
       description: Available when change-plans is advertised. Returns the stored summary and current lifecycle
-        state. Applied detail includes the original approval and terminal outcomes.
+        state. Applied detail includes the original approval and terminal outcomes. With change-plan-review,
+        detail includes proposed items and pending detail includes current advisory conflict assessments.
       security:
         - bearerAuth: []
       parameters:
@@ -2652,22 +2653,54 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ChangePlanDetail'
-              example:
-                id: plan-51a
-                session_id: sess-9f2c
-                turn_id: turn-3d8e
-                proposer_id: agent-12
-                created_at: '2026-11-11T15:35:00Z'
-                validation_state: validated
-                status: applied
-                summary: 'Create managed Skill: Project guide'
-                approver_id: local-human
-                approved_at: '2026-11-11T15:37:00Z'
-                items:
-                  - key: guide
-                    kind: skill
-                    state: created
-                    resource_id: skill-51a
+              examples:
+                applied:
+                  value:
+                    id: plan-51a
+                    session_id: sess-9f2c
+                    turn_id: turn-3d8e
+                    proposer_id: agent-12
+                    created_at: '2026-11-11T15:35:00Z'
+                    validation_state: validated
+                    status: applied
+                    summary: 'Create managed Skill: Project guide'
+                    approver_id: local-human
+                    approved_at: '2026-11-11T15:37:00Z'
+                    items:
+                      - key: guide
+                        kind: skill
+                        state: created
+                        resource_id: skill-51a
+                pendingConflict:
+                  value:
+                    id: plan-51b
+                    session_id: sess-9f2c
+                    turn_id: turn-3d8e
+                    proposer_id: agent-12
+                    created_at: '2026-11-11T15:35:00Z'
+                    validation_state: validated
+                    status: pending_review
+                    summary: Create workspace Studio and its Drafts project.
+                    proposed_items:
+                      - key: studio
+                        kind: workspace
+                        name: Studio
+                        directory: studio
+                      - key: drafts
+                        kind: project
+                        name: Drafts
+                        workspace:
+                          kind: item
+                          key: studio
+                        directory: null
+                    conflict_preview:
+                      - key: studio
+                        state: conflict
+                        reason: directory_exists
+                      - key: drafts
+                        state: skipped_dependency
+                        missing_dependencies:
+                          - studio
         '400':
           $ref: '#/components/responses/ChangePlanValidationError'
         '401':
@@ -2956,6 +2989,250 @@ components:
           then:
             required:
               - reason
+    ChangePlanItemReference:
+      type: object
+      required:
+        - kind
+        - key
+      properties:
+        kind:
+          type: string
+          const: item
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    ChangePlanExistingReference:
+      type: object
+      required:
+        - kind
+        - id
+      properties:
+        kind:
+          type: string
+          const: existing
+        id:
+          type: string
+          minLength: 1
+          maxLength: 1024
+      additionalProperties: false
+    ChangePlanQualifiedSkillReference:
+      type: object
+      required:
+        - kind
+        - path
+      properties:
+        kind:
+          type: string
+          const: qualified
+        path:
+          type: string
+          minLength: 1
+          maxLength: 1024
+      additionalProperties: false
+    ChangePlanProposedItem:
+      oneOf:
+        - $ref: '#/components/schemas/ChangePlanProposedWorkspace'
+        - $ref: '#/components/schemas/ChangePlanProposedProject'
+        - $ref: '#/components/schemas/ChangePlanProposedAgent'
+        - $ref: '#/components/schemas/ChangePlanProposedSkill'
+    ChangePlanProposedWorkspace:
+      type: object
+      required:
+        - key
+        - kind
+        - name
+        - directory
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        kind:
+          type: string
+          const: workspace
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+        directory:
+          type: string
+          description: Canonical relative path of the proposed directory.
+          maxLength: 1024
+          pattern: ^[^/\\\x00-\x1f\x7f]+(?:/[^/\\\x00-\x1f\x7f]+)*$
+          not:
+            type: string
+            pattern: ^[A-Za-z]:|(?:^|/)\.{1,2}(?:/|$)
+      additionalProperties: false
+    ChangePlanProposedProject:
+      type: object
+      required:
+        - key
+        - kind
+        - name
+        - workspace
+        - directory
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        kind:
+          type: string
+          const: project
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+        workspace:
+          oneOf:
+            - $ref: '#/components/schemas/ChangePlanItemReference'
+            - $ref: '#/components/schemas/ChangePlanExistingReference'
+        directory:
+          type:
+            - string
+            - 'null'
+          description: Canonical relative path of the proposed directory.
+          maxLength: 1024
+          pattern: ^[^/\\\x00-\x1f\x7f]+(?:/[^/\\\x00-\x1f\x7f]+)*$
+          not:
+            type: string
+            pattern: ^[A-Za-z]:|(?:^|/)\.{1,2}(?:/|$)
+      additionalProperties: false
+    ChangePlanProposedAgent:
+      type: object
+      required:
+        - key
+        - kind
+        - name
+        - backend_id
+        - model
+        - system_prompt
+        - workspace
+        - skills
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        kind:
+          type: string
+          const: agent
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+        backend_id:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        model:
+          type:
+            - string
+            - 'null'
+          minLength: 1
+          maxLength: 1024
+          description: Exact model ID or null for the backend default.
+        system_prompt:
+          type: string
+          maxLength: 262144
+          description: Literal proposal text.
+        workspace:
+          oneOf:
+            - $ref: '#/components/schemas/ChangePlanItemReference'
+            - $ref: '#/components/schemas/ChangePlanExistingReference'
+            - type: 'null'
+        skills:
+          type: array
+          maxItems: 64
+          items:
+            oneOf:
+              - $ref: '#/components/schemas/ChangePlanItemReference'
+              - $ref: '#/components/schemas/ChangePlanExistingReference'
+              - $ref: '#/components/schemas/ChangePlanQualifiedSkillReference'
+      additionalProperties: false
+    ChangePlanProposedSkill:
+      type: object
+      required:
+        - key
+        - kind
+        - name
+        - description
+        - body
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        kind:
+          type: string
+          const: skill
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+        description:
+          type: string
+          maxLength: 262144
+          description: Literal proposal text.
+        body:
+          type: string
+          maxLength: 262144
+          description: Literal proposal text.
+      additionalProperties: false
+    ChangePlanConflictPreviewItem:
+      type: object
+      required:
+        - key
+        - state
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        state:
+          type: string
+          enum:
+            - no_conflict_detected
+            - conflict
+            - skipped_dependency
+            - unavailable
+        reason:
+          type: string
+          enum:
+            - agent_conflict
+            - directory_exists
+            - legacy_attachment_conflict
+            - project_name_conflict
+            - skill_name_conflict
+            - workspace_name_conflict
+        missing_dependencies:
+          type: array
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          minItems: 1
+          maxItems: 64
+          uniqueItems: true
+      additionalProperties: false
+      allOf:
+        - if:
+            properties:
+              state:
+                const: conflict
+          then:
+            required:
+              - reason
+          else:
+            not:
+              required:
+                - reason
+        - if:
+            properties:
+              state:
+                const: skipped_dependency
+          then:
+            required:
+              - missing_dependencies
+          else:
+            not:
+              required:
+                - missing_dependencies
     ChangePlanDetail:
       type: object
       description: Stored proposal and application audit visible to the reviewer.
@@ -3006,6 +3283,21 @@ components:
           type: string
           description: Plain-text review of the stored proposal. Render as literal untrusted text.
           minLength: 1
+        proposed_items:
+          type: array
+          minItems: 1
+          maxItems: 64
+          description: Immutable proposal in submission order. Included with change-plan-review. Render strings as literal data.
+          items:
+            $ref: '#/components/schemas/ChangePlanProposedItem'
+        conflict_preview:
+          type: array
+          minItems: 1
+          maxItems: 64
+          description: Advisory assessment in proposal order. Included only on pending GET detail with change-plan-review. Apply rechecks
+            current state.
+          items:
+            $ref: '#/components/schemas/ChangePlanConflictPreviewItem'
         approver_id:
           type: string
           description: Identifier of the human viewer who approved the stored proposal.
@@ -3037,6 +3329,14 @@ components:
             not:
               required:
                 - items
+        - if:
+            properties:
+              status:
+                const: pending_review
+          else:
+            not:
+              required:
+                - conflict_preview
     SessionEvent:
       type: object
       description: Committed change plan transition carried in a session SSE data field.
@@ -5080,10 +5380,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events.
+          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -5731,6 +6031,17 @@ components:
         enum:
           - pending_review
           - applied
+        default: pending_review
+    sessionChangePlanStatus:
+      name: status
+      in: query
+      schema:
+        type: string
+        description: Select pending review or applied audit records. All statuses require change-plan-review.
+        enum:
+          - pending_review
+          - applied
+          - all
         default: pending_review
     sessionEventCursor:
       name: Last-Event-ID

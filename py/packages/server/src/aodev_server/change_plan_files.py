@@ -79,6 +79,9 @@ def _publication_parent(
     except OSError as exc:
         raise UnsafeDirectory("trusted root is unsafe") from exc
     try:
+        root_info = os.fstat(descriptor)
+        if DirectoryIdentity(root_info.st_dev, root_info.st_ino) != expected_root:
+            raise UnsafeDirectory("opened root does not match the trusted directory")
         for part in parts[:-1]:
             try:
                 next_descriptor = os.open(part, _directory_flags(), dir_fd=descriptor)
@@ -104,6 +107,19 @@ def _publication_parent(
         os.close(descriptor)
     if require_root_identity(root) != expected_root:
         raise UnsafeDirectory("trusted root changed during publication")
+
+
+def directory_target_exists(root: Path, relative: str, *, expected_root: DirectoryIdentity) -> bool:
+    """Inspect a destination entry without following links or creating parents."""
+    try:
+        with _publication_parent(root, relative, expected_root, create=False) as (descriptor, leaf):
+            os.stat(leaf, dir_fd=descriptor, follow_symlinks=False)
+    except FileNotFoundError:
+        # A missing ancestor also means the destination does not exist.
+        if require_root_identity(root) != expected_root:
+            raise UnsafeDirectory("trusted root changed during inspection") from None
+        return False
+    return True
 
 
 def _entry_identity(parent: int, name: str) -> DirectoryIdentity:

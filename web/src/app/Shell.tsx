@@ -55,6 +55,7 @@ export function Shell({
   agentsAvailable = true,
   skillsAvailable = true,
   projectsAvailable = true,
+  changePlanReviewAvailable = false,
   connectionState = "unknown",
   children,
 }: {
@@ -64,6 +65,7 @@ export function Shell({
   agentsAvailable?: boolean;
   skillsAvailable?: boolean;
   projectsAvailable?: boolean;
+  changePlanReviewAvailable?: boolean;
   connectionState?: Status;
   children: ReactNode;
 }) {
@@ -156,6 +158,15 @@ export function Shell({
               {ui.projects}
             </a>
           )}
+          {changePlanReviewAvailable && (
+            <a
+              className="plan-history-top-link"
+              href={routeHref({ name: "change-plans" })}
+              aria-current={route?.name === "change-plans" ? "page" : undefined}
+            >
+              {ui.appliedChangePlans}
+            </a>
+          )}
         </nav>
         <div className="header-account">
           <a
@@ -181,7 +192,21 @@ export function Shell({
           className={drawerOpen ? "sidebar open" : "sidebar"}
           aria-label={ui.sessions}
         >
-          <div className="sidebar-inner">{sidebar(closeNavigation)}</div>
+          <div className="sidebar-inner">
+            {sidebar(closeNavigation)}
+            {changePlanReviewAvailable && drawerOpen && (
+              <a
+                className="plan-history-drawer-link"
+                href={routeHref({ name: "change-plans" })}
+                aria-current={
+                  route?.name === "change-plans" ? "page" : undefined
+                }
+                onClick={closeNavigation}
+              >
+                {ui.appliedChangePlans}
+              </a>
+            )}
+          </div>
         </nav>
         {drawerOpen && (
           <button

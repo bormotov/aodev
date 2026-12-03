@@ -433,7 +433,8 @@
         "user-input",
         "stream-repetition-detection",
         "openrouter-backend",
-        "change-plans"
+        "change-plans",
+        "change-plan-review"
       ]
     }
   },
