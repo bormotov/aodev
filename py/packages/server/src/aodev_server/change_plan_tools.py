@@ -1,0 +1,97 @@
+"""The ``submit_change_plan`` agent tool."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any
+
+from aodev_core.domain import ToolCall, ToolResult, ToolSpec
+
+from aodev_server.change_plan_service import SUBMIT_CHANGE_PLAN_TOOL
+
+
+class SubmitChangePlanTool:
+    """Submit a declarative create plan for the bound human to review.
+
+    The callback receives the model's arguments, validates them against the
+    live turn context, stores a pending plan, and returns a safe acknowledgment
+    or item-level diagnostics. The tool never creates the proposed resources.
+    """
+
+    spec = ToolSpec(
+        name=SUBMIT_CHANGE_PLAN_TOOL,
+        description=(
+            "Submit a declarative change plan for the user to review and approve. "
+            "Provide a bounded list of create items for workspaces, projects, "
+            "agents and managed Skills, referring to existing resources by ID or "
+            "to other items by their plan key. Validation returns item and field "
+            "diagnostics; a valid plan is stored pending review and creates "
+            "nothing yet."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": {
+                                "type": "string",
+                                "enum": ["workspace", "project", "agent", "skill"],
+                            },
+                            "key": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+                            "name": {"type": "string"},
+                            "directory": {"type": "string"},
+                            "description": {"type": "string"},
+                            "body": {"type": "string"},
+                            "backend_id": {"type": "string"},
+                            "model": {"type": "string"},
+                            "system_prompt": {"type": "string"},
+                            "workspace": {
+                                "type": ["object", "null"],
+                                "properties": {
+                                    "kind": {
+                                        "type": "string",
+                                        "enum": ["item", "existing"],
+                                    },
+                                    "key": {"type": "string"},
+                                    "id": {"type": "string"},
+                                },
+                            },
+                            "skills": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "kind": {
+                                            "type": "string",
+                                            "enum": ["item", "existing", "qualified"],
+                                        },
+                                        "key": {"type": "string"},
+                                        "id": {"type": "string"},
+                                        "path": {"type": "string"},
+                                    },
+                                },
+                            },
+                        },
+                        "required": ["kind", "key", "name"],
+                    },
+                }
+            },
+            "required": ["items"],
+            "additionalProperties": False,
+        },
+    )
+
+    def __init__(self, submit: Callable[[Mapping[str, Any]], Awaitable[str]]) -> None:
+        self._submit = submit
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        arguments = call.arguments
+        if not isinstance(arguments, Mapping):
+            raise ValueError("arguments must be an object")
+        content = await self._submit(arguments)
+        return ToolResult(tool_call_id=call.id, content=content)

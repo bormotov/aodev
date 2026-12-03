@@ -26,6 +26,7 @@ from aodev_core.authors import (
 from aodev_core.domain import (
     AgentConfig,
     Author,
+    EffectiveSkill,
     Message,
     Session,
     SkillContext,
@@ -37,6 +38,7 @@ from aodev_core.domain import (
 )
 from aodev_core.error_reporting import report_server_error, server_error_context
 from aodev_core.errors import (
+    AgentNotFound,
     BackendError,
     BackendErrorKind,
     SessionConflict,
@@ -53,9 +55,12 @@ from aodev_core.loop import AgentLoop
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES, MemoryService
 from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger, save_session_memory
 from aodev_core.protocols import (
+    AgentStore,
+    ChangePlanStore,
     InferenceBackend,
     InterruptionStore,
     MemoryList,
+    RegisteredWorkspaceStore,
     SessionStore,
     ToolRegistry,
     TurnStore,
@@ -74,10 +79,21 @@ from loguru import logger
 
 from aodev_server.api.mappers import event_from_core, turn_to_dto, user_input_request_to_json
 from aodev_server.api.models import event as event_models
+from aodev_server.change_plan_config import ChangePlanSettings
+from aodev_server.change_plan_service import (
+    SUBMIT_CHANGE_PLAN_TOOL,
+    ChangePlanService,
+    SubmissionRequest,
+)
+from aodev_server.change_plan_tools import SubmitChangePlanTool
 from aodev_server.composition import build_tools, resolve_turn_capabilities
 from aodev_server.config import ServerSettings
 from aodev_server.integrations import IntegrationService
-from aodev_server.projects import project_workspace_roots, session_skill_context
+from aodev_server.projects import (
+    project_workspace_roots,
+    resolve_project_workspace_roots,
+    session_skill_context,
+)
 from aodev_server.skill_discovery import resolve_skill_context
 from aodev_server.system_tools import CombinedToolRegistry
 
@@ -204,6 +220,9 @@ class TurnRunner:
         workspace_root: Path | None = None,
         skill_context: SkillContext | None = None,
         skill_workspace_roots: tuple[Path, ...] = (),
+        change_plan_settings: ChangePlanSettings | None = None,
+        change_plans_enabled: bool = True,
+        backend_models: Mapping[str, str | None] | None = None,
         built_in_skill_roots: tuple[Path, ...] = (),
         user_input_guide_enabled: bool = True,
         exec_enabled: bool = False,
@@ -233,6 +252,9 @@ class TurnRunner:
         self._skill_workspace_roots = project_workspace_roots(
             self._skill_context, skill_workspace_roots
         )
+        self._change_plan_settings = change_plan_settings or ChangePlanSettings()
+        self._change_plans_enabled = change_plans_enabled
+        self._backend_models = dict(backend_models or {})
         self._built_in_skill_roots = built_in_skill_roots
         self._exec_enabled = exec_enabled
         self._edit_enabled = edit_enabled
@@ -530,8 +552,13 @@ class TurnRunner:
         )
         reporting_context.__enter__()
         try:
+            workspace_roots = await resolve_project_workspace_roots(
+                self._store,
+                self._skill_workspace_roots,
+                self._change_plan_settings.workspace_parent,
+            )
             context = await session_skill_context(
-                self._store, session, self._skill_context, self._skill_workspace_roots
+                self._store, session, self._skill_context, workspace_roots
             )
             if self._tools is not None:
                 tools = self._tools
@@ -575,6 +602,13 @@ class TurnRunner:
                 )
                 if extra:
                     tools = CombinedToolRegistry(tools, extra)
+            submit_tool = await self._build_submit_tool(
+                session, state.turn.id, agent, context, workspace_roots, backend, user_message
+            )
+            sensitive_tools: frozenset[str] = frozenset()
+            if submit_tool is not None:
+                tools = CombinedToolRegistry(tools, (submit_tool,))
+                sensitive_tools = frozenset({SUBMIT_CHANGE_PLAN_TOOL})
             loop = AgentLoop(
                 backend=backend,
                 sessions=self._store,
@@ -587,6 +621,7 @@ class TurnRunner:
                 memory_digest_budget_bytes=self._memory_digest_budget_bytes,
                 repetition_min_fragment_length=self._repetition_min_fragment_length,
                 repetition_repeat_count=self._repetition_repeat_count,
+                sensitive_tools=sensitive_tools,
             )
             terminal_event = None
             async for core_event in loop.run(
@@ -746,6 +781,82 @@ class TurnRunner:
             return
         finally:
             reporting_context.__exit__(None, None, None)
+
+    async def _build_submit_tool(
+        self,
+        session: Session,
+        turn_id: str,
+        agent: AgentConfig,
+        context: SkillContext,
+        workspace_roots: Mapping[str, Path],
+        backend: InferenceBackend,
+        user_message: Message | None,
+    ) -> SubmitChangePlanTool | None:
+        """Offer ``submit_change_plan`` only on eligible regular server turns.
+
+        Eligibility requires an explicit per-Agent opt-in, an active durable
+        Agent, a tool-capable backend, durable plan storage, the plan submission
+        capability within any stored ceiling, and a bound human reviewer. The
+        tool is bound to this session, turn, Agent and reviewer; it never
+        selects them from model input.
+        """
+        if not self._change_plans_enabled or not agent.change_plans_enabled:
+            return None
+        if backend.capabilities.tool_mode in (None, ToolMode.none):
+            return None
+        if (
+            agent.capability_ceiling is not None
+            and SUBMIT_CHANGE_PLAN_TOOL not in agent.capability_ceiling
+        ):
+            return None
+        if not isinstance(self._store, ChangePlanStore):
+            return None
+        if not isinstance(self._store, AgentStore):
+            return None
+        try:
+            durable = await self._store.get_agent(agent.id)
+        except AgentNotFound:
+            return None
+        if durable.archived:
+            return None
+
+        reviewer_id = (
+            user_message.author.id
+            if user_message is not None and user_message.author is not None
+            else local_human_author().id
+        )
+        registered: tuple = ()
+        if isinstance(self._store, RegisteredWorkspaceStore):
+            registered = await self._store.list_registered_workspaces()
+        origins = agent.skill_origins or ("global",) * len(agent.skills)
+        visible = tuple(
+            EffectiveSkill(skill, origin)
+            for skill, origin in zip(agent.skills, origins, strict=False)
+        )
+        service = ChangePlanService(
+            store=self._store,
+            settings=self._change_plan_settings,
+            backends=self._backends,
+            backend_models=self._backend_models,
+            clock=self._clock,
+            ids=self._ids,
+        )
+        request = SubmissionRequest(
+            session_id=session.id,
+            turn_id=turn_id,
+            agent=agent,
+            reviewer_id=reviewer_id,
+            skill_context=context,
+            workspace_roots=workspace_roots,
+            registered_workspaces=registered,
+            visible_skills=visible,
+        )
+
+        async def submit(payload: Mapping) -> str:
+            result = await service.submit(payload, request)
+            return result.content()
+
+        return SubmitChangePlanTool(submit)
 
     def _interruption_store(self) -> InterruptionStore | None:
         if isinstance(self._store, InterruptionStore):

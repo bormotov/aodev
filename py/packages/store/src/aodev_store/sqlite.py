@@ -20,6 +20,14 @@ from aodev_core.authors import (
     local_human_author,
     unknown_author,
 )
+from aodev_core.change_plans import (
+    ChangePlanApproval,
+    DirectoryIdentity,
+    PendingChangePlan,
+    PlanItemState,
+    PlanJournalEntry,
+    RegisteredWorkspace,
+)
 from aodev_core.domain import (
     Agent,
     AgentConfig,
@@ -88,7 +96,7 @@ from aodev_store.message_codec import (
 )
 
 AGENT_SCHEMA_VERSION = 6
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 _PROJECT_SELECT = "SELECT id, workspace_id, name, directory, legacy_scope_id FROM projects "
 
 # The schema version that added message authors. Databases below it are
@@ -368,6 +376,51 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         FROM user_input_checkpoints WHERE phase = 'ready';
         """,
     ),
+    (
+        18,
+        """
+        CREATE TABLE registered_workspaces (
+            id TEXT PRIMARY KEY NOT NULL,
+            name TEXT NOT NULL UNIQUE,
+            directory TEXT NOT NULL,
+            parent_path TEXT NOT NULL,
+            parent_device TEXT NOT NULL,
+            parent_inode TEXT NOT NULL,
+            directory_device TEXT NOT NULL,
+            directory_inode TEXT NOT NULL,
+            UNIQUE (parent_device, parent_inode, directory)
+        );
+        CREATE TABLE change_plans (
+            id TEXT PRIMARY KEY NOT NULL,
+            session_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL,
+            proposer_id TEXT NOT NULL,
+            reviewer_id TEXT NOT NULL,
+            payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+            created_at TEXT NOT NULL,
+            UNIQUE (id, reviewer_id)
+        );
+        CREATE INDEX change_plans_session ON change_plans(session_id, created_at, id);
+        CREATE TABLE change_plan_approvals (
+            plan_id TEXT PRIMARY KEY NOT NULL,
+            reviewer_id TEXT NOT NULL,
+            approved_at TEXT NOT NULL,
+            FOREIGN KEY (plan_id, reviewer_id) REFERENCES change_plans(id, reviewer_id)
+        );
+        CREATE TABLE change_plan_items (
+            plan_id TEXT NOT NULL REFERENCES change_plan_approvals(plan_id),
+            item_key TEXT NOT NULL,
+            sequence INTEGER NOT NULL CHECK (sequence >= 0),
+            state TEXT NOT NULL CHECK (
+                state IN ('in_progress', 'created', 'conflict', 'failed', 'skipped_dependency')
+            ),
+            details_json TEXT NOT NULL CHECK (json_valid(details_json)),
+            PRIMARY KEY (plan_id, item_key, sequence)
+        );
+        CREATE UNIQUE INDEX change_plan_items_terminal ON change_plan_items(plan_id, item_key)
+            WHERE state <> 'in_progress';
+        """,
+    ),
 )
 
 _SKILL_SELECT = """
@@ -407,6 +460,10 @@ def _agent_to_json(agent: Agent | AgentConfig) -> str:
         data["memory_save_on_events"] = agent.memory_save_on_events
     if agent.system_information_enabled:
         data["system_information_enabled"] = True
+    if agent.change_plans_enabled:
+        data["change_plans_enabled"] = True
+    if agent.capability_ceiling is not None:
+        data["capability_ceiling"] = list(agent.capability_ceiling)
     if isinstance(agent, AgentConfig):
         data["skill_names"] = list(agent.skill_names)
         if agent.skills:
@@ -427,6 +484,9 @@ def _agent_from_json(text: str | None) -> AgentConfig | None:
         max_steps = int(data.get("max_steps", 100))
     except (TypeError, ValueError):
         max_steps = 100
+    ceiling = data.get("capability_ceiling")
+    if ceiling is not None and not isinstance(ceiling, list):
+        raise StorageError("invalid stored agent capability ceiling")
     return AgentConfig(
         id=agent_id,
         name=data.get("name", ""),
@@ -441,6 +501,8 @@ def _agent_from_json(text: str | None) -> AgentConfig | None:
         memory_tools=tuple(data.get("memory_tools", ())),
         memory_save_on_events=data.get("memory_save_on_events"),
         system_information_enabled=data.get("system_information_enabled") is True,
+        change_plans_enabled=data.get("change_plans_enabled") is True,
+        capability_ceiling=tuple(ceiling) if ceiling is not None else None,
     )
 
 
@@ -1405,6 +1467,151 @@ class SqliteSessionStore:
             cursor = await conn.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
             if cursor.rowcount == 0:
                 raise AgentNotFound(agent_id)
+
+    async def create_registered_workspace(self, workspace: RegisteredWorkspace) -> bool:
+        async with self._agent_transaction() as conn:
+            result = await conn.execute(
+                """
+                INSERT INTO registered_workspaces (
+                    id, name, directory, parent_path, parent_device, parent_inode,
+                    directory_device, directory_inode
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                """,
+                (
+                    workspace.id,
+                    workspace.name.strip(),
+                    workspace.directory,
+                    workspace.parent_path,
+                    str(workspace.parent_identity.device),
+                    str(workspace.parent_identity.inode),
+                    str(workspace.directory_identity.device),
+                    str(workspace.directory_identity.inode),
+                ),
+            )
+            return result.rowcount == 1
+
+    async def list_registered_workspaces(self) -> tuple[RegisteredWorkspace, ...]:
+        async with self._connect() as conn:
+            result = await conn.execute("SELECT * FROM registered_workspaces ORDER BY id")
+            return tuple(
+                RegisteredWorkspace(
+                    id=row["id"],
+                    name=row["name"],
+                    directory=row["directory"],
+                    parent_path=row["parent_path"],
+                    parent_identity=DirectoryIdentity(
+                        int(row["parent_device"]), int(row["parent_inode"])
+                    ),
+                    directory_identity=DirectoryIdentity(
+                        int(row["directory_device"]), int(row["directory_inode"])
+                    ),
+                )
+                for row in await result.fetchall()
+            )
+
+    async def create_change_plan(self, plan: PendingChangePlan) -> bool:
+        """Insert the immutable submission; existing IDs keep their original payload."""
+        async with self._agent_transaction() as conn:
+            result = await conn.execute(
+                """
+                INSERT INTO change_plans (
+                    id, session_id, turn_id, proposer_id, reviewer_id, payload_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+                """,
+                (
+                    plan.id,
+                    plan.session_id,
+                    plan.turn_id,
+                    plan.proposer_id,
+                    plan.reviewer_id,
+                    plan.payload_json,
+                    plan.created_at,
+                ),
+            )
+            return result.rowcount == 1
+
+    async def list_change_plans(
+        self, session_id: str, reviewer_id: str
+    ) -> tuple[PendingChangePlan, ...]:
+        async with self._connect() as conn:
+            result = await conn.execute(
+                """
+                SELECT * FROM change_plans WHERE session_id = ? AND reviewer_id = ?
+                ORDER BY created_at, id
+                """,
+                (session_id, reviewer_id),
+            )
+            return tuple(PendingChangePlan(**dict(row)) for row in await result.fetchall())
+
+    async def record_change_plan_approval(
+        self, approval: ChangePlanApproval
+    ) -> ChangePlanApproval | None:
+        """Persist the bound reviewer's first approval and return it on repeats."""
+        async with self._agent_transaction() as conn:
+            await conn.execute(
+                """
+                INSERT INTO change_plan_approvals (plan_id, reviewer_id, approved_at)
+                SELECT id, reviewer_id, ? FROM change_plans WHERE id = ? AND reviewer_id = ?
+                ON CONFLICT(plan_id) DO NOTHING
+                """,
+                (approval.approved_at, approval.plan_id, approval.reviewer_id),
+            )
+            result = await conn.execute(
+                "SELECT * FROM change_plan_approvals WHERE plan_id = ? AND reviewer_id = ?",
+                (approval.plan_id, approval.reviewer_id),
+            )
+            row = await result.fetchone()
+            return ChangePlanApproval(**dict(row)) if row is not None else None
+
+    async def append_change_plan_item(self, entry: PlanJournalEntry) -> bool:
+        """Append an approved item's next event, preserving any terminal outcome."""
+        async with self._agent_transaction() as conn:
+            result = await conn.execute(
+                """
+                INSERT INTO change_plan_items (plan_id, item_key, sequence, state, details_json)
+                SELECT ?, ?, ?, ?, ?
+                WHERE EXISTS (SELECT 1 FROM change_plan_approvals WHERE plan_id = ?)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM change_plan_items
+                    WHERE plan_id = ? AND item_key = ? AND state <> 'in_progress'
+                  )
+                  AND ? = (
+                    SELECT COALESCE(MAX(sequence) + 1, 0) FROM change_plan_items
+                    WHERE plan_id = ? AND item_key = ?
+                  )
+                """,
+                (
+                    entry.plan_id,
+                    entry.item_key,
+                    entry.sequence,
+                    entry.state,
+                    entry.details_json,
+                    entry.plan_id,
+                    entry.plan_id,
+                    entry.item_key,
+                    entry.sequence,
+                    entry.plan_id,
+                    entry.item_key,
+                ),
+            )
+            return result.rowcount == 1
+
+    async def list_change_plan_items(self, plan_id: str) -> tuple[PlanJournalEntry, ...]:
+        async with self._connect() as conn:
+            result = await conn.execute(
+                "SELECT * FROM change_plan_items WHERE plan_id = ? ORDER BY item_key, sequence",
+                (plan_id,),
+            )
+            return tuple(
+                PlanJournalEntry(
+                    row["plan_id"],
+                    row["item_key"],
+                    row["sequence"],
+                    PlanItemState(row["state"]),
+                    row["details_json"],
+                )
+                for row in await result.fetchall()
+            )
 
     async def create_project(self, project: Project) -> Project:
         project = replace(project, name=project.name.strip())

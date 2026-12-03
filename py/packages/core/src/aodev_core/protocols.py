@@ -39,6 +39,12 @@ from aodev_core.domain import (
 )
 
 if TYPE_CHECKING:
+    from aodev_core.change_plans import (
+        ChangePlanApproval,
+        PendingChangePlan,
+        PlanJournalEntry,
+        RegisteredWorkspace,
+    )
     from aodev_core.user_input import (
         UserInputAnswer,
         UserInputCheckpoint,
@@ -217,6 +223,45 @@ class ProjectStore(Protocol):
     async def list_projects(self) -> tuple[Project, ...]: ...
 
     async def bind_project_legacy_scope(self, project_id: str, scope_id: str) -> Project: ...
+
+
+@runtime_checkable
+class RegisteredWorkspaceStore(Protocol):
+    async def list_registered_workspaces(self) -> tuple[RegisteredWorkspace, ...]: ...
+
+
+@runtime_checkable
+class ChangePlanStore(Protocol):
+    """Persists immutable change plans, approvals, and item journals.
+
+    A plan is stored once under its proposer, session and reviewer. Approvals
+    are keyed by ``(plan_id, reviewer_id)`` so only the bound reviewer can
+    claim one, and item journal entries are append-only after that approval.
+    """
+
+    async def create_change_plan(self, plan: PendingChangePlan) -> bool:
+        """Insert an immutable submission; a repeated ID keeps its first payload."""
+        ...
+
+    async def list_change_plans(
+        self, session_id: str, reviewer_id: str
+    ) -> tuple[PendingChangePlan, ...]:
+        """Return the session's plans bound to ``reviewer_id`` in creation order."""
+        ...
+
+    async def record_change_plan_approval(
+        self, approval: ChangePlanApproval
+    ) -> ChangePlanApproval | None:
+        """Persist the bound reviewer's first approval and return it on repeats."""
+        ...
+
+    async def append_change_plan_item(self, entry: PlanJournalEntry) -> bool:
+        """Append the next event for an approved item, preserving terminal outcomes."""
+        ...
+
+    async def list_change_plan_items(self, plan_id: str) -> tuple[PlanJournalEntry, ...]:
+        """Return every journal entry for ``plan_id`` in item and sequence order."""
+        ...
 
 
 @runtime_checkable

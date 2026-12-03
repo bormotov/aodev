@@ -157,6 +157,7 @@ from aodev_server.api.skill_attachments import (
     resolve_skill_attachments,
 )
 from aodev_server.api.skill_catalog import catalog_page, discover_catalog_skills
+from aodev_server.change_plan_config import ChangePlanSettings
 from aodev_server.composition import backend_model_bindings, inline_agent_config
 from aodev_server.config import ServerSettings, _is_loopback
 from aodev_server.config_snapshot import ConfigSnapshot
@@ -754,6 +755,8 @@ def create_app(
     skill_install_enabled: bool = True,
     skill_context: SkillContext | None = None,
     skill_workspace_roots: tuple[Path, ...] = (),
+    change_plan_settings: ChangePlanSettings | None = None,
+    change_plans_enabled: bool = True,
     built_in_skill_roots: tuple[Path, ...] = (),
     user_input_guide_enabled: bool = True,
     exec_enabled: bool = False,
@@ -930,6 +933,9 @@ def create_app(
         workspace_root=workspace_root,
         skill_context=resolved_skill_context,
         skill_workspace_roots=skill_workspace_roots,
+        change_plan_settings=change_plan_settings,
+        change_plans_enabled=change_plans_enabled,
+        backend_models=backend_bindings,
         built_in_skill_roots=built_in_skill_roots,
         user_input_guide_enabled=user_input_guide_enabled,
         exec_enabled=exec_enabled,

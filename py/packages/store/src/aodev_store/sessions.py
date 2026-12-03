@@ -491,6 +491,8 @@ class InMemorySessionStore:
                 memory_tools=current.memory_tools,
                 memory_save_on_events=current.memory_save_on_events,
                 system_information_enabled=current.system_information_enabled,
+                change_plans_enabled=current.change_plans_enabled,
+                capability_ceiling=current.capability_ceiling,
             )
         return record
 

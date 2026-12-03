@@ -49,6 +49,7 @@ from loguru import logger
 from aodev_server import hf_cache
 from aodev_server.api.app import create_app
 from aodev_server.api.mappers import message_author
+from aodev_server.change_plan_config import ChangePlanSettings, load_change_plan_settings
 from aodev_server.composition import inventory_tool_registry
 from aodev_server.config import (
     DEFAULT_BACKEND_ID,
@@ -83,7 +84,11 @@ from aodev_server.managed_config import (
     setup_resolved_logging,
 )
 from aodev_server.managed_store import ManagedConfigurationStore
-from aodev_server.projects import bind_legacy_project_scopes, project_workspace_roots
+from aodev_server.projects import (
+    bind_legacy_project_scopes,
+    project_workspace_roots,
+    resolve_project_workspace_roots,
+)
 from aodev_server.skill_discovery import (
     build_disk_skill_catalog,
     resolve_effective_agent,
@@ -527,6 +532,7 @@ async def _load_graph(
         title=title,
         workspace_root=workspace_root,
         skill_workspace_roots=_skill_workspace_roots(config),
+        registered_workspace_parent=load_change_plan_settings(config_data).workspace_parent,
         built_in_roots=_built_in_skill_roots(config),
         memory=memory,
         memory_digest_budget_bytes=config_data["memory"]["digest_budget_bytes"],
@@ -760,9 +766,13 @@ def chat(
 
     session_id = graph.session_id
     skill_workspace_roots = _skill_workspace_roots(resolved)
+    registered_workspace_parent = load_change_plan_settings(resolved.values).workspace_parent
     refresh_graph = (
         workspace_root is not None
-        or (bool(skill_workspace_roots) and graph.project_id is not None)
+        or (
+            (bool(skill_workspace_roots) or registered_workspace_parent)
+            and graph.project_id is not None
+        )
         or getattr(graph, "turn_agent", None) is not None
     )
     exec_enabled = load_workspace_exec_enabled(resolved.values)
@@ -788,6 +798,7 @@ def chat(
                     title=None,
                     workspace_root=workspace_root,
                     skill_workspace_roots=skill_workspace_roots,
+                    registered_workspace_parent=registered_workspace_parent,
                     built_in_roots=_built_in_skill_roots(resolved),
                     memory=memory,
                     memory_digest_budget_bytes=resolved.values["memory"]["digest_budget_bytes"],
@@ -1357,6 +1368,9 @@ def serve(
     skill_workspace_roots = _skill_workspace_roots(resolved)
     configured_project_roots = tuple(Path(path) for path in disk_skills.get("project_roots", ()))
     catalog_context = resolve_skill_context(workspace_root)
+    change_plan_settings = (
+        ChangePlanSettings() if conformance else load_change_plan_settings(resolved.values)
+    )
     workspace_roots_by_id = project_workspace_roots(catalog_context, skill_workspace_roots)
     stored_projects = ()
     if not conformance:
@@ -1365,6 +1379,11 @@ def serve(
         if workspace_root is not None:
             recover_workspace_publications(workspace_root)
         if isinstance(store, ProjectStore):
+            workspace_roots_by_id = asyncio.run(
+                resolve_project_workspace_roots(
+                    store, workspace_roots_by_id, change_plan_settings.workspace_parent
+                )
+            )
             stored_projects = asyncio.run(
                 bind_legacy_project_scopes(
                     store,
@@ -1405,6 +1424,8 @@ def serve(
         else configured_integrations(store),
         workspace_root=runner_workspace_root,
         skill_workspace_roots=skill_workspace_roots,
+        change_plan_settings=change_plan_settings,
+        change_plans_enabled=not conformance,
         built_in_skill_roots=tuple(
             Path(path) for path in resolved.get("disk_skills", "built_in_roots", default=())
         ),

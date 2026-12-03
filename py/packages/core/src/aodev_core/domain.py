@@ -482,6 +482,17 @@ def _validate_system_information_enabled(value: bool) -> None:
         raise ValueError("system_information_enabled must be a boolean")
 
 
+def _validate_change_plan_policy(enabled: bool, ceiling: tuple[str, ...] | None) -> None:
+    if type(enabled) is not bool:
+        raise ValueError("change_plans_enabled must be a boolean")
+    if ceiling is not None and (
+        not isinstance(ceiling, tuple)
+        or any(not isinstance(capability, str) or not capability.strip() for capability in ceiling)
+        or len(ceiling) != len(set(ceiling))
+    ):
+        raise ValueError("capability_ceiling must contain unique capability names")
+
+
 @dataclass(frozen=True, slots=True)
 class AgentConfig:
     """Resolved agent settings, with optional turn-local overrides."""
@@ -501,11 +512,14 @@ class AgentConfig:
     memory_tools: tuple[str, ...] = ()
     memory_save_on_events: bool | None = None
     system_information_enabled: bool = False
+    change_plans_enabled: bool = False
+    capability_ceiling: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         _validate_integration_ids(self.integration_ids)
         _validate_memory_tools(self.memory_tools)
         _validate_system_information_enabled(self.system_information_enabled)
+        _validate_change_plan_policy(self.change_plans_enabled, self.capability_ceiling)
         if self.memory_save_on_events is not None and type(self.memory_save_on_events) is not bool:
             raise ValueError("memory_save_on_events must be a boolean or null")
         if not isinstance(self.skills, tuple) or not all(
@@ -553,6 +567,8 @@ class Agent:
     memory_tools: tuple[str, ...] = ()
     memory_save_on_events: bool | None = None
     system_information_enabled: bool = False
+    change_plans_enabled: bool = False
+    capability_ceiling: tuple[str, ...] | None = None
 
     def is_eligible_in_workspace(self, workspace_id: str | None) -> bool:
         return self.workspace_id is None or self.workspace_id == workspace_id
@@ -561,6 +577,7 @@ class Agent:
         _validate_integration_ids(self.integration_ids)
         _validate_memory_tools(self.memory_tools)
         _validate_system_information_enabled(self.system_information_enabled)
+        _validate_change_plan_policy(self.change_plans_enabled, self.capability_ceiling)
         if self.memory_save_on_events is not None and type(self.memory_save_on_events) is not bool:
             raise ValueError("memory_save_on_events must be a boolean or null")
         if not self.id:
@@ -634,6 +651,8 @@ class Agent:
             memory_tools=snapshot.memory_tools,
             memory_save_on_events=snapshot.memory_save_on_events,
             system_information_enabled=snapshot.system_information_enabled,
+            change_plans_enabled=snapshot.change_plans_enabled,
+            capability_ceiling=snapshot.capability_ceiling,
         )
 
     def snapshot(
@@ -657,6 +676,8 @@ class Agent:
             memory_tools=self.memory_tools,
             memory_save_on_events=self.memory_save_on_events,
             system_information_enabled=self.system_information_enabled,
+            change_plans_enabled=self.change_plans_enabled,
+            capability_ceiling=self.capability_ceiling,
         )
 
 

@@ -861,12 +861,18 @@ class SystemInformationFactory:
             return ()
         if backend.capabilities.tool_mode is ToolMode.none:
             return ()
+        workspace_roots = self._workspace_roots
+        if context.workspace_id is not None and context.workspace_root is not None:
+            workspace_roots = {
+                **workspace_roots,
+                context.workspace_id: Path(context.workspace_root),
+            }
         scope = await build_inspection_scope(
             self._store,
             session,
             agent,
             context,
-            self._workspace_roots,
+            workspace_roots,
         )
         reader = SystemInspectionReader(
             self._store,

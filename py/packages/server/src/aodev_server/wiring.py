@@ -21,7 +21,11 @@ from aodev_server.composition import (
     resolve_turn_capabilities,
 )
 from aodev_server.integrations import configured_integrations
-from aodev_server.projects import project_workspace_roots, session_skill_context
+from aodev_server.projects import (
+    project_workspace_roots,
+    resolve_project_workspace_roots,
+    session_skill_context,
+)
 from aodev_server.skill_discovery import resolve_skill_context
 
 DEFAULT_AGENT_ID = "agent-1"
@@ -57,6 +61,7 @@ async def build_graph(
     write_enabled: bool = False,
     skill_context: SkillContext | None = None,
     skill_workspace_roots: tuple[Path, ...] = (),
+    registered_workspace_parent: Path | None = None,
     built_in_roots: tuple[Path, ...] = (),
     memory: Memory | None = None,
     memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
@@ -98,9 +103,10 @@ async def build_graph(
             backend_models=backend_models,
         )
         session = await store.create(agent, title=title)
-    context = await session_skill_context(
-        store, session, default, project_workspace_roots(default, skill_workspace_roots)
+    workspace_roots = await resolve_project_workspace_roots(
+        store, project_workspace_roots(default, skill_workspace_roots), registered_workspace_parent
     )
+    context = await session_skill_context(store, session, default, workspace_roots)
     tools = build_tools(
         backend,
         workspace_root,

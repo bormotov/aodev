@@ -60,7 +60,7 @@ async def test_v8_drops_session_copy_and_preserves_references_and_history(
     path = tmp_path / "sessions.db"
     session_id = await _create_v7_database(path, monkeypatch)
 
-    assert await SqliteSessionStore(path).schema_version() == 17
+    assert await SqliteSessionStore(path).schema_version() == 18
     with closing(sqlite3.connect(path)) as db:
         columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
         assert "agent" not in columns

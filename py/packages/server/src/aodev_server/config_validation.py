@@ -30,6 +30,7 @@ from aodev_server.api.models.system_config_patch import (
     Workspace,
 )
 from aodev_server.backends import _LLAMACPP_KEYS, _OLLAMA_KEYS, _STUB_KEYS
+from aodev_server.change_plan_config import load_change_plan_settings
 from aodev_server.config import _is_loopback
 from aodev_server.errors import ConfigError
 
@@ -232,6 +233,9 @@ def validate_file_options(data: Any, *, patch: bool = False, verify_paths: bool 
     """
     if not isinstance(data, dict):
         raise ConfigOptionError((), "expected a configuration object")
+
+    if not patch:
+        load_change_plan_settings(data)
 
     known = (
         data

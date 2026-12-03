@@ -173,6 +173,18 @@ shutdown_grace_seconds = 10
 # workspace_roots = ["/absolute/path/to/shared-workspace"]
 # project_roots = ["/absolute/path/to/shared-workspace/project"]
 
+# Host settings for agent change plans. The grant defaults to an empty list.
+# Its entries are case-sensitive IDs of opted-in global agents. Removing an
+# ID revokes the grant on restart. The workspace parent defaults to unset.
+# Use an existing canonical directory controlled by the service operator.
+# A missing, moved, replaced, or unset parent makes registered roots unavailable.
+# AODEV_CHANGE_PLANS_GLOBAL_PROPOSER_IDS accepts a comma-separated override.
+# AODEV_CHANGE_PLANS_WORKSPACE_PARENT overrides the directory. An empty value
+# clears either setting. Both options are host-only.
+# [change_plans]
+# global_proposer_ids = ["setup-agent-id"]
+# workspace_parent = "/absolute/path/to/workspaces"
+
 # Ollama reasoning can be requested per backend: think = true (or a model-supported level such as "high").
 
 # The apple-fm backend needs the optional SDK extra:

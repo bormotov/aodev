@@ -170,6 +170,7 @@ def _defaults(data_dir: Path) -> dict[str, Any]:
             "web_palette": DEFAULT_SERVER_WEB_PALETTE,
         },
         "workspace": {"exec_enabled": False, "edit_enabled": False, "write_enabled": False},
+        "change_plans": {"workspace_parent": "", "global_proposer_ids": []},
         "disk_skills": {
             "built_in_roots": [str(Path(__file__).resolve().with_name("built_in_skills"))],
             "workspace_roots": [],
@@ -807,6 +808,7 @@ def resolve_configuration(
     # Keep installation- and data-relative defaults dynamic across launches.
     del file_values["memory"]
     del file_values["disk_skills"]["built_in_roots"]
+    del file_values["change_plans"]
     reads: list[tuple[str, str]] = []
     snapshots: list[tuple[str, str]] = []
     changes: list[ConfigurationChange] = []
@@ -919,6 +921,7 @@ def resolve_configuration(
             },
             "repetition_detection": values["repetition_detection"],
             "disk_skills": values["disk_skills"],
+            "change_plans": values["change_plans"],
         }
     )
     startup_sources.append(StartupSource(kind="env", location=None, used=env_used))

@@ -288,6 +288,11 @@ Rules for changing the API contract:
   when it resolves inside the configured tool root, otherwise at the root. Relative paths resolve
   from that turn-local directory; successful `cd` affects later calls in that turn only. `pwd`
   returns its absolute path. The conformance profile and tool mode `none` omit these tools.
+- Change plan storage: session schema version 18 stores plans, approvals, application journal
+  entries and registered workspaces. Agent plan submission opt-in defaults to false. Host-only
+  `[change_plans]` settings define `global_proposer_ids` and `workspace_parent` using normal
+  startup precedence. The grant defaults to empty. Registered roots resolve on demand under the
+  configured parent and require the recorded directory identities. See `docs/aodev.example.toml`.
 - Workspace execution: an optional `[workspace] exec_enabled = true` in the config file additionally
   enables the `exec` agent tool for `run`, `chat` and the regular server. The root must be an absolute
   path to an existing directory and is resolved at startup; a relative, missing or non-directory

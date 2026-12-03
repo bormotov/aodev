@@ -141,6 +141,7 @@ class AgentLoop:
         memory_tools_service: MemoryService | None = None,
         repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
         repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
+        sensitive_tools: frozenset[str] = frozenset(),
     ) -> None:
         validate_repetition_settings(repetition_min_fragment_length, repetition_repeat_count)
         self._backend = backend
@@ -154,6 +155,24 @@ class AgentLoop:
         self._tools = tools
         self._clock = clock or SystemClock()
         self._ids = ids or Uuid4IdGenerator()
+        # Calls to these tools carry content that must never enter the durable
+        # transcript or the emitted event stream. Dispatch still sees the
+        # original arguments; only the stored and published copies are reduced.
+        self._sensitive_tools = frozenset(sensitive_tools)
+
+    def _scrub_call(self, call: ToolCall) -> ToolCall:
+        if call.name not in self._sensitive_tools:
+            return call
+        return replace(call, arguments={})
+
+    def _scrub_calls(self, calls: Sequence[ToolCall]) -> tuple[ToolCall, ...]:
+        return tuple(self._scrub_call(call) for call in calls)
+
+    @staticmethod
+    def _allowed_tools(agent: AgentConfig) -> frozenset[str] | None:
+        """The capability ceiling as an allowlist, or ``None`` for unlimited."""
+        ceiling = agent.capability_ceiling
+        return frozenset(ceiling) if ceiling is not None else None
 
     def _new_detector(self) -> RepetitionDetector:
         """A fresh detector for one model request (a new completion never
@@ -344,6 +363,10 @@ class AgentLoop:
         ask_user_tool = session_ask_user_tool(
             human_input, self._ids, self._backend.capabilities.tool_mode
         )
+        # A stored capability ceiling restricts every advertised and dispatched
+        # tool, including core-generated ones and Skill loading, on every turn
+        # (fresh, resumed or restarted). ``None`` means no restriction.
+        allowed = self._allowed_tools(agent)
         tool_specs = tuple(
             spec
             for spec in self._tools.specs()
@@ -351,7 +374,11 @@ class AgentLoop:
         ) + tuple(memory_tools.specs())
         if ask_user_tool is not None:
             tool_specs += (ask_user_tool.spec,)
-        skill_loader = LoadSkillTool(skills) if skills else None
+        skill_loader = (
+            LoadSkillTool(skills)
+            if skills and (allowed is None or LoadSkillTool.spec.name in allowed)
+            else None
+        )
         if skill_loader is not None:
             tool_specs = tuple(spec for spec in tool_specs if spec.name != skill_loader.spec.name)
             tool_specs += (skill_loader.spec,)
@@ -372,6 +399,8 @@ class AgentLoop:
                 + summaries
             )
             system_prompt = f"{system_prompt}\n\n{skill_prompt}" if system_prompt else skill_prompt
+        if allowed is not None:
+            tool_specs = tuple(spec for spec in tool_specs if spec.name in allowed)
         author = agent_author(agent.id)
         native = self._backend.capabilities.tool_mode is ToolMode.native
         steps = 0
@@ -422,6 +451,7 @@ class AgentLoop:
                     steps=steps,
                     started=started,
                     expected_count=expected_count,
+                    allowed=allowed,
                 ):
                     yield event
                 return
@@ -511,7 +541,7 @@ class AgentLoop:
             assistant_message = AssistantMessage(
                 id=self._ids.new_id(),
                 content=completion.content,
-                tool_calls=completion.tool_calls,
+                tool_calls=self._scrub_calls(completion.tool_calls),
                 author=author,
                 generation=GenerationInfo(
                     backend_id=agent.backend_id,
@@ -548,7 +578,7 @@ class AgentLoop:
 
             yield ModelResponded(
                 step=steps,
-                completion=completion,
+                completion=replace(completion, tool_calls=self._scrub_calls(completion.tool_calls)),
                 duration_ms=duration_ms,
                 message=stored_assistant,
             )
@@ -581,11 +611,15 @@ class AgentLoop:
                 steps += 1
                 log.info("tool step step={}", steps)
                 try:
-                    resolved = self._resolve_tool(call, skill_loader, memory_tools, ask_user_tool)
+                    resolved = self._resolve_tool(
+                        call, skill_loader, memory_tools, ask_user_tool, allowed
+                    )
                 except Exception as exc:
                     resolved = exc
                 tool_author = None if isinstance(resolved, Exception) else resolved[1]
-                yield ToolCalled(call=call, author=author, tool_author=tool_author)
+                yield ToolCalled(
+                    call=self._scrub_call(call), author=author, tool_author=tool_author
+                )
                 log.info("tool called name={} call_id={}", call.name, call.id)
 
                 # Eligible ``ask_user``: suspend at the committed tool boundary
@@ -706,6 +740,7 @@ class AgentLoop:
         steps: int,
         started: datetime,
         expected_count: int,
+        allowed: frozenset[str] | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Run one native backend call with inline tool execution.
 
@@ -806,7 +841,7 @@ class AgentLoop:
                         assistant = AssistantMessage(
                             id=self._ids.new_id(),
                             content=tuple(segment),
-                            tool_calls=(call,),
+                            tool_calls=(self._scrub_call(call),),
                             author=author,
                             generation=GenerationInfo(backend_id=agent.backend_id),
                         )
@@ -817,7 +852,10 @@ class AgentLoop:
                         segment = []
                         yield ModelResponded(
                             step=steps,
-                            completion=Completion(content=assistant.content, tool_calls=(call,)),
+                            completion=Completion(
+                                content=assistant.content,
+                                tool_calls=(self._scrub_call(call),),
+                            ),
                             duration_ms=self._elapsed_ms(started),
                             message=stored[0],
                         )
@@ -832,10 +870,12 @@ class AgentLoop:
                             return
                         steps += 1
                         resolved = self._resolve_tool(
-                            call, skill_loader, memory_tools, ask_user_tool
+                            call, skill_loader, memory_tools, ask_user_tool, allowed
                         )
                         tool_author = None if isinstance(resolved, ToolNotFound) else resolved[1]
-                        yield ToolCalled(call=call, author=author, tool_author=tool_author)
+                        yield ToolCalled(
+                            call=self._scrub_call(call), author=author, tool_author=tool_author
+                        )
                         log.info("tool called name={} call_id={}", call.name, call.id)
                         result = await executor.execute(call, resolved)
                         tool_message = ToolMessage(
@@ -941,7 +981,13 @@ class AgentLoop:
         skill_loader: LoadSkillTool | None,
         memory_tools: ToolRegistry,
         ask_user_tool: AskUserTool | None,
+        allowed: frozenset[str] | None = None,
     ) -> tuple[Tool, Author] | ToolNotFound:
+        # Dispatch gate: a stored capability ceiling rejects anything it does
+        # not name, so a tool that slipped into a shared registry or a resumed
+        # turn can never run for a restricted agent.
+        if allowed is not None and call.name not in allowed:
+            return ToolNotFound(f"tool is not permitted: {call.name}")
         if call.name == LoadSkillTool.spec.name and skill_loader is not None:
             return skill_loader, LOAD_SKILL_AUTHOR
         # Dispatch gate: ask_user resolves only to the turn-scoped tool. A call

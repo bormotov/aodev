@@ -7,10 +7,12 @@ import os
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
+from stat import S_ISDIR
 
+from aodev_core.change_plans import DirectoryIdentity, RegisteredWorkspace
 from aodev_core.domain import Project, Session, SkillContext
 from aodev_core.errors import ProjectConflict, StorageError
-from aodev_core.protocols import ProjectStore, SessionStore
+from aodev_core.protocols import ProjectStore, RegisteredWorkspaceStore, SessionStore
 
 from aodev_server.skill_discovery import _disk_scope_id, resolve_skill_context
 
@@ -36,6 +38,51 @@ def project_workspace_roots(
         if root not in roots.values():
             roots.setdefault(context.workspace_id, root)
     return roots
+
+
+def _directory_identity(path: Path) -> DirectoryIdentity | None:
+    info = path.stat(follow_symlinks=False)
+    if not S_ISDIR(info.st_mode):
+        return None
+    return DirectoryIdentity(info.st_dev, info.st_ino)
+
+
+def _registered_workspace_roots(
+    parent: Path, workspaces: tuple[RegisteredWorkspace, ...]
+) -> dict[str, Path]:
+    try:
+        if parent.resolve(strict=True) != parent:
+            return {}
+        identity = _directory_identity(parent)
+        if identity is None:
+            return {}
+    except (OSError, RuntimeError):
+        return {}
+    roots: dict[str, Path] = {}
+    for workspace in workspaces:
+        if workspace.parent_path != str(parent) or workspace.parent_identity != identity:
+            continue
+        root = parent / workspace.directory
+        try:
+            if root.resolve(strict=True) == root and (
+                _directory_identity(root) == workspace.directory_identity
+                and os.access(root, os.R_OK | os.X_OK)
+            ):
+                roots[workspace.id] = root
+        except (OSError, RuntimeError):
+            continue
+    return roots
+
+
+async def resolve_project_workspace_roots(
+    store: SessionStore, configured: Mapping[str, Path], workspace_parent: Path | None
+) -> Mapping[str, Path]:
+    """Add available durable roots without changing configured workspace identities."""
+    if workspace_parent is None or not isinstance(store, RegisteredWorkspaceStore):
+        return configured
+    registered = await store.list_registered_workspaces()
+    roots = await asyncio.to_thread(_registered_workspace_roots, workspace_parent, registered)
+    return {**roots, **configured}
 
 
 def _available_workspace(root: Path) -> bool:
