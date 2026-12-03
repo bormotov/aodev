@@ -39,6 +39,7 @@ markers = [
     "integration: integration tests requiring a live backend (skipped by default)",
     "llamacpp: integration tests requiring a live llama.cpp model (skipped by default)",
     "apple_fm: integration tests requiring Apple Foundation Models SDK and supported hardware (skipped by default)",
+    "live: live tests requiring a real inference model (skipped by default)",
 ]
 
 [tool.ruff]

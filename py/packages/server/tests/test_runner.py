@@ -60,6 +60,7 @@ from aodev_core.user_input import (
 )
 from aodev_inference.ollama.backend import OllamaBackend
 from aodev_server import managed_config
+from aodev_server.composition import SYSTEM_GUIDE_SKILL_NAMES
 from aodev_server.config import ServerSettings
 from aodev_server.projects import register_project
 from aodev_server.runtime import turn_runner
@@ -2222,3 +2223,140 @@ async def test_system_information_suite_is_absent_without_tool_calling():
     assert not {tool.name for tool in backend.requests[0].tools} & set(
         SYSTEM_INFORMATION_TOOL_NAMES
     )
+
+
+@pytest.mark.asyncio
+async def test_server_offers_system_guides_when_system_information_callable():
+    store = InMemorySessionStore()
+    agent = await store.create_agent(Agent("agent", "Agent", system_information_enabled=True))
+    session = await store.create_for_agent(agent.id)
+    backend = ScriptedBackend(Completion(content="reply"))
+    roots = (Path(managed_config.__file__).with_name("built_in_skills"),)
+    factory = SystemInformationFactory(
+        store=store,
+        backends={"stub": backend},
+        configs={},
+        catalog_backend_ids=set(),
+        capabilities=("agents", "agent-system-information"),
+        workspace_roots={},
+        built_in_roots=roots,
+        memory=None,
+        config=None,
+    )
+    runner = _build_runner(
+        store=store,
+        backends={"stub": backend},
+        system_information_factory=factory,
+        built_in_skill_roots=roots,
+    )
+    try:
+        turn = await runner.start_turn(session.id, _user_message())
+        assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
+        (request,) = backend.requests
+        offered = {item["name"] for item in json.loads(request.messages[0].text.splitlines()[-1])}
+        for name in SYSTEM_GUIDE_SKILL_NAMES:
+            assert name in offered, f"{name} should be offered when the suite is callable"
+    finally:
+        await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    ["no-opt-in", "no-tools", "no-factory"],
+)
+async def test_server_omits_system_guides_when_ineligible(case, monkeypatch):
+    store = InMemorySessionStore()
+    enabled = case != "no-opt-in"
+    agent = await store.create_agent(Agent("agent", "Agent", system_information_enabled=enabled))
+    session = await store.create_for_agent(agent.id)
+    backend = ScriptedBackend(Completion(content="reply"))
+    if case == "no-tools":
+        backend.capabilities = replace(backend.capabilities, tool_mode=ToolMode.none)
+    factory = (
+        None
+        if case == "no-factory"
+        else SystemInformationFactory(
+            store=store,
+            backends={"stub": backend},
+            configs={},
+            catalog_backend_ids=set(),
+            capabilities=("agents", "agent-system-information"),
+            workspace_roots={},
+            built_in_roots=(),
+            memory=None,
+            config=None,
+        )
+    )
+    roots = (Path(managed_config.__file__).with_name("built_in_skills"),)
+    runner = _build_runner(
+        store=store,
+        backends={"stub": backend},
+        system_information_factory=factory,
+        built_in_skill_roots=roots,
+    )
+    try:
+        turn = await runner.start_turn(session.id, _user_message())
+        assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
+        (request,) = backend.requests
+        offered: set[str] = set()
+        for message in request.messages:
+            for line in message.text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    items = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                for item in items:
+                    if isinstance(item, dict) and "name" in item:
+                        offered.add(item["name"])
+        for name in SYSTEM_GUIDE_SKILL_NAMES:
+            assert name not in offered, f"{name} should not be offered ({case})"
+    finally:
+        await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
+async def test_system_guides_namesake_wins_over_built_in():
+    store = InMemorySessionStore()
+    guide = await store.create_skill(
+        Skill("custom", "understanding-aodev", "Custom description", "Custom body")
+    )
+    agent = await store.create_agent(
+        Agent("agent", "Agent", skill_ids=(guide.id,), system_information_enabled=True)
+    )
+    session = await store.create_for_agent(agent.id)
+    backend = GatedSkillBackend(guide.id)
+    backend.released.set()
+    roots = (Path(managed_config.__file__).with_name("built_in_skills"),)
+    factory = SystemInformationFactory(
+        store=store,
+        backends={"stub": backend},
+        configs={},
+        catalog_backend_ids=set(),
+        capabilities=("agents", "agent-system-information"),
+        workspace_roots={},
+        built_in_roots=roots,
+        memory=None,
+        config=None,
+    )
+    runner = _build_runner(
+        store=store,
+        backends={"stub": backend},
+        system_information_factory=factory,
+        built_in_skill_roots=roots,
+    )
+    try:
+        turn = await runner.start_turn(session.id, _user_message())
+        assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
+        first, second = backend.requests
+        offered = json.loads(first.messages[0].text.splitlines()[-1])
+        namesakes = [item for item in offered if item["name"] == "understanding-aodev"]
+        assert len(namesakes) == 1
+        assert namesakes[0]["skill_id"] == guide.id
+        assert namesakes[0]["origin"] == "global"
+        assert second.messages[-1].text == guide.body
+    finally:
+        await runner.shutdown(grace_seconds=0)

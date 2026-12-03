@@ -559,6 +559,11 @@ class TurnRunner:
                     and self._user_input_store() is not None
                     and ask_user_available(_HUMAN_INPUT, backend.capabilities.tool_mode)
                 ),
+                system_information_eligible=(
+                    self._system_information_factory is not None
+                    and agent.system_information_enabled
+                    and backend.capabilities.tool_mode is not ToolMode.none
+                ),
             )
             if (
                 self._system_information_factory is not None

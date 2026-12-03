@@ -60,6 +60,17 @@ ASKING_THE_USER_SKILL_NAME = "asking-the-user"
 DEFAULT_BACKEND_ID = "stub"
 DEFAULT_TOOL_NAME = "echo"
 
+# Built-in system guides offered on demand when the system information suite is
+# callable in the turn. Each name resolves to a SKILL.md package under the
+# configured built-in roots.
+SYSTEM_GUIDE_SKILL_NAMES = (
+    "understanding-aodev",
+    "configuring-agents-and-skills",
+    "working-with-projects-and-workspaces",
+    "configuring-memory",
+    "configuring-integrations-and-capabilities",
+)
+
 
 def backend_model_bindings(configs: Mapping[str, BackendConfig]) -> dict[str, str | None]:
     """Resolve each configured backend's model binding from its startup params.
@@ -210,6 +221,7 @@ async def resolve_turn_capabilities(
     *,
     memory_tools_service: MemoryService | None = None,
     ask_user_eligible: bool = False,
+    system_information_eligible: bool = False,
 ) -> tuple[AgentConfig, ToolRegistry]:
     built_in_skills = discover_built_in_skills(built_in_roots)
     agent = resolve_effective_agent(agent, context, built_in_skills=built_in_skills)
@@ -222,6 +234,8 @@ async def resolve_turn_capabilities(
         (MEMORY_SKILL_NAME, memory_tools_available(agent.memory_tools, memory_tools_service, mode)),
         (ASKING_THE_USER_SKILL_NAME, ask_user_eligible),
     )
+    if system_information_eligible and mode is not ToolMode.none:
+        automatic_guides += tuple((name, True) for name in SYSTEM_GUIDE_SKILL_NAMES)
     for name, eligible in automatic_guides:
         if not eligible or any(skill.name.strip() == name for skill in agent.skills):
             continue

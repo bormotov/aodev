@@ -39,7 +39,17 @@ from aodev_server.integrations import IntegrationView
 from aodev_server.projects import _available_workspace, resolve_project_directory
 from aodev_server.skill_discovery import discover_built_in_skills, discover_skills
 
-GUIDE_SKILL_NAMES = frozenset({"using-memory", "asking-the-user"})
+GUIDE_SKILL_NAMES = frozenset(
+    {
+        "using-memory",
+        "asking-the-user",
+        "understanding-aodev",
+        "configuring-agents-and-skills",
+        "working-with-projects-and-workspaces",
+        "configuring-memory",
+        "configuring-integrations-and-capabilities",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
