@@ -527,17 +527,8 @@ def publish_workspace_catalog_entry(
     return tuple(sorted((*preserved, installed), key=lambda item: item.id))
 
 
-def resolve_effective_agent(
-    agent: AgentConfig,
-    context: SkillContext,
-    built_in_roots: tuple[Path, ...] = (),
-    *,
-    built_in_skills: tuple[SkillCandidate, ...] | None = None,
-) -> AgentConfig:
-    """Capture managed and disk definitions into one immutable turn value."""
-    if built_in_skills is None:
-        built_in_skills = discover_built_in_skills(built_in_roots)
-    managed = tuple(SkillCandidate(skill, "global") for skill in agent.skills)
+def discover_context_skills(context: SkillContext) -> tuple[SkillCandidate, ...]:
+    """Resolve live workspace and project Skill definitions for a session."""
     project_candidates = discover_skills(
         Path(context.project_root) if context.project_root is not None else None,
         origin="project",
@@ -550,16 +541,31 @@ def resolve_effective_agent(
             *project_candidates,
             *(replace(item, project_id=context.project_alias_id) for item in project_candidates),
         )
-    candidates = (
-        *managed,
+    return (
         *discover_skills(
             Path(context.workspace_root) if context.workspace_root is not None else None,
             origin="workspace",
             workspace_id=context.workspace_id,
         ),
         *project_candidates,
-        *built_in_skills,
     )
+
+
+def resolve_effective_agent(
+    agent: AgentConfig,
+    context: SkillContext,
+    built_in_roots: tuple[Path, ...] = (),
+    *,
+    built_in_skills: tuple[SkillCandidate, ...] | None = None,
+    context_skills: tuple[SkillCandidate, ...] | None = None,
+) -> AgentConfig:
+    """Capture managed and disk definitions into one immutable turn value."""
+    if built_in_skills is None:
+        built_in_skills = discover_built_in_skills(built_in_roots)
+    if context_skills is None:
+        context_skills = discover_context_skills(context)
+    managed = tuple(SkillCandidate(skill, "global") for skill in agent.skills)
+    candidates = (*managed, *context_skills, *built_in_skills)
     durable = replace(
         Agent.from_snapshot(agent),
         skill_ids=tuple(skill.id for skill in agent.skills),

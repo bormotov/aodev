@@ -13,6 +13,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from aodev_core.change_plans import ChangePlanStatus
 from aodev_core.domain import (
     Agent,
     Capabilities,
@@ -255,6 +256,12 @@ async def test_scripted_proposer_flow_is_stable_and_registers_resources(tmp_path
     request2 = replace(request, agent=(await reopened.get(session.id)).agent)
     second = await service2.apply(plan_id, request2)
     assert second.as_dict() == first.as_dict()
+    events = await reopened.list_change_plan_events(session.id, REVIEWER, after=0)
+    assert events is not None
+    assert [(event.plan_id, event.status) for event in events] == [
+        (plan_id, ChangePlanStatus.PENDING_REVIEW),
+        (plan_id, ChangePlanStatus.APPLIED),
+    ]
 
     # A foreign identity cannot apply the plan.
     assert await service2.apply(plan_id, replace(request2, reviewer_id="intruder")) is None

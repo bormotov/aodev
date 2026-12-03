@@ -8,6 +8,7 @@ pydantic DTOs live in ``aodev_server.api.models`` and explicit mappers in
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import re
@@ -16,10 +17,12 @@ import uuid
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from aodev_core.authors import local_human_author
+from aodev_core.change_plans import ChangePlanStatus
 from aodev_core.domain import (
     Agent,
     Author,
@@ -73,6 +76,7 @@ from aodev_core.memory import (
 from aodev_core.protocols import (
     AgentStore,
     BackendModelCatalog,
+    ChangePlanStore,
     InterruptionStore,
     ManagedSkillStore,
     Memory,
@@ -104,6 +108,7 @@ from starlette.responses import (
 )
 from starlette.routing import Match, Route
 
+from aodev_server.api.change_plans import ChangePlanPageCursor, plan_detail, plan_metadata
 from aodev_server.api.mappers import (
     agent_to_dto,
     info_dto,
@@ -158,6 +163,7 @@ from aodev_server.api.skill_attachments import (
 )
 from aodev_server.api.skill_catalog import catalog_page, discover_catalog_skills
 from aodev_server.change_plan_config import ChangePlanSettings
+from aodev_server.change_plan_service import ChangePlanService
 from aodev_server.composition import backend_model_bindings, inline_agent_config
 from aodev_server.config import ServerSettings, _is_loopback
 from aodev_server.config_snapshot import ConfigSnapshot
@@ -209,6 +215,11 @@ from aodev_server.system_config import project_config_changes, project_pending_c
 from aodev_server.system_tools import SystemInformationFactory
 
 _OPAQUE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_CHANGE_PLAN_EVENT_TYPES = {
+    ChangePlanStatus.PENDING_REVIEW: "change_plan.submitted",
+    ChangePlanStatus.APPLIED: "change_plan.applied",
+    ChangePlanStatus.DECLINED: "change_plan.declined",
+}
 
 
 def _request_id(request: Request) -> str:
@@ -357,7 +368,7 @@ def _turn_response(request: Request, turn: Turn) -> JSONResponse:
     )
 
 
-def _sse_frame(event_type: str, event_id: int, data: Any) -> str:
+def _sse_frame(event_type: str, event_id: int | str, data: Any) -> str:
     if hasattr(data, "model_dump"):
         data = data.model_dump(mode="json", exclude_none=True)
     payload = data if isinstance(data, str) else json.dumps(data, separators=(",", ":"))
@@ -366,6 +377,14 @@ def _sse_frame(event_type: str, event_id: int, data: Any) -> str:
 
 def _heartbeat_frame() -> str:
     return ": heartbeat\n\n"
+
+
+def _sse_headers(request: Request) -> dict[str, str]:
+    return {
+        "cache-control": "no-store",
+        "x-accel-buffering": "no",
+        "x-request-id": _request_id(request),
+    }
 
 
 def _is_public_path(method: str, path: str) -> bool:
@@ -845,6 +864,21 @@ def create_app(
         }
     )
     backend_bindings = backend_model_bindings(effective_backend_configs)
+    plan_service = ChangePlanService.for_store(
+        store,
+        enabled=change_plans_enabled,
+        settings=change_plan_settings or ChangePlanSettings(),
+        backends={
+            key: backend
+            for key, backend in backends.items()
+            if key not in effective_backend_configs or effective_backend_configs[key].enabled
+        },
+        backend_models=backend_bindings,
+        clock=clock,
+        ids=ids,
+    )
+    plan_store = store if plan_service is not None and isinstance(store, ChangePlanStore) else None
+    plan_cursor = ChangePlanPageCursor()
     catalog_backend_ids = {
         backend_id
         for backend_id, config in effective_backend_configs.items()
@@ -898,6 +932,8 @@ def create_app(
             capabilities.append("user-input")
         if isinstance(store, InterruptionStore):
             capabilities.append("stream-repetition-detection")
+        if plan_store is not None:
+            capabilities.append("change-plans")
         return capabilities
 
     system_information_factory = None
@@ -934,7 +970,8 @@ def create_app(
         skill_context=resolved_skill_context,
         skill_workspace_roots=skill_workspace_roots,
         change_plan_settings=change_plan_settings,
-        change_plans_enabled=change_plans_enabled,
+        change_plans_enabled=False,
+        change_plan_service=plan_service,
         backend_models=backend_bindings,
         built_in_skill_roots=built_in_skill_roots,
         user_input_guide_enabled=user_input_guide_enabled,
@@ -3030,6 +3067,164 @@ def create_app(
             detail=f"No session exists with id {session_id!r}.",
         )
 
+    def _change_plan_not_found(request: Request) -> JSONResponse:
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/change-plan-not-found",
+            title="Change plan not found",
+            status=404,
+            code="change_plan_not_found",
+        )
+
+    async def list_change_plans(request: Request) -> Response:
+        assert plan_store is not None
+        reviewer_id = _viewer_author().id
+        session_id = request.path_params.get("session_id")
+        if session_id is not None:
+            if _OPAQUE_ID.fullmatch(session_id) is None:
+                return _agent_validation_problem(request, "invalid session ID", ["session_id"])
+            try:
+                await store.get(session_id)
+            except SessionNotFound:
+                return _session_not_found_problem(request, session_id)
+        try:
+            status = ChangePlanStatus(request.query_params.get("status", "pending_review"))
+            if status not in (ChangePlanStatus.PENDING_REVIEW, ChangePlanStatus.APPLIED):
+                raise ValueError("unsupported change plan filter")
+            limit = int(request.query_params.get("limit", "50"))
+            binding = (reviewer_id, session_id, status.value)
+            cursor = request.query_params.get("cursor")
+            page = await plan_store.list_change_plans_page(
+                reviewer_id,
+                status,
+                session_id=session_id,
+                limit=limit,
+                cursor=None if cursor is None else plan_cursor.decode(cursor, binding),
+            )
+        except ValueError:
+            return _agent_validation_problem(request, "invalid status, limit or cursor", [])
+        return _json_response(
+            request,
+            {
+                "items": [plan_metadata(item) for item in page.items],
+                "next_cursor": None
+                if page.cursor is None
+                else plan_cursor.encode(page.cursor, binding),
+            },
+        )
+
+    async def get_change_plan(request: Request) -> Response:
+        assert plan_store is not None
+        plan_id = request.path_params["plan_id"]
+        if _OPAQUE_ID.fullmatch(plan_id) is None:
+            return _agent_validation_problem(request, "invalid change plan ID", ["plan_id"])
+        detail = await plan_store.get_change_plan(plan_id, _viewer_author().id)
+        if detail is None:
+            return _change_plan_not_found(request)
+        return _json_response(request, plan_detail(detail))
+
+    async def decide_change_plan(request: Request) -> Response:
+        assert plan_store is not None and plan_service is not None
+        plan_id = request.path_params["plan_id"]
+        if _OPAQUE_ID.fullmatch(plan_id) is None:
+            return _agent_validation_problem(request, "invalid change plan ID", ["plan_id"])
+        async for chunk in request.stream():
+            if chunk:
+                return _agent_validation_problem(request, "change plan decisions take no body", [])
+        reviewer_id = _viewer_author().id
+        if request.url.path.endswith("/apply"):
+            detail = await plan_service.apply_reviewed(
+                plan_id, reviewer_id, runner.change_plan_application_context
+            )
+            if detail is not None:
+                return _json_response(request, plan_detail(detail))
+        elif await plan_store.decline_change_plan(plan_id, reviewer_id):
+            detail = await plan_store.get_change_plan(plan_id, reviewer_id)
+            assert detail is not None
+            return _json_response(request, plan_detail(detail))
+        if await plan_store.get_change_plan(plan_id, reviewer_id) is None:
+            return _change_plan_not_found(request)
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/change-plan-not-pending",
+            title="Change plan no longer accepts this decision",
+            status=409,
+            code="change_plan_not_pending",
+        )
+
+    async def stream_session_events(request: Request) -> Response:
+        assert plan_store is not None
+        session_id = request.path_params["session_id"]
+        if _OPAQUE_ID.fullmatch(session_id) is None:
+            return _agent_validation_problem(request, "invalid session ID", ["session_id"])
+        reviewer_id = _viewer_author().id
+        try:
+            await store.get(session_id)
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        cursor = request.headers.get("last-event-id")
+        initial = ()
+        if cursor is None:
+            after = await plan_store.latest_change_plan_event(session_id, reviewer_id)
+        else:
+            if (
+                re.fullmatch(r"[1-9a-f][0-9a-f]{0,15}", cursor) is None
+                or (after := int(cursor, 16)) > 2**63 - 1
+            ):
+                return _agent_validation_problem(
+                    request, "invalid Last-Event-ID", ["Last-Event-ID"]
+                )
+            cutoff = clock.now() - timedelta(seconds=settings.event_retention_seconds)
+            replay = await plan_store.list_change_plan_events(
+                session_id, reviewer_id, after=after, retained_since=cutoff
+            )
+            if replay is None:
+                return _problem_response(
+                    request,
+                    typ="https://aodev.dev/problems/events-expired",
+                    title="Events expired",
+                    status=410,
+                    code="events_expired",
+                    detail="Open a fresh session stream and read the pending list and plan detail.",
+                )
+            initial = replay
+
+        async def event_generator() -> AsyncIterator[str]:
+            yield _heartbeat_frame()
+            heartbeat_at = time.monotonic() + 10
+            position = after
+            batch = initial
+            while True:
+                if time.monotonic() >= heartbeat_at:
+                    yield _heartbeat_frame()
+                    heartbeat_at = time.monotonic() + 10
+                for event in batch:
+                    position = event.sequence
+                    event_type = _CHANGE_PLAN_EVENT_TYPES[event.status]
+                    yield _sse_frame(
+                        event_type,
+                        format(position, "x"),
+                        {
+                            "type": event_type,
+                            "plan_id": event.plan_id,
+                            "session_id": event.session_id,
+                            "turn_id": event.turn_id,
+                            "status": event.status.value,
+                        },
+                    )
+                batch = (
+                    await plan_store.list_change_plan_events(
+                        session_id, reviewer_id, after=position
+                    )
+                    or ()
+                )
+                if not batch:
+                    await asyncio.sleep(1)
+
+        return StreamingResponse(
+            event_generator(), media_type="text/event-stream", headers=_sse_headers(request)
+        )
+
     def _user_input_validation_problem(request: Request, detail: str) -> JSONResponse:
         return _problem_response(
             request,
@@ -3382,12 +3577,9 @@ def create_app(
                     {"turn": {"id": turn_id, "status": "failed", "reason": "turn_not_found"}},
                 ).encode()
 
-        headers = {
-            "cache-control": "no-store",
-            "x-accel-buffering": "no",
-            "x-request-id": _request_id(request),
-        }
-        return StreamingResponse(event_generator(), media_type="text/event-stream", headers=headers)
+        return StreamingResponse(
+            event_generator(), media_type="text/event-stream", headers=_sse_headers(request)
+        )
 
     async def static_file(request: Request) -> Response:
         file = _web_file(settings.web_dir, request.url.path)
@@ -3560,6 +3752,18 @@ def create_app(
 
     if skill_catalog_supported:
         routes.append(Route("/v1/skill-catalog", list_skill_catalog, methods=["GET"]))
+
+    if plan_store is not None:
+        routes.extend(
+            [
+                Route("/v1/change-plans", list_change_plans, methods=["GET"]),
+                Route("/v1/sessions/{session_id}/change-plans", list_change_plans, methods=["GET"]),
+                Route("/v1/change-plans/{plan_id}", get_change_plan, methods=["GET"]),
+                Route("/v1/change-plans/{plan_id}/apply", decide_change_plan, methods=["POST"]),
+                Route("/v1/change-plans/{plan_id}/decline", decide_change_plan, methods=["POST"]),
+                Route("/v1/sessions/{session_id}/events", stream_session_events, methods=["GET"]),
+            ]
+        )
 
     if settings.web_dir:
         routes.append(Route("/web-config.js", web_config, methods=["GET", "HEAD"]))

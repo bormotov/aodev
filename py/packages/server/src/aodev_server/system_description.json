@@ -432,7 +432,8 @@
         "agent-memory-save-events",
         "user-input",
         "stream-repetition-detection",
-        "openrouter-backend"
+        "openrouter-backend",
+        "change-plans"
       ]
     }
   },

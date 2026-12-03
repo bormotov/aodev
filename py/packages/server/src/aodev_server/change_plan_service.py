@@ -1,27 +1,38 @@
 """Submission, review and approval operations for durable change plans.
 
-The submit tool and the human-facing review entry points share this service.
-It validates a proposed plan against the live Agent and session context, stores
-an immutable pending record, lists the plans bound to one reviewer, and records
-that reviewer's approval of an exact plan ID. Item application is a separate
-concern; approval here only claims the stored plan for the bound human.
+The submit tool and human-facing decisions share this service. It validates
+proposals against the live context, stores immutable submissions, and
+coordinates approval and application for the bound reviewer.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from aodev_core.change_plans import (
     ChangePlanApproval,
+    ChangePlanDetail,
+    ChangePlanStatus,
     PendingChangePlan,
     RegisteredWorkspace,
 )
 from aodev_core.domain import AgentConfig, EffectiveSkill, SkillContext
-from aodev_core.protocols import ChangePlanStore, Clock, IdGenerator, InferenceBackend
+from aodev_core.errors import StorageError
+from aodev_core.protocols import (
+    AgentStore,
+    ChangePlanStore,
+    Clock,
+    IdGenerator,
+    InferenceBackend,
+    ProjectStore,
+    RegisteredWorkspaceStore,
+    SkillStore,
+)
 
 from aodev_server.change_plan_application import (
     ApplicationRequest,
@@ -31,10 +42,12 @@ from aodev_server.change_plan_application import (
 from aodev_server.change_plan_config import ChangePlanSettings
 from aodev_server.change_plan_validation import (
     SubmissionContext,
+    agent_backend_diagnostic,
     validate_submission,
 )
 from aodev_server.change_plans import (
     ChangePlan,
+    CreateAgent,
     InvalidChangePlan,
     PlanDiagnostic,
 )
@@ -85,6 +98,36 @@ def render_diagnostics(diagnostics: tuple[PlanDiagnostic, ...]) -> str:
 class ChangePlanService:
     """Validates and persists submissions; lists and approves them by reviewer."""
 
+    @classmethod
+    def for_store(
+        cls,
+        store: object,
+        *,
+        enabled: bool,
+        settings: ChangePlanSettings,
+        backends: Mapping[str, InferenceBackend],
+        backend_models: Mapping[str, str | None],
+        clock: Clock,
+        ids: IdGenerator,
+    ) -> ChangePlanService | None:
+        if not (
+            enabled
+            and isinstance(store, ChangePlanStore)
+            and isinstance(store, AgentStore)
+            and isinstance(store, ProjectStore)
+            and isinstance(store, SkillStore)
+            and isinstance(store, RegisteredWorkspaceStore)
+        ):
+            return None
+        return cls(
+            store=store,
+            settings=settings,
+            backends=backends,
+            backend_models=backend_models,
+            clock=clock,
+            ids=ids,
+        )
+
     def __init__(
         self,
         *,
@@ -101,7 +144,7 @@ class ChangePlanService:
         self._backend_models = backend_models
         self._clock = clock
         self._ids = ids
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def _lock(self, plan_id: str) -> asyncio.Lock:
         lock = self._locks.get(plan_id)
@@ -140,7 +183,8 @@ class ChangePlanService:
             payload_json=canonical_payload(plan),
             created_at=self._clock.now().isoformat(),
         )
-        await self._store.create_change_plan(pending)
+        if not await self._store.create_change_plan(pending):
+            raise StorageError("change plan identifier already exists")
         return SubmissionResult(plan_id=plan_id)
 
     async def list_pending(
@@ -163,8 +207,8 @@ class ChangePlanService:
         thing that can ever be applied. A plan outside this session or reviewer
         returns ``None`` and records nothing.
         """
-        plans = await self._store.list_change_plans(session_id, reviewer_id)
-        if not any(plan.id == plan_id for plan in plans):
+        detail = await self._store.get_change_plan(plan_id, reviewer_id)
+        if detail is None or detail.plan.session_id != session_id:
             return None
         approval = ChangePlanApproval(
             plan_id=plan_id,
@@ -182,27 +226,60 @@ class ChangePlanService:
         resources, so it never duplicates an effect.
         """
         async with self._lock(plan_id):
-            plans = await self._store.list_change_plans(request.session_id, request.reviewer_id)
-            plan_record = next((plan for plan in plans if plan.id == plan_id), None)
-            if plan_record is None:
+            detail = await self._store.get_change_plan(plan_id, request.reviewer_id)
+            if detail is None or detail.plan.session_id != request.session_id:
                 return None
-            approval = await self._store.record_change_plan_approval(
-                ChangePlanApproval(
-                    plan_id=plan_id,
-                    reviewer_id=request.reviewer_id,
-                    approved_at=self._clock.now().isoformat(),
-                )
-            )
-            if approval is None:
+            return await self._apply(detail.plan, request, allow_applied=True)
+
+    async def apply_reviewed(
+        self,
+        plan_id: str,
+        reviewer_id: str,
+        context: Callable[[PendingChangePlan], Awaitable[ApplicationRequest]],
+    ) -> ChangePlanDetail | None:
+        lock = self._lock(plan_id)
+        joined = lock.locked()
+        async with lock:
+            detail = await self._store.get_change_plan(plan_id, reviewer_id)
+            if detail is None or detail.status is ChangePlanStatus.DECLINED:
                 return None
-            plan = ChangePlan.parse(json.loads(plan_record.payload_json))
-            application = ChangePlanApplication(
-                store=self._store,
-                settings=self._settings,
-                clock=self._clock,
-                plan_id=plan_id,
-            )
-            return await application.apply(plan, request)
+            if detail.status is ChangePlanStatus.APPLIED:
+                return detail if joined else None
+            request = await context(detail.plan)
+            if await self._apply(detail.plan, request, allow_applied=False) is None:
+                return None
+            return await self._store.get_change_plan(plan_id, reviewer_id)
+
+    async def _apply(
+        self, stored: PendingChangePlan, request: ApplicationRequest, *, allow_applied: bool
+    ) -> ChangePlanReport | None:
+        approval = await self._store.record_change_plan_approval(
+            ChangePlanApproval(stored.id, stored.reviewer_id, self._clock.now().isoformat()),
+            allow_applied=allow_applied,
+        )
+        if approval is None:
+            return None
+        plan = ChangePlan.parse(json.loads(stored.payload_json))
+        application = ChangePlanApplication(
+            store=self._store,
+            settings=self._settings,
+            clock=self._clock,
+            plan_id=stored.id,
+        )
+        report = await application.apply(
+            plan,
+            request,
+            check_backend=self._application_backend_issue if not allow_applied else None,
+        )
+        if not await self._store.finalize_change_plan(stored.id, stored.reviewer_id):
+            raise StorageError("cannot finalize change plan with incomplete outcomes")
+        return report
+
+    async def _application_backend_issue(self, item: CreateAgent) -> str | None:
+        issue = await agent_backend_diagnostic(item, self._backends, self._backend_models)
+        if issue == "unknown_backend":
+            return "backend_unavailable"
+        return "model_unavailable" if issue else None
 
 
 def canonical_payload(plan: ChangePlan) -> str:

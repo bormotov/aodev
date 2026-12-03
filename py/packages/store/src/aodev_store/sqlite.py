@@ -9,7 +9,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -22,6 +22,10 @@ from aodev_core.authors import (
 )
 from aodev_core.change_plans import (
     ChangePlanApproval,
+    ChangePlanDetail,
+    ChangePlanEvent,
+    ChangePlanMetadata,
+    ChangePlanStatus,
     DirectoryIdentity,
     PendingChangePlan,
     PlanItemState,
@@ -96,8 +100,22 @@ from aodev_store.message_codec import (
 )
 
 AGENT_SCHEMA_VERSION = 6
-SCHEMA_VERSION = 18
+CHANGE_PLAN_LIFECYCLE_SCHEMA_VERSION = 19
+SCHEMA_VERSION = CHANGE_PLAN_LIFECYCLE_SCHEMA_VERSION
 _PROJECT_SELECT = "SELECT id, workspace_id, name, directory, legacy_scope_id FROM projects "
+_CHANGE_PLAN_COMPLETE = """
+    json_type(change_plans.payload_json, '$.items') = 'array'
+    AND json_array_length(change_plans.payload_json, '$.items') > 0
+    AND NOT EXISTS (
+        SELECT 1 FROM json_each(change_plans.payload_json, '$.items') AS item
+        WHERE NOT EXISTS (
+            SELECT 1 FROM change_plan_items AS outcome
+            WHERE outcome.plan_id = change_plans.id
+              AND outcome.item_key = json_extract(change_plans.payload_json, item.fullkey || '.key')
+              AND outcome.state <> 'in_progress'
+        )
+    )
+"""
 
 # The schema version that added message authors. Databases below it are
 # backfilled with an author identity when they are upgraded.
@@ -421,6 +439,32 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             WHERE state <> 'in_progress';
         """,
     ),
+    (
+        CHANGE_PLAN_LIFECYCLE_SCHEMA_VERSION,
+        f"""
+        ALTER TABLE change_plans ADD COLUMN status TEXT NOT NULL DEFAULT 'pending_review'
+            CHECK (status IN ('pending_review', 'applying', 'applied', 'declined'));
+        ALTER TABLE change_plans ADD COLUMN sort_created_at TEXT NOT NULL DEFAULT '';
+        UPDATE change_plans
+        SET status = CASE WHEN {_CHANGE_PLAN_COMPLETE} THEN 'applied' ELSE 'applying' END
+        WHERE id IN (SELECT plan_id FROM change_plan_approvals);
+        CREATE INDEX change_plans_by_reviewer
+            ON change_plans(reviewer_id, status, sort_created_at DESC, id DESC);
+        CREATE INDEX change_plans_by_reviewer_session
+            ON change_plans(reviewer_id, session_id, status, sort_created_at DESC, id DESC);
+        CREATE TABLE change_plan_events (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            plan_id TEXT NOT NULL REFERENCES change_plans(id),
+            session_id TEXT NOT NULL,
+            reviewer_id TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('pending_review', 'applied', 'declined')),
+            recorded_at TEXT NOT NULL,
+            UNIQUE (plan_id, status)
+        );
+        CREATE INDEX change_plan_events_scope
+            ON change_plan_events(session_id, reviewer_id, sequence);
+        """,
+    ),
 )
 
 _SKILL_SELECT = """
@@ -652,6 +696,35 @@ def _parse_cursor(cursor: str) -> tuple[str, str]:
     return cursor_updated, cursor_id
 
 
+def _sortable_timestamp(value: str) -> str:
+    timestamp = datetime.fromisoformat(value)
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=UTC)
+    return timestamp.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def _stored_change_plan(row: aiosqlite.Row) -> PendingChangePlan:
+    return PendingChangePlan(
+        id=row["id"],
+        session_id=row["session_id"],
+        turn_id=row["turn_id"],
+        proposer_id=row["proposer_id"],
+        reviewer_id=row["reviewer_id"],
+        payload_json=row["payload_json"],
+        created_at=row["created_at"],
+    )
+
+
+def _plan_journal_entry(row: aiosqlite.Row) -> PlanJournalEntry:
+    return PlanJournalEntry(
+        row["plan_id"],
+        row["item_key"],
+        row["sequence"],
+        PlanItemState(row["state"]),
+        row["details_json"],
+    )
+
+
 class SqliteSessionStore:
     """Durable session storage backed by SQLite.
 
@@ -763,10 +836,22 @@ class SqliteSessionStore:
                         await self._backfill_authors(conn)
                     if version == AGENT_SCHEMA_VERSION:
                         await self._backfill_agents(conn)
+                    if version == CHANGE_PLAN_LIFECYCLE_SCHEMA_VERSION:
+                        await self._backfill_change_plan_sort_keys(conn)
             await conn.commit()
         except BaseException:
             await conn.rollback()
             raise
+
+    @staticmethod
+    async def _backfill_change_plan_sort_keys(conn: aiosqlite.Connection) -> None:
+        # Keep the original provenance timestamp and index a uniform UTC representation.
+        async with conn.execute("SELECT id, created_at FROM change_plans") as cursor:
+            async for row in cursor:
+                await conn.execute(
+                    "UPDATE change_plans SET sort_created_at = ? WHERE id = ?",
+                    (_sortable_timestamp(row["created_at"]), row["id"]),
+                )
 
     async def _mark_unresolved_agent_configurations(self, conn: aiosqlite.Connection) -> None:
         """Keep legacy recovery records from appearing as usable agent settings."""
@@ -1515,8 +1600,9 @@ class SqliteSessionStore:
             result = await conn.execute(
                 """
                 INSERT INTO change_plans (
-                    id, session_id, turn_id, proposer_id, reviewer_id, payload_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+                    id, session_id, turn_id, proposer_id, reviewer_id, payload_json, created_at,
+                    sort_created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
                 """,
                 (
                     plan.id,
@@ -1526,9 +1612,24 @@ class SqliteSessionStore:
                     plan.reviewer_id,
                     plan.payload_json,
                     plan.created_at,
+                    _sortable_timestamp(plan.created_at),
                 ),
             )
-            return result.rowcount == 1
+            if result.rowcount != 1:
+                return False
+            await self._append_change_plan_event(conn, plan.id, ChangePlanStatus.PENDING_REVIEW)
+            return True
+
+    async def _append_change_plan_event(
+        self, conn: aiosqlite.Connection, plan_id: str, status: ChangePlanStatus
+    ) -> None:
+        await conn.execute(
+            """
+            INSERT INTO change_plan_events (plan_id, session_id, reviewer_id, status, recorded_at)
+            SELECT id, session_id, reviewer_id, ?, ? FROM change_plans WHERE id = ?
+            """,
+            (status, _sortable_timestamp(self._clock.now().isoformat()), plan_id),
+        )
 
     async def list_change_plans(
         self, session_id: str, reviewer_id: str
@@ -1541,27 +1642,168 @@ class SqliteSessionStore:
                 """,
                 (session_id, reviewer_id),
             )
-            return tuple(PendingChangePlan(**dict(row)) for row in await result.fetchall())
+            return tuple(_stored_change_plan(row) for row in await result.fetchall())
+
+    async def list_change_plans_page(
+        self,
+        reviewer_id: str,
+        status: ChangePlanStatus,
+        *,
+        session_id: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> Page[ChangePlanMetadata]:
+        """Page the reviewer's plans by submission time and ID.
+
+        The internal cursor identifies the last row. Its order key remains usable
+        if that row's lifecycle status changes before the next page.
+        """
+        if not 1 <= limit <= 200:
+            raise ValueError("change plan page limit must be between 1 and 200")
+        scope = "reviewer_id = ?"
+        identifiers = (reviewer_id,)
+        if session_id is not None:
+            scope += " AND session_id = ?"
+            identifiers += (session_id,)
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            params: tuple[str | int, ...] = (*identifiers, status)
+            after = ""
+            if cursor is not None:
+                anchor_query = await conn.execute(
+                    f"SELECT id, sort_created_at FROM change_plans WHERE {scope} AND rowid = ?",
+                    (*identifiers, cursor),
+                )
+                anchor = await anchor_query.fetchone()
+                if anchor is None:
+                    raise ValueError("invalid change plan cursor")
+                after = "AND (sort_created_at, id) < (?, ?)"
+                params += (anchor["sort_created_at"], anchor["id"])
+            result = await conn.execute(
+                f"""
+                SELECT rowid AS cursor_key, id, session_id, turn_id, proposer_id, created_at, status
+                FROM change_plans
+                WHERE {scope} AND status = ? {after}
+                ORDER BY sort_created_at DESC, id DESC LIMIT ?
+                """,
+                (*params, limit + 1),
+            )
+            rows = await result.fetchall()
+        return Page(
+            items=tuple(
+                ChangePlanMetadata(
+                    row["id"],
+                    row["session_id"],
+                    row["turn_id"],
+                    row["proposer_id"],
+                    row["created_at"],
+                    ChangePlanStatus(row["status"]),
+                )
+                for row in rows[:limit]
+            ),
+            cursor=str(rows[limit - 1]["cursor_key"]) if len(rows) > limit else None,
+        )
+
+    async def get_change_plan(self, plan_id: str, reviewer_id: str) -> ChangePlanDetail | None:
+        """Read the review record and its terminal outcomes from one snapshot."""
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            result = await conn.execute(
+                """
+                SELECT plan.*, approval.approved_at
+                FROM change_plans AS plan
+                LEFT JOIN change_plan_approvals AS approval ON approval.plan_id = plan.id
+                WHERE plan.id = ? AND plan.reviewer_id = ?
+                """,
+                (plan_id, reviewer_id),
+            )
+            row = await result.fetchone()
+            if row is None:
+                return None
+            status = ChangePlanStatus(row["status"])
+            approval = None
+            if row["approved_at"] is not None:
+                approval = ChangePlanApproval(plan_id, reviewer_id, row["approved_at"])
+            items = ()
+            if status is ChangePlanStatus.APPLIED:
+                result = await conn.execute(
+                    """
+                    SELECT outcome.* FROM change_plans AS plan
+                    JOIN json_each(plan.payload_json, '$.items') AS item
+                    JOIN change_plan_items AS outcome
+                      ON outcome.plan_id = plan.id
+                     AND outcome.item_key = json_extract(plan.payload_json, item.fullkey || '.key')
+                    WHERE plan.id = ? AND outcome.state <> 'in_progress'
+                    ORDER BY item.key
+                    """,
+                    (plan_id,),
+                )
+                items = tuple(_plan_journal_entry(entry) for entry in await result.fetchall())
+            return ChangePlanDetail(_stored_change_plan(row), status, approval, items)
 
     async def record_change_plan_approval(
-        self, approval: ChangePlanApproval
+        self, approval: ChangePlanApproval, *, allow_applied: bool = True
     ) -> ChangePlanApproval | None:
-        """Persist the bound reviewer's first approval and return it on repeats."""
+        """Atomically claim approval or return the original approval on an eligible retry."""
         async with self._agent_transaction() as conn:
-            await conn.execute(
+            inserted = await conn.execute(
                 """
                 INSERT INTO change_plan_approvals (plan_id, reviewer_id, approved_at)
-                SELECT id, reviewer_id, ? FROM change_plans WHERE id = ? AND reviewer_id = ?
+                SELECT id, reviewer_id, ? FROM change_plans
+                WHERE id = ? AND reviewer_id = ? AND status = 'pending_review'
                 ON CONFLICT(plan_id) DO NOTHING
                 """,
                 (approval.approved_at, approval.plan_id, approval.reviewer_id),
             )
+            if inserted.rowcount == 1:
+                await conn.execute(
+                    "UPDATE change_plans SET status = 'applying' WHERE id = ?", (approval.plan_id,)
+                )
             result = await conn.execute(
-                "SELECT * FROM change_plan_approvals WHERE plan_id = ? AND reviewer_id = ?",
-                (approval.plan_id, approval.reviewer_id),
+                """
+                SELECT approval.* FROM change_plan_approvals AS approval
+                JOIN change_plans AS plan ON plan.id = approval.plan_id
+                WHERE approval.plan_id = ? AND approval.reviewer_id = ?
+                  AND (plan.status = 'applying' OR (plan.status = 'applied' AND ?))
+                """,
+                (approval.plan_id, approval.reviewer_id, allow_applied),
             )
             row = await result.fetchone()
             return ChangePlanApproval(**dict(row)) if row is not None else None
+
+    async def decline_change_plan(self, plan_id: str, reviewer_id: str) -> bool:
+        async with self._agent_transaction() as conn:
+            result = await conn.execute(
+                """
+                UPDATE change_plans SET status = 'declined'
+                WHERE id = ? AND reviewer_id = ? AND status = 'pending_review'
+                """,
+                (plan_id, reviewer_id),
+            )
+            if result.rowcount != 1:
+                return False
+            await self._append_change_plan_event(conn, plan_id, ChangePlanStatus.DECLINED)
+            return True
+
+    async def finalize_change_plan(self, plan_id: str, reviewer_id: str) -> bool:
+        async with self._agent_transaction() as conn:
+            result = await conn.execute(
+                f"""
+                UPDATE change_plans SET status = 'applied'
+                WHERE id = ? AND reviewer_id = ? AND status = 'applying'
+                  AND {_CHANGE_PLAN_COMPLETE}
+                """,
+                (plan_id, reviewer_id),
+            )
+            if result.rowcount == 1:
+                await self._append_change_plan_event(conn, plan_id, ChangePlanStatus.APPLIED)
+                return True
+            existing = await conn.execute(
+                "SELECT 1 FROM change_plans "
+                "WHERE id = ? AND reviewer_id = ? AND status = 'applied'",
+                (plan_id, reviewer_id),
+            )
+            return await existing.fetchone() is not None
 
     async def append_change_plan_item(self, entry: PlanJournalEntry) -> bool:
         """Append an approved item's next event, preserving any terminal outcome."""
@@ -1570,7 +1812,7 @@ class SqliteSessionStore:
                 """
                 INSERT INTO change_plan_items (plan_id, item_key, sequence, state, details_json)
                 SELECT ?, ?, ?, ?, ?
-                WHERE EXISTS (SELECT 1 FROM change_plan_approvals WHERE plan_id = ?)
+                WHERE EXISTS (SELECT 1 FROM change_plans WHERE id = ? AND status = 'applying')
                   AND NOT EXISTS (
                     SELECT 1 FROM change_plan_items
                     WHERE plan_id = ? AND item_key = ? AND state <> 'in_progress'
@@ -1602,13 +1844,69 @@ class SqliteSessionStore:
                 "SELECT * FROM change_plan_items WHERE plan_id = ? ORDER BY item_key, sequence",
                 (plan_id,),
             )
+            return tuple(_plan_journal_entry(row) for row in await result.fetchall())
+
+    async def latest_change_plan_event(self, session_id: str, reviewer_id: str) -> int:
+        async with self._connect() as conn:
+            result = await conn.execute(
+                """
+                SELECT COALESCE(MAX(sequence), 0) FROM change_plan_events
+                WHERE session_id = ? AND reviewer_id = ?
+                """,
+                (session_id, reviewer_id),
+            )
+            return (await result.fetchone())[0]
+
+    async def list_change_plan_events(
+        self,
+        session_id: str,
+        reviewer_id: str,
+        *,
+        after: int,
+        retained_since: datetime | None = None,
+        limit: int = 200,
+    ) -> tuple[ChangePlanEvent, ...] | None:
+        """Validate a replay anchor and read a page from the same snapshot.
+
+        An established subscription advances its server-owned position without
+        applying the reconnect retention check to each successive page.
+        """
+        if after < 0 or not 1 <= limit <= 200:
+            raise ValueError("invalid change plan event position or limit")
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            if retained_since is not None:
+                anchor = await conn.execute(
+                    """
+                    SELECT 1 FROM change_plan_events
+                    WHERE session_id = ? AND reviewer_id = ? AND sequence = ? AND recorded_at >= ?
+                    """,
+                    (
+                        session_id,
+                        reviewer_id,
+                        after,
+                        _sortable_timestamp(retained_since.isoformat()),
+                    ),
+                )
+                if await anchor.fetchone() is None:
+                    return None
+            result = await conn.execute(
+                """
+                SELECT event.sequence, event.plan_id, event.session_id, plan.turn_id, event.status
+                FROM change_plan_events AS event
+                JOIN change_plans AS plan ON plan.id = event.plan_id
+                WHERE event.session_id = ? AND event.reviewer_id = ? AND event.sequence > ?
+                ORDER BY event.sequence LIMIT ?
+                """,
+                (session_id, reviewer_id, after, limit),
+            )
             return tuple(
-                PlanJournalEntry(
-                    row["plan_id"],
-                    row["item_key"],
+                ChangePlanEvent(
                     row["sequence"],
-                    PlanItemState(row["state"]),
-                    row["details_json"],
+                    row["plan_id"],
+                    row["session_id"],
+                    row["turn_id"],
+                    ChangePlanStatus(row["status"]),
                 )
                 for row in await result.fetchall()
             )

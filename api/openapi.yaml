@@ -45,6 +45,8 @@ tags:
     description: Turn lifecycle and event stream
   - name: user-input
     description: Structured user input discovery, answer and dismissal
+  - name: change-plans
+    description: Human review, decisions, audit, and session notifications
   - name: memory
     description: Memory entry management, contextual queries and storage statistics
 
@@ -2552,8 +2554,550 @@ paths:
                 code: user_input_not_pending
                 detail: The request was already answered, dismissed or cancelled.
 
+  /change-plans:
+    get:
+      tags:
+        - change-plans
+      operationId: listChangePlans
+      summary: List the viewer's change plans across sessions
+      description: Available when change-plans is advertised. The applied filter includes audit records
+        whose originating session was deleted. Ordered by submission time and then by plan ID, both descending.
+        Cursors are bound to the reviewer, list scope, and status filter.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/changePlanStatus'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: Plan metadata page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChangePlanPage'
+              example:
+                items:
+                  - id: plan-51a
+                    session_id: sess-9f2c
+                    turn_id: turn-3d8e
+                    proposer_id: agent-12
+                    created_at: '2026-11-11T15:35:00Z'
+                    validation_state: validated
+                    status: pending_review
+                next_cursor: null
+        '400':
+          $ref: '#/components/responses/ChangePlanValidationError'
+        '401':
+          $ref: '#/components/responses/ChangePlanUnauthorized'
+        '500':
+          $ref: '#/components/responses/ChangePlanInternalError'
+  /sessions/{session_id}/change-plans:
+    get:
+      tags:
+        - change-plans
+      operationId: listSessionChangePlans
+      summary: List the viewer's change plans in a session
+      description: Available when change-plans is advertised. Lists plans bound to the viewer within the
+        session. Ordered by submission time and then by plan ID, both descending. Cursors are bound to the
+        reviewer, list scope, and status filter.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+        - $ref: '#/components/parameters/changePlanStatus'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: Plan metadata page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChangePlanPage'
+              example:
+                items:
+                  - id: plan-51a
+                    session_id: sess-9f2c
+                    turn_id: turn-3d8e
+                    proposer_id: agent-12
+                    created_at: '2026-11-11T15:35:00Z'
+                    validation_state: validated
+                    status: pending_review
+                next_cursor: null
+        '400':
+          $ref: '#/components/responses/ChangePlanValidationError'
+        '401':
+          $ref: '#/components/responses/ChangePlanUnauthorized'
+        '404':
+          $ref: '#/components/responses/ChangePlanSessionNotFound'
+        '500':
+          $ref: '#/components/responses/ChangePlanInternalError'
+  /change-plans/{plan_id}:
+    get:
+      tags:
+        - change-plans
+      operationId: getChangePlan
+      summary: Read a change plan and its application audit
+      description: Available when change-plans is advertised. Returns the stored summary and current lifecycle
+        state. Applied detail includes the original approval and terminal outcomes.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/changePlanId'
+      responses:
+        '200':
+          description: Plan detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChangePlanDetail'
+              example:
+                id: plan-51a
+                session_id: sess-9f2c
+                turn_id: turn-3d8e
+                proposer_id: agent-12
+                created_at: '2026-11-11T15:35:00Z'
+                validation_state: validated
+                status: applied
+                summary: 'Create managed Skill: Project guide'
+                approver_id: local-human
+                approved_at: '2026-11-11T15:37:00Z'
+                items:
+                  - key: guide
+                    kind: skill
+                    state: created
+                    resource_id: skill-51a
+        '400':
+          $ref: '#/components/responses/ChangePlanValidationError'
+        '401':
+          $ref: '#/components/responses/ChangePlanUnauthorized'
+        '404':
+          $ref: '#/components/responses/ChangePlanNotFound'
+        '500':
+          $ref: '#/components/responses/ChangePlanInternalError'
+  /change-plans/{plan_id}/apply:
+    post:
+      tags:
+        - change-plans
+      operationId: applyChangePlan
+      summary: Apply a change plan
+      description: Available when change-plans is advertised. Takes no request body. The bound human reviewer
+        approves the exact stored proposal. The server rechecks current state and authority, and may resume
+        an interrupted application under the original approval. Completed applications include every item
+        outcome.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/changePlanId'
+      responses:
+        '200':
+          description: Applied plan with terminal outcomes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChangePlanDetail'
+              example:
+                id: plan-51a
+                session_id: sess-9f2c
+                turn_id: turn-3d8e
+                proposer_id: agent-12
+                created_at: '2026-11-11T15:35:00Z'
+                validation_state: validated
+                status: applied
+                summary: 'Create managed Skill: Project guide'
+                approver_id: local-human
+                approved_at: '2026-11-11T15:37:00Z'
+                items:
+                  - key: guide
+                    kind: skill
+                    state: created
+                    resource_id: skill-51a
+        '400':
+          $ref: '#/components/responses/ChangePlanValidationError'
+        '401':
+          $ref: '#/components/responses/ChangePlanUnauthorized'
+        '404':
+          $ref: '#/components/responses/ChangePlanNotFound'
+        '409':
+          $ref: '#/components/responses/ChangePlanNotPending'
+        '500':
+          $ref: '#/components/responses/ChangePlanInternalError'
+  /change-plans/{plan_id}/decline:
+    post:
+      tags:
+        - change-plans
+      operationId: declineChangePlan
+      summary: Decline a change plan
+      description: Available when change-plans is advertised. Takes no request body. The bound human reviewer
+        closes the pending plan without creating its resources.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/changePlanId'
+      responses:
+        '200':
+          description: Declined plan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChangePlanDetail'
+              example:
+                id: plan-51a
+                session_id: sess-9f2c
+                turn_id: turn-3d8e
+                proposer_id: agent-12
+                created_at: '2026-11-11T15:35:00Z'
+                validation_state: validated
+                status: declined
+                summary: 'Create managed Skill: Project guide'
+        '400':
+          $ref: '#/components/responses/ChangePlanValidationError'
+        '401':
+          $ref: '#/components/responses/ChangePlanUnauthorized'
+        '404':
+          $ref: '#/components/responses/ChangePlanNotFound'
+        '409':
+          $ref: '#/components/responses/ChangePlanNotPending'
+        '500':
+          $ref: '#/components/responses/ChangePlanInternalError'
+  /sessions/{session_id}/events:
+    get:
+      tags:
+        - change-plans
+      operationId: streamSessionEvents
+      summary: Stream session events
+      description: Available when change-plans is advertised. Streams committed change plan transitions
+        bound to the viewer. Uses event, id and data SSE fields with SessionEvent JSON in data and heartbeat
+        comments at least every 15 seconds. The stream spans turns. Without Last-Event-ID, delivery starts
+        with new events. A retained Last-Event-ID replays later events. If replay expired, open a fresh
+        stream and read the pending list and plan detail.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+        - $ref: '#/components/parameters/sessionEventCursor'
+      responses:
+        '200':
+          description: Session SSE with SessionEvent JSON payloads
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              x-event-schema:
+                $ref: '#/components/schemas/SessionEvent'
+              examples:
+                plan decisions:
+                  value: |
+                    event: change_plan.submitted
+                    id: session-event-1
+                    data: {"type":"change_plan.submitted","plan_id":"plan-51a","session_id":"sess-9f2c","turn_id":"turn-3d8e","status":"pending_review"}
+
+                    event: change_plan.applied
+                    id: session-event-2
+                    data: {"type":"change_plan.applied","plan_id":"plan-51a","session_id":"sess-9f2c","turn_id":"turn-3d8e","status":"applied"}
+
+                    event: change_plan.declined
+                    id: session-event-3
+                    data: {"type":"change_plan.declined","plan_id":"plan-72b","session_id":"sess-9f2c","turn_id":"turn-4f9c","status":"declined"}
+        '400':
+          $ref: '#/components/responses/ChangePlanValidationError'
+        '401':
+          $ref: '#/components/responses/ChangePlanUnauthorized'
+        '404':
+          $ref: '#/components/responses/ChangePlanSessionNotFound'
+        '410':
+          $ref: '#/components/responses/SessionEventsExpired'
+        '500':
+          $ref: '#/components/responses/ChangePlanInternalError'
+
 components:
   schemas:
+    ChangePlanMetadata:
+      type: object
+      description: Metadata for a visible change plan.
+      required:
+        - id
+        - session_id
+        - turn_id
+        - proposer_id
+        - created_at
+        - validation_state
+        - status
+      properties:
+        id:
+          type: string
+          description: Opaque change plan identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        session_id:
+          type: string
+          description: Originating session identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        turn_id:
+          type: string
+          description: Originating turn identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        proposer_id:
+          type: string
+          description: Identifier of the proposing agent.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        created_at:
+          type: string
+          description: Time the validated proposal was stored.
+          format: date-time
+          pattern: Z$
+        validation_state:
+          type: string
+          description: Validation at submission. Apply rechecks current state.
+          const: validated
+        status:
+          type: string
+          description: Review and application lifecycle state.
+          enum:
+            - pending_review
+            - applying
+            - applied
+            - declined
+      additionalProperties: false
+    ChangePlanPage:
+      type: object
+      description: Page of plans bound to the reviewer.
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/ChangePlanMetadata'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: Cursor for the same list and filters, or null on the last page.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    ChangePlanItemOutcome:
+      type: object
+      description: Terminal outcome for one proposed creation.
+      required:
+        - key
+        - kind
+        - state
+      properties:
+        key:
+          type: string
+          description: Item key in the stored proposal.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        kind:
+          type: string
+          enum:
+            - workspace
+            - project
+            - agent
+            - skill
+        state:
+          type: string
+          enum:
+            - created
+            - conflict
+            - skipped_dependency
+            - failed
+        resource_id:
+          type: string
+          description: Identifier of the created resource.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        reason:
+          type: string
+          description: Safe machine-readable reason for a conflict or failure.
+          pattern: ^[a-z][a-z0-9_]{0,127}$
+        missing_dependencies:
+          type: array
+          items:
+            type: string
+            description: Key of a dependency that did not succeed.
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          minItems: 1
+          uniqueItems: true
+        residual_directory:
+          type: string
+          description: A recorded residual directory effect as a canonical relative path.
+          pattern: ^[^/\\\x00-\x1f\x7f]+(?:/[^/\\\x00-\x1f\x7f]+)*$
+          not:
+            pattern: ^[A-Za-z]:|(?:^|/)\.{1,2}(?:/|$)
+      additionalProperties: false
+      allOf:
+        - if:
+            properties:
+              state:
+                const: created
+          then:
+            required:
+              - resource_id
+        - if:
+            properties:
+              state:
+                const: conflict
+          then:
+            required:
+              - reason
+        - if:
+            properties:
+              state:
+                const: skipped_dependency
+          then:
+            required:
+              - missing_dependencies
+        - if:
+            properties:
+              state:
+                const: failed
+          then:
+            required:
+              - reason
+    ChangePlanDetail:
+      type: object
+      description: Stored proposal and application audit visible to the reviewer.
+      required:
+        - id
+        - session_id
+        - turn_id
+        - proposer_id
+        - created_at
+        - validation_state
+        - status
+        - summary
+      properties:
+        id:
+          type: string
+          description: Opaque change plan identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        session_id:
+          type: string
+          description: Originating session identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        turn_id:
+          type: string
+          description: Originating turn identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        proposer_id:
+          type: string
+          description: Identifier of the proposing agent.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        created_at:
+          type: string
+          description: Time the validated proposal was stored.
+          format: date-time
+          pattern: Z$
+        validation_state:
+          type: string
+          description: Validation at submission. Apply rechecks current state.
+          const: validated
+        status:
+          type: string
+          description: Review and application lifecycle state.
+          enum:
+            - pending_review
+            - applying
+            - applied
+            - declined
+        summary:
+          type: string
+          description: Plain-text review of the stored proposal. Render as literal untrusted text.
+          minLength: 1
+        approver_id:
+          type: string
+          description: Identifier of the human viewer who approved the stored proposal.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        approved_at:
+          type: string
+          description: Time the original approval was recorded.
+          format: date-time
+          pattern: Z$
+        items:
+          type: array
+          description: Terminal outcomes in stored proposal order.
+          items:
+            $ref: '#/components/schemas/ChangePlanItemOutcome'
+          minItems: 1
+          maxItems: 64
+      additionalProperties: false
+      allOf:
+        - if:
+            properties:
+              status:
+                const: applied
+          then:
+            required:
+              - approver_id
+              - approved_at
+              - items
+          else:
+            not:
+              required:
+                - items
+    SessionEvent:
+      type: object
+      description: Committed change plan transition carried in a session SSE data field.
+      required:
+        - type
+        - plan_id
+        - session_id
+        - turn_id
+        - status
+      properties:
+        type:
+          type: string
+          enum:
+            - change_plan.submitted
+            - change_plan.applied
+            - change_plan.declined
+        plan_id:
+          type: string
+          description: Change plan identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        session_id:
+          type: string
+          description: Originating session identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        turn_id:
+          type: string
+          description: Originating turn identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        status:
+          type: string
+          enum:
+            - pending_review
+            - applied
+            - declined
+      additionalProperties: false
+      allOf:
+        - if:
+            properties:
+              type:
+                const: change_plan.submitted
+          then:
+            properties:
+              status:
+                const: pending_review
+        - if:
+            properties:
+              type:
+                const: change_plan.applied
+          then:
+            properties:
+              status:
+                const: applied
+        - if:
+            properties:
+              type:
+                const: change_plan.declined
+          then:
+            properties:
+              status:
+                const: declined
+
     MemoryScope:
       description: A memory scope and, for a non-system scope, its opaque binding ID.
       oneOf:
@@ -3604,6 +4148,8 @@ components:
             - agent_model_binding_conflict
             - user_input_not_found
             - user_input_not_pending
+            - change_plan_not_found
+            - change_plan_not_pending
         errors:
           type: array
           description: Optional list of offending field names or locations when validation fails.
@@ -4534,10 +5080,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured.
+          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -4998,6 +5544,89 @@ components:
         type: string
 
   responses:
+    ChangePlanValidationError:
+      description: Invalid request (validation_error)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Invalid request
+            status: 400
+            code: validation_error
+    ChangePlanUnauthorized:
+      description: Missing or invalid bearer token (unauthorized)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Missing or invalid bearer token
+            status: 401
+            code: unauthorized
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema:
+            type: string
+    ChangePlanSessionNotFound:
+      description: Session unavailable to the viewer (session_not_found)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Session unavailable to the viewer
+            status: 404
+            code: session_not_found
+    ChangePlanNotFound:
+      description: Plan unavailable to the reviewer (change_plan_not_found)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Plan unavailable to the reviewer
+            status: 404
+            code: change_plan_not_found
+    ChangePlanNotPending:
+      description: Plan no longer accepts this decision (change_plan_not_pending)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Plan no longer accepts this decision
+            status: 409
+            code: change_plan_not_pending
+    SessionEventsExpired:
+      description: Requested session event history is no longer retained (events_expired)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Requested session event history is no longer retained
+            status: 410
+            code: events_expired
+    ChangePlanInternalError:
+      description: Change plan operation failed (internal_error)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Change plan operation failed
+            status: 500
+            code: internal_error
+
     InvalidMemoryRequest:
       description: Invalid request (validation_error)
       content:
@@ -5085,6 +5714,32 @@ components:
             $ref: '#/components/schemas/Problem'
 
   parameters:
+    changePlanId:
+      name: plan_id
+      in: path
+      required: true
+      schema:
+        type: string
+        description: Opaque plan identifier.
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    changePlanStatus:
+      name: status
+      in: query
+      schema:
+        type: string
+        description: Select pending review or applied audit records.
+        enum:
+          - pending_review
+          - applied
+        default: pending_review
+    sessionEventCursor:
+      name: Last-Event-ID
+      in: header
+      schema:
+        type: string
+        description: Opaque resume ID issued to this viewer on the same session stream.
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+
     memoryEntryId:
       name: entry_id
       in: path

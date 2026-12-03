@@ -69,3 +69,47 @@ CONFORMANCE_PROJECT_DIRECTORY=repo CONFORMANCE_CATALOG_ALTERNATE_DIRECTORY=alter
 
 The tests create and edit project records through HTTP and use the resulting
 qualified Skill references to update an agent.
+
+## Change plan fixture
+
+Use a disposable regular test server that advertises `change-plans` and
+supports Agents, managed Skills, sessions and turn events. Provision a
+dedicated active global agent with plan submission enabled, explicit
+host-managed global creation authority, and no Skill attachments. Give the
+agent a deterministic tool-capable backend. The suite attaches and detaches
+a temporary Skill to test an existing reference that becomes unavailable
+between submission and apply.
+
+For a Python test deployment, seed the agent with the host-side store before
+starting the server. The pattern from
+`py/packages/server/tests/test_change_plan_integration.py` is
+`await store.create_agent(Agent("plan-proposer", "Plan proposer",
+backend_id="plan-fixture", change_plans_enabled=True))` on a
+`SqliteSessionStore` in the fixture data directory. Add `plan-proposer` to
+`change_plans.global_proposer_ids` in the regular configuration or the
+equivalent `ChangePlanSettings` when composing the test app. Expose the backend
+as `plan-fixture` and serve on loopback with a test bearer token. Use regular
+turn handling so the session binds submissions to the authenticated viewer.
+
+Adapt the scripted backend from that integration test to read each new turn's
+user message. When the message starts with `/change-plan-fixture `, parse the
+suffix as the complete plan JSON object and call `submit_change_plan` once
+with that object as its arguments. On the next completion with the tool result,
+finish the turn with a short text reply. Send invalid fixture payloads to the
+tool too, so the real submission validator handles them. The prefix is a
+test backend convention. The suite sends ordinary HTTP turn requests.
+
+With the fixture running, use its URL, token, and proposer ID.
+
+```sh
+CONFORMANCE_BASE_URL=http://127.0.0.1:18328/v1 \
+CONFORMANCE_TOKEN="$fixture_token" \
+CONFORMANCE_CHANGE_PLAN_AGENT_ID=plan-proposer \
+  uv run --package aodev-conformance pytest api/conformance/tests/test_change_plans.py
+```
+
+The request and bearer checks can run on a supporting deployment without a
+scripted proposer. The bearer check needs `CONFORMANCE_TOKEN`. The
+plan lifecycle and event checks need `CONFORMANCE_CHANGE_PLAN_AGENT_ID`.
+The default disk-free `just conformance-py` profile omits `change-plans`,
+so pytest skips the optional suite at capability discovery.

@@ -161,6 +161,7 @@ async def test_full_plan_creates_all_items(tmp_path):
     assert len(projects) == 1 and projects[0].name == "Demo"
     skills = await store.list_skills()
     assert [skill.name for skill in skills] == ["Guide"]
+    assert skills[0].description == "Guide"
     helper_id = next(item.details["resource_id"] for item in report.items if item.key == "A")
     helper = await store.get_agent(helper_id)
     assert helper.name == "Helper"
@@ -320,16 +321,20 @@ async def test_concurrent_directory_collision_yields_one_conflict(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_interrupted_publication_is_recovered_and_registered(tmp_path):
+@pytest.mark.parametrize("recorded", [True, False])
+async def test_interrupted_publication_requires_directory_identity(tmp_path, recorded):
     store, session_id, parent = await _setup(tmp_path)
     service = _service(store, parent)
     plan = {"items": [{"kind": "workspace", "key": "W", "name": "Team", "directory": "teams/team"}]}
     plan_id = await _submit(service, session_id, plan)
     await service.approve(plan_id, session_id=session_id, reviewer_id=REVIEWER)
 
-    # Simulate a crash after directory publication but before registration: the
-    # directory exists and an in-progress intent was journaled under the claim.
-    (parent / "teams/team").mkdir(parents=True)
+    # Simulate an interrupted approval with a directory on disk. An intent
+    # alone does not show who created it.
+    target = parent / "teams/team"
+    target.mkdir(parents=True)
+    identity = target.stat()
+    root_identity = parent.stat()
     from aodev_core.change_plans import PlanJournalEntry
 
     await store.append_change_plan_item(
@@ -338,14 +343,101 @@ async def test_interrupted_publication_is_recovered_and_registered(tmp_path):
             "W",
             0,
             PlanItemState.IN_PROGRESS,
-            json.dumps({"phase": "publishing"}),
+            json.dumps(
+                {
+                    "phase": "staged",
+                    "stage": ".aodev-plan-finished",
+                    "device": identity.st_dev,
+                    "inode": identity.st_ino,
+                    "root_device": root_identity.st_dev,
+                    "root_inode": root_identity.st_ino,
+                }
+                if recorded
+                else {"phase": "publishing"}
+            ),
         )
     )
 
     report = await service.apply(plan_id, _apply_request(session_id, _global_agent()))
 
-    assert _states(report) == {"W": PlanItemState.CREATED}
-    assert len(await store.list_registered_workspaces()) == 1
+    expected = PlanItemState.CREATED if recorded else PlanItemState.CONFLICT
+    assert _states(report) == {"W": expected}
+    assert len(await store.list_registered_workspaces()) == int(recorded)
+    assert target.stat().st_ino == identity.st_ino
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_rename", [False, True])
+async def test_resume_uses_staged_inode_across_publication_boundary(
+    tmp_path, monkeypatch, after_rename
+):
+    from aodev_server import change_plan_application
+
+    store, session_id, parent = await _setup(tmp_path)
+    service = _service(store, parent)
+    plan_id = await _submit(
+        service,
+        session_id,
+        {"items": [{"kind": "workspace", "key": "W", "name": "Team", "directory": "teams/team"}]},
+    )
+    request = _apply_request(session_id, _global_agent())
+    publish = change_plan_application.publish_staged_directory
+
+    def interrupt(*args, **kwargs):
+        if after_rename:
+            publish(*args, **kwargs)
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(change_plan_application, "publish_staged_directory", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await service.apply(plan_id, request)
+    entries = await store.list_change_plan_items(plan_id)
+    proof = json.loads(entries[-1].details_json)
+    assert proof["phase"] == "staged"
+    assert _states(await service.apply(plan_id, request)) == {"W": PlanItemState.CREATED}
+    assert (parent / "teams/team").stat().st_ino == proof["inode"]
+    assert list((parent / "teams").glob(".aodev-plan-*")) == []
+
+
+@pytest.mark.asyncio
+async def test_resume_rejects_replacement_of_workspace_created_by_plan(tmp_path, monkeypatch):
+    store, session_id, parent = await _setup(tmp_path)
+    service = _service(store, parent)
+    plan_id = await _submit(
+        service,
+        session_id,
+        {
+            "items": [
+                {"kind": "workspace", "key": "W", "name": "Team", "directory": "team"},
+                {
+                    "kind": "project",
+                    "key": "P",
+                    "name": "Project",
+                    "directory": "project",
+                    "workspace": {"kind": "item", "key": "W"},
+                },
+            ]
+        },
+    )
+    request = _apply_request(session_id, _global_agent())
+
+    async def interrupt(*args):
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "create_project", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await service.apply(plan_id, request)
+    (parent / "team").rename(parent / "original")
+    (parent / "team").mkdir()
+
+    result = await service.apply(plan_id, request)
+    assert _states(result) == {"W": PlanItemState.CREATED, "P": PlanItemState.FAILED}
+    assert result.items[1].details["reason"] == "workspace_unavailable"
+    assert (parent / "original/project").is_dir()
+    assert list((parent / "team").iterdir()) == []
+    assert await store.list_projects() == ()
 
 
 @pytest.mark.asyncio

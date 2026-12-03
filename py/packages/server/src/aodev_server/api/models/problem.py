@@ -53,6 +53,8 @@ class Code(Enum):
     memory_write_version_retired = "memory_write_version_retired"
     user_input_not_found = "user_input_not_found"
     user_input_not_pending = "user_input_not_pending"
+    change_plan_not_found = "change_plan_not_found"
+    change_plan_not_pending = "change_plan_not_pending"
 
 
 class Problem(BaseModel):

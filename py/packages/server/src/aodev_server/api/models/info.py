@@ -36,6 +36,7 @@ class Capability(Enum):
     user_input = "user-input"
     stream_repetition_detection = "stream-repetition-detection"
     openrouter_backend = "openrouter-backend"
+    change_plans = "change-plans"
 
 
 class Info(BaseModel):
@@ -80,7 +81,9 @@ class Info(BaseModel):
             " indicates support for configuri"
             "ng OpenRouter, including before "
             "any OpenRouter backend is config"
-            "ured."
+            "ured. Change-plans enables chang"
+            "e plan review, decisions, audit "
+            "reads, and session events."
         ),
     )
     active_workspace_id: str | None = Field(

@@ -23,6 +23,7 @@ from aodev_core.authors import (
     local_human_author,
     runtime_author,
 )
+from aodev_core.change_plans import PendingChangePlan
 from aodev_core.domain import (
     AgentConfig,
     Author,
@@ -41,7 +42,10 @@ from aodev_core.errors import (
     AgentNotFound,
     BackendError,
     BackendErrorKind,
+    ProjectNotFound,
     SessionConflict,
+    SessionNotFound,
+    SkillNotFound,
     StorageError,
 )
 from aodev_core.events import (
@@ -56,17 +60,18 @@ from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES, MemoryService
 from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger, save_session_memory
 from aodev_core.protocols import (
     AgentStore,
-    ChangePlanStore,
     InferenceBackend,
     InterruptionStore,
     MemoryList,
     RegisteredWorkspaceStore,
     SessionStore,
+    SkillStore,
     ToolRegistry,
     TurnStore,
     UserInputStore,
 )
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
+from aodev_core.skill_refs import SkillRef
 from aodev_core.user_input import (
     UserInputAnswer,
     UserInputCheckpoint,
@@ -79,6 +84,7 @@ from loguru import logger
 
 from aodev_server.api.mappers import event_from_core, turn_to_dto, user_input_request_to_json
 from aodev_server.api.models import event as event_models
+from aodev_server.change_plan_application import ApplicationRequest
 from aodev_server.change_plan_config import ChangePlanSettings
 from aodev_server.change_plan_service import (
     SUBMIT_CHANGE_PLAN_TOOL,
@@ -94,7 +100,12 @@ from aodev_server.projects import (
     resolve_project_workspace_roots,
     session_skill_context,
 )
-from aodev_server.skill_discovery import resolve_skill_context
+from aodev_server.skill_discovery import (
+    discover_built_in_skills,
+    discover_context_skills,
+    resolve_effective_agent,
+    resolve_skill_context,
+)
 from aodev_server.system_tools import CombinedToolRegistry
 
 AGENT_ID = "agent-1"
@@ -222,6 +233,7 @@ class TurnRunner:
         skill_workspace_roots: tuple[Path, ...] = (),
         change_plan_settings: ChangePlanSettings | None = None,
         change_plans_enabled: bool = True,
+        change_plan_service: ChangePlanService | None = None,
         backend_models: Mapping[str, str | None] | None = None,
         built_in_skill_roots: tuple[Path, ...] = (),
         user_input_guide_enabled: bool = True,
@@ -253,8 +265,16 @@ class TurnRunner:
             self._skill_context, skill_workspace_roots
         )
         self._change_plan_settings = change_plan_settings or ChangePlanSettings()
-        self._change_plans_enabled = change_plans_enabled
         self._backend_models = dict(backend_models or {})
+        self._change_plan_service = change_plan_service or ChangePlanService.for_store(
+            store,
+            enabled=change_plans_enabled,
+            settings=self._change_plan_settings,
+            backends=backends,
+            backend_models=self._backend_models,
+            clock=clock,
+            ids=ids,
+        )
         self._built_in_skill_roots = built_in_skill_roots
         self._exec_enabled = exec_enabled
         self._edit_enabled = edit_enabled
@@ -536,6 +556,76 @@ class TurnRunner:
 
     # -- internal --------------------------------------------------------
 
+    async def _plan_workspace_roots(self) -> Mapping[str, Path]:
+        return await resolve_project_workspace_roots(
+            self._store, self._skill_workspace_roots, self._change_plan_settings.workspace_parent
+        )
+
+    async def change_plan_application_context(self, plan: PendingChangePlan) -> ApplicationRequest:
+        """Resolve the stored proposer's current authority in the originating session."""
+        disabled = ApplicationRequest(
+            session_id=plan.session_id,
+            reviewer_id=plan.reviewer_id,
+            agent=AgentConfig(id=plan.proposer_id, name="Unavailable proposer"),
+            skill_context=SkillContext(),
+            workspace_roots={},
+            registered_workspaces=(),
+            visible_skills=(),
+        )
+        if not isinstance(self._store, AgentStore) or not isinstance(self._store, SkillStore):
+            return disabled
+        try:
+            session = await self._store.get(plan.session_id)
+            proposer = await self._store.get_agent(plan.proposer_id)
+            if session.agent is None or session.agent.id != proposer.id or proposer.archived:
+                return disabled
+            roots = await self._plan_workspace_roots()
+            context = await session_skill_context(self._store, session, self._skill_context, roots)
+        except (AgentNotFound, ProjectNotFound, SessionNotFound):
+            return disabled
+        if (
+            not proposer.is_eligible_in_workspace(context.workspace_id)
+            or not proposer.change_plans_enabled
+            or (
+                proposer.capability_ceiling is not None
+                and SUBMIT_CHANGE_PLAN_TOOL not in proposer.capability_ceiling
+            )
+        ):
+            return disabled
+        try:
+            managed = tuple(
+                [await self._store.get_skill(skill_id) for skill_id in proposer.skill_ids]
+            )
+        except SkillNotFound:
+            return disabled
+        agent = proposer.snapshot(skills=managed)
+        disk = discover_context_skills(context)
+        built_in = discover_built_in_skills(self._built_in_skill_roots)
+        agent = resolve_effective_agent(
+            agent, context, context_skills=disk, built_in_skills=built_in
+        )
+        return replace(
+            disabled,
+            agent=agent,
+            skill_context=context,
+            workspace_roots=roots,
+            registered_workspaces=(
+                await self._store.list_registered_workspaces()
+                if isinstance(self._store, RegisteredWorkspaceStore)
+                else ()
+            ),
+            visible_skills=_visible_plan_skills(agent),
+            available_skill_refs=frozenset(
+                SkillRef(
+                    candidate.skill.name.strip(),
+                    candidate.workspace_id,
+                    candidate.project_id,
+                    built_in=candidate.origin == "built-in",
+                )
+                for candidate in (*disk, *built_in)
+            ),
+        )
+
     async def _run_turn(
         self,
         state: _TurnState,
@@ -552,11 +642,7 @@ class TurnRunner:
         )
         reporting_context.__enter__()
         try:
-            workspace_roots = await resolve_project_workspace_roots(
-                self._store,
-                self._skill_workspace_roots,
-                self._change_plan_settings.workspace_parent,
-            )
+            workspace_roots = await self._plan_workspace_roots()
             context = await session_skill_context(
                 self._store, session, self._skill_context, workspace_roots
             )
@@ -800,7 +886,8 @@ class TurnRunner:
         tool is bound to this session, turn, Agent and reviewer; it never
         selects them from model input.
         """
-        if not self._change_plans_enabled or not agent.change_plans_enabled:
+        service = self._change_plan_service
+        if service is None or not agent.change_plans_enabled:
             return None
         if backend.capabilities.tool_mode in (None, ToolMode.none):
             return None
@@ -808,8 +895,6 @@ class TurnRunner:
             agent.capability_ceiling is not None
             and SUBMIT_CHANGE_PLAN_TOOL not in agent.capability_ceiling
         ):
-            return None
-        if not isinstance(self._store, ChangePlanStore):
             return None
         if not isinstance(self._store, AgentStore):
             return None
@@ -828,19 +913,6 @@ class TurnRunner:
         registered: tuple = ()
         if isinstance(self._store, RegisteredWorkspaceStore):
             registered = await self._store.list_registered_workspaces()
-        origins = agent.skill_origins or ("global",) * len(agent.skills)
-        visible = tuple(
-            EffectiveSkill(skill, origin)
-            for skill, origin in zip(agent.skills, origins, strict=False)
-        )
-        service = ChangePlanService(
-            store=self._store,
-            settings=self._change_plan_settings,
-            backends=self._backends,
-            backend_models=self._backend_models,
-            clock=self._clock,
-            ids=self._ids,
-        )
         request = SubmissionRequest(
             session_id=session.id,
             turn_id=turn_id,
@@ -849,7 +921,7 @@ class TurnRunner:
             skill_context=context,
             workspace_roots=workspace_roots,
             registered_workspaces=registered,
-            visible_skills=visible,
+            visible_skills=_visible_plan_skills(agent),
         )
 
         async def submit(payload: Mapping) -> str:
@@ -1465,6 +1537,13 @@ class TurnRunner:
             self._active_by_session = {
                 sid: tid for sid, tid in self._active_by_session.items() if tid != turn_id
             }
+
+
+def _visible_plan_skills(agent: AgentConfig) -> tuple[EffectiveSkill, ...]:
+    origins = agent.skill_origins or ("global",) * len(agent.skills)
+    return tuple(
+        EffectiveSkill(skill, origin) for skill, origin in zip(agent.skills, origins, strict=True)
+    )
 
 
 def _agent_for(session: Session, backend_id: str | None, max_steps: int | None) -> AgentConfig:

@@ -10,8 +10,14 @@ closed instead of writing outside the reviewed root.
 
 from __future__ import annotations
 
+import ctypes
+import errno
 import os
+import secrets
 import stat
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from aodev_core.change_plans import DirectoryIdentity
@@ -59,14 +65,10 @@ def require_root_identity(root: Path) -> DirectoryIdentity:
     return DirectoryIdentity(info.st_dev, info.st_ino)
 
 
-def publish_directory(
-    root: Path, relative: str, *, expected_root: DirectoryIdentity
-) -> DirectoryIdentity:
-    """Create the leaf of ``relative`` exclusively below ``root``.
-
-    Raises :class:`DirectoryConflict` when the leaf already exists and
-    :class:`UnsafeDirectory` when a component is unsafe or the root changed.
-    """
+@contextmanager
+def _publication_parent(
+    root: Path, relative: str, expected_root: DirectoryIdentity, *, create: bool = True
+) -> Iterator[tuple[int, str]]:
     parts = [part for part in relative.split("/") if part not in ("", ".")]
     if not parts or any(part == ".." for part in parts):
         raise UnsafeDirectory("expected a contained relative directory")
@@ -81,6 +83,8 @@ def publish_directory(
             try:
                 next_descriptor = os.open(part, _directory_flags(), dir_fd=descriptor)
             except FileNotFoundError:
+                if not create:
+                    raise
                 try:
                     os.mkdir(part, dir_fd=descriptor)
                 except FileExistsError:
@@ -95,7 +99,25 @@ def publish_directory(
                 raise UnsafeDirectory("unsafe parent directory") from exc
             os.close(descriptor)
             descriptor = next_descriptor
-        leaf = parts[-1]
+        yield descriptor, parts[-1]
+    finally:
+        os.close(descriptor)
+    if require_root_identity(root) != expected_root:
+        raise UnsafeDirectory("trusted root changed during publication")
+
+
+def _entry_identity(parent: int, name: str) -> DirectoryIdentity:
+    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if not stat.S_ISDIR(info.st_mode):
+        raise UnsafeDirectory("directory publication entry is unsafe")
+    return DirectoryIdentity(info.st_dev, info.st_ino)
+
+
+def publish_directory(
+    root: Path, relative: str, *, expected_root: DirectoryIdentity
+) -> DirectoryIdentity:
+    """Create the destination directory exclusively below the trusted root."""
+    with _publication_parent(root, relative, expected_root) as (descriptor, leaf):
         try:
             os.mkdir(leaf, dir_fd=descriptor)
         except FileExistsError:
@@ -103,14 +125,73 @@ def publish_directory(
         except OSError as exc:
             raise UnsafeDirectory("could not create the directory") from exc
         try:
-            info = os.stat(leaf, dir_fd=descriptor, follow_symlinks=False)
+            return _entry_identity(descriptor, leaf)
         except OSError as exc:
             raise UnsafeDirectory("could not read the created directory") from exc
-        if not stat.S_ISDIR(info.st_mode):
-            raise UnsafeDirectory("created destination is not a directory")
-        identity = DirectoryIdentity(info.st_dev, info.st_ino)
-    finally:
-        os.close(descriptor)
-    if require_root_identity(root) != expected_root:
-        raise UnsafeDirectory("trusted root changed during publication")
-    return identity
+
+
+def stage_directory(
+    root: Path, relative: str, *, expected_root: DirectoryIdentity
+) -> tuple[str, DirectoryIdentity]:
+    """Prepare the inode beside its destination so its identity can be journaled first."""
+    name = ".aodev-plan-" + secrets.token_hex(16)
+    with _publication_parent(root, relative, expected_root) as (descriptor, _):
+        os.mkdir(name, mode=0o777, dir_fd=descriptor)
+        return name, _entry_identity(descriptor, name)
+
+
+def _rename_exclusive(descriptor: int, source: str, destination: str) -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        rename = getattr(libc, "renameatx_np", None)
+        flag = 0x4  # RENAME_EXCL
+    else:
+        rename = getattr(libc, "renameat2", None)
+        flag = 1  # RENAME_NOREPLACE
+    if rename is None:
+        raise UnsafeDirectory("exclusive directory publication is unavailable")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(descriptor, os.fsencode(source), descriptor, os.fsencode(destination), flag) == 0:
+        return
+    if ctypes.get_errno() in (errno.EEXIST, errno.ENOTEMPTY):
+        raise DirectoryConflict("destination already exists")
+    raise UnsafeDirectory("could not publish the staged directory")
+
+
+def publish_staged_directory(
+    root: Path,
+    relative: str,
+    *,
+    expected_root: DirectoryIdentity,
+    stage: str,
+    identity: DirectoryIdentity,
+) -> None:
+    """Publish the exact journaled inode without replacing an existing entry."""
+    if not stage.startswith(".aodev-plan-") or "/" in stage or stage == relative.rsplit("/", 1)[-1]:
+        raise UnsafeDirectory("invalid staged directory")
+    with _publication_parent(root, relative, expected_root, create=False) as (descriptor, leaf):
+        if _entry_identity(descriptor, stage) != identity:
+            raise UnsafeDirectory("staged directory changed before publication")
+        _rename_exclusive(descriptor, stage, leaf)
+        if _entry_identity(descriptor, leaf) != identity:
+            raise UnsafeDirectory("published directory changed identity")
+
+
+def discard_staged_directory(
+    root: Path,
+    relative: str,
+    *,
+    expected_root: DirectoryIdentity,
+    stage: str,
+    identity: DirectoryIdentity,
+) -> None:
+    """Best-effort cleanup of a stage, preserving any replaced entry."""
+    if not stage.startswith(".aodev-plan-") or "/" in stage or stage == relative.rsplit("/", 1)[-1]:
+        return
+    try:
+        with _publication_parent(root, relative, expected_root, create=False) as (descriptor, _):
+            if _entry_identity(descriptor, stage) == identity:
+                os.rmdir(stage, dir_fd=descriptor)
+    except (OSError, DirectoryPublicationError):
+        pass

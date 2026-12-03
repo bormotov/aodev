@@ -47,7 +47,7 @@ def _directory_identity(path: Path) -> DirectoryIdentity | None:
     return DirectoryIdentity(info.st_dev, info.st_ino)
 
 
-def _registered_workspace_roots(
+def registered_workspace_roots(
     parent: Path, workspaces: tuple[RegisteredWorkspace, ...]
 ) -> dict[str, Path]:
     try:
@@ -81,7 +81,7 @@ async def resolve_project_workspace_roots(
     if workspace_parent is None or not isinstance(store, RegisteredWorkspaceStore):
         return configured
     registered = await store.list_registered_workspaces()
-    roots = await asyncio.to_thread(_registered_workspace_roots, workspace_parent, registered)
+    roots = await asyncio.to_thread(registered_workspace_roots, workspace_parent, registered)
     return {**roots, **configured}
 
 

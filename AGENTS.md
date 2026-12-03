@@ -288,11 +288,19 @@ Rules for changing the API contract:
   when it resolves inside the configured tool root, otherwise at the root. Relative paths resolve
   from that turn-local directory; successful `cd` affects later calls in that turn only. `pwd`
   returns its absolute path. The conformance profile and tool mode `none` omit these tools.
-- Change plan storage: session schema version 18 stores plans, approvals, application journal
-  entries and registered workspaces. Agent plan submission opt-in defaults to false. Host-only
+- Change plan storage: session schema version 19 adds lifecycle state, reviewer-scoped
+  review queries and durable session notifications for submission, application and decline.
+  The migration derives state from existing approval and item records. To roll back, stop the
+  service and restore the verified `<database>.bak-18` with matching older code. Restoring the
+  backup discards later writes and leaves filesystem effects that already occurred in place.
+  Agent plan submission opt-in defaults to false. Host-only
   `[change_plans]` settings define `global_proposer_ids` and `workspace_parent` using normal
   startup precedence. The grant defaults to empty. Registered roots resolve on demand under the
   configured parent and require the recorded directory identities. See `docs/aodev.example.toml`.
+  Regular servers with durable plan support advertise `change-plans`. The bound reviewer can list
+  and read plans and make decisions over HTTP. The session-level SSE feed spans turns and replays
+  retained transitions for that reviewer. Directory application journals the staged directory and
+  root identities before publishing the directory with an exclusive rename.
 - Workspace execution: an optional `[workspace] exec_enabled = true` in the config file additionally
   enables the `exec` agent tool for `run`, `chat` and the regular server. The root must be an absolute
   path to an existing directory and is resolved at startup; a relative, missing or non-directory

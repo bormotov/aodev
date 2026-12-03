@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/change_plan_detail.json",
+  "title": "ChangePlanDetail",
+  "type": "object",
+  "description": "Stored proposal and application audit visible to the reviewer.",
+  "required": [
+    "id",
+    "session_id",
+    "turn_id",
+    "proposer_id",
+    "created_at",
+    "validation_state",
+    "status",
+    "summary"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Opaque change plan identifier.",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "session_id": {
+      "type": "string",
+      "description": "Originating session identifier.",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "turn_id": {
+      "type": "string",
+      "description": "Originating turn identifier.",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "proposer_id": {
+      "type": "string",
+      "description": "Identifier of the proposing agent.",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "created_at": {
+      "type": "string",
+      "description": "Time the validated proposal was stored.",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "validation_state": {
+      "type": "string",
+      "description": "Validation at submission. Apply rechecks current state.",
+      "const": "validated"
+    },
+    "status": {
+      "type": "string",
+      "description": "Review and application lifecycle state.",
+      "enum": [
+        "pending_review",
+        "applying",
+        "applied",
+        "declined"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "description": "Plain-text review of the stored proposal. Render as literal untrusted text.",
+      "minLength": 1
+    },
+    "approver_id": {
+      "type": "string",
+      "description": "Identifier of the human viewer who approved the stored proposal.",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "approved_at": {
+      "type": "string",
+      "description": "Time the original approval was recorded.",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "items": {
+      "type": "array",
+      "description": "Terminal outcomes in stored proposal order.",
+      "items": {
+        "$ref": "change_plan_item_outcome.json"
+      },
+      "minItems": 1,
+      "maxItems": 64
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "applied"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "approver_id",
+          "approved_at",
+          "items"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "items"
+          ]
+        }
+      }
+    }
+  ]
+}

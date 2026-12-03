@@ -118,11 +118,10 @@ async def validate_submission(
             # the same plan; its kind was already validated structurally.
 
         elif isinstance(item, CreateAgent):
-            backend = context.backends.get(item.backend_id)
-            if backend is None:
-                diagnostics.append(PlanDiagnostic(_UNKNOWN_BACKEND, (*base, "backend_id")))
-            elif item.model is not None:
-                await _validate_model(item, backend, context, base, diagnostics)
+            issue = await agent_backend_diagnostic(item, context.backends, context.backend_models)
+            if issue:
+                field = "backend_id" if issue == _UNKNOWN_BACKEND else "model"
+                diagnostics.append(PlanDiagnostic(issue, (*base, field)))
 
             for link_index, link in enumerate(item.skills):
                 link_path = (*base, "skills", link_index)
@@ -160,27 +159,24 @@ async def validate_submission(
     return tuple(diagnostics)
 
 
-async def _validate_model(
+async def agent_backend_diagnostic(
     item: CreateAgent,
-    backend: InferenceBackend,
-    context: SubmissionContext,
-    base: tuple[str | int, ...],
-    diagnostics: list[PlanDiagnostic],
-) -> None:
-    """Check that an explicit model names an eligible exact model."""
-    model_path = (*base, "model")
+    backends: Mapping[str, InferenceBackend],
+    backend_models: Mapping[str, str | None],
+) -> str | None:
+    """Check a configured backend and an optional exact model binding."""
+    backend = backends.get(item.backend_id)
+    if backend is None:
+        return _UNKNOWN_BACKEND
+    if item.model is None:
+        return None
     if isinstance(backend, BackendModelCatalog):
         try:
             catalog = await backend.list_models()
         except Exception:
-            diagnostics.append(PlanDiagnostic(_MODEL_CATALOG_UNAVAILABLE, model_path))
-            return
-        if item.model not in catalog:
-            diagnostics.append(PlanDiagnostic(_UNKNOWN_MODEL, model_path))
-        return
-    binding = context.backend_models.get(item.backend_id)
-    if binding is None or item.model != binding:
-        diagnostics.append(PlanDiagnostic(_UNKNOWN_MODEL, model_path))
+            return _MODEL_CATALOG_UNAVAILABLE
+        return _UNKNOWN_MODEL if item.model not in catalog else None
+    return _UNKNOWN_MODEL if item.model != backend_models.get(item.backend_id) else None
 
 
 async def require_valid_submission(

@@ -12,9 +12,8 @@ use `/v2`. The contract is node-agnostic across paths and request and response f
 
 ## Content Types
 
-Request and response bodies are JSON encoded in UTF-8, **except** the turn
-event stream (`streamTurnEvents`), which uses `text/event-stream` (server-sent
-events).
+Request and response bodies use UTF-8 JSON. The turn and session event
+streams use `text/event-stream` (server-sent events).
 
 ## Identifiers
 
@@ -69,6 +68,8 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `session_conflict` | 409 | Concurrent write conflict on the session |
 | `user_input_not_found` | 404 | Structured input request does not exist in the session or is not visible to the caller |
 | `user_input_not_pending` | 409 | Structured input request was already answered, dismissed or cancelled |
+| `change_plan_not_found` | 404 | Change plan is unknown or unavailable to the reviewer |
+| `change_plan_not_pending` | 409 | A plan decision is incompatible with its current state |
 | `events_expired` | 410 | Requested event stream events are no longer retained |
 | `invalid_host` | 400 | `Host` header not accepted on this bind |
 | `internal_error` | 500 | Unexpected server failure |
@@ -147,6 +148,56 @@ representation.
   result.
 - Questions and options carry stable opaque identifiers and literal untrusted
   display data. The transport conveys no permission or approval.
+
+## Change Plans
+
+Implementations offering HTTP review advertise `change-plans` in `getInfo`.
+The operations use the deployment's bearer authentication policy. The server
+resolves the human viewer and limits plan visibility and decisions to the
+reviewer bound at submission. The apply and decline operations are available
+through the user API. Agents submit plans through their opted-in tool.
+
+- `GET /v1/change-plans` lists the reviewer's plans across sessions.
+  `GET /v1/sessions/{session_id}/change-plans` filters to one accessible
+  session. Both use standard pagination and order by `created_at` and ID,
+  latest first. Cursors are tied to the reviewer, list scope and status
+  filter. The default `status=pending_review` lists undecided plans.
+  `status=applied` lists completed applications.
+- `GET /v1/change-plans/{plan_id}` returns the stored provenance, plain-text
+  summary and lifecycle status. Treat the summary as literal untrusted text.
+  `validation_state=validated` describes the submission check. Current
+  authority, references and targets are checked again on apply.
+- `POST /v1/change-plans/{plan_id}/apply` and
+  `POST /v1/change-plans/{plan_id}/decline` take no request body. A body
+  returns `400 validation_error`. The server records the original approval
+  before applying items. An interrupted apply can resume under that approval.
+  Apply and decline exclude each other. A decision on a closed plan, or a
+  decline after approval was claimed, returns `409 change_plan_not_pending`.
+  Use plan detail to recover an already recorded result.
+- A completed apply returns `200` and sets the status to `applied`. Its
+  outcomes appear in proposal order, with one of `created`, `conflict`,
+  `skipped_dependency` or `failed` for every item. Item failures and conflicts
+  appear in this report. Independent creations can still succeed. Applied
+  detail retains the original approver and item outcomes after restart or
+  deletion of the originating session. The overall applied list continues to
+  include these records. Decline returns `200` with status `declined`.
+
+### Session events
+
+`GET /v1/sessions/{session_id}/events` uses `event:`, `id:` and `data:`.
+It sends heartbeat comments at least every 15 seconds and stays open across
+turns. Events are visible to the bound reviewer after the corresponding
+transition is committed. Each `data:` object carries `type`, `plan_id`,
+`session_id`, `turn_id` and `status`. The types are
+`change_plan.submitted` (`pending_review`), `change_plan.applied` (`applied`)
+and `change_plan.declined` (`declined`). Clients ignore unknown event types.
+
+Start a fresh stream, fetch the pending list, and reconcile buffered events
+by plan ID using plan detail. On reconnect, send the last received SSE ID
+unchanged as `Last-Event-ID` to replay later retained events in order. IDs
+are opaque and bound to the session and reviewer. If the server returns
+`410 events_expired`, open a fresh stream and read the pending list and plan
+detail to recover current state.
 
 ## Agents and Memory
 

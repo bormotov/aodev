@@ -66,6 +66,23 @@ class ChangePlanApproval:
     approved_at: str
 
 
+class ChangePlanStatus(StrEnum):
+    PENDING_REVIEW = "pending_review"
+    APPLYING = "applying"
+    APPLIED = "applied"
+    DECLINED = "declined"
+
+
+@dataclass(frozen=True, slots=True)
+class ChangePlanMetadata:
+    id: str
+    session_id: str
+    turn_id: str
+    proposer_id: str
+    created_at: str
+    status: ChangePlanStatus
+
+
 class PlanItemState(StrEnum):
     IN_PROGRESS = "in_progress"
     CREATED = "created"
@@ -81,3 +98,20 @@ class PlanJournalEntry:
     sequence: int
     state: PlanItemState
     details_json: str
+
+
+@dataclass(frozen=True, slots=True)
+class ChangePlanDetail:
+    plan: PendingChangePlan
+    status: ChangePlanStatus
+    approval: ChangePlanApproval | None
+    items: tuple[PlanJournalEntry, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ChangePlanEvent:
+    sequence: int
+    plan_id: str
+    session_id: str
+    turn_id: str
+    status: ChangePlanStatus

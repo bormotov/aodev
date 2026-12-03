@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/change_plan_metadata.json",
+  "title": "ChangePlanMetadata",
+  "type": "object",
+  "description": "Metadata for a visible change plan.",
+  "required": [
+    "id",
+    "session_id",
+    "turn_id",
+    "proposer_id",
+    "created_at",
+    "validation_state",
+    "status"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Opaque change plan identifier.",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "session_id": {
+      "type": "string",
+      "description": "Originating session identifier.",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "turn_id": {
+      "type": "string",
+      "description": "Originating turn identifier.",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "proposer_id": {
+      "type": "string",
+      "description": "Identifier of the proposing agent.",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "created_at": {
+      "type": "string",
+      "description": "Time the validated proposal was stored.",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "validation_state": {
+      "type": "string",
+      "description": "Validation at submission. Apply rechecks current state.",
+      "const": "validated"
+    },
+    "status": {
+      "type": "string",
+      "description": "Review and application lifecycle state.",
+      "enum": [
+        "pending_review",
+        "applying",
+        "applied",
+        "declined"
+      ]
+    }
+  },
+  "additionalProperties": false
+}

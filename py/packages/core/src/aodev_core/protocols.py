@@ -41,6 +41,10 @@ from aodev_core.domain import (
 if TYPE_CHECKING:
     from aodev_core.change_plans import (
         ChangePlanApproval,
+        ChangePlanDetail,
+        ChangePlanEvent,
+        ChangePlanMetadata,
+        ChangePlanStatus,
         PendingChangePlan,
         PlanJournalEntry,
         RegisteredWorkspace,
@@ -249,10 +253,30 @@ class ChangePlanStore(Protocol):
         """Return the session's plans bound to ``reviewer_id`` in creation order."""
         ...
 
+    async def list_change_plans_page(
+        self,
+        reviewer_id: str,
+        status: ChangePlanStatus,
+        *,
+        session_id: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> Page[ChangePlanMetadata]: ...
+
+    async def get_change_plan(self, plan_id: str, reviewer_id: str) -> ChangePlanDetail | None: ...
+
     async def record_change_plan_approval(
-        self, approval: ChangePlanApproval
+        self, approval: ChangePlanApproval, *, allow_applied: bool = True
     ) -> ChangePlanApproval | None:
-        """Persist the bound reviewer's first approval and return it on repeats."""
+        """Claim or resume approval. Optionally allow replay of a completed application."""
+        ...
+
+    async def decline_change_plan(self, plan_id: str, reviewer_id: str) -> bool:
+        """Close a pending plan and record its event. Return whether the transition won."""
+        ...
+
+    async def finalize_change_plan(self, plan_id: str, reviewer_id: str) -> bool:
+        """Return whether the plan is applied, finalizing it if all outcomes are present."""
         ...
 
     async def append_change_plan_item(self, entry: PlanJournalEntry) -> bool:
@@ -261,6 +285,22 @@ class ChangePlanStore(Protocol):
 
     async def list_change_plan_items(self, plan_id: str) -> tuple[PlanJournalEntry, ...]:
         """Return every journal entry for ``plan_id`` in item and sequence order."""
+        ...
+
+    async def latest_change_plan_event(self, session_id: str, reviewer_id: str) -> int:
+        """Capture the starting sequence for a new subscription to this scope."""
+        ...
+
+    async def list_change_plan_events(
+        self,
+        session_id: str,
+        reviewer_id: str,
+        *,
+        after: int,
+        retained_since: datetime | None = None,
+        limit: int = 200,
+    ) -> tuple[ChangePlanEvent, ...] | None:
+        """Read committed events after a sequence, or None if the replay anchor is unavailable."""
         ...
 
 

@@ -1050,10 +1050,228 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/change-plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the viewer's change plans across sessions
+         * @description Available when change-plans is advertised. The applied filter includes audit records whose originating session was deleted. Ordered by submission time and then by plan ID, both descending. Cursors are bound to the reviewer, list scope, and status filter.
+         */
+        get: operations["listChangePlans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/change-plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the viewer's change plans in a session
+         * @description Available when change-plans is advertised. Lists plans bound to the viewer within the session. Ordered by submission time and then by plan ID, both descending. Cursors are bound to the reviewer, list scope, and status filter.
+         */
+        get: operations["listSessionChangePlans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/change-plans/{plan_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a change plan and its application audit
+         * @description Available when change-plans is advertised. Returns the stored summary and current lifecycle state. Applied detail includes the original approval and terminal outcomes.
+         */
+        get: operations["getChangePlan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/change-plans/{plan_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply a change plan
+         * @description Available when change-plans is advertised. Takes no request body. The bound human reviewer approves the exact stored proposal. The server rechecks current state and authority, and may resume an interrupted application under the original approval. Completed applications include every item outcome.
+         */
+        post: operations["applyChangePlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/change-plans/{plan_id}/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decline a change plan
+         * @description Available when change-plans is advertised. Takes no request body. The bound human reviewer closes the pending plan without creating its resources.
+         */
+        post: operations["declineChangePlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream session events
+         * @description Available when change-plans is advertised. Streams committed change plan transitions bound to the viewer. Uses event, id and data SSE fields with SessionEvent JSON in data and heartbeat comments at least every 15 seconds. The stream spans turns. Without Last-Event-ID, delivery starts with new events. A retained Last-Event-ID replays later events. If replay expired, open a fresh stream and read the pending list and plan detail.
+         */
+        get: operations["streamSessionEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Metadata for a visible change plan. */
+        ChangePlanMetadata: {
+            /** @description Opaque change plan identifier. */
+            id: string;
+            /** @description Originating session identifier. */
+            session_id: string;
+            /** @description Originating turn identifier. */
+            turn_id: string;
+            /** @description Identifier of the proposing agent. */
+            proposer_id: string;
+            /**
+             * Format: date-time
+             * @description Time the validated proposal was stored.
+             */
+            created_at: string;
+            /**
+             * @description Validation at submission. Apply rechecks current state.
+             * @constant
+             */
+            validation_state: "validated";
+            /**
+             * @description Review and application lifecycle state.
+             * @enum {string}
+             */
+            status: "pending_review" | "applying" | "applied" | "declined";
+        };
+        /** @description Page of plans bound to the reviewer. */
+        ChangePlanPage: {
+            items: components["schemas"]["ChangePlanMetadata"][];
+            /** @description Cursor for the same list and filters, or null on the last page. */
+            next_cursor: string | null;
+        };
+        /** @description Terminal outcome for one proposed creation. */
+        ChangePlanItemOutcome: {
+            /** @description Item key in the stored proposal. */
+            key: string;
+            /** @enum {string} */
+            kind: "workspace" | "project" | "agent" | "skill";
+            /** @enum {string} */
+            state: "created" | "conflict" | "skipped_dependency" | "failed";
+            /** @description Identifier of the created resource. */
+            resource_id?: string;
+            /** @description Safe machine-readable reason for a conflict or failure. */
+            reason?: string;
+            missing_dependencies?: string[];
+            /** @description A recorded residual directory effect as a canonical relative path. */
+            residual_directory?: string;
+        } & (unknown & unknown & unknown & unknown);
+        /** @description Stored proposal and application audit visible to the reviewer. */
+        ChangePlanDetail: {
+            /** @description Opaque change plan identifier. */
+            id: string;
+            /** @description Originating session identifier. */
+            session_id: string;
+            /** @description Originating turn identifier. */
+            turn_id: string;
+            /** @description Identifier of the proposing agent. */
+            proposer_id: string;
+            /**
+             * Format: date-time
+             * @description Time the validated proposal was stored.
+             */
+            created_at: string;
+            /**
+             * @description Validation at submission. Apply rechecks current state.
+             * @constant
+             */
+            validation_state: "validated";
+            /**
+             * @description Review and application lifecycle state.
+             * @enum {string}
+             */
+            status: "pending_review" | "applying" | "applied" | "declined";
+            /** @description Plain-text review of the stored proposal. Render as literal untrusted text. */
+            summary: string;
+            /** @description Identifier of the human viewer who approved the stored proposal. */
+            approver_id?: string;
+            /**
+             * Format: date-time
+             * @description Time the original approval was recorded.
+             */
+            approved_at?: string;
+            /** @description Terminal outcomes in stored proposal order. */
+            items?: components["schemas"]["ChangePlanItemOutcome"][];
+        } & unknown;
+        /** @description Committed change plan transition carried in a session SSE data field. */
+        SessionEvent: {
+            /** @enum {string} */
+            type: "change_plan.submitted" | "change_plan.applied" | "change_plan.declined";
+            /** @description Change plan identifier. */
+            plan_id: string;
+            /** @description Originating session identifier. */
+            session_id: string;
+            /** @description Originating turn identifier. */
+            turn_id: string;
+            /** @enum {string} */
+            status: "pending_review" | "applied" | "declined";
+        } & (unknown & unknown & unknown);
         /** @description A memory scope and, for a non-system scope, its opaque binding ID. */
         MemoryScope: components["schemas"]["SystemMemoryScope"] | components["schemas"]["BoundMemoryScope"];
         SystemMemoryScope: {
@@ -1458,7 +1676,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending";
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
         };
@@ -1896,8 +2114,8 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend")[];
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -2137,6 +2355,126 @@ export interface components {
     };
     responses: {
         /** @description Invalid request (validation_error) */
+        ChangePlanValidationError: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Invalid request",
+                 *       "status": 400,
+                 *       "code": "validation_error"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Missing or invalid bearer token (unauthorized) */
+        ChangePlanUnauthorized: {
+            headers: {
+                "WWW-Authenticate": string;
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Missing or invalid bearer token",
+                 *       "status": 401,
+                 *       "code": "unauthorized"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Session unavailable to the viewer (session_not_found) */
+        ChangePlanSessionNotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Session unavailable to the viewer",
+                 *       "status": 404,
+                 *       "code": "session_not_found"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Plan unavailable to the reviewer (change_plan_not_found) */
+        ChangePlanNotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Plan unavailable to the reviewer",
+                 *       "status": 404,
+                 *       "code": "change_plan_not_found"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Plan no longer accepts this decision (change_plan_not_pending) */
+        ChangePlanNotPending: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Plan no longer accepts this decision",
+                 *       "status": 409,
+                 *       "code": "change_plan_not_pending"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Requested session event history is no longer retained (events_expired) */
+        SessionEventsExpired: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Requested session event history is no longer retained",
+                 *       "status": 410,
+                 *       "code": "events_expired"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Change plan operation failed (internal_error) */
+        ChangePlanInternalError: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Change plan operation failed",
+                 *       "status": 500,
+                 *       "code": "internal_error"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Invalid request (validation_error) */
         InvalidMemoryRequest: {
             headers: {
                 [name: string]: unknown;
@@ -2248,6 +2586,9 @@ export interface components {
         };
     };
     parameters: {
+        changePlanId: string;
+        changePlanStatus: "pending_review" | "applied";
+        sessionEventCursor: string;
         /** @description Opaque memory entry identifier. */
         memoryEntryId: string;
         /** @description Optional workspace scope match. Omission selects no workspace binding. */
@@ -5093,6 +5434,266 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+        };
+    };
+    listChangePlans: {
+        parameters: {
+            query?: {
+                status?: components["parameters"]["changePlanStatus"];
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor for the next page. */
+                cursor?: components["parameters"]["cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plan metadata page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "plan-51a",
+                     *           "session_id": "sess-9f2c",
+                     *           "turn_id": "turn-3d8e",
+                     *           "proposer_id": "agent-12",
+                     *           "created_at": "2026-11-11T15:35:00Z",
+                     *           "validation_state": "validated",
+                     *           "status": "pending_review"
+                     *         }
+                     *       ],
+                     *       "next_cursor": null
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ChangePlanPage"];
+                };
+            };
+            400: components["responses"]["ChangePlanValidationError"];
+            401: components["responses"]["ChangePlanUnauthorized"];
+            500: components["responses"]["ChangePlanInternalError"];
+        };
+    };
+    listSessionChangePlans: {
+        parameters: {
+            query?: {
+                status?: components["parameters"]["changePlanStatus"];
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor for the next page. */
+                cursor?: components["parameters"]["cursor"];
+            };
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plan metadata page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "plan-51a",
+                     *           "session_id": "sess-9f2c",
+                     *           "turn_id": "turn-3d8e",
+                     *           "proposer_id": "agent-12",
+                     *           "created_at": "2026-11-11T15:35:00Z",
+                     *           "validation_state": "validated",
+                     *           "status": "pending_review"
+                     *         }
+                     *       ],
+                     *       "next_cursor": null
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ChangePlanPage"];
+                };
+            };
+            400: components["responses"]["ChangePlanValidationError"];
+            401: components["responses"]["ChangePlanUnauthorized"];
+            404: components["responses"]["ChangePlanSessionNotFound"];
+            500: components["responses"]["ChangePlanInternalError"];
+        };
+    };
+    getChangePlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_id: components["parameters"]["changePlanId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plan detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "plan-51a",
+                     *       "session_id": "sess-9f2c",
+                     *       "turn_id": "turn-3d8e",
+                     *       "proposer_id": "agent-12",
+                     *       "created_at": "2026-11-11T15:35:00Z",
+                     *       "validation_state": "validated",
+                     *       "status": "applied",
+                     *       "summary": "Create managed Skill: Project guide",
+                     *       "approver_id": "local-human",
+                     *       "approved_at": "2026-11-11T15:37:00Z",
+                     *       "items": [
+                     *         {
+                     *           "key": "guide",
+                     *           "kind": "skill",
+                     *           "state": "created",
+                     *           "resource_id": "skill-51a"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ChangePlanDetail"];
+                };
+            };
+            400: components["responses"]["ChangePlanValidationError"];
+            401: components["responses"]["ChangePlanUnauthorized"];
+            404: components["responses"]["ChangePlanNotFound"];
+            500: components["responses"]["ChangePlanInternalError"];
+        };
+    };
+    applyChangePlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_id: components["parameters"]["changePlanId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Applied plan with terminal outcomes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "plan-51a",
+                     *       "session_id": "sess-9f2c",
+                     *       "turn_id": "turn-3d8e",
+                     *       "proposer_id": "agent-12",
+                     *       "created_at": "2026-11-11T15:35:00Z",
+                     *       "validation_state": "validated",
+                     *       "status": "applied",
+                     *       "summary": "Create managed Skill: Project guide",
+                     *       "approver_id": "local-human",
+                     *       "approved_at": "2026-11-11T15:37:00Z",
+                     *       "items": [
+                     *         {
+                     *           "key": "guide",
+                     *           "kind": "skill",
+                     *           "state": "created",
+                     *           "resource_id": "skill-51a"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ChangePlanDetail"];
+                };
+            };
+            400: components["responses"]["ChangePlanValidationError"];
+            401: components["responses"]["ChangePlanUnauthorized"];
+            404: components["responses"]["ChangePlanNotFound"];
+            409: components["responses"]["ChangePlanNotPending"];
+            500: components["responses"]["ChangePlanInternalError"];
+        };
+    };
+    declineChangePlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_id: components["parameters"]["changePlanId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Declined plan */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "plan-51a",
+                     *       "session_id": "sess-9f2c",
+                     *       "turn_id": "turn-3d8e",
+                     *       "proposer_id": "agent-12",
+                     *       "created_at": "2026-11-11T15:35:00Z",
+                     *       "validation_state": "validated",
+                     *       "status": "declined",
+                     *       "summary": "Create managed Skill: Project guide"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ChangePlanDetail"];
+                };
+            };
+            400: components["responses"]["ChangePlanValidationError"];
+            401: components["responses"]["ChangePlanUnauthorized"];
+            404: components["responses"]["ChangePlanNotFound"];
+            409: components["responses"]["ChangePlanNotPending"];
+            500: components["responses"]["ChangePlanInternalError"];
+        };
+    };
+    streamSessionEvents: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Last-Event-ID"?: components["parameters"]["sessionEventCursor"];
+            };
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session SSE with SessionEvent JSON payloads */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            400: components["responses"]["ChangePlanValidationError"];
+            401: components["responses"]["ChangePlanUnauthorized"];
+            404: components["responses"]["ChangePlanSessionNotFound"];
+            410: components["responses"]["SessionEventsExpired"];
+            500: components["responses"]["ChangePlanInternalError"];
         };
     };
 }

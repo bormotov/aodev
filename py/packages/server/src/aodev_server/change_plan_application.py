@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from aodev_core.change_plans import (
+    DirectoryIdentity,
     PlanItemState,
     PlanJournalEntry,
     RegisteredWorkspace,
@@ -35,6 +36,7 @@ from aodev_core.errors import (
     AgentNotFound,
     ProjectConflict,
     SkillNameConflict,
+    StorageError,
 )
 from aodev_core.protocols import (
     AgentStore,
@@ -49,9 +51,12 @@ from aodev_server.change_plan_config import ChangePlanSettings
 from aodev_server.change_plan_files import (
     DirectoryConflict,
     DirectoryPublicationError,
+    UnsafeDirectory,
     directory_identity,
-    publish_directory,
+    discard_staged_directory,
+    publish_staged_directory,
     require_root_identity,
+    stage_directory,
 )
 from aodev_server.change_plans import (
     ChangePlan,
@@ -63,12 +68,20 @@ from aodev_server.change_plans import (
     PlanItemRef,
     QualifiedSkillRef,
 )
+from aodev_server.projects import registered_workspace_roots
 
 CREATED = PlanItemState.CREATED
 CONFLICT = PlanItemState.CONFLICT
 FAILED = PlanItemState.FAILED
 SKIPPED = PlanItemState.SKIPPED_DEPENDENCY
 IN_PROGRESS = PlanItemState.IN_PROGRESS
+
+
+@dataclass(frozen=True, slots=True)
+class _DirectoryPublication:
+    identity: DirectoryIdentity
+    root_identity: DirectoryIdentity
+    stage: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +95,7 @@ class ApplicationRequest:
     workspace_roots: Mapping[str, Path]
     registered_workspaces: tuple[RegisteredWorkspace, ...]
     visible_skills: tuple[EffectiveSkill, ...]
+    available_skill_refs: frozenset[SkillRef] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,24 +179,36 @@ class ChangePlanApplication:
         self._clock = clock
         self._plan_id = plan_id
         self._created_keys: set[str] = set()
-        self._workspaces: dict[str, tuple[str, Path]] = {}
+        self._workspaces: dict[str, tuple[str, Path, DirectoryIdentity]] = {}
         self._skills: dict[str, str] = {}
 
     def _resource_id(self, key: str, kind: str) -> str:
         raw = f"{self._plan_id}\x1f{kind}\x1f{key}".encode()
         return hashlib.sha256(raw).hexdigest()[:24]
 
-    async def apply(self, plan: ChangePlan, request: ApplicationRequest) -> ChangePlanReport:
+    async def apply(
+        self,
+        plan: ChangePlan,
+        request: ApplicationRequest,
+        *,
+        check_backend: Callable[[CreateAgent], Awaitable[str | None]] | None = None,
+    ) -> ChangePlanReport:
         journal = await self._store.list_change_plan_items(self._plan_id)
         terminal: dict[str, PlanJournalEntry] = {}
-        in_progress: set[str] = set()
+        publications: dict[str, _DirectoryPublication] = {}
         next_sequence: dict[str, int] = {}
         for entry in journal:
             next_sequence[entry.item_key] = max(
                 next_sequence.get(entry.item_key, 0), entry.sequence + 1
             )
             if entry.state is IN_PROGRESS:
-                in_progress.add(entry.item_key)
+                details = json.loads(entry.details_json)
+                if details.get("phase") == "staged":
+                    publications[entry.item_key] = _DirectoryPublication(
+                        DirectoryIdentity(details["device"], details["inode"]),
+                        DirectoryIdentity(details["root_device"], details["root_inode"]),
+                        details["stage"],
+                    )
             else:
                 terminal[entry.item_key] = entry
 
@@ -193,7 +219,7 @@ class ChangePlanApplication:
             key = item.key
             if key in terminal:
                 state, details = terminal[key].state, json.loads(terminal[key].details_json)
-                self._remember_created(key, by_key[key], state, details)
+                await self._remember_created(key, by_key[key], state, details)
                 results[key] = PlanItemResult(key, item.kind, state, details)
                 continue
             missing = [dep for dep in _dependencies(item) if dep not in self._created_keys]
@@ -210,18 +236,17 @@ class ChangePlanApplication:
                     item, FAILED, {"reason": "authority_revoked"}, next_sequence
                 )
                 continue
-            recovering = key in in_progress
-            if isinstance(item, (CreateWorkspace, CreateProject)) and not recovering:
-                await self._record_in_progress(item, next_sequence)
-            results[key] = await self._apply_item(item, request, recovering, next_sequence)
-            self._remember_created(key, item, results[key].state, results[key].details)
+            results[key] = await self._apply_item(
+                item, request, publications.get(key), next_sequence, check_backend
+            )
+            await self._remember_created(key, item, results[key].state, results[key].details)
 
         return ChangePlanReport(
             plan_id=self._plan_id,
             items=tuple(results[item.key] for item in plan.items),
         )
 
-    def _remember_created(
+    async def _remember_created(
         self,
         key: str,
         item: object,
@@ -234,9 +259,13 @@ class ChangePlanApplication:
         resource_id = details.get("resource_id")
         if isinstance(item, CreateWorkspace) and isinstance(resource_id, str):
             parent = self._settings.workspace_parent
-            root = parent / item.directory if parent is not None else None
-            if root is not None:
-                self._workspaces[key] = (resource_id, root)
+            if parent is not None:
+                records = await self._store.list_registered_workspaces()
+                record = next((entry for entry in records if entry.id == resource_id), None)
+                if record is not None:
+                    root = registered_workspace_roots(parent, (record,)).get(resource_id)
+                    if root is not None:
+                        self._workspaces[key] = (resource_id, root, record.directory_identity)
         if isinstance(item, CreateSkill) and isinstance(resource_id, str):
             self._skills[key] = resource_id
 
@@ -248,7 +277,7 @@ class ChangePlanApplication:
         next_sequence: dict[str, int],
     ) -> PlanItemResult:
         sequence = next_sequence.get(item.key, 0)
-        await self._store.append_change_plan_item(
+        recorded = await self._store.append_change_plan_item(
             PlanJournalEntry(
                 plan_id=self._plan_id,
                 item_key=item.key,
@@ -257,20 +286,38 @@ class ChangePlanApplication:
                 details_json=json.dumps(dict(details), ensure_ascii=True, sort_keys=True),
             )
         )
+        if not recorded:
+            raise StorageError("cannot record change plan item outcome")
         next_sequence[item.key] = sequence + 1
         return PlanItemResult(item.key, item.kind, state, details)
 
-    async def _record_in_progress(self, item: object, next_sequence: dict[str, int]) -> None:
+    async def _record_publication(
+        self,
+        item: CreateWorkspace | CreateProject,
+        publication: _DirectoryPublication,
+        next_sequence: dict[str, int],
+    ) -> None:
         sequence = next_sequence.get(item.key, 0)
-        await self._store.append_change_plan_item(
+        recorded = await self._store.append_change_plan_item(
             PlanJournalEntry(
                 plan_id=self._plan_id,
                 item_key=item.key,
                 sequence=sequence,
                 state=IN_PROGRESS,
-                details_json=json.dumps({"phase": "publishing"}),
+                details_json=json.dumps(
+                    {
+                        "phase": "staged",
+                        "stage": publication.stage,
+                        "device": publication.identity.device,
+                        "inode": publication.identity.inode,
+                        "root_device": publication.root_identity.device,
+                        "root_inode": publication.root_identity.inode,
+                    }
+                ),
             )
         )
+        if not recorded:
+            raise StorageError("cannot record change plan directory publication")
         next_sequence[item.key] = sequence + 1
 
     def _authorized(self, item: object, request: ApplicationRequest) -> bool:
@@ -307,7 +354,14 @@ class ChangePlanApplication:
                     return False
                 if isinstance(link, QualifiedSkillRef):
                     ref = SkillRef.parse(link.path)
-                    if not ref.built_in and not ref.matches_scope(request.skill_context):
+                    if request.available_skill_refs is not None:
+                        if ref not in request.available_skill_refs:
+                            return False
+                        if ref.workspace_id is not None and workspace is not None:
+                            target = self._resolve_workspace(workspace, request)
+                            if target is None or target[0] != ref.workspace_id:
+                                return False
+                    elif not ref.built_in and not ref.matches_scope(request.skill_context):
                         return False
             return True
         return True
@@ -316,23 +370,97 @@ class ChangePlanApplication:
         self,
         item: object,
         request: ApplicationRequest,
-        recovering: bool,
+        publication: _DirectoryPublication | None,
         next_sequence: dict[str, int],
+        check_backend: Callable[[CreateAgent], Awaitable[str | None]] | None,
     ) -> PlanItemResult:
         if isinstance(item, CreateWorkspace):
-            return await self._apply_workspace(item, request, recovering, next_sequence)
+            return await self._apply_workspace(item, publication, next_sequence)
         if isinstance(item, CreateProject):
-            return await self._apply_project(item, request, recovering, next_sequence)
+            return await self._apply_project(item, request, publication, next_sequence)
         if isinstance(item, CreateSkill):
             return await self._apply_skill(item, next_sequence)
         assert isinstance(item, CreateAgent)
-        return await self._apply_agent(item, request, next_sequence)
+        return await self._apply_agent(item, request, next_sequence, check_backend)
+
+    async def _publish_or_recover(
+        self,
+        item: CreateWorkspace | CreateProject,
+        root: Path,
+        root_identity: DirectoryIdentity,
+        publication: _DirectoryPublication | None,
+        next_sequence: dict[str, int],
+    ) -> DirectoryIdentity:
+        assert item.directory is not None
+        if publication is not None and publication.root_identity != root_identity:
+            raise UnsafeDirectory("trusted root changed since the directory was staged")
+        target = root / item.directory
+        existing = directory_identity(target)
+        if existing is not None:
+            if publication is None or publication.identity != existing:
+                if publication is not None:
+                    discard_staged_directory(
+                        root,
+                        item.directory,
+                        expected_root=root_identity,
+                        stage=publication.stage,
+                        identity=publication.identity,
+                    )
+                raise DirectoryConflict("destination already exists")
+            try:
+                canonical = target.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise UnsafeDirectory("published directory is unavailable") from exc
+            if canonical != target or require_root_identity(root) != root_identity:
+                raise UnsafeDirectory("published directory is no longer contained")
+            return existing
+        if publication is not None:
+            try:
+                return self._publish_stage(item.directory, root, root_identity, publication)
+            except FileNotFoundError:
+                # The staged entry disappeared. A new exclusive publication is safe.
+                pass
+        stage, identity = stage_directory(root, item.directory, expected_root=root_identity)
+        publication = _DirectoryPublication(identity, root_identity, stage)
+        try:
+            await self._record_publication(item, publication, next_sequence)
+        except BaseException:
+            discard_staged_directory(
+                root, item.directory, expected_root=root_identity, stage=stage, identity=identity
+            )
+            raise
+        return self._publish_stage(item.directory, root, root_identity, publication)
+
+    @staticmethod
+    def _publish_stage(
+        relative: str,
+        root: Path,
+        root_identity: DirectoryIdentity,
+        publication: _DirectoryPublication,
+    ) -> DirectoryIdentity:
+        try:
+            publish_staged_directory(
+                root,
+                relative,
+                expected_root=root_identity,
+                stage=publication.stage,
+                identity=publication.identity,
+            )
+        except (DirectoryPublicationError, OSError):
+            discard_staged_directory(
+                root,
+                relative,
+                expected_root=root_identity,
+                stage=publication.stage,
+                identity=publication.identity,
+            )
+            raise
+        return publication.identity
 
     async def _apply_workspace(
         self,
         item: CreateWorkspace,
-        request: ApplicationRequest,
-        recovering: bool,
+        publication: _DirectoryPublication | None,
         next_sequence: dict[str, int],
     ) -> PlanItemResult:
         resource_id = self._resource_id(item.key, "workspace")
@@ -350,22 +478,15 @@ class ChangePlanApplication:
             )
         try:
             parent_identity = require_root_identity(parent)
-            target = parent / item.directory
-            existing_identity = directory_identity(target)
-            if existing_identity is not None and not recovering:
-                return await self._record(
-                    item, CONFLICT, {"reason": "directory_exists"}, next_sequence
-                )
-            if existing_identity is not None:
-                directory_identity_value = existing_identity
-            else:
-                directory_identity_value = publish_directory(
-                    parent, item.directory, expected_root=parent_identity
-                )
+            directory_identity_value = await self._publish_or_recover(
+                item, parent, parent_identity, publication, next_sequence
+            )
         except DirectoryConflict:
             return await self._record(item, CONFLICT, {"reason": "directory_exists"}, next_sequence)
-        except DirectoryPublicationError as exc:
-            return await self._record(item, FAILED, {"reason": exc.reason}, next_sequence)
+        except (DirectoryPublicationError, OSError):
+            return await self._record(
+                item, FAILED, {"reason": "directory_unavailable"}, next_sequence
+            )
         if not await self._store.create_registered_workspace(
             RegisteredWorkspace(
                 id=resource_id,
@@ -391,7 +512,7 @@ class ChangePlanApplication:
         self,
         item: CreateProject,
         request: ApplicationRequest,
-        recovering: bool,
+        publication: _DirectoryPublication | None,
         next_sequence: dict[str, int],
     ) -> PlanItemResult:
         resource_id = self._resource_id(item.key, "project")
@@ -400,7 +521,7 @@ class ChangePlanApplication:
             return await self._record(
                 item, FAILED, {"reason": "workspace_unavailable"}, next_sequence
             )
-        workspace_id, root = resolved
+        workspace_id, root, identity = resolved
         projects = await self._store.list_projects()
         if any(project.id == resource_id for project in projects):
             return await self._record(item, CREATED, {"resource_id": resource_id}, next_sequence)
@@ -414,16 +535,10 @@ class ChangePlanApplication:
         directory: str | None = None
         if item.directory is not None:
             try:
-                root_value = require_root_identity(root)
+                root_value = identity or require_root_identity(root)
                 target = root / item.directory
-                existing_identity = directory_identity(target)
-                if existing_identity is not None and not recovering:
-                    return await self._record(
-                        item, CONFLICT, {"reason": "directory_exists"}, next_sequence
-                    )
-                if existing_identity is None:
-                    publish_directory(root, item.directory, expected_root=root_value)
-                directory = str(target.resolve(strict=True))
+                await self._publish_or_recover(item, root, root_value, publication, next_sequence)
+                directory = str(target)
             except DirectoryConflict:
                 return await self._record(
                     item, CONFLICT, {"reason": "directory_exists"}, next_sequence
@@ -458,9 +573,10 @@ class ChangePlanApplication:
             return await self._record(
                 item, CONFLICT, {"reason": "legacy_attachment_conflict"}, next_sequence
             )
+        description = item.description if item.description.strip() else item.name
         try:
             await self._store.create_managed_skill(
-                Skill(resource_id, item.name, item.description, item.body)
+                Skill(resource_id, item.name, description, item.body)
             )
         except SkillNameConflict:
             return await self._record(
@@ -473,6 +589,7 @@ class ChangePlanApplication:
         item: CreateAgent,
         request: ApplicationRequest,
         next_sequence: dict[str, int],
+        check_backend: Callable[[CreateAgent], Awaitable[str | None]] | None,
     ) -> PlanItemResult:
         resource_id = self._resource_id(item.key, "agent")
         try:
@@ -481,6 +598,8 @@ class ChangePlanApplication:
             pass
         else:
             return await self._record(item, CREATED, {"resource_id": resource_id}, next_sequence)
+        if check_backend is not None and (issue := await check_backend(item)) is not None:
+            return await self._record(item, FAILED, {"reason": issue}, next_sequence)
         workspace_id: str | None = None
         if item.workspace is not None:
             resolved = self._resolve_workspace(item.workspace, request)
@@ -523,14 +642,22 @@ class ChangePlanApplication:
 
     def _resolve_workspace(
         self, reference: object, request: ApplicationRequest
-    ) -> tuple[str, Path] | None:
+    ) -> tuple[str, Path, DirectoryIdentity | None] | None:
         if isinstance(reference, PlanItemRef):
-            return self._workspaces.get(reference.key)
+            workspace = self._workspaces.get(reference.key)
+            if workspace is None or directory_identity(workspace[1]) != workspace[2]:
+                return None
+            return workspace
         if isinstance(reference, ExistingRef):
             root = request.workspace_roots.get(reference.id)
             if root is None:
                 return None
-            return reference.id, root
+            record = next(
+                (entry for entry in request.registered_workspaces if entry.id == reference.id), None
+            )
+            if record is not None and directory_identity(root) != record.directory_identity:
+                return None
+            return reference.id, root, None if record is None else record.directory_identity
         return None
 
     async def _legacy_skill_selector(self, name: str) -> bool:

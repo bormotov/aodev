@@ -1466,6 +1466,7 @@ def serve(
         host=settings.host,
         port=settings.port,
         log_config=None,
+        timeout_graceful_shutdown=settings.shutdown_grace_seconds,
     )
     server = uvicorn.Server(uvicorn_config)
     sockets = None

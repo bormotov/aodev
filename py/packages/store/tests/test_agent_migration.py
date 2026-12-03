@@ -68,7 +68,7 @@ async def test_v5_agent_migration_preserves_snapshots_authors_and_turns(tmp_path
     path = tmp_path / "sessions.db"
     _create_v5(path)
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 18
+    assert await store.schema_version() == 19
     await store.aclose()
 
     reopened = SqliteSessionStore(path)
