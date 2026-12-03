@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Integrations } from "./Integrations";
@@ -33,6 +34,15 @@ const entry = {
   has_api_key: true,
   status: "ready" as const,
 };
+const tavily = {
+  id: "tavily",
+  name: "Tavily",
+  endpoint: "https://api.tavily.com",
+  skill_id: null,
+  skill_body: null,
+  has_api_key: false,
+  status: "needs_api_key" as const,
+};
 const skill = {
   id: "research",
   name: "Research",
@@ -50,6 +60,13 @@ function renderPage() {
       <Integrations connection={connection} onUnauthorized={() => {}} />
     </QueryClientProvider>,
   );
+}
+
+function formFor(name: string) {
+  const section = screen
+    .getByRole("heading", { name })
+    .closest("section") as HTMLElement;
+  return within(section);
 }
 
 beforeEach(() => {
@@ -158,4 +175,86 @@ it("shows safe validation details when a save fails", async () => {
     "The endpoint is invalid.",
   );
   expect(screen.getByRole("alert").textContent).not.toContain("must-not-leak");
+});
+
+it("renders Tavily beside Exa and saves its key and Skill without returning the key", async () => {
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve({
+      data:
+        path === "/integrations"
+          ? [entry, tavily]
+          : { items: [skill], next_cursor: null },
+    }),
+  );
+  mocks.patch.mockResolvedValue({ data: tavily, response: { status: 200 } });
+
+  renderPage();
+  await screen.findByRole("heading", { name: "Exa" });
+  await screen.findByRole("heading", { name: "Tavily" });
+  const tavilyForm = formFor("Tavily");
+  expect(
+    (tavilyForm.getByLabelText("Endpoint") as HTMLInputElement).value,
+  ).toBe("https://api.tavily.com");
+  expect(tavilyForm.getByText("API key is required")).toBeTruthy();
+  expect(formFor("Exa").getByText("Ready")).toBeTruthy();
+
+  fireEvent.change(tavilyForm.getByLabelText("Instructions (Markdown)"), {
+    target: { value: "Use Tavily and cite sources." },
+  });
+  fireEvent.change(tavilyForm.getByLabelText("API key"), {
+    target: { value: "tvly-secret" },
+  });
+  fireEvent.click(
+    tavilyForm.getByRole("button", { name: "Save settings and key" }),
+  );
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/integrations/{integration_id}",
+      expect.objectContaining({
+        params: { path: { integration_id: "tavily" } },
+        body: {
+          endpoint: "https://api.tavily.com",
+          skill_body: "Use Tavily and cite sources.",
+          api_key: "tvly-secret",
+        },
+      }),
+    ),
+  );
+  expect(mocks.patch).toHaveBeenCalledTimes(1);
+  expect((tavilyForm.getByLabelText("API key") as HTMLInputElement).value).toBe(
+    "",
+  );
+
+  // Reloading with the saved state reports a stored key and the saved
+  // instructions while leaving the key field empty.
+  cleanup();
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve({
+      data:
+        path === "/integrations"
+          ? [
+              entry,
+              {
+                ...tavily,
+                skill_id: "tavily-skill",
+                skill_body: "Use Tavily and cite sources.",
+                has_api_key: true,
+                status: "ready" as const,
+              },
+            ]
+          : { items: [skill], next_cursor: null },
+    }),
+  );
+  renderPage();
+  await screen.findByRole("heading", { name: "Tavily" });
+  const reloaded = formFor("Tavily");
+  expect((reloaded.getByLabelText("API key") as HTMLInputElement).value).toBe(
+    "",
+  );
+  expect(
+    (reloaded.getByLabelText("Instructions (Markdown)") as HTMLTextAreaElement)
+      .value,
+  ).toBe("Use Tavily and cite sources.");
+  expect(reloaded.getByText("Ready")).toBeTruthy();
+  expect(reloaded.getByRole("button", { name: "Clear key" })).toBeTruthy();
 });

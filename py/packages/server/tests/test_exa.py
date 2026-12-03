@@ -12,12 +12,11 @@ _ASYNC_CLIENT = httpx.AsyncClient
 
 
 async def test_exa_is_registered_with_the_documented_default_and_tool_names():
-    assert len(BUILTIN_INTEGRATIONS) == 1
-    definition = BUILTIN_INTEGRATIONS[0]
-    assert (definition.id, definition.default_endpoint) == ("exa", "https://api.exa.ai")
-    assert [
-        entry.tool.spec.name for entry in definition.tools(definition.default_endpoint, "key")
-    ] == [
+    definition = next(entry for entry in BUILTIN_INTEGRATIONS if entry.id == "exa")
+    assert (definition.name, definition.default_endpoint) == ("Exa", "https://api.exa.ai")
+    tools = definition.tools(definition.default_endpoint, "key")
+    assert [entry.operation_key for entry in tools] == ["search", "contents"]
+    assert [entry.tool.spec.name for entry in tools] == [
         "exa_search",
         "exa_contents",
     ]

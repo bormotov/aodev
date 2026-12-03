@@ -2812,6 +2812,278 @@ def test_exa_end_to_end_search_skill_and_detach(tmp_path, monkeypatch):
         )
 
 
+def test_tavily_end_to_end_catalog_skill_and_tools(tmp_path, monkeypatch):
+    import httpx
+    from aodev_server import tavily
+
+    key = "fake-tavily-key"
+    requests = []
+
+    def provider_response(request):
+        requests.append(request)
+        if request.url.host == "api.tavily.com":
+            assert request.headers["authorization"] == f"Bearer {key}"
+            if request.url.path == "/search":
+                assert json.loads(request.content)["query"] == "current research"
+                return httpx.Response(
+                    200,
+                    json={
+                        "results": [
+                            {
+                                "title": "Source",
+                                "url": "https://source.example",
+                                "content": "Useful excerpt",
+                            }
+                        ]
+                    },
+                )
+            if request.method == "POST" and request.url.path == "/research":
+                return httpx.Response(201, json={"request_id": "research-1", "status": "pending"})
+            assert (request.method, request.url.path) == ("GET", "/research/research-1")
+            return httpx.Response(
+                200,
+                json={
+                    "request_id": "research-1",
+                    "status": "completed",
+                    "content": "Report body [1]",
+                    "sources": [{"url": "https://research.example", "title": "Study"}],
+                },
+            )
+        assert request.url == "https://api.exa.ai/search"
+        assert request.headers["x-api-key"] == "fake-exa-key"
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "title": "Exa source",
+                        "url": "https://exa.example",
+                        "highlights": ["Exa finding"],
+                    }
+                ]
+            },
+        )
+
+    async def no_wait(_seconds):
+        return None
+
+    real_client = httpx.AsyncClient
+    # Exa and Tavily share the httpx module, so one transport serves both providers.
+    monkeypatch.setattr(tavily, "sleep", no_wait)
+    monkeypatch.setattr(
+        tavily.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(provider_response), **kwargs),
+    )
+
+    class TavilyBackend(FakeBackend):
+        def __init__(self):
+            super().__init__()
+            self.requests = []
+            self.script: list[ToolCall] = []
+
+        async def stream(self, request):
+            self.requests.append(request)
+            names = {tool.name for tool in request.tools}
+            if self.script and self.script[0].name in names:
+                yield ToolCallChunk(self.script.pop(0))
+            else:
+                yield TextDelta("done")
+            yield Done()
+
+    backend = TavilyBackend()
+    database = tmp_path / "tavily-sessions.db"
+    key_file = database.with_name(database.name + ".integration-key")
+
+    def build_app(store):
+        startup = resolve_and_save_configuration(data_dir=tmp_path, config_paths=[], environ={})
+        return create_app(
+            settings=_settings(),
+            backends={"stub": backend},
+            store=store,
+            turn_store=store,
+            integrations=IntegrationService(
+                BUILTIN_INTEGRATIONS, store, IntegrationCredentials(key_file)
+            ),
+            system_config=build_system_config(startup),
+            clock=SystemClock(),
+            ids=Uuid4IdGenerator(),
+        )
+
+    sample_skill = (
+        Path(__file__).resolve().parents[4] / "docs/skills/tavily-research.md"
+    ).read_text()
+    # The sample teaches tool choice, missing page content and citation while
+    # requiring only the tools Tavily contributes.
+    for expected in (
+        "tavily_search",
+        "tavily_extract",
+        "tavily_research",
+        "failed_results",
+        "Cite the exact source URLs",
+    ):
+        assert expected in sample_skill
+    assert "exa_" not in sample_skill
+
+    tavily_tools = {"tavily_search", "tavily_extract", "tavily_research"}
+
+    with TestClient(build_app(SqliteSessionStore(database))) as client:
+        # The default catalog entry is available before anything is configured.
+        catalog = {entry["id"]: entry for entry in client.get("/v1/integrations").json()}
+        assert set(catalog) == {"exa", "tavily"}
+        assert catalog["tavily"] == {
+            "id": "tavily",
+            "name": "Tavily",
+            "endpoint": "https://api.tavily.com",
+            "skill_id": None,
+            "skill_body": None,
+            "has_api_key": False,
+            "status": "needs_api_key",
+        }
+
+        saved = client.patch(
+            "/v1/integrations/tavily", json={"api_key": key, "skill_body": sample_skill}
+        ).json()
+        skill_id = saved["skill_id"]
+        assert saved["skill_body"] == sample_skill
+        assert saved["has_api_key"] is True and saved["status"] == "ready"
+        assert (
+            client.patch("/v1/integrations/exa", json={"api_key": "fake-exa-key"}).status_code
+            == 200
+        )
+
+        agent = client.post(
+            "/v1/agents",
+            json={
+                "name": "Researcher",
+                "backend_id": "stub",
+                "integration_ids": ["tavily", "exa"],
+            },
+        ).json()
+        agent_path = f"/v1/agents/{agent['id']}"
+        session_id = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()["id"]
+
+        backend.script = [
+            ToolCall("search-call", "tavily_search", {"query": "current research"}),
+            ToolCall("research-call", "tavily_research", {"input": "Compare the evidence"}),
+            ToolCall("exa-call", "exa_search", {"query": "current research"}),
+            ToolCall("skill-call", "load_skill", {"skill_id": skill_id}),
+        ]
+        events = _run_turn_to_completion(client, session_id, "Research this topic")
+
+        # Both providers contribute tools, and the Skill loads on demand.
+        assert {
+            "exa_search",
+            "exa_contents",
+            "load_skill",
+            *tavily_tools,
+        } <= {tool.name for tool in backend.requests[0].tools}
+        assert sample_skill in "\n".join(message.text for message in backend.requests[-1].messages)
+
+        # One Search request and one Research submission, whose report and
+        # sources arrive as the result of the same invocation.
+        assert [(request.method, request.url.host, request.url.path) for request in requests] == [
+            ("POST", "api.tavily.com", "/search"),
+            ("POST", "api.tavily.com", "/research"),
+            ("GET", "api.tavily.com", "/research/research-1"),
+            ("POST", "api.exa.ai", "/search"),
+        ]
+        called = {
+            event["tool_call"]["id"]: event for event in events if event["type"] == "tool.called"
+        }
+        returned = {
+            event["tool_call_id"]: event for event in events if event["type"] == "tool.returned"
+        }
+        assert json.loads(returned["research-call"]["tool_result"]) == {
+            "content": "Report body [1]",
+            "truncated": False,
+            "sources": [{"url": "https://research.example", "title": "Study"}],
+        }
+        assert called["search-call"]["tool_author"]["id"] == tool_author_id(
+            "integration", "tavily", "search"
+        )
+        assert called["research-call"]["tool_author"]["id"] == tool_author_id(
+            "integration", "tavily", "research"
+        )
+        assert called["exa-call"]["tool_author"]["id"] == tool_author_id(
+            "integration", "exa", "search"
+        )
+
+        history = _read_all_messages(client, session_id)
+        returns = [message for message in history if message["role"] == "tool"]
+        assert {
+            tool_author_id("integration", "tavily", "search"),
+            tool_author_id("integration", "tavily", "research"),
+            tool_author_id("integration", "exa", "search"),
+        } <= {message["author"]["id"] for message in returns}
+        stored = json.dumps(returns)
+        assert "source.example" in stored
+        assert "Report body [1]" in stored and "research.example" in stored
+        assert "exa.example" in stored
+        assert sample_skill.splitlines()[0] in stored
+
+        # The key stays out of API reads, turn data and model input.
+        for path in (
+            "/v1/integrations",
+            "/v1/integrations/tavily",
+            "/v1/inventory",
+            "/v1/system/config",
+            agent_path,
+            f"/v1/skills/{skill_id}",
+        ):
+            response = client.get(path)
+            assert response.status_code == 200, path
+            assert key not in response.text
+        assert key not in json.dumps(events)
+        assert key not in json.dumps(history)
+        assert all(
+            key not in message.text for item in backend.requests for message in item.messages
+        )
+
+        # Clearing the key removes Tavily's tools and its Skill from later turns.
+        assert client.patch("/v1/integrations/tavily", json={"api_key": None}).status_code == 200
+        backend.requests.clear()
+        backend.script.clear()
+        _run_turn_to_completion(client, session_id, "Continue without Tavily")
+        assert all(
+            tavily_tools.isdisjoint({tool.name for tool in item.tools}) for item in backend.requests
+        )
+        assert all(
+            "load_skill" not in {tool.name for tool in item.tools} for item in backend.requests
+        )
+        assert all(
+            "Available skills" not in message.text
+            for item in backend.requests
+            for message in item.messages
+        )
+        assert any("exa_search" in {tool.name for tool in item.tools} for item in backend.requests)
+
+        # Removing the selection does the same while the key is stored again.
+        assert client.patch("/v1/integrations/tavily", json={"api_key": key}).status_code == 200
+        assert client.patch(agent_path, json={"integration_ids": ["exa"]}).status_code == 200
+        backend.requests.clear()
+        _run_turn_to_completion(client, session_id, "Continue with Exa only")
+        assert all(
+            tavily_tools.isdisjoint({tool.name for tool in item.tools}) for item in backend.requests
+        )
+        assert all(
+            "load_skill" not in {tool.name for tool in item.tools} for item in backend.requests
+        )
+        assert all(
+            "Available skills" not in message.text
+            for item in backend.requests
+            for message in item.messages
+        )
+
+    # Key presence and the Skill body survive reopening the same database.
+    with TestClient(build_app(SqliteSessionStore(database))) as client:
+        reopened = client.get("/v1/integrations/tavily").json()
+        assert reopened["has_api_key"] is True and reopened["status"] == "ready"
+        assert reopened["skill_id"] == skill_id
+        assert reopened["skill_body"] == sample_skill
+        assert key not in json.dumps(reopened)
+
+
 @pytest.mark.parametrize(
     ("mode", "persistent", "regular_runtime", "enabled"),
     [

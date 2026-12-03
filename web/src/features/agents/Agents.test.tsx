@@ -1078,6 +1078,55 @@ it("edits an existing unavailable integration selection without losing status", 
   );
 });
 
+it("selects both catalog providers for an Agent", async () => {
+  connection.capabilities = ["agents", "integrations"];
+  mocks.post.mockResolvedValue({
+    data: { id: "new" },
+    response: { status: 201 },
+  });
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === "/backends"
+        ? { data: { backends: [{ id: "stub" }] } }
+        : path === "/integrations"
+          ? {
+              data: [
+                {
+                  id: "exa",
+                  name: "Exa",
+                  endpoint: "https://api.exa.ai",
+                  skill_id: null,
+                  has_api_key: true,
+                  status: "ready",
+                },
+                {
+                  id: "tavily",
+                  name: "Tavily",
+                  endpoint: "https://api.tavily.com",
+                  skill_id: "tavily-skill",
+                  has_api_key: true,
+                  status: "ready",
+                },
+              ],
+            }
+          : { data: { items: [], next_cursor: null } },
+    ),
+  );
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Researcher" },
+  });
+  fireEvent.click(await screen.findByLabelText(/Exa/));
+  fireEvent.click(await screen.findByLabelText(/Tavily/));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: expect.objectContaining({ integration_ids: ["exa", "tavily"] }),
+    }),
+  );
+});
+
 it("omits integration controls and requests on servers without the capability", async () => {
   connection.capabilities = ["agents"];
   renderAgents();

@@ -343,8 +343,19 @@ def _exa_tools(endpoint: str, api_key: str) -> tuple[IntegrationTool, ...]:
     )
 
 
+def _tavily_tools(endpoint: str, api_key: str) -> tuple[IntegrationTool, ...]:
+    from aodev_server.tavily import TavilyExtractTool, TavilyResearchTool, TavilySearchTool
+
+    return (
+        IntegrationTool("search", TavilySearchTool(endpoint, api_key)),
+        IntegrationTool("extract", TavilyExtractTool(endpoint, api_key)),
+        IntegrationTool("research", TavilyResearchTool(endpoint, api_key)),
+    )
+
+
 BUILTIN_INTEGRATIONS: tuple[IntegrationDefinition, ...] = (
     IntegrationDefinition("exa", "Exa", "https://api.exa.ai", _exa_tools),
+    IntegrationDefinition("tavily", "Tavily", "https://api.tavily.com", _tavily_tools),
 )
 
 
