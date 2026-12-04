@@ -1686,10 +1686,6 @@ details[open] > .transcript-disclosure .transcript-chevron {
 .project-row {
   overflow-wrap: anywhere;
 }
-.agent-actions {
-  display: flex;
-  gap: 0.5rem;
-}
 .agent-form,
 .project-form,
 .integration-settings {
@@ -1705,15 +1701,6 @@ details[open] > .transcript-disclosure .transcript-chevron {
   border-bottom: 1px solid var(--border);
 }
 .integration-list-status {
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-.agent-list-meta {
-  color: var(--muted);
-  font-size: 0.85rem;
-  overflow-wrap: anywhere;
-}
-.agent-list-status {
   color: var(--muted);
   font-size: 0.85rem;
 }

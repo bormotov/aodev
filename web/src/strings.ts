@@ -135,6 +135,14 @@ export const text = {
   integrationSaved: "Integration settings saved.",
   integrationSaveError: "Could not save integration settings.",
   agentIntegrations: "Integrations",
+  integrationBulkActions: "Bulk integration selection",
+  selectAllIntegrations: "Select all integrations",
+  clearIntegrations: "Clear integrations",
+  integrationBulkError:
+    "Could not load every integration. Your previous selection was kept.",
+  loadingIntegrationDefaults: "Loading default integrations…",
+  integrationDefaultsIncomplete:
+    "Integration defaults may be incomplete. Retry or save the current selection.",
   agentMemoryTools: "Memory tools",
   agentSystemInformation: "System information tools",
   agentSystemInformationReadOnly:
@@ -223,6 +231,14 @@ export const text = {
     workspace: "Workspace",
     project: "Project",
   },
+  skillBulkActions: "Bulk Skill selection",
+  selectAllSkills: "Select all Skills",
+  clearSkills: "Clear Skills",
+  skillBulkError:
+    "Could not load every Skill. Your previous selection was kept.",
+  loadingSkillDefaults: "Loading default Skills…",
+  skillDefaultsIncomplete:
+    "Skill defaults may be incomplete. Retry or save the current selection.",
   legacySkillLookup: "Legacy name lookup",
   noDiskSkills: "No disk Skills were found at server startup.",
   readOnly: "Read-only",
@@ -254,8 +270,9 @@ export const text = {
   skillDeleteError: "Could not delete the Skill.",
   createAgent: "Create agent",
   editAgent: "Edit agent",
+  agentUnsavedChanges:
+    "Unsaved changes. Save to apply them, or Cancel to discard them.",
   filterAgents: "Filter agents",
-  agentsFilterScope: "Searches the agents loaded so far.",
   agentsFilterEmpty:
     "No loaded agents match the filter. Load more to keep searching.",
   agentsListHeading: "Available agents",

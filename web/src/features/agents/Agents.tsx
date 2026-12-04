@@ -21,6 +21,9 @@ import { text as ui } from "../../strings";
 import { useBackendModelCatalog } from "../backends/useBackendModelCatalog";
 import type { ConnectionInfo } from "../connection/Connection";
 import {
+  type DiskSkill,
+  type Skill,
+  type SkillCatalogEntry,
   useDiskSkills,
   useProjectSkillCatalog,
   useSkills,
@@ -29,6 +32,116 @@ import { BackendsLayout } from "../system/BackendsLayout";
 import { fetchAffectedChats } from "./affectedChats";
 
 type Agent = components["schemas"]["Agent"];
+type SkillPage = components["schemas"]["SkillPage"];
+type DiskSkillPage = components["schemas"]["DiskSkillPage"];
+type SkillCatalogPage = components["schemas"]["SkillCatalogPage"];
+
+type SkillSource = "built-in" | "system" | "workspace" | "project" | "unknown";
+
+type SkillOption = {
+  name: string;
+  description: string;
+  scope?: string;
+  source: SkillSource;
+};
+
+/** Catalogue options shown by the picker, before retained fallback rows. */
+function buildCatalogSkillOptions({
+  skillRefsSupported,
+  diskSkillsSupported,
+  selectedWorkspace,
+  managed,
+  disk,
+  project,
+}: {
+  skillRefsSupported: boolean;
+  diskSkillsSupported: boolean;
+  selectedWorkspace: string | null;
+  managed: readonly Skill[];
+  disk: readonly DiskSkill[];
+  project: readonly SkillCatalogEntry[];
+}) {
+  const options = new Map<string, SkillOption>();
+  for (const skill of managed) {
+    const key = skillRefsSupported ? skill.skill_ref : skill.id;
+    if (key)
+      options.set(key, {
+        name: skill.name,
+        description: skill.description,
+        scope: skillRefsSupported ? ui.globalScope : undefined,
+        source: "system",
+      });
+  }
+  for (const skill of disk) {
+    const ref = skill.skill_ref;
+    if (
+      diskSkillsSupported &&
+      ref &&
+      (skill.origin === "built-in" ||
+        !selectedWorkspace ||
+        ref.split("/")[1] === selectedWorkspace)
+    ) {
+      options.set(ref, {
+        name: skill.name,
+        description: skill.description,
+        source: skill.origin === "built-in" ? "built-in" : skill.origin,
+        scope:
+          skill.origin === "built-in"
+            ? ui.builtInScope
+            : ui.diskSkillScope(
+                skill.origin === "project"
+                  ? ui.projectScope
+                  : ui.workspaceScope,
+                skill.scope_label,
+              ),
+      });
+    }
+  }
+  for (const skill of project) {
+    options.set(skill.skill_ref, {
+      name: skill.name,
+      description: skill.description,
+      scope: ui.diskSkillScope(ui.projectScope, skill.scope_label),
+      source: "project",
+    });
+  }
+  return options;
+}
+
+type PagedQuery<T> = {
+  isPending: boolean;
+  isError: boolean;
+  refetch: () => Promise<{ isError: boolean; error?: unknown }>;
+  fetchNextPage: () => Promise<{
+    isError: boolean;
+    error?: unknown;
+    data?: { pages: T[] };
+  }>;
+};
+
+/** Complete every loaded catalogue page so defaults and Select all see them. */
+async function loadEveryPage<T>(query: PagedQuery<T>) {
+  if (query.isPending || query.isError) {
+    const refetched = await query.refetch();
+    if (refetched.isError)
+      throw refetched.error ?? new Error("page load failed");
+  }
+  let previousPages = 0;
+  let data: { pages: T[] } | undefined;
+  for (let page = 0; page < 500; page += 1) {
+    const state = await query.fetchNextPage();
+    if (state.isError) throw state.error ?? new Error("page load failed");
+    data = state.data;
+    const loaded = data?.pages.length ?? 0;
+    if (loaded <= previousPages) break;
+    previousPages = loaded;
+  }
+  return data;
+}
+
+function sameSelection(a: readonly string[], b: readonly string[]) {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
 
 const memoryToolOptions = [
   ["memory_search", ui.memorySearchTool],
@@ -37,6 +150,8 @@ const memoryToolOptions = [
   ["memory_update", ui.memoryUpdateTool],
   ["memory_delete", ui.memoryDeleteTool],
 ] as const;
+
+const defaultMemoryTools = memoryToolOptions.map(([tool]) => tool);
 
 function legacyManagedId(ref: string): string | undefined {
   const separator = ref.lastIndexOf("~");
@@ -71,7 +186,6 @@ export function Agents({
   );
   const cache = useQueryClient();
   const [creating, setCreating] = useState(false);
-  const [editingId, setEditingId] = useState<string>();
   const [archiving, setArchiving] = useState<Agent | null>(null);
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
@@ -133,11 +247,9 @@ export function Agents({
     if (previousSelection.current === selectedId) return;
     previousSelection.current = selectedId;
     setCreating(false);
-    setEditingId(undefined);
   }, [selectedId]);
   function selectAgent(agentId: string) {
     setCreating(false);
-    setEditingId(undefined);
     onSelect(agentId);
   }
   const reconcile = (saved: Agent) => {
@@ -165,7 +277,6 @@ export function Agents({
   function handleSaved(saved: Agent) {
     reconcile(saved);
     setCreating(false);
-    setEditingId(undefined);
     if (saved.id !== selectedId) selectAgent(saved.id);
   }
   async function archive(agent: Agent) {
@@ -212,29 +323,23 @@ export function Agents({
         headingLevel={3}
       />
     );
+  } else if (selectedAgent?.archived) {
+    detailContent = (
+      <AgentDetail agent={selectedAgent} showScope={scopeSupported} />
+    );
   } else if (selectedAgent) {
-    detailContent =
-      editingId === selectedAgent.id ? (
-        <AgentForm
-          key={`${selectedAgent.id}:${connection.baseUrl}:${workspaceId}`}
-          agent={selectedAgent}
-          backends={backends.data ?? []}
-          api={api}
-          connection={connection}
-          onClose={() => {
-            setEditingId(undefined);
-            onClearSelection();
-          }}
-          onSaved={handleSaved}
-        />
-      ) : (
-        <AgentDetail
-          agent={selectedAgent}
-          showScope={scopeSupported}
-          onEdit={() => setEditingId(selectedAgent.id)}
-          onArchive={() => setArchiving(selectedAgent)}
-        />
-      );
+    detailContent = (
+      <AgentForm
+        key={`${selectedAgent.id}:${connection.baseUrl}:${workspaceId}`}
+        agent={selectedAgent}
+        backends={backends.data ?? []}
+        api={api}
+        connection={connection}
+        onClose={onClearSelection}
+        onArchive={() => setArchiving(selectedAgent)}
+        onSaved={handleSaved}
+      />
+    );
   } else if (detail.isPending) {
     detailContent = <p>{ui.loadingAgent}</p>;
   } else if (
@@ -289,7 +394,6 @@ export function Agents({
             hasNextPage={agents.hasNextPage}
             fetchingNextPage={agents.isFetchingNextPage}
             onCreate={() => {
-              setEditingId(undefined);
               setCreating(true);
             }}
             onSelect={selectAgent}
@@ -367,7 +471,6 @@ function AgentList({
           onChange={(event) => setFilter(event.currentTarget.value)}
         />
       </label>
-      <p className="session-meta">{ui.agentsFilterScope}</p>
       {loading ? (
         <p className="muted">{ui.loadingAgents}</p>
       ) : failed ? (
@@ -410,15 +513,6 @@ function AgentList({
                     label={entry.archived ? ui.archived : ui.active}
                   />
                   <span className="backend-list-name">{entry.name}</span>
-                  {entry.name !== entry.id && (
-                    <span className="backend-list-id muted">{entry.id}</span>
-                  )}
-                  <span className="agent-list-meta">
-                    {entry.backend_id} · {entry.model ?? ui.backendDefaultModel}
-                  </span>
-                </span>
-                <span className="agent-list-status">
-                  {entry.archived ? ui.archived : ui.active}
                 </span>
               </a>
             </li>
@@ -445,18 +539,14 @@ function AgentList({
 function AgentDetail({
   agent,
   showScope,
-  onEdit,
-  onArchive,
 }: {
   agent: Agent;
   showScope: boolean;
-  onEdit: () => void;
-  onArchive: () => void;
 }) {
   return (
     <section className="agent-form agent-detail">
       <h2>{agent.name}</h2>
-      <p className="session-meta">{agent.archived ? ui.archived : ui.active}</p>
+      <p className="session-meta">{ui.archived}</p>
       <KeyValueList
         items={[
           { label: ui.backend, value: agent.backend_id },
@@ -485,14 +575,6 @@ function AgentDetail({
           },
         ]}
       />
-      {!agent.archived && (
-        <div className="agent-actions">
-          <Button onClick={onEdit}>{ui.edit}</Button>
-          <Button variant="danger" onClick={onArchive}>
-            {ui.archive}
-          </Button>
-        </div>
-      )}
     </section>
   );
 }
@@ -503,6 +585,7 @@ function AgentForm({
   api,
   connection,
   onClose,
+  onArchive,
   onSaved,
 }: {
   agent: Agent | null;
@@ -510,6 +593,7 @@ function AgentForm({
   api: ReturnType<typeof createApi>;
   connection: ConnectionInfo;
   onClose: () => void;
+  onArchive?: () => void;
   onSaved: (agent: Agent) => void;
 }) {
   const [name, setName] = useState(agent?.name ?? "");
@@ -521,6 +605,7 @@ function AgentForm({
   const [steps, setSteps] = useState(agent?.max_steps ?? 100);
   const scopeSupported = connection.capabilities.includes("agent-scope");
   const workspaceId = connection.active_workspace_id ?? null;
+  const creating = agent === null;
   const [scope, setScope] = useState<"global" | "workspace">(
     agent?.workspace_id ? "workspace" : "global",
   );
@@ -533,7 +618,9 @@ function AgentForm({
     "agent-system-information",
   );
   const [systemInformation, setSystemInformation] = useState(
-    agent?.system_information_enabled ?? false,
+    agent
+      ? (agent.system_information_enabled ?? false)
+      : systemInformationSupported,
   );
   const integrationCatalogue = useQuery({
     queryKey: ["integrations", connection.baseUrl],
@@ -553,7 +640,113 @@ function AgentForm({
     integrationSelection.some(
       (id, index) => id !== originalIntegrations[index],
     );
-  const originalMemoryTools = agent?.memory_tools ?? [];
+  const integrationCatalogIds = integrationsSupported
+    ? (integrationCatalogue.data ?? []).map((item) => item.id)
+    : [];
+  const previousAutomaticIntegrations = useRef<string[]>([]);
+  const manualIntegrationAdded = useRef(new Set<string>());
+  const manualIntegrationRemoved = useRef(new Set<string>());
+  const [integrationBulkBusy, setIntegrationBulkBusy] = useState(false);
+  const [integrationBulkFailed, setIntegrationBulkFailed] = useState(false);
+  const integrationCatalogIdsRef = useRef(integrationCatalogIds);
+  integrationCatalogIdsRef.current = integrationCatalogIds;
+  useEffect(() => {
+    if (agent || !integrationsSupported) {
+      previousAutomaticIntegrations.current = integrationCatalogIds;
+      return;
+    }
+    setIntegrationSelection((current) => {
+      const automatic = new Set(integrationCatalogIds);
+      const previous = new Set(previousAutomaticIntegrations.current);
+      const next = current.filter(
+        (id) =>
+          manualIntegrationAdded.current.has(id) ||
+          automatic.has(id) ||
+          (!manualIntegrationRemoved.current.has(id) && !previous.has(id)),
+      );
+      for (const id of integrationCatalogIds) {
+        if (!next.includes(id) && !manualIntegrationRemoved.current.has(id))
+          next.push(id);
+      }
+      return sameSelection(next, current) ? current : next;
+    });
+    previousAutomaticIntegrations.current = integrationCatalogIds;
+  }, [agent, integrationCatalogIds, integrationsSupported]);
+  function setIntegrationChecked(id: string, included: boolean) {
+    if (included) {
+      manualIntegrationAdded.current.add(id);
+      manualIntegrationRemoved.current.delete(id);
+    } else {
+      manualIntegrationRemoved.current.add(id);
+      manualIntegrationAdded.current.delete(id);
+    }
+    setIntegrationSelection((current) =>
+      included
+        ? current.includes(id)
+          ? current
+          : [...current, id]
+        : current.filter((value) => value !== id),
+    );
+  }
+  function applyIntegrationBulkSelection(
+    ids: readonly string[],
+    removedSnapshot: Set<string>,
+  ) {
+    const newerExclusions = new Set(
+      [...manualIntegrationRemoved.current].filter(
+        (id) => !removedSnapshot.has(id),
+      ),
+    );
+    const additions = ids.filter((id) => !newerExclusions.has(id));
+    for (const id of additions) {
+      manualIntegrationRemoved.current.delete(id);
+      manualIntegrationAdded.current.add(id);
+    }
+    setIntegrationSelection((current) => {
+      const next = [...current];
+      for (const id of additions) if (!next.includes(id)) next.push(id);
+      return sameSelection(next, current) ? current : next;
+    });
+  }
+  async function selectAllIntegrations() {
+    setIntegrationBulkFailed(false);
+    setIntegrationBulkBusy(true);
+    const removedSnapshot = new Set(manualIntegrationRemoved.current);
+    let ids = integrationCatalogIdsRef.current;
+    try {
+      if (!integrationCatalogue.data) {
+        const result = await integrationCatalogue.refetch();
+        if (result.isError || !result.data)
+          throw result.error ?? new Error("integration catalog unavailable");
+        ids = result.data.map((item) => item.id);
+      }
+    } catch {
+      setIntegrationBulkFailed(true);
+      setIntegrationBulkBusy(false);
+      return;
+    }
+    applyIntegrationBulkSelection(ids, removedSnapshot);
+    setIntegrationBulkBusy(false);
+  }
+  function clearIntegrations() {
+    for (const id of integrationSelection) {
+      manualIntegrationRemoved.current.add(id);
+      manualIntegrationAdded.current.delete(id);
+    }
+    setIntegrationSelection([]);
+    setIntegrationBulkFailed(false);
+  }
+  const integrationDefaultsPending =
+    creating && integrationsSupported && integrationCatalogue.isPending;
+  const integrationDefaultsIncomplete =
+    creating && integrationsSupported && !integrationCatalogue.isPending
+      ? integrationCatalogue.isError
+      : false;
+  const originalMemoryTools = agent
+    ? (agent.memory_tools ?? [])
+    : memoryToolsSupported
+      ? defaultMemoryTools
+      : [];
   const [memoryToolSelection, setMemoryToolSelection] =
     useState(originalMemoryTools);
   const memoryToolsChanged =
@@ -572,7 +765,7 @@ function AgentForm({
   const [skillSelection, setSkillSelection] =
     useState<string[]>(originalSkills);
   const [skillSources, setSkillSources] = useState<
-    Set<"built-in" | "system" | "workspace" | "project">
+    Set<Exclude<SkillSource, "unknown">>
   >(new Set());
   const selectedManagedIds = skillRefsSupported
     ? [
@@ -599,59 +792,15 @@ function AgentForm({
     skillRefsSupported,
   );
   const selectedWorkspace = scope === "workspace" ? workspaceId : null;
-  type SkillSource =
-    | "built-in"
-    | "system"
-    | "workspace"
-    | "project"
-    | "unknown";
-  const skillOptions = new Map<
-    string,
-    { name: string; description: string; scope?: string; source: SkillSource }
-  >();
-  for (const skill of skillCatalogue.skills) {
-    const key = skillRefsSupported ? skill.skill_ref : skill.id;
-    if (key)
-      skillOptions.set(key, {
-        name: skill.name,
-        description: skill.description,
-        scope: skillRefsSupported ? ui.globalScope : undefined,
-        source: "system",
-      });
-  }
-  for (const skill of diskCatalogue.skills) {
-    const ref = skill.skill_ref;
-    if (
-      diskSkillsSupported &&
-      ref &&
-      (skill.origin === "built-in" ||
-        !selectedWorkspace ||
-        ref.split("/")[1] === selectedWorkspace)
-    ) {
-      skillOptions.set(ref, {
-        name: skill.name,
-        description: skill.description,
-        source: skill.origin === "built-in" ? "built-in" : skill.origin,
-        scope:
-          skill.origin === "built-in"
-            ? ui.builtInScope
-            : ui.diskSkillScope(
-                skill.origin === "project"
-                  ? ui.projectScope
-                  : ui.workspaceScope,
-                skill.scope_label,
-              ),
-      });
-    }
-  }
-  for (const skill of projectCatalogue.entries) {
-    skillOptions.set(skill.skill_ref, {
-      name: skill.name,
-      description: skill.description,
-      scope: ui.diskSkillScope(ui.projectScope, skill.scope_label),
-      source: "project",
-    });
-  }
+  const catalogSkillOptions = buildCatalogSkillOptions({
+    skillRefsSupported,
+    diskSkillsSupported,
+    selectedWorkspace,
+    managed: skillCatalogue.skills,
+    disk: diskCatalogue.skills,
+    project: projectCatalogue.entries,
+  });
+  const skillOptions = new Map(catalogSkillOptions);
   for (const key of [...originalSkills, ...skillSelection]) {
     if (skillOptions.has(key)) continue;
     const id = skillRefsSupported ? legacyManagedId(key) : key;
@@ -666,6 +815,194 @@ function AgentForm({
       scope: legacy ? ui.legacySkillLookup : undefined,
       source: managed ? "system" : "unknown",
     });
+  }
+  const automaticSkillDefaults = creating
+    ? [...catalogSkillOptions]
+        .filter(
+          ([, skill]) =>
+            skill.source === "system" ||
+            skill.source === "built-in" ||
+            (selectedWorkspace !== null &&
+              (skill.source === "workspace" || skill.source === "project")),
+        )
+        .map(([key]) => key)
+    : [];
+  const previousAutomaticSkills = useRef<string[]>([]);
+  const manualSkillAdded = useRef(new Set<string>());
+  const manualSkillRemoved = useRef(new Set<string>());
+  const [skillBulkBusy, setSkillBulkBusy] = useState(false);
+  const [skillBulkFailed, setSkillBulkFailed] = useState(false);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  useEffect(() => {
+    const defaults = automaticSkillDefaults;
+    if (!creating) {
+      previousAutomaticSkills.current = defaults;
+      return;
+    }
+    setSkillSelection((current) => {
+      const automatic = new Set(defaults);
+      const previous = new Set(previousAutomaticSkills.current);
+      const next = current.filter(
+        (ref) =>
+          manualSkillAdded.current.has(ref) ||
+          automatic.has(ref) ||
+          (!manualSkillRemoved.current.has(ref) && !previous.has(ref)),
+      );
+      for (const ref of defaults) {
+        if (!next.includes(ref) && !manualSkillRemoved.current.has(ref))
+          next.push(ref);
+      }
+      return sameSelection(next, current) ? current : next;
+    });
+    previousAutomaticSkills.current = defaults;
+  }, [automaticSkillDefaults, creating]);
+  // Complete the catalogues that can contribute defaults without extra clicks.
+  useEffect(() => {
+    if (!creating) return;
+    if (
+      skillsSupported &&
+      skillCatalogue.query.hasNextPage &&
+      !skillCatalogue.query.isFetchingNextPage &&
+      !skillCatalogue.query.isFetchNextPageError
+    )
+      void skillCatalogue.query.fetchNextPage();
+    if (
+      diskSkillsSupported &&
+      diskCatalogue.query.hasNextPage &&
+      !diskCatalogue.query.isFetchingNextPage &&
+      !diskCatalogue.query.isFetchNextPageError
+    )
+      void diskCatalogue.query.fetchNextPage();
+    if (
+      scope === "workspace" &&
+      projectCatalogue.supported &&
+      projectCatalogue.query.hasNextPage &&
+      !projectCatalogue.query.isFetchingNextPage &&
+      !projectCatalogue.query.isFetchNextPageError
+    )
+      void projectCatalogue.query.fetchNextPage();
+  }, [
+    creating,
+    diskSkillsSupported,
+    diskCatalogue.query,
+    projectCatalogue.query,
+    projectCatalogue.supported,
+    scope,
+    skillCatalogue.query,
+    skillsSupported,
+  ]);
+  const skillDefaultsPending =
+    creating &&
+    ((skillsSupported &&
+      (skillCatalogue.query.isPending ||
+        skillCatalogue.query.isFetchingNextPage ||
+        (skillCatalogue.query.hasNextPage &&
+          !skillCatalogue.query.isFetchNextPageError))) ||
+      (diskSkillsSupported &&
+        (diskCatalogue.query.isPending ||
+          diskCatalogue.query.isFetchingNextPage ||
+          (diskCatalogue.query.hasNextPage &&
+            !diskCatalogue.query.isFetchNextPageError))) ||
+      (scope === "workspace" &&
+        projectCatalogue.supported &&
+        (projectCatalogue.query.isPending ||
+          projectCatalogue.query.isFetchingNextPage ||
+          (projectCatalogue.query.hasNextPage &&
+            !projectCatalogue.query.isFetchNextPageError))));
+  const skillDefaultsIncomplete =
+    creating &&
+    ((skillsSupported &&
+      (skillCatalogue.query.isError ||
+        skillCatalogue.query.isFetchNextPageError)) ||
+      (diskSkillsSupported &&
+        (diskCatalogue.query.isError ||
+          diskCatalogue.query.isFetchNextPageError)) ||
+      (scope === "workspace" &&
+        projectCatalogue.supported &&
+        (projectCatalogue.query.isError ||
+          projectCatalogue.query.isFetchNextPageError)));
+  function markSkillChoice(ref: string, included: boolean) {
+    if (included) {
+      manualSkillAdded.current.add(ref);
+      manualSkillRemoved.current.delete(ref);
+    } else {
+      manualSkillRemoved.current.add(ref);
+      manualSkillAdded.current.delete(ref);
+    }
+  }
+  function setSkillChecked(ref: string, included: boolean) {
+    markSkillChoice(ref, included);
+    setSkillSelection((current) =>
+      included
+        ? current.includes(ref)
+          ? current
+          : [...current, ref]
+        : current.filter((value) => value !== ref),
+    );
+  }
+  function applySkillBulkSelection(
+    keys: readonly string[],
+    removedSnapshot: Set<string>,
+  ) {
+    const newerExclusions = new Set(
+      [...manualSkillRemoved.current].filter(
+        (ref) => !removedSnapshot.has(ref),
+      ),
+    );
+    const additions = keys.filter((ref) => !newerExclusions.has(ref));
+    for (const ref of additions) {
+      manualSkillRemoved.current.delete(ref);
+      manualSkillAdded.current.add(ref);
+    }
+    setSkillSelection((current) => {
+      const next = [...current];
+      for (const ref of additions) if (!next.includes(ref)) next.push(ref);
+      return sameSelection(next, current) ? current : next;
+    });
+  }
+  async function selectAllSkills() {
+    setSkillBulkFailed(false);
+    setSkillBulkBusy(true);
+    const removedSnapshot = new Set(manualSkillRemoved.current);
+    let managedPage: { pages: SkillPage[] } | undefined;
+    let diskPage: { pages: DiskSkillPage[] } | undefined;
+    let projectPage: { pages: SkillCatalogPage[] } | undefined;
+    try {
+      [managedPage, diskPage, projectPage] = await Promise.all([
+        skillsSupported
+          ? loadEveryPage<SkillPage>(skillCatalogue.query)
+          : Promise.resolve(undefined),
+        diskSkillsSupported
+          ? loadEveryPage<DiskSkillPage>(diskCatalogue.query)
+          : Promise.resolve(undefined),
+        projectCatalogue.supported
+          ? loadEveryPage<SkillCatalogPage>(projectCatalogue.query)
+          : Promise.resolve(undefined),
+      ]);
+    } catch {
+      setSkillBulkFailed(true);
+      setSkillBulkBusy(false);
+      return;
+    }
+    const currentOptions = buildCatalogSkillOptions({
+      skillRefsSupported,
+      diskSkillsSupported,
+      selectedWorkspace: scopeRef.current === "workspace" ? workspaceId : null,
+      managed: managedPage?.pages.flatMap((page) => page.items) ?? [],
+      disk: diskPage?.pages.flatMap((page) => page.items) ?? [],
+      project:
+        projectPage?.pages
+          .flatMap((page) => page.items)
+          .filter((item) => item.origin === "project") ?? [],
+    });
+    applySkillBulkSelection([...currentOptions.keys()], removedSnapshot);
+    setSkillBulkBusy(false);
+  }
+  function clearSkills() {
+    for (const ref of skillSelection) markSkillChoice(ref, false);
+    setSkillSelection([]);
+    setSkillBulkFailed(false);
   }
   const optionLabel = (option: { name: string; scope?: string }) =>
     JSON.stringify([option.name, option.scope]);
@@ -721,6 +1058,20 @@ function AgentForm({
     !!model &&
     !catalogModels.includes(model) &&
     !savedBindingCanBeRetained;
+  const draftChanged =
+    !!agent &&
+    (name.trim() !== agent.name ||
+      backend !== agent.backend_id ||
+      (model || null) !== agent.model ||
+      prompt !== agent.system_prompt ||
+      steps !== agent.max_steps ||
+      (scopeSupported &&
+        scope !== (agent.workspace_id ? "workspace" : "global")) ||
+      (skillsSupported && skillsChanged) ||
+      (integrationsSupported && integrationsChanged) ||
+      (memoryToolsSupported && memoryToolsChanged) ||
+      (systemInformationSupported &&
+        systemInformation !== (agent.system_information_enabled ?? false)));
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (saving) return;
@@ -806,6 +1157,9 @@ function AgentForm({
   return (
     <section className="agent-form">
       <h2>{agent ? ui.editAgent : ui.createAgent}</h2>
+      {draftChanged && (
+        <output className="config-restart">{ui.agentUnsavedChanges}</output>
+      )}
       {error && <p role="alert">{error}</p>}
       {problem && (
         <ProblemNotice
@@ -929,6 +1283,48 @@ function AgentForm({
                 )}
               </fieldset>
             )}
+            <fieldset className="skill-bulk-actions">
+              <legend className="sr-only">{ui.skillBulkActions}</legend>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void selectAllSkills()}
+                disabled={skillBulkBusy}
+              >
+                {ui.selectAllSkills}
+              </Button>{" "}
+              <Button
+                type="button"
+                size="sm"
+                onClick={clearSkills}
+                disabled={skillBulkBusy}
+              >
+                {ui.clearSkills}
+              </Button>
+            </fieldset>
+            {skillBulkFailed && (
+              <p role="alert">
+                {ui.skillBulkError}{" "}
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void selectAllSkills()}
+                >
+                  {ui.retry}
+                </Button>
+              </p>
+            )}
+            {creating && skillDefaultsPending && (
+              <p aria-live="polite">{ui.loadingSkillDefaults}</p>
+            )}
+            {creating && skillDefaultsIncomplete && (
+              <p role="alert">
+                {ui.skillDefaultsIncomplete}{" "}
+                <Button type="button" size="sm" onClick={refreshSkills}>
+                  {ui.retry}
+                </Button>
+              </p>
+            )}
             {skillCatalogue.query.isPending && <p>{ui.loadingSkills}</p>}
             {skillCatalogue.query.isError && (
               <p role="alert">
@@ -962,11 +1358,7 @@ function AgentForm({
                   type="checkbox"
                   checked={skillSelection.includes(key)}
                   onChange={(event) =>
-                    setSkillSelection((current) =>
-                      event.target.checked
-                        ? [...current, key]
-                        : current.filter((ref) => ref !== key),
-                    )
+                    setSkillChecked(key, event.target.checked)
                   }
                 />
                 <span>
@@ -1046,6 +1438,52 @@ function AgentForm({
         {integrationsSupported && (
           <fieldset className="skill-selector">
             <legend>{ui.agentIntegrations}</legend>
+            <fieldset className="skill-bulk-actions">
+              <legend className="sr-only">{ui.integrationBulkActions}</legend>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void selectAllIntegrations()}
+                disabled={integrationBulkBusy}
+              >
+                {ui.selectAllIntegrations}
+              </Button>{" "}
+              <Button
+                type="button"
+                size="sm"
+                onClick={clearIntegrations}
+                disabled={integrationBulkBusy}
+              >
+                {ui.clearIntegrations}
+              </Button>
+            </fieldset>
+            {integrationBulkFailed && (
+              <p role="alert">
+                {ui.integrationBulkError}{" "}
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void selectAllIntegrations()}
+                >
+                  {ui.retry}
+                </Button>
+              </p>
+            )}
+            {creating && integrationDefaultsPending && (
+              <p aria-live="polite">{ui.loadingIntegrationDefaults}</p>
+            )}
+            {creating && integrationDefaultsIncomplete && (
+              <p role="alert">
+                {ui.integrationDefaultsIncomplete}{" "}
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void integrationCatalogue.refetch()}
+                >
+                  {ui.retry}
+                </Button>
+              </p>
+            )}
             {integrationCatalogue.isPending && <p>{ui.loadingIntegrations}</p>}
             {integrationCatalogue.isError && (
               <p role="alert">
@@ -1065,11 +1503,7 @@ function AgentForm({
                   type="checkbox"
                   checked={integrationSelection.includes(integration.id)}
                   onChange={(event) =>
-                    setIntegrationSelection((current) =>
-                      event.target.checked
-                        ? [...current, integration.id]
-                        : current.filter((id) => id !== integration.id),
-                    )
+                    setIntegrationChecked(integration.id, event.target.checked)
                   }
                 />
                 <span>
@@ -1228,13 +1662,31 @@ function AgentForm({
         )}
         <Button
           type="submit"
-          disabled={saving || selectedCatalogModelUnavailable}
+          disabled={
+            saving ||
+            selectedCatalogModelUnavailable ||
+            (creating && skillDefaultsPending) ||
+            (creating && integrationDefaultsPending)
+          }
         >
           {ui.save}
         </Button>{" "}
         <Button type="button" onClick={onClose}>
           {ui.cancel}
         </Button>
+        {agent && onArchive && (
+          <>
+            {" "}
+            <Button
+              type="button"
+              variant="danger"
+              onClick={onArchive}
+              disabled={saving}
+            >
+              {ui.archive}
+            </Button>
+          </>
+        )}
       </form>
     </section>
   );
