@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 from collections.abc import AsyncIterator, Callable
 from time import monotonic
 from typing import Any
 
+import httpx
 from aodev_core.domain import (
     BackendStatus,
     Capabilities,
@@ -32,9 +34,14 @@ from aodev_inference.llamacpp.mapping import (
     reconcile_calls,
     tools_to_llamacpp,
 )
+from aodev_inference.model_selection import model_reference
 
 # Chat templates whose model output carries Gemma 4 tool-call frames in content.
 _GEMMA_FRAME_TEMPLATES = frozenset({"gemma", "gemma-4"})
+_MODEL_SOURCE_REQUIRED = (
+    "A llama.cpp backend model source is required. Set model_path to a GGUF file "
+    "or model to a Hugging Face model ID in the backend configuration."
+)
 
 # llama_cpp and huggingface_hub are imported lazily inside _ensure_loaded,
 # never at module level, so that aodev-inference can be imported without
@@ -76,25 +83,75 @@ def _resolve_model_from_hub(model_id: str) -> str:
     try:
         files = list_repo_files(model_id)
     except Exception as exc:
-        raise BackendError(
-            BackendErrorKind.MODEL_NOT_FOUND,
-            f"Hugging Face model {model_id!r} not found: {exc}",
-        ) from exc
+        raise _hub_failure(exc, model_id, downloading=False) from None
 
     gguf_files = [f for f in files if f.endswith(".gguf")]
     if not gguf_files:
         raise BackendError(
             BackendErrorKind.MODEL_NOT_FOUND,
-            f"Hugging Face model {model_id!r} has no GGUF files",
+            f"Hugging Face model {model_reference(model_id)} has no GGUF files. "
+            "Choose a repository with a GGUF file or set model_path.",
         )
 
     try:
         return hf_hub_download(repo_id=model_id, filename=gguf_files[0])
     except Exception as exc:
-        raise BackendError(
-            BackendErrorKind.MODEL_NOT_FOUND,
-            f"failed to download model {model_id!r}: {exc}",
-        ) from exc
+        raise _hub_failure(exc, model_id, downloading=True) from None
+
+
+def _hub_failure(exc: Exception, model_id: str, *, downloading: bool) -> BackendError:
+    from huggingface_hub.utils import (
+        EntryNotFoundError,
+        GatedRepoError,
+        HfHubHTTPError,
+        LocalEntryNotFoundError,
+        RepositoryNotFoundError,
+    )
+
+    reference = model_reference(model_id)
+    status = (
+        exc.response.status_code
+        if isinstance(exc, HfHubHTTPError) and exc.response is not None
+        else None
+    )
+    if isinstance(exc, GatedRepoError) or status in (401, 403):
+        kind = BackendErrorKind.REJECTED
+        detail = (
+            f"Hugging Face denied access to {reference}. Verify credentials and repository access."
+        )
+    elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        kind = BackendErrorKind.TIMEOUT
+        detail = f"The Hugging Face request for {reference} timed out."
+    elif isinstance(exc, (httpx.TransportError, ConnectionError, LocalEntryNotFoundError)) or (
+        status is not None and status >= 500
+    ):
+        kind = BackendErrorKind.UNAVAILABLE
+        detail = f"Could not reach Hugging Face to resolve {reference}. Verify connectivity."
+    elif isinstance(exc, (RepositoryNotFoundError, EntryNotFoundError)):
+        kind = BackendErrorKind.MODEL_NOT_FOUND
+        detail = f"Hugging Face could not find {reference} or its GGUF file. Check the model ID."
+    elif downloading:
+        kind = BackendErrorKind.LOAD_FAILED
+        detail = f"Could not download the GGUF for {reference}. Check Hub access and local storage."
+    else:
+        kind = BackendErrorKind.REJECTED
+        detail = f"Could not list Hub files for {reference}. Check the repository ID and access."
+    return BackendError(kind, detail, status_code=status, diagnostic=type(exc).__name__)
+
+
+def _gguf_size(path: str) -> int:
+    reference = model_reference(os.path.basename(path))
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        detail = f"llama.cpp model file {reference} was not found. Verify the backend model source."
+    except OSError:
+        detail = f"Cannot read llama.cpp model file {reference}. Check its path and permissions."
+    else:
+        if stat.S_ISREG(info.st_mode) and os.access(path, os.R_OK):
+            return info.st_size
+        detail = f"llama.cpp model file {reference} must be a readable regular file."
+    raise BackendError(BackendErrorKind.MODEL_NOT_FOUND, detail)
 
 
 class LlamaCppBackend:
@@ -157,11 +214,18 @@ class LlamaCppBackend:
         """Return the local GGUF path, resolving a Hugging Face model id if needed."""
 
         if self._model_path is None and self._model is not None:
-            self._model_path = _resolve_model_from_hub(self._model)
+            try:
+                self._model_path = _resolve_model_from_hub(self._model)
+            except OSError as exc:
+                raise BackendError(
+                    BackendErrorKind.LOAD_FAILED,
+                    "Cannot read the Hugging Face cache. Verify local storage and permissions.",
+                    diagnostic=type(exc).__name__,
+                ) from None
         if not self._model_path:
             raise BackendError(
-                BackendErrorKind.MODEL_NOT_FOUND,
-                "no model_path or model specified",
+                BackendErrorKind.MODEL_REQUIRED,
+                _MODEL_SOURCE_REQUIRED,
             )
         return self._model_path
 
@@ -169,28 +233,39 @@ class LlamaCppBackend:
         if self._model_obj is not None:
             return self._model_obj
         model_path = await asyncio.to_thread(self._resolved_model_path)
+        if self._model_factory is None:
+            await asyncio.to_thread(_gguf_size, model_path)
 
-        # Import here so llama-cpp-python is only loaded when actually needed.
-        from llama_cpp import Llama
+        start = monotonic()
+        try:
+            if self._model_factory is not None:
+                self._model_obj = self._model_factory()
+            else:
+                from llama_cpp import Llama
 
-        if self._model_factory is not None:
-            start = monotonic()
-            self._model_obj = self._model_factory()
-            self._load_time_ms = int((monotonic() - start) * 1000)
-        else:
-            start = monotonic()
-            self._model_obj = await asyncio.to_thread(
-                Llama,
-                model_path=model_path,
-                n_ctx=self._n_ctx,
-                n_gpu_layers=self._n_gpu_layers,
-                n_batch=self._n_batch,
-                n_threads=self._n_threads,
-                seed=self._seed,
-                chat_format=self._chat_format,
-                verbose=self._verbose,
-            )
-            self._load_time_ms = int((monotonic() - start) * 1000)
+                self._model_obj = await asyncio.to_thread(
+                    Llama,
+                    model_path=model_path,
+                    n_ctx=self._n_ctx,
+                    n_gpu_layers=self._n_gpu_layers,
+                    n_batch=self._n_batch,
+                    n_threads=self._n_threads,
+                    seed=self._seed,
+                    chat_format=self._chat_format,
+                    verbose=self._verbose,
+                )
+        except BackendError:
+            raise
+        except Exception as exc:
+            if self._model_factory is None:
+                await asyncio.to_thread(_gguf_size, model_path)
+            reference = model_reference(os.path.basename(model_path))
+            raise BackendError(
+                BackendErrorKind.LOAD_FAILED,
+                f"Failed to load llama.cpp model {reference}. Check the GGUF file and resources.",
+                diagnostic=type(exc).__name__,
+            ) from None
+        self._load_time_ms = int((monotonic() - start) * 1000)
         return self._model_obj
 
     def _build_request(self, request: CompletionRequest) -> dict[str, Any]:
@@ -223,15 +298,12 @@ class LlamaCppBackend:
         return "gemma-4" in model_ref
 
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        if not self._model_path and not self._model:
+            raise self._failure(BackendErrorKind.MODEL_REQUIRED, _MODEL_SOURCE_REQUIRED)
         if not self._supports_tools and request.tools:
             raise self._failure(
                 BackendErrorKind.REJECTED,
                 "tool calling is not supported by this backend",
-            )
-        if not self._model_path and not self._model:
-            raise self._failure(
-                BackendErrorKind.MODEL_NOT_FOUND,
-                "no model_path or model specified",
             )
 
         body = self._build_request(request)
@@ -250,19 +322,9 @@ class LlamaCppBackend:
         started = monotonic()
         try:
             model = await self._ensure_loaded()
-        except Exception as exc:
-            message = str(exc).lower()
-            if "not found" in message or "does not exist" in message:
-                raise self._failure(
-                    BackendErrorKind.MODEL_NOT_FOUND,
-                    f"model file not found: {self._model_path}",
-                    diagnostic=f"{type(exc).__name__}: {message}",
-                ) from exc
-            raise self._failure(
-                BackendErrorKind.LOAD_FAILED,
-                f"failed to load model {self._model_path}: {message}",
-                diagnostic=f"{type(exc).__name__}: {message}",
-            ) from exc
+        except BackendError as exc:
+            report_backend_failure(self._backend_id, "generation", exc)
+            raise
 
         queue: asyncio.Queue[Any] = asyncio.Queue()
         cancel = asyncio.Event()
@@ -397,29 +459,13 @@ class LlamaCppBackend:
     async def check(self, load: bool = False) -> BackendStatus:
         try:
             model_path = await asyncio.to_thread(self._resolved_model_path)
+            size = await asyncio.to_thread(_gguf_size, model_path)
         except BackendError as exc:
             report_backend_failure(self._backend_id, "readiness", exc)
             return BackendStatus(ok=False, detail=str(exc))
 
-        def _check_sync() -> tuple[bool, str]:
-            if not os.path.exists(model_path):
-                return False, f"model file not found: {model_path}"
-            if not os.path.isfile(model_path):
-                return False, f"model path is not a file: {model_path}"
-            try:
-                size = os.path.getsize(model_path)
-            except OSError as exc:
-                return False, f"cannot read model file: {exc}"
-            return True, f"model {model_path} is available ({size} bytes)"
-
-        ok, detail = await asyncio.to_thread(_check_sync)
-        if not ok:
-            report_backend_failure(
-                self._backend_id,
-                "readiness",
-                BackendError(BackendErrorKind.MODEL_NOT_FOUND, detail),
-            )
-            return BackendStatus(ok=False, detail=detail)
+        reference = model_reference(os.path.basename(model_path))
+        detail = f"llama.cpp model {reference} is available ({size} bytes)"
 
         gpu_offload = "unknown"
         if self._n_gpu_layers is not None and self._n_gpu_layers != 0:
@@ -429,20 +475,9 @@ class LlamaCppBackend:
             try:
                 await self._ensure_loaded()
                 detail += f", loaded in {self._load_time_ms}ms, GPU offload: {gpu_offload}"
-            except Exception as exc:
-                report_backend_failure(
-                    self._backend_id,
-                    "model_load",
-                    BackendError(
-                        BackendErrorKind.LOAD_FAILED,
-                        "failed to load model",
-                        diagnostic=f"{type(exc).__name__}: {exc}",
-                    ),
-                )
-                return BackendStatus(
-                    ok=False,
-                    detail=f"failed to load model: {exc}",
-                )
+            except BackendError as exc:
+                report_backend_failure(self._backend_id, "model_load", exc)
+                return BackendStatus(ok=False, detail=exc.detail)
 
         return BackendStatus(ok=True, detail=detail)
 

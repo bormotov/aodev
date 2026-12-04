@@ -139,7 +139,7 @@ The initial kinds MUST be `stub`, `ollama` and `llamacpp`. An entry with an unre
 
 ### Requirement: Invalid configuration fails at startup
 
-Malformed TOML, duplicate backend ids within one source, missing or malformed required identity fields, and invalid values for options recognized for the entry SHALL fail startup with a source-aware error and exit code 2. Recognized values SHALL still be checked when unrelated unsupported content makes an entry inert. Unset model inputs for backends that need external data are valid configuration. Those backends SHALL remain configured and report that the required model input is missing on check or selection for generation.
+Malformed TOML, duplicate backend ids within one source, missing or malformed required identity fields, and invalid values for options recognized for the entry SHALL fail startup with a source-aware error and exit code 2. Recognized values SHALL still be checked when unrelated unsupported content makes an entry inert. Unset model inputs SHALL remain valid at startup. Catalog backends SHALL support explicit agent model selection without a backend default. llama.cpp SHALL require a configured model source when checked or used for generation.
 
 #### Scenario: Malformed file
 
@@ -158,9 +158,10 @@ Malformed TOML, duplicate backend ids within one source, missing or malformed re
 
 #### Scenario: Missing model parameters
 
-- **WHEN** Ollama has no model or llama.cpp has neither a model nor a model path
+- **WHEN** Ollama, Reflection or OpenRouter has no default and its other settings are valid, or llama.cpp has neither a model nor a model path
 - **THEN** the application can start, list that backend, and run a stub turn without attempting a model download
-- **AND** checking or using that backend reports a missing model input
+- **AND** a catalog backend can serve a turn with an explicit model
+- **AND** a llama.cpp check identifies the required backend options `model_path` and `model` as alternatives
 
 #### Scenario: Unknown content accompanies an invalid recognized value
 

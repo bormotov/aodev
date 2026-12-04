@@ -163,6 +163,25 @@ default model. With a default set, `uv run aodev backends check openrouter`
 checks the key and model without generating a response. Agents with tools need
 a model with a tool-capable endpoint. [OpenRouter tool calling](https://openrouter.ai/docs/guides/features/tool-calling.md)
 
+### Backend default versus catalog model
+
+A backend's `model` is its default model. Catalog backends (Ollama, Reflection, OpenRouter)
+support model discovery without a default: `uv run aodev backends check <id>` verifies the
+configured default and reports `ok: false` with guidance when no default is set. That result is
+not a provider failure — the catalog can still be read and an agent or standalone turn can select
+a catalog model explicitly.
+
+For a standalone `aodev run` or `aodev chat` turn without an effective model, generation fails
+with `model_required` before contacting the provider. The error names the configuration option
+that can satisfy it:
+
+- Ollama, Reflection or OpenRouter: set `model` in that backend's configuration, or select a
+  catalog model for the agent.
+- llama.cpp: set `model_path` to a GGUF file or `model` to a Hugging Face model ID.
+
+Apple Foundation Models and stub use their own platform or built-in model and never require a
+configured `model`.
+
 ## Prepare a change for review
 
 Review the patch with `git status`, `git diff` and `git diff --check`. Run

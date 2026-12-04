@@ -253,6 +253,13 @@ An unknown identifier MUST exit with code 2.
 - **THEN** the command exits with code 2
 - **AND** no readiness check runs
 
+#### Scenario: No default on a catalog backend
+
+- **WHEN** a user checks an enabled catalog backend with no configured default
+- **THEN** stderr explains that the check verifies the backend default and that an HTTP agent can select a catalog model
+- **AND** stderr tells the operator to set `model` in that backend's configuration to check the default
+- **AND** the exit code is 1
+
 ### Requirement: `backends check` can load the model
 
 `aodev backends check ID --load` SHALL load the model for a `llamacpp` backend and report load time
@@ -270,6 +277,20 @@ do not load models, `--load` has no effect.
 
 - **WHEN** `backends check ID` runs against a `llamacpp` backend
 - **THEN** no model file is opened
+
+### Requirement: Standalone runs explain how to supply a missing model
+
+When a CLI turn fails with `model_required`, `aodev run` and `aodev chat` SHALL identify which backend configuration option can satisfy the requirement.
+
+#### Scenario: A new standalone turn has no model
+
+- **WHEN** a new `run` or `chat` session selects an enabled Ollama, Reflection, or OpenRouter backend without a default
+- **THEN** the error tells the user to set `model` for that backend in the effective configuration
+
+#### Scenario: A standalone llama.cpp turn lacks a source
+
+- **WHEN** a standalone turn selects llama.cpp without either source option
+- **THEN** the error tells the user to set `model_path` to a GGUF file or `model` to a Hugging Face model ID
 
 ### Requirement: `hf cache list` lists Hugging Face cache models
 

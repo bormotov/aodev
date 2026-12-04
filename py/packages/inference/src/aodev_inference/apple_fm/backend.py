@@ -41,7 +41,7 @@ from aodev_core.domain import (
     ToolSpec,
     UserMessage,
 )
-from aodev_core.error_reporting import report_backend_failure
+from aodev_core.error_reporting import report_backend_failure, safe_diagnostic
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.memory import MemoryPromptMessage
 from loguru import logger
@@ -192,8 +192,8 @@ class AppleFmBackend:
         if sdk is None:
             try:
                 sdk = apple_fm_sdk.load_sdk()
-            except ImportError as exc:
-                return BackendStatus(ok=False, detail=_missing_sdk_detail(exc))
+            except ImportError:
+                return BackendStatus(ok=False, detail=_missing_sdk_detail())
         try:
             availability = sdk.Session.check_availability()
             reason = sdk.Session.get_availability_reason()
@@ -204,28 +204,14 @@ class AppleFmBackend:
                 "readiness",
                 BackendError(
                     BackendErrorKind.UNAVAILABLE,
-                    "apple-foundation-models availability check failed",
+                    _AVAILABILITY_CHECK_FAILED,
                     diagnostic=_sdk_diagnostic(exc),
                 ),
             )
-            return BackendStatus(
-                ok=False,
-                detail=(
-                    "apple-foundation-models availability check failed: "
-                    f"{type(exc).__name__}: {exc}"
-                ),
-            )
-        if int(availability) != 1:
-            return BackendStatus(
-                ok=False,
-                detail=f"apple intelligence unavailable: {reason or availability}",
-            )
-        if not ready:
-            return BackendStatus(
-                ok=False,
-                detail=f"apple intelligence model is not ready: {reason or 'model not ready'}",
-            )
-        model_label = self._model or "<default>"
+            return BackendStatus(ok=False, detail=_AVAILABILITY_CHECK_FAILED)
+        if failure := _system_model_failure(int(availability), reason, ready):
+            return BackendStatus(ok=False, detail=failure)
+        model_label = self._model or "<system model>"
         return BackendStatus(
             ok=True,
             detail=f"apple-fm backend '{self._backend_id}' ready (model={model_label})",
@@ -250,28 +236,21 @@ class AppleFmBackend:
             sdk_loader = apple_fm_sdk.load_sdk
         try:
             sdk = sdk_loader()
-        except ImportError as exc:
-            self._disabled_reason = _missing_sdk_detail(exc)
+        except ImportError:
+            self._disabled_reason = _missing_sdk_detail()
             return BackendStatus(ok=False, detail=self._disabled_reason)
         try:
             availability = sdk.Session.check_availability()
             reason = sdk.Session.get_availability_reason()
             ready = sdk.Session.is_ready()
-        except Exception as exc:  # noqa: BLE001 - startup eligibility is best effort
-            self._disabled_reason = (
-                f"apple-foundation-models availability check failed: {type(exc).__name__}: {exc}"
-            )
+        except Exception:  # noqa: BLE001 - startup eligibility is best effort
+            self._disabled_reason = _AVAILABILITY_CHECK_FAILED
             return BackendStatus(ok=False, detail=self._disabled_reason)
-        if int(availability) != 1:
-            self._disabled_reason = f"apple intelligence unavailable: {reason or availability}"
-        elif not ready:
-            message = reason or "model not ready"
-            self._disabled_reason = f"apple intelligence model is not ready: {message}"
-        else:
-            self._sdk = sdk
-            self._disabled_reason = None
-            return BackendStatus(ok=True, detail="apple-fm platform and SDK are eligible")
-        return BackendStatus(ok=False, detail=self._disabled_reason)
+        self._disabled_reason = _system_model_failure(int(availability), reason, ready)
+        if self._disabled_reason is not None:
+            return BackendStatus(ok=False, detail=self._disabled_reason)
+        self._sdk = sdk
+        return BackendStatus(ok=True, detail="apple-fm platform and SDK are eligible")
 
     async def aclose(self) -> None:
         for entry in list(self._sessions.values()):
@@ -286,7 +265,9 @@ class AppleFmBackend:
         try:
             return apple_fm_sdk.load_sdk()
         except ImportError as exc:
-            error = BackendError(BackendErrorKind.UNAVAILABLE, _missing_sdk_detail(exc))
+            error = BackendError(
+                BackendErrorKind.UNAVAILABLE, _missing_sdk_detail(), diagnostic=_sdk_diagnostic(exc)
+            )
             report_backend_failure(self._backend_id, "model_load", error)
             raise error from exc
 
@@ -477,11 +458,28 @@ def _select_tools(
     return supported, omitted
 
 
-def _missing_sdk_detail(exc: BaseException) -> str:
+_AVAILABILITY_CHECK_FAILED = (
+    "Apple Foundation Models availability check failed. Verify Apple Intelligence "
+    "and the Apple Foundation Models SDK."
+)
+
+
+def _system_model_failure(availability: int, reason: str | None, ready: bool) -> str | None:
+    if availability == 1 and ready:
+        return None
+    if availability != 1:
+        detail = "Apple Intelligence is unavailable"
+    else:
+        detail = "The Apple Intelligence system model is not ready"
+    if reason := safe_diagnostic(reason, limit=160):
+        detail += f" ({reason})"
+    return detail + ". Check Apple Intelligence in System Settings."
+
+
+def _missing_sdk_detail() -> str:
     return (
-        "apple-foundation-models SDK is not installed; "
-        "install the optional extra: uv sync --all-packages --extra apple-fm "
-        f"(import error: {exc})"
+        "The apple-foundation-models SDK could not be loaded. "
+        "Install the optional extra with uv sync --all-packages --extra apple-fm."
     )
 
 

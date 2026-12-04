@@ -1328,9 +1328,12 @@ paths:
       operationId: checkBackend
       summary: Check backend readiness
       description: |
-        Readiness probe for a backend. Returns {ok, detail}. For backends
-        that load models, the model is never loaded unless the implementation
-        exposes a separate load operation.
+        Readiness probe for the backend's configured or intrinsic model. Returns
+        {ok, detail}. A catalog backend without a default reports ok=false and
+        explains that no default was checked. Its catalog can be read separately
+        and an agent can select a model from it. The public check never lists
+        catalog entries. Backends that load models may expose a separate load
+        operation.
       security: []
       parameters:
         - $ref: '#/components/parameters/backendId'
@@ -1345,7 +1348,7 @@ paths:
                 properties:
                   ok:
                     type: boolean
-                    description: Whether the backend is ready.
+                    description: Whether the backend passed the check for its configured or intrinsic model.
                   detail:
                     type: string
                     description: Human-readable readiness detail.
@@ -4470,7 +4473,9 @@ components:
           description: Backend kind (e.g. stub, ollama, llamacpp).
         model:
           type: ["string", "null"]
-          description: The model id the backend serves, if any.
+          description: |
+            Backend-level model setting when exposed. For catalog backends, null
+            or omission means no backend default and an agent can select its own model.
         supports_model_catalog:
           type: boolean
           description: Whether this backend supports live model discovery.
@@ -5043,7 +5048,11 @@ components:
             backend error kind.
         error_kind:
           type: ["string", "null"]
-          description: Machine-readable backend error kind (failed turns only).
+          description: |
+            Machine-readable backend error kind (failed turns only).
+            `model_required` means no required model or model source was selected.
+            `model_not_found` means a selected model could not be resolved.
+            Clients must tolerate unknown kinds.
         detail:
           type: ["string", "null"]
           description: Human-readable failure detail (failed turns only).

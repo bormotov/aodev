@@ -221,7 +221,17 @@ class Turn(BaseModel):
         ),
     )
     error_kind: str | None = Field(
-        None, description=("Machine-readable backend error kind (failed turns only).")
+        None,
+        description=(
+            "Machine-readable backend error k"
+            "ind (failed turns only). `model_"
+            "required` means no required mode"
+            "l or model source was selected. "
+            "`model_not_found` means a select"
+            "ed model could not be resolved. "
+            "Clients must tolerate unknown ki"
+            "nds."
+        ),
     )
     detail: str | None = Field(
         None, description=("Human-readable failure detail (failed turns only).")

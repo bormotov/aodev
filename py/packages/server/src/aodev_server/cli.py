@@ -1180,7 +1180,13 @@ def check(
     verbose: Verbose = False,
     load: LoadModel = False,
 ) -> None:
-    """Check whether a backend is ready to serve requests."""
+    """Check whether a backend is ready to serve requests.
+
+    Reports readiness for the backend's configured model. Exit 0 when ready,
+    1 when not ready, and 2 for an unknown backend. Catalog backends without a
+    default explain that an agent can select a catalog model or the operator
+    can set model in the backend configuration.
+    """
 
     resolved = _resolve_runtime_configuration(
         config, data_dir, log_file=log_file, log_level=log_level, verbose=verbose

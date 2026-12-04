@@ -112,9 +112,28 @@ For a backend with advertised catalog support, the Agent form SHALL offer the ex
 #### Scenario: The catalog is empty or unavailable
 - **WHEN** the catalog returns no models or a request fails
 - **THEN** the form explains the state and allows a retry or saving with backend default
+#### Scenario: The catalog is empty or unavailable
+
+- **WHEN** the catalog returns no models or a request fails
+- **THEN** the form explains the state and allows a retry or saving with backend default
 - **AND** a failed fetch never exposes a stale list as fresh choices
 
-### Requirement: Archive an agent
+### Requirement: Agent model picker explains an unset backend default
+
+The agent form SHALL explain the unset default when the selected backend advertises model discovery and its configured model is null. The form SHALL explain that generation requires a catalog selection or a configured backend default, and SHALL preserve the ability to save an agent with a null model.
+
+#### Scenario: No model is selected and no default exists
+
+- **WHEN** a user chooses a catalog backend with no default and leaves the agent model unset
+- **THEN** the model field explains how to choose a model or configure the backend default
+- **AND** the catalog's loading, empty, and failure states remain distinct
+
+#### Scenario: Backend supplies an intrinsic model
+
+- **WHEN** a user selects Apple Foundation Models or stub with a null model field
+- **THEN** the form does not prompt the user to configure a model on the basis of that null field
+
+### Requirement: Archive an agent 
 The Agents screen SHALL ask for confirmation before archiving an active agent, explaining the effect on new and existing conversations. Archived agents SHALL remain visible as read-only records and SHALL be excluded from New chat.
 
 #### Scenario: Confirm archival
@@ -500,6 +519,12 @@ System SHALL show configured backends in compact rows with their identifier, kin
 
 - **WHEN** a user views a backend row and runs its readiness check
 - **THEN** the row shows the result and the detail link remains available
+
+#### Scenario: Check a catalog backend without a default
+
+- **WHEN** a backend row or detail receives a check result reporting that no default was checked
+- **THEN** the result displays the scope and guidance supplied in the detail
+- **AND** a supported model catalog remains usable independently of the check
 
 ### Requirement: Backend details show a refreshable model catalog
 System backend details SHALL load the model catalog when the server and backend advertise support. The page SHALL show the returned identifiers and an accessible Refresh action scoped to that backend, with distinct loading, empty and error states.

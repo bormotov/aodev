@@ -148,10 +148,11 @@ async def test_unset_model_fails_readiness_and_generation_before_import() -> Non
     backend = LlamaCppBackend(backend_id="llamacpp")
     status = await backend.check()
     assert not status.ok
-    assert "no model_path or model specified" in status.detail
+    assert "Set model_path to a GGUF file or model to a Hugging Face model ID" in status.detail
     with pytest.raises(BackendError) as excinfo:
         [chunk async for chunk in backend.stream(text_request())]
-    assert excinfo.value.kind is BackendErrorKind.MODEL_NOT_FOUND
+    assert excinfo.value.kind is BackendErrorKind.MODEL_REQUIRED
+    assert status.detail == excinfo.value.detail
 
 
 async def test_cancellation_stops_stream() -> None:
@@ -347,10 +348,13 @@ async def test_resolve_model_from_hub_download_on_miss(tmp_path, monkeypatch):
 
 async def test_resolve_model_from_hub_missing_model(tmp_path, monkeypatch):
     """_resolve_model_from_hub raises ModelNotFound for missing HF model."""
+    import httpx
     from aodev_inference.llamacpp.backend import _resolve_model_from_hub
+    from huggingface_hub.utils import RepositoryNotFoundError
 
     def fake_list_repo_files(repo_id):
-        raise Exception("Not found")
+        response = httpx.Response(404, request=httpx.Request("GET", "https://huggingface.co"))
+        raise RepositoryNotFoundError("Not found", response=response)
 
     monkeypatch.setattr("huggingface_hub.list_repo_files", fake_list_repo_files)
 
@@ -358,6 +362,54 @@ async def test_resolve_model_from_hub_missing_model(tmp_path, monkeypatch):
         _resolve_model_from_hub("nonexistent/model")
 
     assert excinfo.value.kind is BackendErrorKind.MODEL_NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    ("has_gguf", "kind", "expected"),
+    [
+        (False, BackendErrorKind.MODEL_NOT_FOUND, "has no GGUF files"),
+        (True, BackendErrorKind.LOAD_FAILED, "Could not download the GGUF"),
+    ],
+)
+async def test_hub_resolution_failure_survives_generation_and_checks(
+    monkeypatch, has_gguf, kind, expected
+):
+    monkeypatch.setattr(
+        "huggingface_hub.list_repo_files", lambda _: ["test.gguf"] if has_gguf else ["config.json"]
+    )
+
+    def fail_download(**_kwargs):
+        raise OSError("private artifact URL and exception")
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", fail_download)
+    backend = LlamaCppBackend(backend_id="llamacpp", model="fixture/model")
+    with pytest.raises(BackendError) as caught:
+        await collect(backend, text_request())
+    assert caught.value.kind is kind
+    assert expected in caught.value.detail
+    assert "fixture/model" in caught.value.detail
+    assert "private" not in caught.value.detail
+    for load in (False, True):
+        status = await backend.check(load=load)
+        assert not status.ok and status.detail == caught.value.detail
+
+
+async def test_corrupt_gguf_fails_loading_without_echoing_native_exception(tmp_path, monkeypatch):
+    model_path = tmp_path / "corrupt.gguf"
+    model_path.write_bytes(b"corrupt")
+
+    def fail_load(**_kwargs):
+        raise ValueError("private path in native exception")
+
+    monkeypatch.setattr("llama_cpp.Llama", fail_load)
+    backend = LlamaCppBackend(backend_id="llamacpp", model_path=str(model_path))
+    assert (await backend.check()).ok
+    with pytest.raises(BackendError) as caught:
+        await collect(backend, text_request())
+    assert caught.value.kind is BackendErrorKind.LOAD_FAILED
+    assert "corrupt.gguf" in caught.value.detail and "private" not in caught.value.detail
+    full_check = await backend.check(load=True)
+    assert not full_check.ok and full_check.detail == caught.value.detail
 
 
 async def test_resolve_model_from_hub_cache_hit(tmp_path, monkeypatch):

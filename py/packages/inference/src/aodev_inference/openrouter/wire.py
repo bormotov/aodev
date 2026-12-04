@@ -54,8 +54,9 @@ def provider_error(error: Any, *, status: int | None = None, chat: bool = False)
                 diagnostic=_diagnostic(error, status),
             )
         return BackendError(
-            BackendErrorKind.MODEL_NOT_FOUND,
-            _DETAILS[BackendErrorKind.MODEL_NOT_FOUND],
+            BackendErrorKind.REJECTED,
+            "OpenRouter returned HTTP 404 for the chat request. Verify the model ID "
+            "and that it has an endpoint available to this request.",
             status,
             diagnostic=_diagnostic(error, status),
         )
@@ -70,6 +71,13 @@ def provider_error(error: Any, *, status: int | None = None, chat: bool = False)
         return BackendError(
             BackendErrorKind.REJECTED,
             "OpenRouter requires available credits",
+            status,
+            diagnostic=_diagnostic(error, status),
+        )
+    if status == 403:
+        return BackendError(
+            BackendErrorKind.REJECTED,
+            "OpenRouter denied access (HTTP 403). Verify API key permissions.",
             status,
             diagnostic=_diagnostic(error, status),
         )

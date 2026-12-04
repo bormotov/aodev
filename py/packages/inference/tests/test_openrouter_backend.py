@@ -228,7 +228,7 @@ async def test_incomplete_or_failed_stream_never_exposes_tool_calls(tail, kind):
     ("status", "message", "kind"),
     [
         (401, SECRET, BackendErrorKind.REJECTED),
-        (404, SECRET, BackendErrorKind.MODEL_NOT_FOUND),
+        (404, SECRET, BackendErrorKind.REJECTED),
         (404, f"No endpoints found that support tool use. {SECRET}", BackendErrorKind.REJECTED),
         (429, SECRET, BackendErrorKind.RATE_LIMITED),
         (503, SECRET, BackendErrorKind.UNAVAILABLE),
@@ -251,7 +251,24 @@ async def test_http_failure_is_safe_and_single_attempt(status, message, kind):
     assert caught.value.kind == kind
     assert caught.value.status_code == status
     assert SECRET not in str(caught.value)
+    if status == 404:
+        expected = "supports tools" if message.startswith("No endpoints") else "HTTP 404"
+        assert expected in caught.value.detail
     assert len(requests) == 1
+
+
+async def test_explicit_model_not_found_uses_selected_identifier() -> None:
+    selected = "fixture/Selected"
+    backend = _backend(
+        lambda _: httpx.Response(
+            404, json={"error": {"code": "model_not_found", "message": SECRET}}
+        )
+    )
+    request = CompletionRequest(messages=DEFAULT_REQUEST.messages, model=selected)
+    with pytest.raises(BackendError) as caught:
+        await _collect(backend, request)
+    assert caught.value.kind == BackendErrorKind.MODEL_NOT_FOUND
+    assert selected in caught.value.detail and SECRET not in caught.value.detail
 
 
 @pytest.mark.parametrize(
@@ -327,9 +344,10 @@ async def test_catalog_without_default_and_explicit_turn_model():
     assert await backend.list_models() == ("Vendor/X", MODEL, "vendor/x")
     check = await backend.check()
     assert not check.ok and "not configured" in check.detail
+    assert "did not probe the provider" in check.detail
     with pytest.raises(BackendError) as caught:
         await _collect(backend)
-    assert caught.value.kind == BackendErrorKind.MODEL_NOT_FOUND
+    assert caught.value.kind == BackendErrorKind.MODEL_REQUIRED
     assert requests == ["/api/v1/models"]
     request = CompletionRequest(messages=DEFAULT_REQUEST.messages, model=MODEL)
     assert await _collect(backend, request) == [Done()]
@@ -368,6 +386,21 @@ async def test_readiness_checks_credentials_and_exact_model(key_status, catalog_
     if key_status == 200:
         expected_paths.append("/api/v1/models")
     assert paths == expected_paths
+
+
+@pytest.mark.parametrize(("times_out", "expected"), [(True, "timed out"), (False, "invalid JSON")])
+async def test_readiness_distinguishes_failed_probe_from_missing_default(times_out, expected):
+    def handle(request):
+        if request.url.path == "/api/v1/key":
+            return httpx.Response(200, json={"data": {}})
+        if times_out:
+            raise httpx.ReadTimeout(SECRET, request=request)
+        return httpx.Response(200, text=SECRET)
+
+    status = await _backend(handle).check()
+    assert not status.ok
+    assert MODEL in status.detail and expected in status.detail
+    assert SECRET not in status.detail
 
 
 @pytest.mark.parametrize("body", [{"data": [{}]}, {"data": None}, []])

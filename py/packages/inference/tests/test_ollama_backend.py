@@ -75,13 +75,23 @@ async def test_streamed_text_emits_one_delta_per_fragment_in_order() -> None:
 
 
 async def test_unset_model_fails_readiness_and_generation_without_network() -> None:
-    backend = OllamaBackend(backend_id="ollama", base_url="http://127.0.0.1:1", model=None)
+    def unexpected_request(request: httpx.Request) -> httpx.Response:
+        pytest.fail(f"unexpected provider request: {request.method}")
+
+    backend = OllamaBackend(
+        backend_id="ollama",
+        base_url="http://localhost:11434",
+        model=None,
+        transport=httpx.MockTransport(unexpected_request),
+    )
     status = await backend.check()
     assert not status.ok
     assert "model is not configured" in status.detail
     with pytest.raises(BackendError) as excinfo:
         await collect(backend, text_request())
-    assert excinfo.value.kind is BackendErrorKind.MODEL_NOT_FOUND
+    assert "did not probe the provider" in status.detail
+    assert excinfo.value.kind is BackendErrorKind.MODEL_REQUIRED
+    assert "Select a catalog model for the agent" in str(excinfo.value)
 
 
 async def test_stream_uses_explicit_model_without_default() -> None:
@@ -211,6 +221,47 @@ async def test_model_not_found_on_404() -> None:
 
     assert excinfo.value.kind is BackendErrorKind.MODEL_NOT_FOUND
     assert excinfo.value.status_code == 404
+    assert "'llama3'" in str(excinfo.value)
+    assert "Verify it in the model catalog" in str(excinfo.value)
+
+
+async def test_generic_404_identifies_the_chat_endpoint_without_echoing_response() -> None:
+    backend = OllamaBackend(
+        backend_id="ollama",
+        base_url="http://localhost:11434",
+        model="llama3",
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(404, text="Route not found: private provider message")
+        ),
+    )
+    with pytest.raises(BackendError) as caught:
+        await collect(backend, text_request())
+    assert caught.value.kind is BackendErrorKind.REJECTED
+    assert "chat endpoint returned HTTP 404" in caught.value.detail
+    assert "private provider message" not in caught.value.detail
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(401, "credentials"), (403, "permissions"), (200, "not valid JSON"), (None, "timed out")],
+)
+async def test_check_identifies_why_ollama_default_could_not_be_checked(status, expected) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if status is None:
+            raise httpx.ReadTimeout("private transport error", request=request)
+        return httpx.Response(status, text="private provider payload")
+
+    backend = OllamaBackend(
+        backend_id="ollama",
+        base_url="http://localhost:11434",
+        model="llama3",
+        transport=httpx.MockTransport(handler),
+    )
+    result = await backend.check()
+    assert not result.ok
+    assert "Could not check Ollama default model 'llama3'" in result.detail
+    assert expected in result.detail
+    assert "private" not in result.detail
 
 
 async def test_other_4xx_is_rejected() -> None:
@@ -482,7 +533,8 @@ async def test_catalog_bad_responses_are_classified_and_sanitized(
     assert caught.value.kind is BackendErrorKind.BAD_RESPONSE
     readiness = await backend.check()
     assert not readiness.ok
-    assert readiness.detail == caught.value.detail
+    assert readiness.detail.startswith("Could not check Ollama default model 'llama3'.")
+    assert readiness.detail.endswith(caught.value.detail)
     assert "private" not in readiness.detail
 
 
@@ -510,5 +562,6 @@ async def test_catalog_transport_failures_are_classified_and_sanitized(
     assert caught.value.kind is kind
     readiness = await backend.check()
     assert not readiness.ok
-    assert readiness.detail == caught.value.detail
+    assert readiness.detail.startswith("Could not check Ollama default model 'llama3'.")
+    assert readiness.detail.endswith(caught.value.detail)
     assert "private" not in readiness.detail

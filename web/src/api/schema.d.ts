@@ -561,9 +561,12 @@ export interface paths {
         put?: never;
         /**
          * Check backend readiness
-         * @description Readiness probe for a backend. Returns {ok, detail}. For backends
-         *     that load models, the model is never loaded unless the implementation
-         *     exposes a separate load operation.
+         * @description Readiness probe for the backend's configured or intrinsic model. Returns
+         *     {ok, detail}. A catalog backend without a default reports ok=false and
+         *     explains that no default was checked. Its catalog can be read separately
+         *     and an agent can select a model from it. The public check never lists
+         *     catalog entries. Backends that load models may expose a separate load
+         *     operation.
          */
         post: operations["checkBackend"];
         delete?: never;
@@ -1753,7 +1756,10 @@ export interface components {
             id: string;
             /** @description Backend kind (e.g. stub, ollama, llamacpp). */
             kind: string;
-            /** @description The model id the backend serves, if any. */
+            /**
+             * @description Backend-level model setting when exposed. For catalog backends, null
+             *     or omission means no backend default and an agent can select its own model.
+             */
             model?: string | null;
             /** @description Whether this backend supports live model discovery. */
             supports_model_catalog?: boolean;
@@ -2022,7 +2028,12 @@ export interface components {
              *     backend error kind.
              */
             reason?: string | null;
-            /** @description Machine-readable backend error kind (failed turns only). */
+            /**
+             * @description Machine-readable backend error kind (failed turns only).
+             *     `model_required` means no required model or model source was selected.
+             *     `model_not_found` means a selected model could not be resolved.
+             *     Clients must tolerate unknown kinds.
+             */
             error_kind?: string | null;
             /** @description Human-readable failure detail (failed turns only). */
             detail?: string | null;
@@ -4166,7 +4177,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        /** @description Whether the backend is ready. */
+                        /** @description Whether the backend passed the check for its configured or intrinsic model. */
                         ok: boolean;
                         /** @description Human-readable readiness detail. */
                         detail: string;

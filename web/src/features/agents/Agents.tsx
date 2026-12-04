@@ -607,6 +607,11 @@ function AgentForm({
         {selectedCatalogModelUnavailable && (
           <p role="alert">{ui.agentModelUnavailable}</p>
         )}
+        {catalogSupported &&
+          model === "" &&
+          selectedBackend?.model == null && (
+          <p role="note">{ui.agentModelNoDefault}</p>
+        )}
         {skillsSupported && (
           <fieldset className="skill-selector">
             <legend>{ui.agentSkills}</legend>

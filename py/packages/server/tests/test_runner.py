@@ -38,6 +38,11 @@ from aodev_core.domain import (
     Turn,
     UserMessage,
 )
+from aodev_core.error_reporting import (
+    disable_server_error_reporting,
+    enable_server_error_reporting,
+    server_error_reporting_enabled,
+)
 from aodev_core.errors import (
     BackendError,
     BackendErrorKind,
@@ -73,6 +78,7 @@ from aodev_server.skill_discovery import (
 from aodev_server.system_tools import SystemInformationFactory
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from aodev_store import sqlite as sqlite_store
+from loguru import logger
 
 
 class ScriptedBackend:
@@ -1118,6 +1124,66 @@ async def test_ollama_turn_override_uses_target_default_and_current_agent_resume
         ("original.test", "removed:8b"),
         ("original.test", "original:latest"),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "expected_kind"),
+    [
+        (None, BackendErrorKind.MODEL_REQUIRED),
+        ("removed:8b", BackendErrorKind.MODEL_NOT_FOUND),
+    ],
+)
+async def test_model_failure_is_reported_once_and_readable_after_restart(
+    tmp_path, model, expected_kind
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert model is not None
+        assert json.loads(request.content)["model"] == model
+        return httpx.Response(
+            404, json={"error": f"model '{model}' not found", "message": "private payload"}
+        )
+
+    backend = OllamaBackend(
+        backend_id="ollama",
+        base_url="http://localhost:11434",
+        model=None,
+        transport=httpx.MockTransport(handler),
+    )
+    db = tmp_path / "sessions.db"
+    store = SqliteSessionStore(db)
+    runner = _build_runner(store=store, backends={"ollama": backend})
+    records = []
+    previously_enabled = server_error_reporting_enabled()
+    sink = logger.add(records.append, level="ERROR", format="{message}")
+    enable_server_error_reporting()
+    try:
+        session = await store.create(
+            AgentConfig(id="agent-1", name="Agent", backend_id="ollama", model=model)
+        )
+        turn = await runner.start_turn(session.id, _user_message())
+        failed = await _wait_for_terminal(runner, turn.id)
+        assert failed.error_kind == expected_kind
+        events = await _collect(runner, turn.id)
+        assert events[-1][1].turn.error_kind == expected_kind
+        assert len(records) == 1
+        assert f"kind={expected_kind}" in records[0]
+        assert len(records[0].splitlines()) == 1 and "private payload" not in records[0]
+    finally:
+        logger.remove(sink)
+        if not previously_enabled:
+            disable_server_error_reporting()
+        await runner.shutdown(grace_seconds=1.0)
+        await store.aclose()
+
+    reopened = SqliteSessionStore(db)
+    try:
+        persisted = await reopened.get_turn(turn.id)
+        assert persisted is not None
+        assert persisted.error_kind == expected_kind
+        assert persisted.detail == failed.detail
+    finally:
+        await reopened.aclose()
 
 
 @pytest.mark.asyncio

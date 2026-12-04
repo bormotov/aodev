@@ -41,12 +41,20 @@ keep_alive = "5m"
 options = { temperature = 0.7, num_predict = 128 }
 # api_key_env = "OLLAMA_API_KEY"
 
+# `model` is this backend's default. A catalog backend such as Ollama can be
+# checked and its models discovered without a default: `aodev backends check`
+# reports ok: false with guidance when the default is unset, and an agent or
+# standalone turn can still select a catalog model explicitly. Set `model` to a
+# catalog model for CLI chat or to make `aodev backends check` probe the default.
 [[backends]]
 id = "llamacpp"
 kind = "llamacpp"
 model_path = "models/llama.gguf"
 n_ctx = 4096
 n_gpu_layers = -1
+# llama.cpp requires a model source: set model_path to a local GGUF file or
+# model to a Hugging Face model ID. `aodev backends check` names the missing
+# option when neither is configured.
 # api_key_env is not applicable for llamacpp
 # Tool calling is opt-in. With supports_tools = true the adapter assembles
 # streamed tool-call deltas and decodes Gemma 4 tool-call frames from the

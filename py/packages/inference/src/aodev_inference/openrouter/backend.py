@@ -22,6 +22,11 @@ from loguru import logger
 
 from aodev_inference.chat_completions import chat_messages, chat_tools
 from aodev_inference.chat_completions_config import DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT
+from aodev_inference.model_selection import (
+    model_reference,
+    require_catalog_model,
+    unset_default_status,
+)
 from aodev_inference.openrouter.streaming import StreamState, sse_data
 from aodev_inference.openrouter.wire import provider_error
 
@@ -68,11 +73,7 @@ class OpenRouterBackend:
         )
 
     def _request_body(self, request: CompletionRequest) -> dict[str, Any]:
-        model = request.model if request.model is not None else self._model
-        if not model:
-            raise BackendError(
-                BackendErrorKind.MODEL_NOT_FOUND, "OpenRouter model is not configured"
-            )
+        model = require_catalog_model(request.model, self._model)
         body: dict[str, Any] = {
             "model": model,
             "messages": chat_messages(request.messages),
@@ -88,7 +89,11 @@ class OpenRouterBackend:
         return body
 
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
-        body = self._request_body(request)
+        try:
+            body = self._request_body(request)
+        except BackendError as exc:
+            report_backend_failure(self._backend_id, "generation", exc, secrets=(self._api_key,))
+            raise
         started = monotonic()
         state = StreamState()
         try:
@@ -110,6 +115,18 @@ class OpenRouterBackend:
                     )
             finish, calls = state.finish()
         except BackendError as exc:
+            if exc.kind is BackendErrorKind.MODEL_NOT_FOUND:
+                reference = model_reference(body["model"], secret=self._api_key)
+                error = BackendError(
+                    exc.kind,
+                    f"OpenRouter could not access model {reference}. Check the model catalog.",
+                    status_code=exc.status_code,
+                    diagnostic=exc.diagnostic,
+                )
+                report_backend_failure(
+                    self._backend_id, "generation", error, secrets=(self._api_key,)
+                )
+                raise error from None
             report_backend_failure(self._backend_id, "generation", exc, secrets=(self._api_key,))
             raise
         except httpx.HTTPError as exc:
@@ -144,7 +161,8 @@ class OpenRouterBackend:
 
     async def check(self, load: bool = False) -> BackendStatus:
         if not self._model:
-            return BackendStatus(ok=False, detail="OpenRouter default model is not configured")
+            return unset_default_status()
+        reference = model_reference(self._model, secret=self._api_key)
         try:
             async with self._client() as client:
                 if not isinstance(await _get_data(client, "key"), dict):
@@ -154,9 +172,15 @@ class OpenRouterBackend:
                 models = await self._list_models(client)
         except BackendError as exc:
             report_backend_failure(self._backend_id, "readiness", exc, secrets=(self._api_key,))
-            return BackendStatus(ok=False, detail=exc.detail)
+            return BackendStatus(
+                ok=False,
+                detail=f"Could not check OpenRouter default model {reference}. {exc.detail}",
+            )
         if self._model not in models:
-            detail = "OpenRouter default model is absent from the catalog"
+            detail = (
+                f"OpenRouter default model {reference} is absent from the catalog. "
+                "Verify the model ID or change the backend default."
+            )
             report_backend_failure(
                 self._backend_id,
                 "readiness",
@@ -164,7 +188,7 @@ class OpenRouterBackend:
                 secrets=(self._api_key,),
             )
             return BackendStatus(ok=False, detail=detail)
-        return BackendStatus(ok=True, detail="OpenRouter default model is available")
+        return BackendStatus(ok=True, detail=f"OpenRouter default model {reference} is available")
 
     async def _list_models(self, client: httpx.AsyncClient) -> tuple[str, ...]:
         entries = await _get_data(

@@ -103,8 +103,9 @@ promptly. The backend MUST NOT continue consuming the response after cancellatio
 ### Requirement: The backend reports readiness
 
 The backend SHALL expose a readiness check returning whether the server answers and whether the
-configured model is available locally, with a human-readable detail on failure. The check MUST NOT
-load or generate with the model.
+configured default model is available locally when a default is set, with a human-readable detail
+on failure. A missing default SHALL use the catalog backend readiness diagnostic. The check MUST
+NOT load or generate with the model.
 
 #### Scenario: Ready backend
 
@@ -115,6 +116,54 @@ load or generate with the model.
 
 - **WHEN** the server answers but the configured model is absent
 - **THEN** the readiness check reports failure with a detail naming the model
+
+### Requirement: Catalog backend checks identify an unset default
+
+A readiness check for an enabled Ollama, Reflection, or OpenRouter backend without a default SHALL report `ok: false` with a detail explaining that the check did not verify the provider or any model. The detail SHALL explain that an agent can select a model from the catalog, or the operator can set a backend default.
+
+#### Scenario: Catalog backend without a default
+
+- **WHEN** a caller checks an enabled catalog backend whose default is unset
+- **THEN** the detail identifies the missing default and gives both configuration paths
+- **AND** the check makes no provider request and does not imply that the backend or catalog is unavailable
+
+#### Scenario: Configured default cannot be resolved
+
+- **WHEN** a readiness probe determines that the configured default is unavailable in its catalog or metadata lookup
+- **THEN** the detail identifies the configured default as the target and tells the operator to verify or change it
+
+#### Scenario: The readiness probe itself fails
+
+- **WHEN** a configured default cannot be checked because the provider is unreachable, rejects credentials, times out, or returns malformed metadata
+- **THEN** the detail describes the probe failure where distinguishable and avoids asserting that the selected model is missing
+
+### Requirement: Generation distinguishes a missing model choice
+
+Ollama, Reflection, and OpenRouter SHALL fail with `model_required` if both the effective turn model and backend default are absent. llama.cpp SHALL fail with `model_required` if neither backend `model_path` nor backend `model` is set. The failure SHALL identify the applicable source of the required model.
+
+#### Scenario: Catalog backend needs a model for this turn
+
+- **WHEN** neither the agent nor the backend supplies a model
+- **THEN** generation fails before contacting the provider and explains that the agent may select a catalog model or inherit a configured backend default
+
+#### Scenario: llama.cpp needs a model source
+
+- **WHEN** an enabled llama.cpp backend has neither `model_path` nor `model`
+- **THEN** its check reports that the operator must set one of those backend options
+- **AND** generation fails with `model_required` before loading or downloading a model
+
+#### Scenario: A selected model cannot be used
+
+- **WHEN** the provider reports the selected model missing or inaccessible, or llama.cpp cannot find the selected file or artifact
+- **THEN** the failure retains `model_not_found` under the backend's existing resolution rules
+- **AND** the detail identifies which model or source to verify, with safe context
+- **AND** a generic endpoint, credential, transport, or load failure retains the applicable existing error rather than being reported as a missing model choice
+
+#### Scenario: Apple or stub uses its platform or built-in model
+
+- **WHEN** an Apple Foundation Models or stub backend has no configured model
+- **THEN** it can use its normal model without a configuration error
+- **AND** an Apple platform, SDK, or availability issue identifies the failing prerequisite instead of asking for a model selection
 
 ### Requirement: Backend logging omits prompt and response text
 
@@ -306,7 +355,7 @@ Reflection SHALL publish case-sensitive provider model IDs in sorted, deduplicat
 
 - **WHEN** Reflection returns a valid model list and no default model is configured
 - **THEN** the catalog succeeds, including when the list is empty
-- **AND** readiness reports the missing default and a completion without a model reports `model_not_found` without contacting Reflection
+- **AND** readiness reports the missing default and a completion without a model reports `model_required` without contacting Reflection
 
 #### Scenario: Use a model selected by an agent
 
@@ -375,7 +424,7 @@ OpenRouter SHALL serve sorted, deduplicated provider model IDs through the exist
 
 - **WHEN** an enabled credentialed OpenRouter backend has no default model
 - **THEN** model discovery remains available and an agent can generate with an explicitly selected catalog model
-- **AND** the readiness check reports the missing default and a completion without any model fails with `model_not_found` before contacting OpenRouter
+- **AND** the readiness check reports the missing default and a completion without any model fails with `model_required` before contacting OpenRouter
 
 #### Scenario: An enabled entry has a default model
 

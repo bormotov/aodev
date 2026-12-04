@@ -27,7 +27,7 @@
     },
     "error_kind": {
       "type": ["string", "null"],
-      "description": "Machine-readable backend error kind (failed turns only)."
+      "description": "Machine-readable backend error kind (failed turns only). `model_required` means no required model or model source was selected. `model_not_found` means a selected model could not be resolved. Clients must tolerate unknown kinds."
     },
     "detail": {
       "type": ["string", "null"],

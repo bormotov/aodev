@@ -967,7 +967,7 @@ def test_backends_check_reflection_probes_metadata_only_with_model(tmp_path, mon
     assert result.exit_code == 0
     assert result.stdout == ""
     assert requested == ["https://api.reflection.ai/openai/v1/models/Beam-1.0-501B-A23B"]
-    assert "Beam-1.0-501B-A23B is available" in result.stderr
+    assert "Reflection default model 'Beam-1.0-501B-A23B' is available" in result.stderr
 
 
 def test_backends_check_reflection_without_model_never_dials_out(tmp_path, monkeypatch):
@@ -999,6 +999,80 @@ def test_backends_check_reflection_without_model_never_dials_out(tmp_path, monke
     assert result.exit_code == 1
     assert result.stdout == ""
     assert "not configured" in result.stderr
+
+
+class _CatalogBackendWithoutDefault:
+    """A mock catalog backend whose default is unset."""
+
+    def __init__(self, detail: str) -> None:
+        self.detail = detail
+
+    async def check(self, load: bool = False):
+        from aodev_core.domain import BackendStatus
+
+        return BackendStatus(ok=False, detail=self.detail)
+
+
+def test_backends_check_ollama_without_default_names_model_option(tmp_path, monkeypatch):
+    backend = _CatalogBackendWithoutDefault(
+        "The backend's default model is not configured. This check did not probe the provider. "
+        "Select a catalog model for the agent, or set model in the backend configuration "
+        "to check the default."
+    )
+    loaded = LoadedBackends(
+        configs=(BackendConfig(id="ollama", kind="ollama"),),
+        backends={"ollama": backend},
+    )
+    monkeypatch.setattr(cli, "load_backends_from_data", lambda _data: loaded)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=["backends", "check", "ollama", "--log-file", str(tmp_path / "aodev.log")],
+    )
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "set model in the backend configuration" in result.stderr
+
+
+class _LlamaCppWithoutSource:
+    """A mock llama.cpp backend with neither model_path nor model."""
+
+    async def check(self, load: bool = False):
+        from aodev_core.domain import BackendStatus
+
+        return BackendStatus(
+            ok=False,
+            detail=(
+                "A llama.cpp backend model source is required. Set model_path to a GGUF file "
+                "or model to a Hugging Face model ID in the backend configuration."
+            ),
+        )
+
+
+def test_backends_check_llamacpp_without_source_names_options(tmp_path, monkeypatch):
+    backend = _LlamaCppWithoutSource()
+    loaded = LoadedBackends(
+        configs=(BackendConfig(id="llamacpp", kind="llamacpp"),),
+        backends={"llamacpp": backend},
+    )
+    monkeypatch.setattr(cli, "load_backends_from_data", lambda _data: loaded)
+
+    result = runner.invoke(
+        app=cli.app,
+        args=[
+            "backends",
+            "check",
+            "llamacpp",
+            "--log-file",
+            str(tmp_path / "aodev.log"),
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "Set model_path to a GGUF file" in result.stderr
+    assert "or model to a Hugging Face model ID" in result.stderr
 
 
 @pytest.mark.parametrize("direct_key", [None, "example-direct-secret"])

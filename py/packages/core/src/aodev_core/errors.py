@@ -10,6 +10,7 @@ class BackendErrorKind(StrEnum):
 
     UNAVAILABLE = "unavailable"
     TIMEOUT = "timeout"
+    MODEL_REQUIRED = "model_required"
     MODEL_NOT_FOUND = "model_not_found"
     REJECTED = "rejected"
     SERVER_ERROR = "server_error"

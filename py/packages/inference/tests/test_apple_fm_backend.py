@@ -334,6 +334,14 @@ async def test_check_reports_model_not_ready() -> None:
 
     assert status.ok is False
     assert "not ready" in status.detail
+    assert "Apple Intelligence in System Settings" in status.detail
+
+
+async def test_check_ready_with_intrinsic_system_model() -> None:
+    backend = AppleFmBackend(backend_id="apple-1", sdk=_FakeSdk())
+    status = await backend.check()
+    assert status.ok
+    assert "system model" in status.detail
 
 
 async def test_check_ready() -> None:
@@ -359,7 +367,8 @@ def test_startup_eligibility_disables_ineligible_platform() -> None:
 
     status = sdk_backend.check_startup_eligibility(platform_eligible=True, sdk_loader=missing_sdk)
     assert not status.ok
-    assert "SDK unavailable" in status.detail
+    assert "SDK could not be loaded" in status.detail
+    assert "uv sync --all-packages --extra apple-fm" in status.detail
 
 
 def test_startup_eligibility_uses_sdk_outcome_and_can_enable_backend() -> None:

@@ -93,6 +93,25 @@ The API SHALL expose `getInfo`, `listBackends`, `getBackend` and `checkBackend`.
 - **WHEN** `checkBackend` is invoked
 - **THEN** the response carries `ok` and `detail`
 
+#### Scenario: A catalog backend has no configured default
+- **WHEN** a catalog backend reports `model: null` in backend metadata
+- **THEN** the field represents the unset backend default
+- **AND** a public readiness response identifies the scope of the check and may direct the caller to choose an agent model through the authenticated catalog
+- **AND** the response includes no catalog entries, credentials, or provider payloads
+
+### Requirement: Turn failures identify missing model selection
+
+A turn that fails because a required model or backend model source was never selected SHALL use reason `backend_error`, error kind `model_required`, and a detail identifying the appropriate configuration action. The SSE failure and persisted failed turn SHALL carry the same diagnostic.
+
+#### Scenario: Existing agent has no effective model
+- **WHEN** an existing agent with a null model starts a turn against an enabled Ollama, Reflection, or OpenRouter backend with no default
+- **THEN** the failed event and fetched turn report `backend_error` with `error_kind: model_required`
+- **AND** their detail identifies agent model selection and backend default configuration as ways to proceed
+
+#### Scenario: A selected model disappears
+- **WHEN** the provider reports that a model selected for the turn no longer exists
+- **THEN** the failure retains `model_not_found` and its detail directs the caller to verify the selected model
+
 ### Requirement: Backend model catalogs are discoverable over HTTP
 A server supporting model discovery SHALL advertise `backend-model-catalog` in `getInfo` and expose `GET /v1/backends/{backend_id}/models` (`listBackendModels`). Optional `Backend.supports_model_catalog` metadata on list and detail responses SHALL identify participating backend IDs. The operation SHALL require bearer authentication when enabled and SHALL return `{"models": [{"id": "..."}]}` on success.
 

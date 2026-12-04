@@ -229,6 +229,12 @@ Rules for changing the API contract:
   catalog exposes exact model IDs, and its readiness check verifies the key and configured default
   without generating. Tool-enabled agents need a tool-capable OpenRouter model. Regular servers
   advertise `openrouter-backend` even when no OpenRouter entry is configured.
+  Catalog backends (Ollama, Reflection, OpenRouter) support model discovery without a default: an unset
+  `model` means no backend default is set, readiness reports `ok: false` with guidance rather than a
+  provider failure, and an agent or standalone turn can still select a catalog model explicitly. A
+  standalone turn without an effective model fails with `model_required`, naming the backend option to
+  set (`model` for catalog backends; `model_path` or `model` for llama.cpp). Apple Foundation Models and
+  stub use their own model and never require a configured `model`.
 - Tolerated unknown data and startup seeds: a file entry whose kind is unregistered, or that carries an
   option its kind does not recognize, stays inert. The raw data survives in file layers and managed
   writes, one safe warning per source entry names only the source, id and offending identifier, and the

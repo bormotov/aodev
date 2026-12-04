@@ -145,6 +145,7 @@ async def test_check_reports_missing_default_without_network() -> None:
     status = await backend.check()
     assert status.ok is False
     assert "not configured" in status.detail
+    assert "did not probe the provider" in status.detail
     assert contacted == []
 
 
@@ -160,7 +161,8 @@ async def test_check_fails_when_model_missing_or_inaccessible() -> None:
     backend = make_backend(transport=json_transport(not_found))
     status = await backend.check()
     assert status.ok is False
-    assert "model_not_found" not in status.detail
+    assert "Beam-1.0-501B-A23B" in status.detail
+    assert "change the backend default" in status.detail
 
     # Successful probe that does not identify the requested model → failure.
     def wrong_model(request: httpx.Request) -> httpx.Response:
@@ -170,6 +172,15 @@ async def test_check_fails_when_model_missing_or_inaccessible() -> None:
     status = await backend.check()
     assert status.ok is False
     assert "other-model" not in status.detail
+
+    def access_denied(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, text="private upstream message", request=request)
+
+    backend = make_backend(transport=json_transport(access_denied))
+    status = await backend.check()
+    assert status.ok is False
+    assert "Verify the API key and permissions" in status.detail
+    assert "private upstream message" not in status.detail
 
     # Connection failure → readiness failure, no exception.
     def refuse(request: httpx.Request) -> httpx.Response:

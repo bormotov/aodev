@@ -30,6 +30,11 @@ from aodev_core.error_reporting import (
 from aodev_core.errors import BackendError, BackendErrorKind
 from loguru import logger
 
+from aodev_inference.model_selection import (
+    model_reference,
+    require_catalog_model,
+    unset_default_status,
+)
 from aodev_inference.reflection.config import (
     DEFAULT_CONNECT_TIMEOUT,
     DEFAULT_READ_TIMEOUT,
@@ -100,12 +105,7 @@ class ReflectionBackend:
         )
 
     def _build_request(self, request: CompletionRequest) -> dict[str, Any]:
-        model = request.model if request.model is not None else self._model
-        if not model:
-            raise BackendError(
-                BackendErrorKind.MODEL_NOT_FOUND,
-                "Reflection model is not configured",
-            )
+        model = require_catalog_model(request.model, self._model)
         body: dict[str, Any] = {
             "model": model,
             "messages": messages_to_reflection(request.messages),
@@ -122,7 +122,11 @@ class ReflectionBackend:
         return body
 
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
-        body = self._build_request(request)
+        try:
+            body = self._build_request(request)
+        except BackendError as exc:
+            report_backend_failure(self._backend_id, "generation", exc, secrets=(self._api_key,))
+            raise
         headers = self._headers(request)
         logger.info(
             "reflection stream start backend={} model={} messages={} tools={}",
@@ -140,7 +144,7 @@ class ReflectionBackend:
                     json=body,
                     headers=headers,
                 ) as response:
-                    await self._raise_for_status(response, started)
+                    await self._raise_for_status(response, body["model"])
                     finish_reason: str | None = None
                     usage: Usage | None = None
                     model: str | None = None
@@ -156,7 +160,7 @@ class ReflectionBackend:
                         data = _decode_object(payload, "stream event")
                         error = data.get("error")
                         if isinstance(error, Mapping):
-                            raise self._classify_in_stream_error(error)
+                            raise self._classify_in_stream_error(error, body["model"])
                         model = _string(data.get("model")) or model
                         choice = _first_choice(data)
                         delta = choice.get("delta") if isinstance(choice, Mapping) else None
@@ -218,7 +222,7 @@ class ReflectionBackend:
         except httpx.ConnectError as exc:
             error = BackendError(
                 BackendErrorKind.UNAVAILABLE,
-                f"cannot connect to {self._base_url}",
+                "Cannot connect to Reflection. Verify the configured endpoint.",
                 diagnostic="transport=connect",
             )
             report_backend_failure(self._backend_id, "generation", error, secrets=(self._api_key,))
@@ -234,7 +238,7 @@ class ReflectionBackend:
         except httpx.HTTPError as exc:
             error = BackendError(
                 BackendErrorKind.UNAVAILABLE,
-                f"transport error talking to {self._base_url}",
+                "Reflection transport failed. Verify the configured endpoint.",
                 diagnostic="transport=http_error",
             )
             report_backend_failure(self._backend_id, "generation", error, secrets=(self._api_key,))
@@ -264,13 +268,13 @@ class ReflectionBackend:
         except httpx.ConnectError:
             raise BackendError(
                 BackendErrorKind.UNAVAILABLE,
-                f"cannot connect to {self._base_url}",
+                "Cannot connect to Reflection. Verify the configured endpoint.",
                 diagnostic="transport=connect",
             ) from None
         except httpx.HTTPError:
             raise BackendError(
                 BackendErrorKind.UNAVAILABLE,
-                f"transport error talking to {self._base_url}",
+                "Reflection transport failed. Verify the configured endpoint.",
                 diagnostic="transport=http_error",
             ) from None
 
@@ -311,7 +315,8 @@ class ReflectionBackend:
 
     async def check(self, load: bool = False) -> BackendStatus:
         if not self._model:
-            return BackendStatus(ok=False, detail="Reflection default model is not configured")
+            return unset_default_status()
+        reference = model_reference(self._model, secret=self._api_key)
         url = f"{self._base_url}/models/{quote(self._model, safe='')}"
 
         def failed(
@@ -327,7 +332,9 @@ class ReflectionBackend:
                 BackendError(kind, detail, status, diagnostic=diagnostic),
                 secrets=(self._api_key,),
             )
-            return BackendStatus(ok=False, detail=detail)
+            return BackendStatus(
+                ok=False, detail=f"Could not check Reflection default model {reference}. {detail}"
+            )
 
         try:
             async with self._client() as client:
@@ -340,12 +347,14 @@ class ReflectionBackend:
             )
         except httpx.HTTPError:
             return failed(
-                f"cannot reach {self._base_url} to check the model",
+                "Cannot reach Reflection. Verify the configured endpoint.",
                 BackendErrorKind.UNAVAILABLE,
                 diagnostic="transport=http_error",
             )
         if response.status_code >= 400:
             kind, detail, diagnostic = self._classify_status(response, retrieval=True)
+            if kind is BackendErrorKind.MODEL_NOT_FOUND:
+                detail = "Check model access for this key or change the backend default."
             return failed(detail, kind, status=response.status_code, diagnostic=diagnostic)
         try:
             data = response.json()
@@ -361,7 +370,7 @@ class ReflectionBackend:
                 BackendErrorKind.BAD_RESPONSE,
                 diagnostic=f"identified={safe_diagnostic(identified)}",
             )
-        return BackendStatus(ok=True, detail=f"model {self._model} is available")
+        return BackendStatus(ok=True, detail=f"Reflection default model {reference} is available")
 
     async def aclose(self) -> None: ...
 
@@ -370,11 +379,13 @@ class ReflectionBackend:
             return {}
         return {"Authorization": f"Bearer {self._api_key}"}
 
-    async def _raise_for_status(self, response: httpx.Response, started: float) -> None:
+    async def _raise_for_status(self, response: httpx.Response, model: str) -> None:
         if response.status_code < 400:
             return
         await response.aread()
         kind, detail, diagnostic = self._classify_status(response)
+        if kind is BackendErrorKind.MODEL_NOT_FOUND:
+            detail = self._missing_model_detail(model)
         raise BackendError(
             kind,
             detail,
@@ -398,7 +409,11 @@ class ReflectionBackend:
                 code = _string(error.get("code"))
         status = response.status_code
         kind = classify_http_error(status, code=code, retrieval=retrieval)
-        if kind in (BackendErrorKind.REJECTED, BackendErrorKind.SERVER_ERROR):
+        if kind is BackendErrorKind.REJECTED and status in (401, 403):
+            detail = (
+                f"Reflection rejected access (HTTP {status}). Verify the API key and permissions."
+            )
+        elif kind in (BackendErrorKind.REJECTED, BackendErrorKind.SERVER_ERROR):
             detail = f"{_DETAILS[kind]} (HTTP {status})"
         else:
             detail = _DETAILS[kind]
@@ -409,14 +424,20 @@ class ReflectionBackend:
         )
         return kind, detail, diagnostic
 
-    def _classify_in_stream_error(self, error: Mapping[str, Any]) -> BackendError:
+    def _missing_model_detail(self, model: str) -> str:
+        reference = model_reference(model, secret=self._api_key)
+        return f"Reflection could not access model {reference}. Verify it in the model catalog."
+
+    def _classify_in_stream_error(self, error: Mapping[str, Any], model: str) -> BackendError:
         """Map a documented in-stream error event without echoing its payload."""
 
         code = _string(error.get("code"))
         error_type = _string(error.get("type"))
         kind = classify_stream_error(code, error_type)
         detail = _DETAILS.get(kind, "Reflection stream reported an error")
-        if kind in (BackendErrorKind.REJECTED, BackendErrorKind.SERVER_ERROR):
+        if kind is BackendErrorKind.MODEL_NOT_FOUND:
+            detail = self._missing_model_detail(model)
+        elif kind in (BackendErrorKind.REJECTED, BackendErrorKind.SERVER_ERROR):
             detail = f"{detail} (stream error)"
         diagnostic = diagnostic_from_mapping(error, secrets=(self._api_key,), include_message=False)
         return BackendError(kind, detail, diagnostic=diagnostic)

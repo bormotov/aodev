@@ -171,8 +171,24 @@ async def test_missing_model_fails_without_network() -> None:
     with pytest.raises(BackendError) as excinfo:
         await collect(backend, text_request())
 
-    assert excinfo.value.kind is BackendErrorKind.MODEL_NOT_FOUND
+    assert excinfo.value.kind is BackendErrorKind.MODEL_REQUIRED
     assert contacted == []
+
+
+async def test_missing_selected_model_identifies_the_agent_choice_safely() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            404,
+            json={"error": {"code": "model_not_found", "message": "private provider payload"}},
+            request=request,
+        )
+
+    backend = make_backend(transport=httpx.MockTransport(handler))
+    with pytest.raises(BackendError) as caught:
+        await collect(backend, text_request(model="selected-model"))
+    assert caught.value.kind is BackendErrorKind.MODEL_NOT_FOUND
+    assert "selected-model" in caught.value.detail
+    assert "private provider payload" not in caught.value.detail
 
 
 def test_backend_declares_client_tools_and_usage() -> None:

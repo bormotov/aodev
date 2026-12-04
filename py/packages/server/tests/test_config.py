@@ -532,7 +532,7 @@ def test_llamacpp_factory_allows_unset_model_path() -> None:
     backend = llamacpp_factory(config)
     status = __import__("asyncio").run(backend.check())
     assert not status.ok
-    assert "no model_path or model specified" in status.detail
+    assert "Set model_path to a GGUF file or model to a Hugging Face model ID" in status.detail
 
 
 def test_llamacpp_factory_invalid_n_ctx_is_an_error() -> None:

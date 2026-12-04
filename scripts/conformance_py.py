@@ -93,6 +93,14 @@ def _ollama_fixture() -> Iterator[str]:
                 self.send_error(400)
                 return
             requested_models.append(model)
+            if model not in models:
+                payload = json.dumps({"error": f"model '{model}' not found"}).encode()
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             payload = (
                 json.dumps(
                     {
@@ -469,6 +477,11 @@ def _serve_authenticated() -> None:
         )
         backend_configs[config.id] = config
         backends[config.id] = ollama_factory(config)
+        no_default = BackendConfig(
+            id="conformance-ollama-no-default", kind="ollama", params={"base_url": ollama_url}
+        )
+        backend_configs[no_default.id] = no_default
+        backends[no_default.id] = ollama_factory(no_default)
     if reflection_url := os.environ.get("CONFORMANCE_REFLECTION_FIXTURE_URL"):
         from aodev_inference.reflection import ReflectionBackend
 

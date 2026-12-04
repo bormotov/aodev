@@ -268,6 +268,9 @@ export const text = {
   globalScope: "Global",
   agentModel: "Model",
   backendDefaultModel: "Backend default",
+  agentModelNoDefault:
+    "This backend has no default model. Generation requires choosing a catalog model "
+    + "or setting the backend's model. Leaving it unset is still allowed.",
   active: "Active",
   archived: "Archived",
   edit: "Edit",
