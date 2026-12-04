@@ -4,7 +4,7 @@ import { ApiError, createApi, type Problem } from "../../api/client";
 import { routeHref } from "../../app/routes";
 import { ConfirmDialog, Menu } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
-import { Button, EmptyState } from "../../components/ui";
+import { Button, EmptyState, StatusDot } from "../../components/ui";
 import { text as ui } from "../../strings";
 import {
   supportsChangePlanReview,
@@ -229,6 +229,7 @@ export function Sessions({
           </label>
           {projectChoices.query.isError && (
             <p role="alert">
+              <StatusDot status="error" label={ui.projectsLoadErrorStatus} />
               {ui.projectsLoadError}{" "}
               <Button
                 size="sm"
@@ -254,6 +255,7 @@ export function Sessions({
       {sessions.isPending && <p>{ui.loadingSessions}</p>}
       {sessions.isError && (
         <p role="alert">
+          <StatusDot status="error" label={ui.loadSessionsErrorStatus} />
           {ui.loadSessionsError}{" "}
           <Button size="sm" onClick={() => sessions.refetch()}>
             {ui.retry}
@@ -262,6 +264,7 @@ export function Sessions({
       )}
       {supportsChangePlanReview(connection) && pendingPlans.isError && (
         <p role="alert">
+          <StatusDot status="error" label={ui.pendingChangePlansErrorStatus} />
           {ui.loadPendingChangePlansError}{" "}
           <Button size="sm" onClick={() => void pendingPlans.refetch()}>
             {ui.retry}

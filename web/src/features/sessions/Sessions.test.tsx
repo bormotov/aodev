@@ -497,3 +497,101 @@ it("keeps Rename and Delete in the row overflow menu rather than inline", async 
   await screen.findByRole("menuitem", { name: "Rename" });
   await screen.findByRole("menuitem", { name: "Delete" });
 });
+
+it("shows no error dots on a healthy load", async () => {
+  renderSessions();
+  await screen.findByText(session.title);
+  expect(screen.queryByText(ui.loadSessionsErrorStatus)).toBeNull();
+  expect(screen.queryByText(ui.projectsLoadErrorStatus)).toBeNull();
+  expect(screen.queryByText(ui.pendingChangePlansErrorStatus)).toBeNull();
+});
+
+it("shows one error dot for a failed sessions read and none for healthy reads", async () => {
+  mocks.get.mockImplementation(async (path) =>
+    path === "/backends"
+      ? { data: { backends: [{ id: "stub", kind: "stub" }] } }
+      : { response: { ok: false, status: 500 } },
+  );
+  renderSessions();
+  await screen.findByText(ui.loadSessionsError);
+  expect(screen.getByText(ui.loadSessionsErrorStatus)).toBeVisible();
+  expect(screen.queryByText(ui.projectsLoadErrorStatus)).toBeNull();
+  expect(screen.queryByText(ui.pendingChangePlansErrorStatus)).toBeNull();
+});
+
+it("removes the sessions error dot after a successful retry", async () => {
+  mocks.get.mockImplementation(async (path) =>
+    path === "/backends"
+      ? { data: { backends: [{ id: "stub", kind: "stub" }] } }
+      : { response: { ok: false, status: 500 } },
+  );
+  renderSessions();
+  await screen.findByText(ui.loadSessionsError);
+  expect(screen.getByText(ui.loadSessionsErrorStatus)).toBeVisible();
+
+  // Recover before retrying so the refetch clears the error.
+  mocks.get.mockImplementation(async () => ({
+    data: { items: [session], next_cursor: null },
+  }));
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: /^Retry$/ }));
+  await waitFor(() =>
+    expect(screen.queryByText(ui.loadSessionsErrorStatus)).toBeNull(),
+  );
+  expect(screen.queryByText(ui.loadSessionsError)).toBeNull();
+});
+
+it("keeps each failed read's dot independent of the others", async () => {
+  const projectConnection = {
+    ...connection,
+    capabilities: ["sessions", "projects", "change-plan-review"],
+    active_workspace_id: "workspace-a",
+  };
+  mocks.get.mockImplementation(async (path) => {
+    if (path === "/backends")
+      return { data: { backends: [{ id: "stub", kind: "stub" }] } };
+    if (
+      path === "/workspaces/{workspace_id}/projects" ||
+      path === "/change-plans" ||
+      path === "/sessions"
+    )
+      return { response: { ok: false, status: 500 } };
+    return { data: { items: [], next_cursor: null } };
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <Sessions
+        connection={projectConnection}
+        selected=""
+        onSelect={() => {}}
+        onUnauthorized={() => {}}
+      />
+    </QueryClientProvider>,
+  );
+  await screen.findByText(ui.projectsLoadError);
+  expect(screen.getByText(ui.projectsLoadErrorStatus)).toBeVisible();
+  expect(screen.getByText(ui.loadSessionsErrorStatus)).toBeVisible();
+  expect(screen.getByText(ui.pendingChangePlansErrorStatus)).toBeVisible();
+
+  // Recover the projects read before retrying so its dot is removed
+  // independently of the still-failing sessions and plans reads.
+  mocks.get.mockImplementation(async (path) => {
+    if (path === "/backends")
+      return { data: { backends: [{ id: "stub", kind: "stub" }] } };
+    if (path === "/workspaces/{workspace_id}/projects")
+      return { data: { items: [], next_cursor: null } };
+    if (path === "/change-plans")
+      return { response: { ok: false, status: 500 } };
+    return { response: { ok: false, status: 500 } };
+  });
+  const user = userEvent.setup();
+  await user.click(screen.getAllByRole("button", { name: /^Retry$/ })[0]);
+  await waitFor(() =>
+    expect(screen.queryByText(ui.projectsLoadErrorStatus)).toBeNull(),
+  );
+  expect(screen.getByText(ui.loadSessionsErrorStatus)).toBeVisible();
+  expect(screen.getByText(ui.pendingChangePlansErrorStatus)).toBeVisible();
+});

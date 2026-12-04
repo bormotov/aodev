@@ -9,7 +9,9 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { text as ui } from "../../strings";
 import { Chat } from "../chat/Chat";
 import type { ConnectionInfo } from "../connection/Connection";
 import { Sessions } from "../sessions/Sessions";
@@ -454,11 +456,14 @@ it("updates both indicators from every pending page and refreshes background ses
 
 it("keeps normal session navigation and chat usable when plan reads fail", async () => {
   const onSelect = vi.fn();
+  let plansFail = true;
   mockFetch((url, request) => {
     if (url.pathname.endsWith("/events"))
       return openStream(request.signal).response;
-    if (url.pathname.endsWith("/change-plans"))
-      return new Response(null, { status: 500 });
+    if (url.pathname.endsWith("/change-plans")) {
+      if (plansFail) return new Response(null, { status: 500 });
+      return page([]);
+    }
     return defaultResponse(url);
   });
   renderChat(baseConnection, "s1", onSelect);
@@ -466,10 +471,26 @@ it("keeps normal session navigation and chat usable when plan reads fail", async
   expect(await sidebar.findByRole("alert")).toHaveTextContent(
     "Could not check for plans awaiting review.",
   );
+  expect(
+    await sidebar.findByText(ui.pendingChangePlansErrorStatus),
+  ).toBeVisible();
   expect(await screen.findByText("Could not load change plans.")).toBeVisible();
   sidebar.getByRole("link", { name: /Other chat/ }).click();
   expect(onSelect).toHaveBeenCalledWith("s2");
   expect(screen.getByRole("textbox", { name: "Message" })).toBeEnabled();
+
+  // A successful retry recovers the pending-plans read and removes its dot,
+  // leaving the rest of the sidebar usable.
+  plansFail = false;
+  await userEvent
+    .setup()
+    .click(sidebar.getByRole("button", { name: /^Retry$/ }));
+  await waitFor(() =>
+    expect(screen.queryByText(ui.pendingChangePlansErrorStatus)).toBeNull(),
+  );
+  expect(sidebar.queryByRole("alert")).toBeNull();
+  sidebar.getByRole("link", { name: /Other chat/ }).click();
+  expect(onSelect).toHaveBeenLastCalledWith("s2");
 });
 
 it("renders related proposal items and advisory conflict checks as inert content", async () => {
