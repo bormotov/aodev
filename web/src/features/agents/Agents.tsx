@@ -1,15 +1,22 @@
 import {
+  type InfiniteData,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
+import { routeHref } from "../../app/routes";
 import { ConfirmDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
-import { Button, EmptyState } from "../../components/ui";
+import {
+  Button,
+  EmptyState,
+  KeyValueList,
+  StatusDot,
+} from "../../components/ui";
 import { text as ui } from "../../strings";
 import { useBackendModelCatalog } from "../backends/useBackendModelCatalog";
 import type { ConnectionInfo } from "../connection/Connection";
@@ -18,6 +25,7 @@ import {
   useProjectSkillCatalog,
   useSkills,
 } from "../skills/useSkills";
+import { BackendsLayout } from "../system/BackendsLayout";
 import { fetchAffectedChats } from "./affectedChats";
 
 type Agent = components["schemas"]["Agent"];
@@ -40,24 +48,35 @@ function legacyManagedId(ref: string): string | undefined {
   }
 }
 
+const AGENT_LIST_WIDTH_KEY = "aodev.agentListWidth";
+
+type AgentPage = components["schemas"]["AgentPage"];
+
 export function Agents({
   connection,
   onUnauthorized,
+  selectedId,
+  onSelect,
+  onClearSelection,
 }: {
   connection: ConnectionInfo;
   onUnauthorized: () => void;
+  selectedId?: string;
+  onSelect: (agentId: string) => void;
+  onClearSelection: () => void;
 }) {
   const api = useMemo(
     () => createApi(connection.baseUrl, connection.token, onUnauthorized),
     [connection, onUnauthorized],
   );
   const cache = useQueryClient();
-  const [editing, setEditing] = useState<Agent | null>(null);
   const [creating, setCreating] = useState(false);
+  const [editingId, setEditingId] = useState<string>();
   const [archiving, setArchiving] = useState<Agent | null>(null);
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
   const workspaceId = connection.active_workspace_id ?? null;
+  const scopeSupported = connection.capabilities.includes("agent-scope");
   const agents = useInfiniteQuery({
     queryKey: ["agents", connection.baseUrl, workspaceId],
     initialPageParam: "",
@@ -87,6 +106,68 @@ export function Agents({
       ]),
     ).values(),
   );
+  const selectedFromList = selectedId
+    ? items.find((item) => item.id === selectedId)
+    : undefined;
+  const detail = useQuery({
+    queryKey: ["agent", connection.baseUrl, workspaceId, selectedId],
+    enabled: !!selectedId && !selectedFromList,
+    queryFn: async () => {
+      const result = await api.GET("/agents/{agent_id}", {
+        params: { path: { agent_id: selectedId ?? "" } },
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+  });
+  const selectedAgent = selectedFromList ?? detail.data;
+  const eligible = (agent: Agent) =>
+    !scopeSupported ||
+    (agent.workspace_id ?? null) === null ||
+    agent.workspace_id === workspaceId;
+  // A different selection, browser history or workspace changes end any draft
+  // so a stale form cannot sit beside another agent's identity.
+  const previousSelection = useRef(selectedId);
+  useEffect(() => {
+    if (previousSelection.current === selectedId) return;
+    previousSelection.current = selectedId;
+    setCreating(false);
+    setEditingId(undefined);
+  }, [selectedId]);
+  function selectAgent(agentId: string) {
+    setCreating(false);
+    setEditingId(undefined);
+    onSelect(agentId);
+  }
+  const reconcile = (saved: Agent) => {
+    cache.setQueryData(
+      ["agent", connection.baseUrl, workspaceId, saved.id],
+      saved,
+    );
+    cache.setQueryData<InfiniteData<AgentPage, string>>(
+      ["agents", connection.baseUrl, workspaceId],
+      (current) =>
+        current
+          ? {
+              ...current,
+              pages: current.pages.map((page) => ({
+                ...page,
+                items: page.items.map((item) =>
+                  item.id === saved.id ? saved : item,
+                ),
+              })),
+            }
+          : current,
+    );
+    void cache.invalidateQueries({ queryKey: ["agents", connection.baseUrl] });
+  };
+  function handleSaved(saved: Agent) {
+    reconcile(saved);
+    setCreating(false);
+    setEditingId(undefined);
+    if (saved.id !== selectedId) selectAgent(saved.id);
+  }
   async function archive(agent: Agent) {
     setError("");
     setProblem(undefined);
@@ -96,7 +177,7 @@ export function Agents({
       });
       if (!result.data)
         throw new ApiError(result.response.status, result.error);
-      cache.invalidateQueries({ queryKey: ["agents", connection.baseUrl] });
+      reconcile(result.data);
       setArchiving(null);
     } catch (e) {
       e instanceof ApiError && e.problem
@@ -104,95 +185,121 @@ export function Agents({
         : setError(e instanceof Error ? e.message : ui.agentSaveError);
     }
   }
-  return (
-    <Page
-      title={ui.agents}
-      actions={
-        <Button
-          onClick={() => {
-            setEditing(null);
-            setCreating(true);
-          }}
-        >
-          {ui.createAgent}
-        </Button>
-      }
-    >
-      {error && <p role="alert">{error}</p>}
-      {problem && <ProblemNotice problem={problem} />}
-      {agents.isPending && <p>{ui.loadingAgents}</p>}
-      {agents.isError && (
-        <p role="alert">
-          {ui.agentsLoadError}{" "}
-          <Button size="sm" onClick={() => agents.refetch()}>
-            {ui.retry}
-          </Button>
-        </p>
-      )}
-      {!agents.isPending && !agents.isError && items.length === 0 && (
-        <EmptyState title={ui.noAgents} headingLevel={2} />
-      )}
-      <ul className="agent-list">
-        {items.map((agent) => (
-          <li className="agent-row" key={agent.id}>
-            <div>
-              <strong>{agent.name}</strong>
-              <div className="session-meta">
-                {agent.backend_id} · {agent.model ?? ui.backendDefaultModel} ·{" "}
-                {agent.archived ? ui.archived : ui.active}
-              </div>
-            </div>
-            {!agent.archived && (
-              <div className="agent-actions">
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setEditing(agent);
-                    setCreating(false);
-                  }}
-                >
-                  {ui.edit}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  onClick={() => setArchiving(agent)}
-                >
-                  {ui.archive}
-                </Button>
-              </div>
-            )}
-          </li>
-        ))}
-      </ul>
-      {agents.hasNextPage && (
-        <Button
-          onClick={() => void agents.fetchNextPage()}
-          disabled={agents.isFetchingNextPage}
-        >
-          {agents.isFetchingNextPage ? ui.loadingAgents : ui.loadMore}
-        </Button>
-      )}
-      {(creating || editing) && (
+
+  let detailContent: ReactNode;
+  if (creating) {
+    detailContent = (
+      <AgentForm
+        key="new"
+        agent={null}
+        backends={backends.data ?? []}
+        api={api}
+        connection={connection}
+        onClose={() => setCreating(false)}
+        onSaved={handleSaved}
+      />
+    );
+  } else if (!selectedId) {
+    detailContent =
+      items.length > 0 ? (
+        <EmptyState title={ui.agentsSelectPrompt} headingLevel={3} />
+      ) : null;
+  } else if (selectedAgent && !eligible(selectedAgent)) {
+    detailContent = (
+      <EmptyState
+        title={ui.agentUnavailable}
+        description={ui.agentUnavailableInWorkspace}
+        headingLevel={3}
+      />
+    );
+  } else if (selectedAgent) {
+    detailContent =
+      editingId === selectedAgent.id ? (
         <AgentForm
-          key={editing?.id ?? "new"}
-          agent={editing}
+          key={`${selectedAgent.id}:${connection.baseUrl}:${workspaceId}`}
+          agent={selectedAgent}
           backends={backends.data ?? []}
           api={api}
           connection={connection}
           onClose={() => {
-            setCreating(false);
-            setEditing(null);
+            setEditingId(undefined);
+            onClearSelection();
           }}
-          onSaved={() => {
-            setCreating(false);
-            setEditing(null);
-            cache.invalidateQueries({
-              queryKey: ["agents", connection.baseUrl],
-            });
-          }}
+          onSaved={handleSaved}
         />
-      )}
+      ) : (
+        <AgentDetail
+          agent={selectedAgent}
+          showScope={scopeSupported}
+          onEdit={() => setEditingId(selectedAgent.id)}
+          onArchive={() => setArchiving(selectedAgent)}
+        />
+      );
+  } else if (detail.isPending) {
+    detailContent = <p>{ui.loadingAgent}</p>;
+  } else if (
+    detail.isError &&
+    detail.error instanceof ApiError &&
+    detail.error.status === 404
+  ) {
+    detailContent = (
+      <EmptyState
+        title={ui.agentNotFound}
+        description={ui.agentNotInList}
+        headingLevel={3}
+      />
+    );
+  } else if (detail.isError) {
+    detailContent = (
+      <p role="alert">
+        {ui.agentLoadError}{" "}
+        <Button size="sm" onClick={() => void detail.refetch()}>
+          {ui.retry}
+        </Button>
+      </p>
+    );
+  } else {
+    detailContent = (
+      <EmptyState
+        title={ui.agentNotFound}
+        description={ui.agentNotInList}
+        headingLevel={3}
+      />
+    );
+  }
+
+  return (
+    <Page
+      title={ui.agents}
+      focusKey={selectedId ?? (creating ? "new" : "list")}
+    >
+      {error && <p role="alert">{error}</p>}
+      {problem && <ProblemNotice problem={problem} />}
+      <BackendsLayout
+        storageKey={AGENT_LIST_WIDTH_KEY}
+        resizeLabel={ui.resizeAgentList}
+        list={
+          <AgentList
+            entries={items}
+            selectedId={selectedId}
+            creating={creating}
+            loading={agents.isPending}
+            failed={agents.isError && !agents.data}
+            pageFailed={agents.isFetchNextPageError}
+            hasNextPage={agents.hasNextPage}
+            fetchingNextPage={agents.isFetchingNextPage}
+            onCreate={() => {
+              setEditingId(undefined);
+              setCreating(true);
+            }}
+            onSelect={selectAgent}
+            onRetry={() => void agents.refetch()}
+            onLoadMore={() => void agents.fetchNextPage()}
+          />
+        }
+      >
+        <div className="backend-detail-pane">{detailContent}</div>
+      </BackendsLayout>
       <ConfirmDialog
         open={!!archiving}
         onOpenChange={(open) => {
@@ -205,6 +312,188 @@ export function Agents({
         onConfirm={() => archiving && void archive(archiving)}
       />
     </Page>
+  );
+}
+
+function AgentList({
+  entries,
+  selectedId,
+  creating,
+  loading,
+  failed,
+  pageFailed,
+  hasNextPage,
+  fetchingNextPage,
+  onCreate,
+  onSelect,
+  onRetry,
+  onLoadMore,
+}: {
+  entries: readonly Agent[];
+  selectedId: string | undefined;
+  creating: boolean;
+  loading: boolean;
+  failed: boolean;
+  pageFailed: boolean;
+  hasNextPage: boolean;
+  fetchingNextPage: boolean;
+  onCreate: () => void;
+  onSelect: (agentId: string) => void;
+  onRetry: () => void;
+  onLoadMore: () => void;
+}) {
+  const [filter, setFilter] = useState("");
+  const query = filter.trim().toLowerCase();
+  const visible = query
+    ? entries.filter(
+        (entry) =>
+          entry.id.toLowerCase().includes(query) ||
+          entry.name.toLowerCase().includes(query),
+      )
+    : entries;
+  return (
+    <div className="backend-list-pane">
+      <div className="backend-list-add">
+        <Button variant="primary" onClick={onCreate}>
+          {ui.createAgent}
+        </Button>
+      </div>
+      <label className="backend-list-filter">
+        <span>{ui.filterAgents}</span>
+        <input
+          type="search"
+          size={1}
+          value={filter}
+          onChange={(event) => setFilter(event.currentTarget.value)}
+        />
+      </label>
+      <p className="session-meta">{ui.agentsFilterScope}</p>
+      {loading ? (
+        <p className="muted">{ui.loadingAgents}</p>
+      ) : failed ? (
+        <p role="alert">
+          {ui.agentsLoadError}{" "}
+          <Button size="sm" onClick={onRetry}>
+            {ui.retry}
+          </Button>
+        </p>
+      ) : entries.length === 0 ? (
+        <p className="muted">{ui.noAgents}</p>
+      ) : visible.length === 0 ? (
+        <p className="muted">{ui.agentsFilterEmpty}</p>
+      ) : (
+        <ul className="backend-list" aria-label={ui.agentsListHeading}>
+          {visible.map((entry) => (
+            <li key={entry.id} className="backend-list-item">
+              <a
+                className="backend-list-link"
+                href={routeHref({ name: "agent", agentId: entry.id })}
+                aria-current={
+                  entry.id === selectedId && !creating ? "true" : undefined
+                }
+                onClick={(event) => {
+                  if (
+                    event.button !== 0 ||
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.altKey
+                  )
+                    return;
+                  event.preventDefault();
+                  onSelect(entry.id);
+                }}
+              >
+                <span className="backend-list-main">
+                  <StatusDot
+                    status={entry.archived ? "unknown" : "ok"}
+                    label={entry.archived ? ui.archived : ui.active}
+                  />
+                  <span className="backend-list-name">{entry.name}</span>
+                  {entry.name !== entry.id && (
+                    <span className="backend-list-id muted">{entry.id}</span>
+                  )}
+                  <span className="agent-list-meta">
+                    {entry.backend_id} · {entry.model ?? ui.backendDefaultModel}
+                  </span>
+                </span>
+                <span className="agent-list-status">
+                  {entry.archived ? ui.archived : ui.active}
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!loading && !failed && pageFailed && (
+        <p role="alert">
+          {ui.agentsLoadError}{" "}
+          <Button size="sm" onClick={onLoadMore}>
+            {ui.retry}
+          </Button>
+        </p>
+      )}
+      {!loading && !failed && !pageFailed && hasNextPage && (
+        <Button size="sm" onClick={onLoadMore} disabled={fetchingNextPage}>
+          {fetchingNextPage ? ui.loadingAgents : ui.loadMore}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function AgentDetail({
+  agent,
+  showScope,
+  onEdit,
+  onArchive,
+}: {
+  agent: Agent;
+  showScope: boolean;
+  onEdit: () => void;
+  onArchive: () => void;
+}) {
+  return (
+    <section className="agent-form agent-detail">
+      <h2>{agent.name}</h2>
+      <p className="session-meta">{agent.archived ? ui.archived : ui.active}</p>
+      <KeyValueList
+        items={[
+          { label: ui.backend, value: agent.backend_id },
+          {
+            label: ui.agentModel,
+            value: agent.model ?? ui.backendDefaultModel,
+          },
+          { label: ui.maxSteps, value: String(agent.max_steps) },
+          ...(showScope
+            ? [
+                {
+                  label: ui.agentScope,
+                  value: agent.workspace_id
+                    ? ui.workspaceScope
+                    : ui.globalScope,
+                },
+              ]
+            : []),
+          {
+            label: ui.systemPrompt,
+            value: (
+              <span className="agent-detail-prompt">
+                {agent.system_prompt || ui.dash}
+              </span>
+            ),
+          },
+        ]}
+      />
+      {!agent.archived && (
+        <div className="agent-actions">
+          <Button onClick={onEdit}>{ui.edit}</Button>
+          <Button variant="danger" onClick={onArchive}>
+            {ui.archive}
+          </Button>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -221,9 +510,8 @@ function AgentForm({
   api: ReturnType<typeof createApi>;
   connection: ConnectionInfo;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (agent: Agent) => void;
 }) {
-  const cache = useQueryClient();
   const [name, setName] = useState(agent?.name ?? "");
   const [backend, setBackend] = useState(
     agent?.backend_id ?? backends[0]?.id ?? "",
@@ -470,6 +758,7 @@ function AgentForm({
         });
         if (!result.data)
           throw new ApiError(result.response.status, result.error);
+        onSaved(result.data);
       } else {
         const body: components["schemas"]["AgentPatch"] = {};
         if (name.trim() !== agent.name) body.name = name.trim();
@@ -501,10 +790,11 @@ function AgentForm({
           });
           if (!result.data)
             throw new ApiError(result.response.status, result.error);
+          onSaved(result.data);
+        } else {
+          onSaved(agent);
         }
       }
-      await cache.invalidateQueries({ queryKey: ["agents"] });
-      onSaved();
     } catch (e) {
       e instanceof ApiError && e.problem
         ? setProblem(e.problem)
@@ -607,9 +897,7 @@ function AgentForm({
         {selectedCatalogModelUnavailable && (
           <p role="alert">{ui.agentModelUnavailable}</p>
         )}
-        {catalogSupported &&
-          model === "" &&
-          selectedBackend?.model == null && (
+        {catalogSupported && model === "" && selectedBackend?.model == null && (
           <p role="note">{ui.agentModelNoDefault}</p>
         )}
         {skillsSupported && (

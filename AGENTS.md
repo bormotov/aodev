@@ -692,6 +692,9 @@ Product code never imports `devtools` or `xtask`.
 - When the server advertises `agents`, the sidebar exposes Agents and New chat. New chat selects an
   active agent by ID and remembers the last successful choice per API base URL. Conversation identity
   and current settings come from the session response, not a fresh client-side agent lookup.
+  Agents uses the same list-and-detail catalog as System Backends and Integrations: `#/agents` lists
+  eligible agents, `#/agents/<id>` selects one, and the panes keep an independent width preference,
+  local filtering over loaded pages and the existing create, edit and archive flows.
 - When the server advertises `skills`, the sidebar exposes Skills at `#/skills`. Direct navigation
   without that capability shows an unavailable state inside the authenticated shell and makes no
   Skill requests; session-resolved Skills already supplied by the server remain viewable independently of this capability.

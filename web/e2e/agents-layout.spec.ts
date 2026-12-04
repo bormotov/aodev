@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { seedAgent } from "./helpers";
 
-test("Agents and New chat render at desktop and narrow widths in both themes", async ({
+test("Agents list and detail render at desktop and narrow widths in both themes", async ({
   page,
   request,
 }, testInfo) => {
-  const agent = await seedAgent(request, `Visual ${Date.now()}`);
+  const name = `Visual ${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const agent = await seedAgent(request, name);
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
 
@@ -22,11 +23,32 @@ test("Agents and New chat render at desktop and narrow widths in both themes", a
               .right ?? 1) <= 0,
         );
       }
-      await expect(page.getByText(agent.name, { exact: true })).toBeVisible();
+      const row = page.getByRole("link", { name: new RegExp(agent.name) });
+      await expect(row).toBeVisible();
+      await row.click();
+      await expect(page).toHaveURL(new RegExp(`#/agents/${agent.id}$`));
+      await expect(
+        page.getByRole("heading", { level: 2, name: agent.name }),
+      ).toBeVisible();
+      await expect(row).toHaveAttribute("aria-current", "true");
+      if (width === 600) {
+        const list = await page.locator(".backend-list-pane").boundingBox();
+        const detail = await page.locator(".backend-detail-pane").boundingBox();
+        expect(list).not.toBeNull();
+        expect(detail).not.toBeNull();
+        expect(list?.y ?? 0).toBeLessThan(detail?.y ?? 0);
+        await expect(
+          page.getByRole("separator", { name: "Resize agent list" }),
+        ).toBeHidden();
+      }
       await page.screenshot({
         path: testInfo.outputPath(`agents-${width}-${colorScheme}.png`),
         fullPage: true,
       });
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth,
+      );
+      expect(overflow).toBe(false);
       await page.goto("/#/new");
       await expect(page.locator(".sidebar")).not.toHaveClass(/\bopen\b/);
       if (width === 600) {
@@ -44,10 +66,80 @@ test("Agents and New chat render at desktop and narrow widths in both themes", a
         path: testInfo.outputPath(`new-chat-${width}-${colorScheme}.png`),
         fullPage: true,
       });
-      const overflow = await page.evaluate(
-        () => document.documentElement.scrollWidth > window.innerWidth,
-      );
-      expect(overflow).toBe(false);
     }
   }
+});
+
+test("Agents selection follows keyboard, history and reload with an independent width", async ({
+  page,
+  request,
+}) => {
+  const first = await seedAgent(request, `Keyboard ${Date.now()}-A`);
+  const second = await seedAgent(request, `Keyboard ${Date.now()}-B`);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/#token=e2e-secret");
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await page.goto("/#/agents");
+
+  const firstRow = page.getByRole("link", { name: new RegExp(first.name) });
+  await firstRow.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`#/agents/${first.id}$`));
+  await expect(
+    page.getByRole("heading", { level: 2, name: first.name }),
+  ).toBeVisible();
+
+  const secondRow = page.getByRole("link", { name: new RegExp(second.name) });
+  await secondRow.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`#/agents/${second.id}$`));
+  await expect(
+    page.getByRole("heading", { level: 2, name: second.name }),
+  ).toBeVisible();
+
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`#/agents/${first.id}$`));
+  await expect(
+    page.getByRole("heading", { level: 2, name: first.name }),
+  ).toBeVisible();
+  await page.goForward();
+  await expect(page).toHaveURL(new RegExp(`#/agents/${second.id}$`));
+  await expect(
+    page.getByRole("heading", { level: 2, name: second.name }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { level: 2, name: second.name }),
+  ).toBeVisible();
+
+  await page.evaluate(() =>
+    localStorage.setItem("aodev.integrationListWidth", "200"),
+  );
+  const separator = page.getByRole("separator", { name: "Resize agent list" });
+  await separator.focus();
+  await page.keyboard.press("ArrowRight");
+  const widths = await page.evaluate(() => ({
+    agent: localStorage.getItem("aodev.agentListWidth"),
+    backend: localStorage.getItem("aodev.backendListWidth"),
+    integration: localStorage.getItem("aodev.integrationListWidth"),
+  }));
+  expect(Number(widths.agent)).toBeGreaterThan(0);
+  expect(widths.backend).toBeNull();
+  expect(widths.integration).toBe("200");
+
+  await page.reload();
+  await expect(page.locator(".backends-layout")).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const layout = document.querySelector(
+          ".backends-layout",
+        ) as HTMLElement | null;
+        return Number.parseInt(
+          layout?.style.getPropertyValue("--backend-list-width") ?? "",
+          10,
+        );
+      }),
+    )
+    .toBe(Number(widths.agent));
 });

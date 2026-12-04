@@ -254,6 +254,21 @@ export const text = {
   skillDeleteError: "Could not delete the Skill.",
   createAgent: "Create agent",
   editAgent: "Edit agent",
+  filterAgents: "Filter agents",
+  agentsFilterScope: "Searches the agents loaded so far.",
+  agentsFilterEmpty:
+    "No loaded agents match the filter. Load more to keep searching.",
+  agentsListHeading: "Available agents",
+  resizeAgentList: "Resize agent list",
+  agentsSelectPrompt: "Select an agent from the list to see its settings.",
+  loadingAgent: "Loading agent…",
+  agentLoadError: "Could not load the agent.",
+  agentNotFound: "Agent not found",
+  agentNotInList:
+    "This agent is not in the catalog. Choose an agent from the list instead.",
+  agentUnavailable: "Agent unavailable",
+  agentUnavailableInWorkspace:
+    "This agent is not available in the current workspace. Choose an agent from the list instead.",
   affectedChats: "Chats affected by these settings",
   affectedChatsNextTurn: "Changes apply from each chat’s next turn.",
   loadingAffectedChats: "Loading affected chats…",
@@ -271,8 +286,8 @@ export const text = {
   agentModel: "Model",
   backendDefaultModel: "Backend default",
   agentModelNoDefault:
-    "This backend has no default model. Generation requires choosing a catalog model "
-    + "or setting the backend's model. Leaving it unset is still allowed.",
+    "This backend has no default model. Generation requires choosing a catalog model " +
+    "or setting the backend's model. Leaving it unset is still allowed.",
   active: "Active",
   archived: "Archived",
   edit: "Edit",

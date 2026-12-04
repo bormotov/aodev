@@ -304,6 +304,7 @@ function fixtures(url) {
   if (path === "/v1/skills") return { items: [skill], next_cursor: null };
   if (path === "/v1/disk-skills")
     return { items: [diskSkill], next_cursor: null };
+  if (path === "/v1/agents/agent-writer") return agent;
   if (path === "/v1/agents") return { items: [agent], next_cursor: null };
   if (path === "/v1/sessions")
     return url.searchParams.has("agent_id") ? affectedSessions : sessions;
@@ -416,6 +417,12 @@ const SUBJECTS = [
     fullPage: true,
   },
   {
+    name: "agents",
+    hash: "#/agents",
+    waitSelector: ".backend-list",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
     name: "agent-selection",
     hash: "#/agents",
     action: "create-agent",
@@ -423,20 +430,20 @@ const SUBJECTS = [
   },
   {
     name: "agent-edit-affected-chats",
-    hash: "#/agents",
+    hash: "#/agents/agent-writer",
     action: "edit-agent",
     viewport: { width: 1280, height: 800 },
   },
   {
     name: "agent-edit-no-workspace",
-    hash: "#/agents",
+    hash: "#/agents/agent-writer",
     action: "edit-agent",
     workspaceId: null,
     viewport: { width: 1280, height: 800 },
   },
   {
     name: "agent-edit-affected-chats-narrow",
-    hash: "#/agents",
+    hash: "#/agents/agent-writer",
     action: "edit-agent",
     viewport: { width: 600, height: 800 },
   },

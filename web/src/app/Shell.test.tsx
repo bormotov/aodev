@@ -104,6 +104,29 @@ it("hides top navigation links without their capability", () => {
   ).toBeTruthy();
 });
 
+it("highlights Agents for the list and detail routes", () => {
+  const agentsLink = () =>
+    screen
+      .getByRole("navigation", { name: "Primary navigation" })
+      .querySelector('a[href="#/agents"]');
+  const view = renderShell({ route: { name: "agents" } });
+  expect(agentsLink()?.getAttribute("aria-current")).toBe("page");
+  view.rerender(
+    <Shell
+      onSignOut={() => {}}
+      sidebar={(close) => (
+        <button type="button" onClick={close}>
+          New chat
+        </button>
+      )}
+      route={{ name: "agent", agentId: "writer" }}
+    >
+      <p>Page content</p>
+    </Shell>,
+  );
+  expect(agentsLink()?.getAttribute("aria-current")).toBe("page");
+});
+
 it("persists a collapsed sidebar across remounts", () => {
   const first = renderShell();
   fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));

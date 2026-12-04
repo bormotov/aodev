@@ -8,6 +8,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Agents } from "./Agents";
 
@@ -96,7 +97,9 @@ it("selects qualified global and project namesakes across catalog pages", async 
       });
     return Promise.resolve({ data: { items: [], next_cursor: null } });
   });
-  mocks.post.mockResolvedValue({ data: { id: "created" } });
+  mocks.post.mockResolvedValue({
+    data: agentFixture({ id: "created", name: "Created", max_steps: 100 }),
+  });
   renderAgents();
   fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
   fireEvent.change(screen.getByLabelText("Name"), {
@@ -171,7 +174,9 @@ it("offers built-in references to workspace agents beside managed namesakes", as
       });
     return Promise.resolve({ data: { items: [], next_cursor: null } });
   });
-  mocks.post.mockResolvedValue({ data: { id: "created" } });
+  mocks.post.mockResolvedValue({
+    data: agentFixture({ id: "created", name: "Created", max_steps: 100 }),
+  });
   renderAgents();
   fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
   fireEvent.change(screen.getByLabelText("Name"), {
@@ -323,7 +328,7 @@ it("retains saved missing paths during an unrelated edit on a managed-only quali
   );
   mocks.patch.mockResolvedValue({ data: agent });
   renderAgents();
-  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await openEdit("Saved");
   const savedRef = await screen.findByRole<HTMLInputElement>("checkbox", {
     name: /missing\/project\/Review/,
   });
@@ -402,7 +407,21 @@ it("loads later disk and project pages while source filters are active", async (
   connection.active_workspace_id = null;
 });
 
-function renderAgents() {
+function renderAgents(initialSelectedId?: string) {
+  function Harness() {
+    const [selectedId, setSelectedId] = useState<string | undefined>(
+      initialSelectedId,
+    );
+    return (
+      <Agents
+        connection={connection}
+        onUnauthorized={() => {}}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+        onClearSelection={() => setSelectedId(undefined)}
+      />
+    );
+  }
   render(
     <QueryClientProvider
       client={
@@ -411,9 +430,32 @@ function renderAgents() {
         })
       }
     >
-      <Agents connection={connection} onUnauthorized={() => {}} />
+      <Harness />
     </QueryClientProvider>,
   );
+}
+
+function agentFixture(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "a",
+    name: "First",
+    backend_id: "stub",
+    model: null,
+    system_prompt: "",
+    max_steps: 8,
+    archived: false,
+    ...overrides,
+  };
+}
+
+async function selectAgent(name: string) {
+  fireEvent.click(await screen.findByRole("link", { name: new RegExp(name) }));
+  await screen.findByRole("heading", { level: 2, name });
+}
+
+async function openEdit(name = "First") {
+  await selectAgent(name);
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
 }
 beforeEach(() => {
   vi.clearAllMocks();
@@ -474,10 +516,17 @@ afterEach(cleanup);
 it("loads multiple pages and shows active and archived records", async () => {
   renderAgents();
   expect(await screen.findByText("First")).toBeTruthy();
+  expect(screen.getByRole("link", { name: /First/ }).getAttribute("href")).toBe(
+    "#/agents/a",
+  );
   fireEvent.click(screen.getByRole("button", { name: "Load more" }));
   expect(await screen.findByText("Second")).toBeTruthy();
-  expect(await screen.findByText(/Archived/)).toBeTruthy();
-  expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(1);
+  expect(screen.getAllByText("Archived").length).toBeGreaterThan(0);
+  await selectAgent("Second");
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+  await selectAgent("First");
+  expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
 });
 
 it("shows a complete affected-chat summary only on the edit form", async () => {
@@ -535,8 +584,7 @@ it("shows a complete affected-chat summary only on the edit form", async () => {
     },
   );
   renderAgents();
-  await screen.findByText("First");
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await openEdit("First");
   const summary = await screen.findByRole("heading", {
     name: "Chats affected by these settings",
   });
@@ -583,8 +631,7 @@ it("shows zero earlier chats when an agent has no sessions", async () => {
     });
   });
   renderAgents();
-  await screen.findByText("First");
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await openEdit("First");
   expect(await screen.findByText("Earlier: 0 chats")).toBeTruthy();
   expect(document.querySelector(".affected-chats ul")).toBeNull();
 });
@@ -635,8 +682,7 @@ it("hides partial results on failure and retries the complete summary", async ()
     });
   });
   renderAgents();
-  await screen.findByText("First");
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await openEdit("First");
   expect(
     await screen.findByText(/Affected chats are unavailable/),
   ).toBeTruthy();
@@ -648,7 +694,7 @@ it("hides partial results on failure and retries the complete summary", async ()
 
 it("keeps valid settings saveable when the affected-chat request fails", async () => {
   mocks.patch.mockResolvedValue({
-    data: { id: "a" },
+    data: agentFixture({ name: "Still editable" }),
     response: { status: 200 },
   });
   mocks.get.mockImplementation((path: string) => {
@@ -673,8 +719,7 @@ it("keeps valid settings saveable when the affected-chat request fails", async (
     });
   });
   renderAgents();
-  await screen.findByText("First");
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await openEdit("First");
   expect(
     await screen.findByText(/Affected chats are unavailable/),
   ).toBeTruthy();
@@ -745,12 +790,12 @@ it("does not show a late summary from the previously edited agent", async () => 
     },
   );
   renderAgents();
-  await screen.findByText("First");
-  const editButtons = screen.getAllByRole("button", { name: "Edit" });
-  fireEvent.click(editButtons[0]);
+  await selectAgent("First");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
   expect(await screen.findByText("Loading affected chats…")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[1]);
+  await selectAgent("Second");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
   expect(await screen.findByText("Second agent chat")).toBeTruthy();
   resolveFirst?.({
     data: {
@@ -790,7 +835,7 @@ it("offers a retry after the agent list fails", async () => {
 
 it("creates with the backend default, empty prompt, and 100 steps", async () => {
   mocks.post.mockResolvedValue({
-    data: { id: "new" },
+    data: agentFixture({ id: "new", name: "Created", max_steps: 100 }),
     response: { status: 201 },
   });
   renderAgents();
@@ -816,34 +861,48 @@ it("creates workspace agents, reopens their scope, and clears scope with null", 
   connection.capabilities = ["agents", "agent-scope"];
   connection.active_workspace_id = "workspace-a";
   mocks.post.mockResolvedValue({
-    data: { id: "new" },
+    data: agentFixture({
+      id: "new",
+      name: "Scoped",
+      max_steps: 100,
+      workspace_id: "workspace-a",
+    }),
     response: { status: 201 },
   });
   mocks.patch.mockResolvedValue({
-    data: { id: "a" },
+    data: agentFixture({ id: "new", name: "Scoped", max_steps: 100 }),
     response: { status: 200 },
   });
   mocks.get.mockImplementation((path: string) =>
     Promise.resolve(
       path === "/backends"
         ? { data: { backends: [{ id: "stub" }] } }
-        : {
-            data: {
-              items: [
-                {
-                  id: "a",
-                  name: "Bound",
-                  backend_id: "stub",
-                  model: null,
-                  system_prompt: "",
-                  max_steps: 8,
-                  archived: false,
-                  workspace_id: "workspace-a",
-                },
-              ],
-              next_cursor: null,
+        : path === "/agents/{agent_id}"
+          ? {
+              data: agentFixture({
+                id: "new",
+                name: "Scoped",
+                max_steps: 100,
+                workspace_id: "workspace-a",
+              }),
+            }
+          : {
+              data: {
+                items: [
+                  {
+                    id: "a",
+                    name: "Bound",
+                    backend_id: "stub",
+                    model: null,
+                    system_prompt: "",
+                    max_steps: 8,
+                    archived: false,
+                    workspace_id: "workspace-a",
+                  },
+                ],
+                next_cursor: null,
+              },
             },
-          },
     ),
   );
   renderAgents();
@@ -868,9 +927,9 @@ it("creates workspace agents, reopens their scope, and clears scope with null", 
       },
     }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
   expect(
-    (screen.getByLabelText("Availability") as HTMLSelectElement).value,
+    ((await screen.findByLabelText("Availability")) as HTMLSelectElement).value,
   ).toBe("workspace");
   fireEvent.change(screen.getByLabelText("Availability"), {
     target: { value: "global" },
@@ -904,7 +963,7 @@ it("keeps global scope control available without a workspace and omits it on old
 it("creates an Agent with Skill selections kept in selection order across pages", async () => {
   connection.capabilities = ["agents", "skills"];
   mocks.post.mockResolvedValue({
-    data: { id: "new" },
+    data: agentFixture({ id: "new", name: "Created", max_steps: 100 }),
     response: { status: 201 },
   });
   mocks.get.mockImplementation(
@@ -965,7 +1024,7 @@ it("creates an Agent with Skill selections kept in selection order across pages"
 it("creates an Agent with ordered integrations and shows configuration status", async () => {
   connection.capabilities = ["agents", "integrations"];
   mocks.post.mockResolvedValue({
-    data: { id: "new" },
+    data: agentFixture({ id: "new", name: "Created", max_steps: 100 }),
     response: { status: 201 },
   });
   mocks.get.mockImplementation((path: string) =>
@@ -1015,7 +1074,12 @@ it("creates an Agent with ordered integrations and shows configuration status", 
 it("edits an existing unavailable integration selection without losing status", async () => {
   connection.capabilities = ["agents", "integrations"];
   mocks.patch.mockResolvedValue({
-    data: { id: "agent" },
+    data: agentFixture({
+      id: "agent",
+      name: "Researcher",
+      max_steps: 10,
+      integration_ids: ["exa", "other"],
+    }),
     response: { status: 200 },
   });
   mocks.get.mockImplementation((path: string) =>
@@ -1063,8 +1127,7 @@ it("edits an existing unavailable integration selection without losing status", 
     ),
   );
   renderAgents();
-  await screen.findByText("Researcher");
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await openEdit("Researcher");
   const unavailable = await screen.findByLabelText<HTMLInputElement>(/Exa/);
   expect(unavailable.checked).toBe(true);
   expect(screen.getByText("credential_unavailable")).toBeTruthy();
@@ -1081,7 +1144,7 @@ it("edits an existing unavailable integration selection without losing status", 
 it("selects both catalog providers for an Agent", async () => {
   connection.capabilities = ["agents", "integrations"];
   mocks.post.mockResolvedValue({
-    data: { id: "new" },
+    data: agentFixture({ id: "new", name: "Created", max_steps: 100 }),
     response: { status: 201 },
   });
   mocks.get.mockImplementation((path: string) =>
@@ -1140,7 +1203,7 @@ it("omits integration controls and requests on servers without the capability", 
 it("creates and clears selected memory tools only when the capability is advertised", async () => {
   connection.capabilities = ["agents", "agent-memory-tools"];
   mocks.post.mockResolvedValue({
-    data: { id: "new" },
+    data: agentFixture({ id: "new", name: "Created", max_steps: 100 }),
     response: { status: 201 },
   });
   mocks.get.mockImplementation((path: string) =>
@@ -1168,7 +1231,12 @@ it("creates and clears selected memory tools only when the capability is adverti
 
   mocks.post.mockClear();
   mocks.patch.mockResolvedValue({
-    data: { id: "agent" },
+    data: agentFixture({
+      id: "agent",
+      name: "Memory agent",
+      max_steps: 10,
+      memory_tools: [],
+    }),
     response: { status: 200 },
   });
   mocks.get.mockImplementation((path: string) =>
@@ -1196,8 +1264,7 @@ it("creates and clears selected memory tools only when the capability is adverti
   );
   cleanup();
   renderAgents();
-  await screen.findByText("Memory agent");
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await openEdit("Memory agent");
   const search =
     await screen.findByLabelText<HTMLInputElement>("Search memory");
   expect(search.checked).toBe(true);
@@ -1214,7 +1281,7 @@ it("creates and clears selected memory tools only when the capability is adverti
 it("resolves a saved Skill outside loaded pages and sends an explicit empty array when detached", async () => {
   connection.capabilities = ["agents", "skills"];
   mocks.patch.mockResolvedValue({
-    data: { id: "a" },
+    data: agentFixture({ skill_ids: [] }),
     response: { status: 200 },
   });
   mocks.get.mockImplementation((path: string) =>
@@ -1253,8 +1320,7 @@ it("resolves a saved Skill outside loaded pages and sends an explicit empty arra
     ),
   );
   renderAgents();
-  await screen.findByText("First");
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await openEdit("First");
   const saved = await screen.findByLabelText(/Saved skill/);
   expect((saved as HTMLInputElement).checked).toBe(true);
   fireEvent.click(saved);
@@ -1270,7 +1336,7 @@ it("resolves a saved Skill outside loaded pages and sends an explicit empty arra
 it("keeps unrelated edits saveable when the Skill catalogue fails", async () => {
   connection.capabilities = ["agents", "skills"];
   mocks.patch.mockResolvedValue({
-    data: { id: "a" },
+    data: agentFixture({ name: "Still editable", skill_ids: ["saved"] }),
     response: { status: 200 },
   });
   mocks.get.mockImplementation((path: string) => {
@@ -1296,8 +1362,7 @@ it("keeps unrelated edits saveable when the Skill catalogue fails", async () => 
     });
   });
   renderAgents();
-  await screen.findByText("First");
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await openEdit("First");
   expect(await screen.findByText(/Could not load Skills/)).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Name"), {
     target: { value: "Still editable" },
@@ -1345,8 +1410,7 @@ it("retains a missing attachment until the user explicitly removes it", async ()
     ),
   );
   renderAgents();
-  await screen.findByText("First");
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await openEdit("First");
   expect(
     await screen.findByText(/Selected Skill “missing” could not be loaded/),
   ).toBeTruthy();
@@ -1359,7 +1423,7 @@ it("retains a missing attachment until the user explicitly removes it", async ()
 
 it("creates an Agent with the exact selected catalog identifier", async () => {
   mocks.post.mockResolvedValue({
-    data: { id: "new" },
+    data: agentFixture({ id: "new", name: "Created", max_steps: 100 }),
     response: { status: 201 },
   });
   mocks.get.mockImplementation((path: string) => {
@@ -1452,17 +1516,24 @@ it("requires a new choice when a refreshed catalog removes the selected model", 
 it("sends changed edit fields as merge patch and archives after confirmation", async () => {
   connection.capabilities = ["agents", "agent-scope"];
   connection.active_workspace_id = "workspace-a";
-  mocks.patch.mockResolvedValue({
-    data: { id: "a" },
-    response: { status: 200 },
+  let listed = agentFixture({ workspace_id: "workspace-a" });
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === "/backends"
+        ? { data: { backends: [{ id: "stub" }] } }
+        : { data: { items: [listed], next_cursor: null } },
+    ),
+  );
+  mocks.patch.mockImplementation((_path: string, options) => {
+    listed = { ...listed, ...options.body };
+    return Promise.resolve({ data: listed, response: { status: 200 } });
   });
-  mocks.post.mockResolvedValue({
-    data: { id: "a", archived: true },
-    response: { status: 200 },
+  mocks.post.mockImplementation(() => {
+    listed = { ...listed, archived: true };
+    return Promise.resolve({ data: listed, response: { status: 200 } });
   });
   renderAgents();
-  await screen.findByText("First");
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await openEdit("First");
   fireEvent.change(screen.getByLabelText("Name"), {
     target: { value: "Renamed" },
   });
@@ -1476,19 +1547,33 @@ it("sends changed edit fields as merge patch and archives after confirmation", a
       }),
     ),
   );
+  expect(
+    await screen.findByRole("heading", { level: 2, name: "Renamed" }),
+  ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Archive" }));
   expect(await screen.findByRole("dialog")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Archive",
+    }),
+  );
   await waitFor(() =>
     expect(mocks.post).toHaveBeenCalledWith("/agents/{agent_id}/archive", {
       params: { path: { agent_id: "a" } },
     }),
   );
+  expect(await screen.findByText("Archived", { selector: "p" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
 });
 
 it("clears an old explicit model when the backend changes", async () => {
   mocks.patch.mockResolvedValue({
-    data: { id: "a" },
+    data: agentFixture({
+      backend_id: "other",
+      model: null,
+      system_prompt: "prompt",
+    }),
     response: { status: 200 },
   });
   mocks.get.mockImplementation((path: string) =>
@@ -1521,8 +1606,7 @@ it("clears an old explicit model when the backend changes", async () => {
     ),
   );
   renderAgents();
-  await screen.findByText("First");
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await openEdit("First");
   fireEvent.change(screen.getByLabelText("Backend"), {
     target: { value: "other" },
   });
@@ -1538,7 +1622,7 @@ it("clears an old explicit model when the backend changes", async () => {
 it("cancels archive without mutation and keeps the row active after a failed archive", async () => {
   mocks.post.mockResolvedValue({ response: { status: 500 } });
   renderAgents();
-  await screen.findByText("First");
+  await selectAgent("First");
   fireEvent.click(screen.getByRole("button", { name: "Archive" }));
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(mocks.post).not.toHaveBeenCalled();
@@ -1553,11 +1637,16 @@ it("cancels archive without mutation and keeps the row active after a failed arc
 it("offers the system information opt-in only when the capability is advertised", async () => {
   connection.capabilities = ["agents", "agent-system-information"];
   mocks.post.mockResolvedValue({
-    data: { id: "new" },
+    data: agentFixture({ id: "new", name: "Created", max_steps: 100 }),
     response: { status: 201 },
   });
   mocks.patch.mockResolvedValue({
-    data: { id: "agent" },
+    data: agentFixture({
+      id: "agent",
+      name: "System agent",
+      max_steps: 10,
+      system_information_enabled: false,
+    }),
     response: { status: 200 },
   });
   renderAgents();
@@ -1603,8 +1692,7 @@ it("offers the system information opt-in only when the capability is advertised"
   );
   cleanup();
   renderAgents();
-  await screen.findByText("System agent");
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await openEdit("System agent");
   const saved = await screen.findByLabelText<HTMLInputElement>(
     /Read-only system inspection/,
   );
@@ -1623,7 +1711,7 @@ it("offers the system information opt-in only when the capability is advertised"
 
 it("omits the system information control and field without the capability", async () => {
   mocks.post.mockResolvedValue({
-    data: { id: "new" },
+    data: agentFixture({ id: "new", name: "Created", max_steps: 100 }),
     response: { status: 201 },
   });
   renderAgents();
@@ -1637,4 +1725,285 @@ it("omits the system information control and field without the capability", asyn
   expect(mocks.post.mock.calls[0][1].body).not.toHaveProperty(
     "system_information_enabled",
   );
+});
+
+it("distinguishes loading and an empty catalog", async () => {
+  let resolveAgents: ((value: unknown) => void) | undefined;
+  mocks.get.mockImplementation((path: string) =>
+    path === "/backends"
+      ? Promise.resolve({ data: { backends: [{ id: "stub" }] } })
+      : new Promise((resolve) => {
+          resolveAgents = resolve;
+        }),
+  );
+  renderAgents();
+  expect(screen.getByText("Loading agents…")).toBeTruthy();
+  resolveAgents?.({ data: { items: [], next_cursor: null } });
+  expect(await screen.findByText("No agents yet.")).toBeTruthy();
+  expect(
+    screen.queryByText("Select an agent from the list to see its settings."),
+  ).toBeNull();
+});
+
+it("filters loaded agents, preserves the selection, and reveals later matches", async () => {
+  mocks.get.mockImplementation((path: string, options) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    return Promise.resolve({
+      data: options?.params?.query?.cursor
+        ? {
+            items: [agentFixture({ id: "b", name: "Second" })],
+            next_cursor: null,
+          }
+        : {
+            items: [agentFixture({ id: "a", name: "First" })],
+            next_cursor: "next",
+          },
+    });
+  });
+  renderAgents();
+  expect(await screen.findByText("First")).toBeTruthy();
+  const filter = screen.getByLabelText("Filter agents");
+  fireEvent.change(filter, { target: { value: "second" } });
+  expect(screen.getByText(/No loaded agents match the filter/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  const second = await screen.findByRole("link", { name: /Second/ });
+  fireEvent.click(second);
+  expect(
+    await screen.findByRole("heading", { level: 2, name: "Second" }),
+  ).toBeTruthy();
+  expect(second.getAttribute("aria-current")).toBe("true");
+  fireEvent.change(filter, { target: { value: "first" } });
+  expect(screen.queryByRole("link", { name: /Second/ })).toBeNull();
+  expect(
+    screen.getByRole("heading", { level: 2, name: "Second" }),
+  ).toBeTruthy();
+  fireEvent.change(filter, { target: { value: "" } });
+  expect(
+    (await screen.findByRole("link", { name: /Second/ })).getAttribute(
+      "aria-current",
+    ),
+  ).toBe("true");
+});
+
+it("resolves a linked agent beyond the loaded pages", async () => {
+  mocks.get.mockImplementation((path: string, options) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/agents/{agent_id}")
+      return Promise.resolve({
+        data: agentFixture({ id: "b", name: "Second", backend_id: "other" }),
+      });
+    return Promise.resolve({
+      data: options?.params?.query?.cursor
+        ? {
+            items: [agentFixture({ id: "b", name: "Second" })],
+            next_cursor: null,
+          }
+        : {
+            items: [agentFixture({ id: "a", name: "First" })],
+            next_cursor: "next",
+          },
+    });
+  });
+  renderAgents("b");
+  expect(
+    await screen.findByRole("heading", { level: 2, name: "Second" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("link", { name: /Second/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  expect(
+    (await screen.findByRole("link", { name: /Second/ })).getAttribute(
+      "aria-current",
+    ),
+  ).toBe("true");
+});
+
+it("keeps the list usable when the selected agent is missing", async () => {
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/agents/{agent_id}")
+      return Promise.resolve({
+        data: undefined,
+        error: { title: "Not found", code: "agent_not_found" },
+        response: { status: 404 },
+      });
+    return Promise.resolve({
+      data: {
+        items: [agentFixture({ id: "a", name: "First" })],
+        next_cursor: null,
+      },
+    });
+  });
+  renderAgents("missing");
+  expect(await screen.findByText("Agent not found")).toBeTruthy();
+  expect(screen.getByRole("link", { name: /First/ })).toBeTruthy();
+});
+
+it("retries a failed agent detail read", async () => {
+  let failed = false;
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/agents/{agent_id}") {
+      if (!failed) {
+        failed = true;
+        return Promise.reject(new Error("offline"));
+      }
+      return Promise.resolve({
+        data: agentFixture({ id: "b", name: "Recovered" }),
+      });
+    }
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  renderAgents("b");
+  expect(await screen.findByText(/Could not load the agent/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(
+    await screen.findByRole("heading", { level: 2, name: "Recovered" }),
+  ).toBeTruthy();
+});
+
+it("hides an ineligible detail and shows it after a workspace change", async () => {
+  connection.capabilities = ["agents", "agent-scope"];
+  connection.active_workspace_id = "w1";
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/agents/{agent_id}")
+      return Promise.resolve({
+        data: agentFixture({
+          id: "b",
+          name: "Elsewhere",
+          workspace_id: "w2",
+        }),
+      });
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  renderAgents("b");
+  expect(await screen.findByText("Agent unavailable")).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Elsewhere" })).toBeNull();
+  cleanup();
+  connection.active_workspace_id = "w2";
+  renderAgents("b");
+  expect(
+    await screen.findByRole("heading", { level: 2, name: "Elsewhere" }),
+  ).toBeTruthy();
+});
+
+it("deduplicates an agent that appears on two loaded pages", async () => {
+  mocks.get.mockImplementation((path: string, options) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    return Promise.resolve({
+      data: options?.params?.query?.cursor
+        ? {
+            items: [
+              agentFixture({ id: "a", name: "Renamed" }),
+              agentFixture({ id: "b", name: "Second" }),
+            ],
+            next_cursor: null,
+          }
+        : {
+            items: [agentFixture({ id: "a", name: "First" })],
+            next_cursor: "next",
+          },
+    });
+  });
+  renderAgents();
+  expect(await screen.findByText("First")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  expect(await screen.findByText("Renamed")).toBeTruthy();
+  expect(screen.getAllByRole("link", { name: /Renamed/ })).toHaveLength(1);
+  expect(screen.queryByText("First")).toBeNull();
+  expect(screen.getByRole("link", { name: /Second/ })).toBeTruthy();
+});
+
+it("keeps loaded rows and retries after a later page fails", async () => {
+  let failed = false;
+  mocks.get.mockImplementation((path: string, options) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (!options?.params?.query?.cursor)
+      return Promise.resolve({
+        data: {
+          items: [agentFixture({ id: "a", name: "First" })],
+          next_cursor: "next",
+        },
+      });
+    if (!failed) {
+      failed = true;
+      return Promise.reject(new Error("offline"));
+    }
+    return Promise.resolve({
+      data: {
+        items: [agentFixture({ id: "b", name: "Second" })],
+        next_cursor: null,
+      },
+    });
+  });
+  renderAgents();
+  expect(await screen.findByText("First")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  expect(await screen.findByText(/Could not load agents/)).toBeTruthy();
+  expect(screen.getByText("First")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("Second")).toBeTruthy();
+});
+
+it("keeps a failed save draft in the detail pane", async () => {
+  mocks.patch.mockResolvedValue({
+    data: undefined,
+    error: { title: "Name conflict", code: "agent_name_conflict" },
+    response: { status: 409 },
+  });
+  renderAgents();
+  await openEdit("First");
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Draft name" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Name conflict")).toBeTruthy();
+  expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe(
+    "Draft name",
+  );
+});
+
+it("reconciles a created agent with the detail and loaded list", async () => {
+  let listed = [agentFixture()];
+  mocks.post.mockImplementation(() => {
+    const saved = agentFixture({ id: "new", name: "Created", max_steps: 100 });
+    listed = [...listed, saved];
+    return Promise.resolve({ data: saved, response: { status: 201 } });
+  });
+  mocks.get.mockImplementation((path: string) =>
+    path === "/backends"
+      ? Promise.resolve({ data: { backends: [{ id: "stub" }] } })
+      : path === "/agents/{agent_id}"
+        ? Promise.resolve({
+            data: agentFixture({
+              id: "new",
+              name: "Created",
+              max_steps: 100,
+            }),
+          })
+        : Promise.resolve({
+            data: { items: listed, next_cursor: null },
+          }),
+  );
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Created" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(
+    await screen.findByRole("heading", { level: 2, name: "Created" }),
+  ).toBeTruthy();
+  expect(
+    (await screen.findByRole("link", { name: /Created/ })).getAttribute(
+      "aria-current",
+    ),
+  ).toBe("true");
 });

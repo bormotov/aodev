@@ -1708,6 +1708,22 @@ details[open] > .transcript-disclosure .transcript-chevron {
   color: var(--muted);
   font-size: 0.85rem;
 }
+.agent-list-meta {
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.agent-list-status {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.agent-detail .kv {
+  margin: 0 0 var(--space-3);
+}
+.agent-detail-prompt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .integration-settings h2,
 .integration-settings p {
   margin: 0;

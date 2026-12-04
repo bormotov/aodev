@@ -150,6 +150,16 @@ export function App() {
     pushRoute(next);
     setRoute(next);
   };
+  const selectAgent = (agentId: string) => {
+    const next: Route = { name: "agent", agentId };
+    pushRoute(next);
+    setRoute(next);
+  };
+  const clearAgentSelection = () => {
+    const next: Route = { name: "agents" };
+    pushRoute(next);
+    setRoute(next);
+  };
   const signOut = () => {
     setAutoConnect(false);
     setAuthError("");
@@ -195,8 +205,16 @@ export function App() {
       );
       break;
     case "agents":
+    case "agent":
       content = connection.capabilities.includes("agents") ? (
-        <Agents connection={connection} onUnauthorized={unauthorized} />
+        <Agents
+          key={`${connection.baseUrl}:${connection.active_workspace_id ?? ""}`}
+          connection={connection}
+          onUnauthorized={unauthorized}
+          selectedId={route.name === "agent" ? route.agentId : undefined}
+          onSelect={selectAgent}
+          onClearSelection={clearAgentSelection}
+        />
       ) : (
         <Page title={ui.agents}>
           <p>{ui.agentsUnavailable}</p>

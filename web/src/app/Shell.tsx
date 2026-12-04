@@ -137,7 +137,11 @@ export function Shell({
           {agentsAvailable && (
             <a
               href={routeHref({ name: "agents" })}
-              aria-current={route?.name === "agents" ? "page" : undefined}
+              aria-current={
+                route?.name === "agents" || route?.name === "agent"
+                  ? "page"
+                  : undefined
+              }
             >
               {ui.agents}
             </a>

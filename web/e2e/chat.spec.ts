@@ -17,7 +17,9 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
 
   // Empty database: the landing route opens the new-chat composer form.
   const create = page.getByRole("button", { name: "Create", exact: true });
-  await page.getByLabel("Agent").selectOption(activeAgent.id);
+  await page
+    .getByRole("combobox", { name: "Agent" })
+    .selectOption(activeAgent.id);
   await expect(create).toBeEnabled();
   await create.click();
 
@@ -131,10 +133,15 @@ test("manages an agent and refreshes settings on existing sessions", async ({
   await page.getByLabel("System prompt").fill("original prompt");
   await page.getByLabel("Maximum steps").fill("3");
   await page.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByText(unique, { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { level: 2, name: unique }),
+  ).toBeVisible();
 
   await page.getByRole("link", { name: "New chat" }).click();
-  await page.getByLabel("Agent").selectOption({ label: unique });
+  await expect(page).toHaveURL(/#\/new$/);
+  await page
+    .getByRole("combobox", { name: "Agent" })
+    .selectOption({ label: unique });
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
   const oldUrl = page.url();
@@ -144,13 +151,13 @@ test("manages an agent and refreshes settings on existing sessions", async ({
   await page.keyboard.press("Escape");
 
   await page.getByRole("link", { name: "Agents" }).click();
-  const row = page.locator(".agent-row").filter({ hasText: unique });
-  await row.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("link", { name: new RegExp(unique) }).click();
+  await page.getByRole("button", { name: "Edit" }).click();
   await page.getByLabel("System prompt").fill("updated prompt");
   await page.getByLabel("Maximum steps").fill("5");
   await page.getByRole("button", { name: "Save" }).click();
   await page.getByRole("link", { name: "New chat" }).click();
-  await page.getByLabel("Agent").selectOption({ label: unique });
+  await expect(page).toHaveURL(/#\/new$/);
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await page.getByRole("button", { name: "More actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Details" }).click();
@@ -158,17 +165,14 @@ test("manages an agent and refreshes settings on existing sessions", async ({
   await page.keyboard.press("Escape");
 
   await page.getByRole("link", { name: "Agents" }).click();
+  await page.getByRole("link", { name: new RegExp(unique) }).click();
+  await page.getByRole("button", { name: "Archive", exact: true }).click();
   await page
-    .locator(".agent-row")
-    .filter({ hasText: unique })
-    .getByRole("button", { name: "Archive" })
-    .click();
-  await page
+    .getByRole("dialog")
     .getByRole("button", { name: "Archive", exact: true })
-    .last()
     .click();
   await expect(
-    page.locator(".agent-row").filter({ hasText: unique }),
+    page.getByRole("link", { name: new RegExp(unique) }),
   ).toContainText("Archived");
   await page.goto(oldUrl);
   await page.getByRole("button", { name: "More actions", exact: true }).click();
@@ -198,11 +202,14 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   await page.getByLabel(new RegExp(name)).check();
   await page.getByRole("button", { name: "Save" }).click();
   await expect(
-    page.getByText(`Attached ${name}`, { exact: true }),
+    page.getByRole("heading", { level: 2, name: `Attached ${name}` }),
   ).toBeVisible();
 
   await page.getByRole("link", { name: "New chat" }).click();
-  await page.getByLabel("Agent").selectOption({ label: `Attached ${name}` });
+  await expect(page).toHaveURL(/#\/new$/);
+  await page
+    .getByRole("combobox", { name: "Agent" })
+    .selectOption({ label: `Attached ${name}` });
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
   const originalUrl = page.url();
@@ -239,10 +246,10 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   await page.keyboard.press("Escape");
 
   await page.getByRole("link", { name: "Agents" }).click();
-  const agentRow = page
-    .locator(".agent-row")
-    .filter({ hasText: `Attached ${name}` });
-  await agentRow.getByRole("button", { name: "Edit" }).click();
+  await page
+    .getByRole("link", { name: new RegExp(`Attached ${name}`) })
+    .click();
+  await page.getByRole("button", { name: "Edit" }).click();
   await page.getByLabel(new RegExp(name)).uncheck();
   await page.getByRole("button", { name: "Save" }).click();
   await page.getByRole("link", { name: "Skills" }).click();

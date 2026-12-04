@@ -13,6 +13,7 @@ export type Route =
   | { name: "new" }
   | { name: "session"; sessionId: string }
   | { name: "agents" }
+  | { name: "agent"; agentId: string }
   | { name: "skills" }
   | { name: "projects" }
   | { name: "change-plans" }
@@ -46,6 +47,11 @@ function sessionRoute(path: string): Route | null {
   return id === null ? null : { name: "session", sessionId: id };
 }
 
+function agentRoute(path: string): Route | null {
+  const id = idAfter(path, "/agents/");
+  return id === null ? null : { name: "agent", agentId: id };
+}
+
 function backendRoute(path: string): Route | null {
   const id = idAfter(path, "/system/backends/");
   return id === null ? null : { name: "backend", backendId: id };
@@ -77,6 +83,7 @@ export const ROUTE_TABLE: readonly RouteDefinition[] = [
     name: "agents",
     match: (path) => (path === "/agents" ? { name: "agents" } : null),
   },
+  { name: "agent", match: agentRoute },
   {
     name: "skills",
     match: (path) => (path === "/skills" ? { name: "skills" } : null),
@@ -149,6 +156,8 @@ export function routeHref(route: Route): string {
       return `#/sessions/${encodeURIComponent(route.sessionId)}`;
     case "agents":
       return "#/agents";
+    case "agent":
+      return `#/agents/${encodeURIComponent(route.agentId)}`;
     case "skills":
       return "#/skills";
     case "projects":

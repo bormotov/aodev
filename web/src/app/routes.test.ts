@@ -9,6 +9,8 @@ it.each([
   ["#/sessions/", { name: "landing" }],
   ["#/new", { name: "new" }],
   ["#/agents", { name: "agents" }],
+  ["#/agents/writer", { name: "agent", agentId: "writer" }],
+  ["#/agents/writer-1", { name: "agent", agentId: "writer-1" }],
   ["#/skills", { name: "skills" }],
   ["#/projects", { name: "projects" }],
   ["#/change-plans", { name: "change-plans" }],
@@ -30,6 +32,8 @@ it.each([
   "#/sessions/a/b",
   "#/sessions/%E0%A4%A",
   "#/sessions/not%20an%20id",
+  "#/agents/a/b",
+  "#/agents/not%20an%20id",
   "#/system/backends/",
   "#/system/backends/a/b",
   "#/system/integrations/",
@@ -49,6 +53,7 @@ it("keeps the route table and href builder in sync", () => {
       "new",
       "session",
       "agents",
+      "agent",
       "skills",
       "projects",
       "change-plans",
@@ -65,6 +70,7 @@ it.each([
   [{ name: "landing" } as const, "#/"],
   [{ name: "new" } as const, "#/new"],
   [{ name: "agents" } as const, "#/agents"],
+  [{ name: "agent", agentId: "writer" } as const, "#/agents/writer"],
   [{ name: "skills" } as const, "#/skills"],
   [{ name: "change-plans" } as const, "#/change-plans"],
   [{ name: "change-plan", planId: "plan-1" } as const, "#/change-plans/plan-1"],
@@ -93,11 +99,13 @@ it("round-trips every canonical href", () => {
         ? ({ name: "session", sessionId: "s-1" } as const)
         : definition.name === "backend"
           ? ({ name: "backend", backendId: "b-1" } as const)
-          : definition.name === "integration"
-            ? ({ name: "integration", integrationId: "i-1" } as const)
-            : definition.name === "change-plan"
-              ? ({ name: "change-plan", planId: "plan-1" } as const)
-              : ({ name: definition.name } as const);
+          : definition.name === "agent"
+            ? ({ name: "agent", agentId: "a-1" } as const)
+            : definition.name === "integration"
+              ? ({ name: "integration", integrationId: "i-1" } as const)
+              : definition.name === "change-plan"
+                ? ({ name: "change-plan", planId: "plan-1" } as const)
+                : ({ name: definition.name } as const);
     expect(resolveRoute(routeHref(sample))).toEqual(sample);
   }
 });

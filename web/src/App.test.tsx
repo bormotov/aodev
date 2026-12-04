@@ -77,7 +77,9 @@ vi.mock("./features/sessions/NewChat", () => ({
   ),
 }));
 vi.mock("./features/agents/Agents", () => ({
-  Agents: () => <h1>Agents page</h1>,
+  Agents: ({ selectedId }: { selectedId?: string }) => (
+    <h1>{selectedId ? `Agent ${selectedId}` : "Agents page"}</h1>
+  ),
 }));
 vi.mock("./features/skills/Skills", () => ({
   Skills: () => <h1>Skills page</h1>,
@@ -218,6 +220,38 @@ it("opens a direct Agents route inside the shell when the capability is present"
       .querySelector('a[href="#/agents"]')
       ?.getAttribute("aria-current"),
   ).toBe("page");
+});
+
+it("opens a direct agent detail route inside the shell when the capability is present", async () => {
+  window.history.replaceState(null, "", "/#/agents/writer");
+  mocks.capabilities = ["agents"];
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(
+    await screen.findByRole("heading", { name: "Agent writer" }),
+  ).toBeTruthy();
+  expect(
+    screen
+      .getByRole("navigation", { name: "Primary navigation" })
+      .querySelector('a[href="#/agents"]')
+      ?.getAttribute("aria-current"),
+  ).toBe("page");
+});
+
+it("keeps an agent detail route unavailable without issuing agent requests", async () => {
+  window.history.replaceState(null, "", "/#/agents/writer");
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(
+    await screen.findByText(
+      "Agent management and new chat are unavailable on this server.",
+    ),
+  ).toBeTruthy();
+  expect(mocks.get).not.toHaveBeenCalledWith("/agents", expect.anything());
+  expect(mocks.get).not.toHaveBeenCalledWith(
+    "/agents/{agent_id}",
+    expect.anything(),
+  );
 });
 
 it("keeps the Skills route unavailable without issuing Skill requests", async () => {
