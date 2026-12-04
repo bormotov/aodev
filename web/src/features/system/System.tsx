@@ -25,11 +25,13 @@ export function System({
   connection,
   section,
   backendId,
+  integrationId,
   onUnauthorized,
 }: {
   connection: ConnectionInfo;
   section?: string;
   backendId?: string;
+  integrationId?: string;
   onUnauthorized?: () => void;
 }) {
   const api = useMemo(
@@ -56,9 +58,11 @@ export function System({
   const [error, setError] = useState("");
   const [requestedSection, setRequestedSection] = useState(section);
   const [selectedBackend, setSelectedBackend] = useState(backendId);
+  const [selectedIntegration, setSelectedIntegration] = useState(integrationId);
   const lastHash = useRef(window.location.hash);
   useEffect(() => setRequestedSection(section), [section]);
   useEffect(() => setSelectedBackend(backendId), [backendId]);
+  useEffect(() => setSelectedIntegration(integrationId), [integrationId]);
   useEffect(() => {
     const onHashChange = () => {
       if (window.location.hash === lastHash.current) return;
@@ -67,9 +71,15 @@ export function System({
       if (route.name === "system") {
         setRequestedSection(route.section);
         setSelectedBackend(undefined);
+        setSelectedIntegration(undefined);
       } else if (route.name === "backend") {
         setRequestedSection("backends");
         setSelectedBackend(route.backendId);
+        setSelectedIntegration(undefined);
+      } else if (route.name === "integration") {
+        setRequestedSection("integrations");
+        setSelectedBackend(undefined);
+        setSelectedIntegration(route.integrationId);
       }
     };
     window.addEventListener("hashchange", onHashChange);
@@ -79,6 +89,11 @@ export function System({
     setSelectedBackend(id);
     lastHash.current = routeHref({ name: "backend", backendId: id });
     pushRoute({ name: "backend", backendId: id });
+  }, []);
+  const selectIntegration = useCallback((id: string) => {
+    setSelectedIntegration(id);
+    lastHash.current = routeHref({ name: "integration", integrationId: id });
+    pushRoute({ name: "integration", integrationId: id });
   }, []);
 
   const load = useCallback(async () => {
@@ -297,6 +312,7 @@ export function System({
                 const next = tab.key === "system" ? undefined : tab.key;
                 setRequestedSection(next);
                 setSelectedBackend(undefined);
+                setSelectedIntegration(undefined);
                 lastHash.current = routeHref({ name: "system", section: next });
                 pushRoute({ name: "system", section: next });
               }}
@@ -458,6 +474,8 @@ export function System({
             <IntegrationsEditor
               connection={connection}
               onUnauthorized={onUnauthorized ?? (() => {})}
+              selectedId={selectedIntegration}
+              onSelect={selectIntegration}
             />
           )}
           {selectedKey === "memory" &&

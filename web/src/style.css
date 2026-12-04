@@ -1704,6 +1704,10 @@ details[open] > .transcript-disclosure .transcript-chevron {
   padding-bottom: 1rem;
   border-bottom: 1px solid var(--border);
 }
+.integration-list-status {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
 .integration-settings h2,
 .integration-settings p {
   margin: 0;

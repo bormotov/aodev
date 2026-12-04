@@ -1,13 +1,13 @@
 import { type CSSProperties, type ReactNode, useRef, useState } from "react";
 import { text as ui } from "../../strings";
 
-const WIDTH_STORAGE_KEY = "aodev.backendListWidth";
+const DEFAULT_WIDTH_STORAGE_KEY = "aodev.backendListWidth";
 const MIN_WIDTH_PX = 120;
 const MAX_WIDTH_PX = 448;
 
-function storedWidth(): number | null {
+function storedWidth(storageKey: string): number | null {
   try {
-    const raw = window.localStorage.getItem(WIDTH_STORAGE_KEY);
+    const raw = window.localStorage.getItem(storageKey);
     const value = raw === null ? Number.NaN : Number(raw);
     return Number.isFinite(value) &&
       value >= MIN_WIDTH_PX &&
@@ -19,30 +19,35 @@ function storedWidth(): number | null {
   }
 }
 
-function persistWidth(value: number | null) {
+function persistWidth(storageKey: string, value: number | null) {
   try {
-    if (value === null) window.localStorage.removeItem(WIDTH_STORAGE_KEY);
-    else
-      window.localStorage.setItem(WIDTH_STORAGE_KEY, String(Math.round(value)));
+    if (value === null) window.localStorage.removeItem(storageKey);
+    else window.localStorage.setItem(storageKey, String(Math.round(value)));
   } catch {
     // Storage may be unavailable; the width still applies for this session.
   }
 }
 
 /**
- * Two-pane layout for the Backends tab: the list pane sizes itself to its
- * content by default and a separator lets the user drag or keyboard-adjust
- * the split. The choice is remembered per browser; Home or a double-click
- * restores the content-driven width.
+ * Two-pane layout for a catalog tab: the list pane sizes itself to its content
+ * by default and a separator lets the user drag or keyboard-adjust the split.
+ * The choice is remembered per browser under `storageKey`; Home or a
+ * double-click restores the content-driven width.
  */
 export function BackendsLayout({
   list,
   children,
+  storageKey = DEFAULT_WIDTH_STORAGE_KEY,
+  resizeLabel = ui.resizeBackendList,
 }: {
   list: ReactNode;
   children: ReactNode;
+  storageKey?: string;
+  resizeLabel?: string;
 }) {
-  const [width, setWidth] = useState<number | null>(storedWidth);
+  const [width, setWidth] = useState<number | null>(() =>
+    storedWidth(storageKey),
+  );
   const layoutRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<number | null>(null);
 
@@ -58,7 +63,7 @@ export function BackendsLayout({
 
   const commit = (value: number | null) => {
     setWidth(value);
-    persistWidth(value);
+    persistWidth(storageKey, value);
   };
 
   const style =
@@ -72,8 +77,8 @@ export function BackendsLayout({
       <hr
         className="backend-list-resizer"
         aria-orientation="vertical"
-        aria-label={ui.resizeBackendList}
-        title={ui.resizeBackendList}
+        aria-label={resizeLabel}
+        title={resizeLabel}
         aria-valuemin={MIN_WIDTH_PX}
         aria-valuemax={MAX_WIDTH_PX}
         aria-valuenow={width === null ? undefined : Math.round(width)}

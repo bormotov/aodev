@@ -20,6 +20,7 @@ export type Route =
   | { name: "integrations" }
   | { name: "system"; section?: string }
   | { name: "backend"; backendId: string }
+  | { name: "integration"; integrationId: string }
   | { name: "not-found"; path: string };
 
 interface RouteDefinition {
@@ -48,6 +49,11 @@ function sessionRoute(path: string): Route | null {
 function backendRoute(path: string): Route | null {
   const id = idAfter(path, "/system/backends/");
   return id === null ? null : { name: "backend", backendId: id };
+}
+
+function integrationRoute(path: string): Route | null {
+  const id = idAfter(path, "/system/integrations/");
+  return id === null ? null : { name: "integration", integrationId: id };
 }
 
 /** Routes in resolution order; the first match wins. */
@@ -101,6 +107,7 @@ export const ROUTE_TABLE: readonly RouteDefinition[] = [
     match: (path) => (path === "/system" ? { name: "system" } : null),
   },
   { name: "backend", match: backendRoute },
+  { name: "integration", match: integrationRoute },
 ];
 
 function normalize(hash: string): string {
@@ -158,6 +165,8 @@ export function routeHref(route: Route): string {
         : "#/system";
     case "backend":
       return `#/system/backends/${encodeURIComponent(route.backendId)}`;
+    case "integration":
+      return `#/system/integrations/${encodeURIComponent(route.integrationId)}`;
     case "not-found":
       return "#/";
   }

@@ -346,6 +346,61 @@ it("falls back to the default System tab without an integrations request when un
   expect(mocks.get).not.toHaveBeenCalledWith("/integrations");
 });
 
+it("opens an integration detail route inside the System Integrations tab", async () => {
+  window.history.replaceState(null, "", "/#/system/integrations/exa");
+  mocks.capabilities = ["integrations"];
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: {
+          implementation: "test",
+          version: "1",
+          capabilities: mocks.capabilities,
+        },
+        response: { status: 200 },
+      };
+    if (path === "/backends")
+      return { data: { backends: [] }, response: { status: 200 } };
+    if (path === "/integrations")
+      return {
+        data: [
+          {
+            id: "exa",
+            name: "Exa",
+            endpoint: "https://api.exa.ai",
+            skill_id: null,
+            skill_body: null,
+            has_api_key: true,
+            status: "ready",
+          },
+        ],
+        response: { status: 200 },
+      };
+    if (path === "/sessions")
+      return { data: { items: [] }, response: { status: 200 } };
+    return { data: undefined, response: { status: 200 } };
+  });
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(await screen.findByRole("heading", { name: "Exa" })).toBeTruthy();
+  expect(window.location.hash).toBe("#/system/integrations/exa");
+  expect(
+    screen
+      .getByRole("tab", { name: /Integrations/ })
+      .getAttribute("aria-selected"),
+  ).toBe("true");
+  expect(
+    screen.getByRole("link", { name: /Exa/ }).getAttribute("aria-current"),
+  ).toBe("true");
+});
+
+it("treats a malformed integration detail id as an unknown route", async () => {
+  window.history.replaceState(null, "", "/#/system/integrations/not%20an%20id");
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(await screen.findByText("Page not found")).toBeTruthy();
+});
+
 it("keeps new chat usable with a retry banner when the lookup fails", async () => {
   mocks.get
     .mockResolvedValueOnce({ data: undefined, response: { status: 500 } })

@@ -268,6 +268,16 @@ export function App() {
         />
       );
       break;
+    case "integration":
+      content = (
+        <System
+          connection={connection}
+          section="integrations"
+          integrationId={route.integrationId}
+          onUnauthorized={unauthorized}
+        />
+      );
+      break;
     case "landing":
       content =
         landingStatus === "failed" ? (

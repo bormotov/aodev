@@ -36,7 +36,11 @@ const connection = {
   capabilities: ["sessions"],
 };
 
-function renderSystem(section?: string, backendId?: string) {
+function renderSystem(
+  section?: string,
+  backendId?: string,
+  integrationId?: string,
+) {
   return render(
     <QueryClientProvider
       client={
@@ -45,7 +49,12 @@ function renderSystem(section?: string, backendId?: string) {
         })
       }
     >
-      <System connection={connection} section={section} backendId={backendId} />
+      <System
+        connection={connection}
+        section={section}
+        backendId={backendId}
+        integrationId={integrationId}
+      />
     </QueryClientProvider>,
   );
 }
@@ -629,6 +638,94 @@ it("shows Integrations without system configuration support", async () => {
       .getAttribute("aria-selected"),
   ).toBe("true");
   expect(mocks.get).not.toHaveBeenCalledWith("/system/config");
+});
+
+const integrationCatalog = [
+  {
+    id: "exa",
+    name: "Exa",
+    endpoint: "https://api.exa.ai",
+    skill_id: null,
+    skill_body: null,
+    has_api_key: true,
+    status: "ready" as const,
+  },
+  {
+    id: "tavily",
+    name: "Tavily",
+    endpoint: "https://api.tavily.com",
+    skill_id: null,
+    skill_body: null,
+    has_api_key: false,
+    status: "needs_api_key" as const,
+  },
+];
+
+function mockIntegrationSystem(capabilities: string[]) {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info")
+      return {
+        data: { implementation: "test", version: "1.0", capabilities },
+      };
+    if (path === "/backends") return { data: { backends: [] } };
+    if (path === "/integrations") return { data: integrationCatalog };
+    if (path === "/system/config")
+      return configResponse({ managed_path: null, options: [] });
+    return { data: undefined };
+  });
+}
+
+it.each([
+  ["with", ["sessions", "system-configuration", "integrations"]],
+  ["without", ["sessions", "integrations"]],
+])("opens an addressed integration detail %s system configuration support", async (_label, capabilities) => {
+  mockIntegrationSystem(capabilities);
+  renderSystem("integrations", undefined, "exa");
+  expect(await screen.findByRole("heading", { name: "Exa" })).toBeTruthy();
+  expect(
+    screen
+      .getByRole("tab", { name: /Integrations/ })
+      .getAttribute("aria-selected"),
+  ).toBe("true");
+  expect(
+    screen.getByRole("link", { name: /Exa/ }).getAttribute("aria-current"),
+  ).toBe("true");
+  expect(
+    screen.getByRole("link", { name: /Tavily/ }).getAttribute("aria-current"),
+  ).toBeNull();
+  expect(mocks.get).toHaveBeenCalledWith("/integrations");
+});
+
+it("explains an unknown integration id and keeps the catalog usable", async () => {
+  mockIntegrationSystem(["sessions", "integrations"]);
+  renderSystem("integrations", undefined, "ghost");
+  expect(
+    await screen.findByRole("heading", { name: "Integration not found" }),
+  ).toBeTruthy();
+  expect(screen.getByText(/not in the catalog/)).toBeTruthy();
+  expect(
+    screen
+      .getByRole("tab", { name: /Integrations/ })
+      .getAttribute("aria-selected"),
+  ).toBe("true");
+  expect(screen.getByRole("link", { name: /Exa/ })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("link", { name: /Exa/ }));
+  expect(window.location.hash).toBe("#/system/integrations/exa");
+  expect(await screen.findByRole("heading", { name: "Exa" })).toBeTruthy();
+});
+
+it("resizes the integration list with a preference separate from backends", async () => {
+  window.localStorage.removeItem("aodev.backendListWidth");
+  window.localStorage.removeItem("aodev.integrationListWidth");
+  mockIntegrationSystem(["sessions", "integrations"]);
+  renderSystem("integrations");
+  const resizer = await screen.findByRole("separator", {
+    name: "Resize integration list",
+  });
+  fireEvent.keyDown(resizer, { key: "ArrowRight" });
+  expect(window.localStorage.getItem("aodev.integrationListWidth")).toBe("120");
+  expect(window.localStorage.getItem("aodev.backendListWidth")).toBeNull();
 });
 
 it("shows Memory settings without Memory API requests when only configured", async () => {

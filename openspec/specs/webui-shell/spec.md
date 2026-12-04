@@ -118,7 +118,7 @@ A non-authentication failure of the landing lookup SHALL open the new-chat page 
 - **THEN** New chat remains usable when the server supports agents and retry repeats the lookup
 
 ### Requirement: Hash routes
-The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `#/projects`, `#/system`, `#/system#<tab>` and `#/system/backends/<id>` through a shared route table as well as `#/change-plans` and `#/change-plans/<id>`, and render unknown routes inside the authenticated shell. Reloading a route SHALL retain that destination. The legacy `#/integrations` route SHALL replace its history entry with `#/system#integrations`. A System route with an unknown or unavailable tab SHALL display the default System tab.
+The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `#/projects`, `#/system`, `#/system#<tab>`, `#/system/backends/<id>` and `#/system/integrations/<id>` through a shared route table as well as `#/change-plans` and `#/change-plans/<id>`, and render unknown routes inside the authenticated shell. Reloading a route SHALL retain that destination. The legacy `#/integrations` route SHALL replace its history entry with `#/system#integrations`. A System route with an unknown or unavailable tab SHALL display the default System tab.
 
 #### Scenario: Unknown route
 - **WHEN** an authenticated user opens an unrecognized hash route
@@ -159,6 +159,11 @@ The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `
 - **WHEN** an authenticated user opens or reloads `#/change-plans/<id>`
 - **THEN** a supporting server's applied plan detail or its error state opens inside the shell
 - **AND** on a server without enhanced plan review the shell shows an unavailable state and issues no plan request
+
+#### Scenario: Navigate between integration details
+- **WHEN** an authenticated operator on a supporting server selects Exa from the Integrations list and then selects Tavily
+- **THEN** the address follows each selection as `#/system/integrations/<id>`
+- **AND** Back restores Exa, Forward restores Tavily, and reloading either detail URL opens System → Integrations with the addressed entry selected
 
 ### Requirement: Filter the session sidebar by project
 

@@ -42,6 +42,7 @@ const info = {
     "skill-references",
     "system-configuration",
     "system-configuration-write",
+    "integrations",
   ],
   active_workspace_id: "workspace-main",
 };
@@ -205,6 +206,29 @@ const backendDetail = {
   model: "stub-1",
   supports_model_catalog: false,
 };
+// Built-in integration catalog: one configured entry and one awaiting a key so
+// the list and detail subjects review both status treatments.
+const integrationCatalogue = [
+  {
+    id: "exa",
+    name: "Exa",
+    endpoint: "https://api.exa.ai",
+    skill_id: null,
+    skill_body:
+      "# Research with Exa\n\nSearch the web for current sources.\n\n- Prefer primary sources.\n- Cite the URL for every claim.\n",
+    has_api_key: true,
+    status: "ready",
+  },
+  {
+    id: "tavily",
+    name: "Tavily",
+    endpoint: "https://api.tavily.com",
+    skill_id: null,
+    skill_body: null,
+    has_api_key: false,
+    status: "needs_api_key",
+  },
+];
 // Effective configuration snapshot: staged values, override sources and one
 // configured-disabled backend so the list and detail subjects review the
 // pending, badge and disabled states.
@@ -272,6 +296,9 @@ function fixtures(url) {
   if (path === "/v1/info") return info;
   if (path === "/v1/backends") return backends;
   if (path === "/v1/backends/conformance") return backendDetail;
+  if (path === "/v1/integrations") return integrationCatalogue;
+  if (path === "/v1/integrations/exa") return integrationCatalogue[0];
+  if (path === "/v1/integrations/tavily") return integrationCatalogue[1];
   if (path === "/v1/system/config") return systemConfig;
   if (path === "/v1/system/config/sources") return configSources;
   if (path === "/v1/skills") return { items: [skill], next_cursor: null };
@@ -349,6 +376,32 @@ const SUBJECTS = [
     hash: "#/system/backends/conformance",
     waitSelector: ".backend-detail-pane",
     viewport: { width: 1280, height: 1400 },
+  },
+  {
+    name: "system-integrations",
+    hash: "#/system#integrations",
+    waitSelector: ".backend-list",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "system-integration-detail",
+    hash: "#/system/integrations/exa",
+    waitSelector: ".integration-settings",
+    viewport: { width: 1280, height: 1000 },
+  },
+  {
+    name: "system-integrations-narrow",
+    hash: "#/system#integrations",
+    waitSelector: ".backend-list",
+    viewport: { width: 600, height: 800 },
+    fullPage: true,
+  },
+  {
+    name: "system-integration-detail-narrow",
+    hash: "#/system/integrations/exa",
+    waitSelector: ".integration-settings",
+    viewport: { width: 600, height: 800 },
+    fullPage: true,
   },
   {
     name: "skills",

@@ -110,6 +110,16 @@ export const text = {
     "Integration management is unavailable on this server.",
   loadingIntegrations: "Loading integrations…",
   integrationsLoadError: "Could not load integrations.",
+  noIntegrations: "No integrations are available.",
+  integrationsSelectPrompt:
+    "Select an integration from the list to see its settings.",
+  integrationNotFound: "Integration not found",
+  integrationNotInList:
+    "This integration is not in the catalog. Choose an integration from the list instead.",
+  filterIntegrations: "Filter integrations",
+  integrationsFilterEmpty: "No integrations match the filter.",
+  integrationsListHeading: "Available integrations",
+  resizeIntegrationList: "Resize integration list",
   integrationEndpoint: "Endpoint",
   integrationSkill: "Instructions (Markdown)",
   integrationApiKey: "API key",
