@@ -128,7 +128,33 @@ class CreateWriteBackend:
     async def aclose(self) -> None: ...
 
 
-def _build_app(tmp_path, backend):
+class MissingWriteBackend:
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def stream(self, request):
+        self.calls += 1
+        if self.calls == 1:
+            yield ToolCallChunk(
+                ToolCall(
+                    id="write-missing-call-1",
+                    name="write",
+                    arguments={"path": "project/proposal.md", "text": "Drafted proposal\n"},
+                )
+            )
+        else:
+            yield TextDelta("proposal saved")
+        yield Done()
+
+    async def check(self, load: bool = False) -> BackendStatus:
+        return BackendStatus(ok=True, detail="ready")
+
+    async def aclose(self) -> None: ...
+
+
+def _build_app(tmp_path, backend, *, write_enabled=False):
     (tmp_path / "notes.txt").write_text("alpha beta gamma\n", encoding="utf-8")
     store = InMemorySessionStore()
     app = create_app(
@@ -138,9 +164,12 @@ def _build_app(tmp_path, backend):
         store=store,
         turn_store=store,
         tools=None,
-        inventory_tools=build_tools(backend, tmp_path, edit_enabled=True),
+        inventory_tools=build_tools(
+            backend, tmp_path, edit_enabled=True, write_enabled=write_enabled
+        ),
         workspace_root=tmp_path,
         edit_enabled=True,
+        write_enabled=write_enabled,
         memory_obj=StubMemory(),
         config_snapshot=capture_config_snapshot(None),
         clock=SystemClock(),
@@ -258,6 +287,40 @@ def test_edit_tool_call_round_trip_over_http(tmp_path) -> None:
         assert messages[2]["author"]["id"]
         # The event and the stored message agree on the author.
         assert returned["message"]["author"] == messages[2]["author"]
+
+
+def test_write_missing_project_file_round_trip_over_http(tmp_path) -> None:
+    (tmp_path / "project").mkdir()
+    backend = MissingWriteBackend()
+    app = _build_app(tmp_path, backend, write_enabled=True)
+
+    with TestClient(app) as client:
+        inventory = client.get("/v1/inventory")
+        assert inventory.status_code == 200, inventory.text
+        tools = {tool["name"]: tool for tool in inventory.json()["tools"]}
+        assert tools["write"]["availability"] == "available"
+
+        session_id = _create_session(client)
+        response = client.post(
+            f"/v1/sessions/{session_id}/turns", json={"text": "write the proposal"}
+        )
+        assert response.status_code == 202, response.text
+        turn_id = response.json()["id"]
+        assert _wait_for_terminal(client, session_id, turn_id) == "finished"
+
+        with client.stream(
+            "GET",
+            f"/v1/sessions/{session_id}/turns/{turn_id}/events",
+            headers={"Accept": "text/event-stream"},
+        ) as response:
+            events = _parse_sse_events("\n".join(response.iter_lines()))
+        returned = next(event for event in events if event["type"] == "tool.returned")
+        assert returned["tool_call_id"] == "write-missing-call-1"
+        assert (tmp_path / "project/proposal.md").read_text() == "Drafted proposal\n"
+        assert events[-1]["type"] == "turn.finished"
+        assert "proposal saved" in "".join(
+            event.get("text", "") for event in events if event["type"] == "model.delta"
+        )
 
 
 def test_create_and_write_round_trip_over_http(tmp_path) -> None:

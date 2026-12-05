@@ -153,9 +153,12 @@ shutdown_grace_seconds = 10
 # of edit_enabled and exec_enabled, defaults to false, and requires a valid
 # [workspace] root. Tool mode `none` and the conformance profile never receive
 # these tools. `create` takes a workspace-relative `path` and optional UTF-8
-# `text` (default empty); its parent directory must already exist and the
-# destination must be unused. `write` takes `path`, UTF-8 `text`, and optional
-# `mode` (`append`, the default, or `overwrite`) for an existing UTF-8 file.
+# `text` (default empty); it creates missing parent directories and requires
+# the destination to be unused. `write` takes `path`, required UTF-8 `text`,
+# and optional `mode` (`append`, the default, or `overwrite`). On an absent
+# target either mode creates a file containing exactly `text`; missing parent
+# directories are created. On an existing UTF-8 file, append adds bytes at EOF
+# and overwrite replaces all contents.
 # Sources and resulting files are limited to 8 MiB. Both tools reject absolute
 # paths, traversal outside the root, and symlinks. Creation needs write
 # permission on the parent directory; writing stages an atomic replacement and

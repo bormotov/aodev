@@ -38,6 +38,8 @@ def test_tool_schemas_and_defaults(tmp_path: Path) -> None:
     assert write.spec.parameters["required"] == ["path", "text"]
     assert write.spec.parameters["properties"]["mode"]["default"] == "append"
     assert write.spec.parameters["properties"]["mode"]["enum"] == ["append", "overwrite"]
+    assert "missing parent directories" in write.spec.description
+    assert "create a utf-8 file" in write.spec.description.lower()
     assert create.spec.parameters["additionalProperties"] is False
     assert write.spec.parameters["additionalProperties"] is False
 
@@ -155,11 +157,30 @@ async def test_write_appends_exact_bytes_overwrites_and_clears(tmp_path: Path) -
     assert target.read_bytes() == b""
 
 
-async def test_write_rejects_missing_nonregular_and_invalid_utf8(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["append", "overwrite"])
+async def test_write_creates_missing_file_and_parents_with_exact_bytes(
+    tmp_path: Path, mode: str
+) -> None:
+    _, _, write = build(tmp_path)
+    text = "Привет\r\n世界"
+    kwargs = {"mode": mode} if mode == "overwrite" else {}
+    result = await invoke(write, path="notes/2026/proposal.md", text=text, **kwargs)
+    assert result.content == "wrote notes/2026/proposal.md"
+    assert (tmp_path / "notes/2026/proposal.md").read_bytes() == text.encode("utf-8")
+
+
+async def test_write_creates_empty_file(tmp_path: Path) -> None:
+    _, _, write = build(tmp_path)
+    await invoke(write, path="empty.txt", text="")
+    assert (tmp_path / "empty.txt").is_file()
+    assert (tmp_path / "empty.txt").read_bytes() == b""
+
+
+async def test_write_rejects_nonregular_and_invalid_utf8(tmp_path: Path) -> None:
     (tmp_path / "dir").mkdir()
     (tmp_path / "binary").write_bytes(b"\xff")
     _, _, write = build(tmp_path)
-    for path in ("missing", "dir", "binary"):
+    for path in ("dir", "binary"):
         with pytest.raises(WorkspaceError):
             await invoke(write, path=path, text="x")
     assert (tmp_path / "binary").read_bytes() == b"\xff"
@@ -253,3 +274,58 @@ async def test_staging_failure_and_cancellation_leave_no_partial_files(
     assert not (tmp_path / "cancelled").exists()
     assert target.read_text() == "original"
     assert not any(name.startswith(staged) for name in os.listdir(tmp_path))
+
+
+async def test_write_staging_failure_and_cancellation_leave_target_absent(
+    tmp_path: Path, monkeypatch
+) -> None:
+    workspace, _, write = build(tmp_path)
+
+    def fail_write(fd: int, data: bytes) -> None:
+        os.write(fd, data[:2])
+        raise OSError("staging failure")
+
+    monkeypatch.setattr(workspace_module, "_write_all", fail_write)
+    with pytest.raises(WorkspaceError):
+        await invoke(write, path="nested/new.txt", text="partial")
+    assert not (tmp_path / "nested/new.txt").exists()
+    assert not any(name.startswith(".aodev-create-") for name in os.listdir(tmp_path / "nested"))
+
+    monkeypatch.undo()
+    cancelled = threading.Event()
+    cancelled.set()
+    with pytest.raises(WorkspaceError, match="cancelled before commit"):
+        await asyncio.to_thread(
+            workspace.write_file, "nested/cancelled.txt", "text", "append", cancelled
+        )
+    assert not (tmp_path / "nested/cancelled.txt").exists()
+    assert not any(name.startswith(".aodev-create-") for name in os.listdir(tmp_path / "nested"))
+
+
+async def test_write_creation_conflict_preserves_external_file(tmp_path: Path, monkeypatch) -> None:
+    _, _, write = build(tmp_path)
+    real_link = os.link
+
+    def claim_then_link(src, dst, **kwargs):
+        leaf = dst
+        parent_fd = kwargs["dst_dir_fd"]
+        external_fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent_fd)
+        os.write(external_fd, b"external")
+        os.close(external_fd)
+        return real_link(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "link", claim_then_link)
+    with pytest.raises(WorkspaceError):
+        await invoke(write, path="claimed.txt", text="ours")
+    assert (tmp_path / "claimed.txt").read_bytes() == b"external"
+    assert not any(name.startswith(".aodev-create-") for name in os.listdir(tmp_path))
+
+
+async def test_two_appends_create_same_missing_file_serially(tmp_path: Path) -> None:
+    _, _, write = build(tmp_path)
+    results = await asyncio.gather(
+        invoke(write, path="new.txt", text="A"),
+        invoke(write, path="new.txt", text="B"),
+    )
+    assert all(result.tool_call_id == "call-1" for result in results)
+    assert (tmp_path / "new.txt").read_text() in {"AB", "BA"}

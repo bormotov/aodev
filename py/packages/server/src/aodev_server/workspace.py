@@ -615,33 +615,12 @@ class Workspace:
                 self._root, self._cwd, path, create_parents=True
             )
             rel = _relative((*logical, leaf))
-            temp = f".aodev-create-{os.getpid()}-{next(_TEMP_COUNTER)}"
-            fd = None
             try:
-                fd = os.open(temp, _TEMP_FLAGS, 0o600, dir_fd=parent_fd)
-                _write_all(fd, encoded)
-                os.fsync(fd)
-                os.close(fd)
-                fd = None
-                if cancelled is not None and cancelled.is_set():
-                    raise WorkspaceError(f"{rel}: create was cancelled before commit")
-                os.link(
-                    temp,
-                    leaf,
-                    src_dir_fd=parent_fd,
-                    dst_dir_fd=parent_fd,
-                    follow_symlinks=False,
-                )
+                self._publish_new_file(parent_fd, leaf, encoded, rel, cancelled, "create")
                 return _fit_output(f"created {rel}")
             except OSError as exc:
                 raise _open_error(parent_fd, leaf, rel, exc) from None
             finally:
-                if fd is not None:
-                    _close(fd)
-                try:
-                    os.unlink(temp, dir_fd=parent_fd)
-                except OSError:
-                    pass
                 _close(parent_fd)
 
     def write_file(
@@ -651,12 +630,22 @@ class Workspace:
         if len(addition) > MAX_EDIT_BYTES:
             raise WorkspaceError(f"{path}: text exceeds the file limit of {MAX_EDIT_BYTES} bytes")
         with _edit_lock(self._root):
-            parent_fd, leaf, logical = _open_parent(self._root, self._cwd, path)
+            parent_fd, leaf, logical = _open_parent(
+                self._root, self._cwd, path, create_parents=True
+            )
             rel = _relative((*logical, leaf))
             try:
                 try:
                     fd = os.open(leaf, _LEAF_WRITE_FLAGS, dir_fd=parent_fd)
                 except OSError as exc:
+                    if exc.errno == errno.ENOENT:
+                        try:
+                            self._publish_new_file(
+                                parent_fd, leaf, addition, rel, cancelled, "write"
+                            )
+                        except OSError as publish_error:
+                            raise _fs_error(rel, publish_error) from None
+                        return _fit_output(f"wrote {rel}")
                     raise _open_error(parent_fd, leaf, rel, exc) from None
                 try:
                     if _fstat_kind(fd, rel) != "file":
@@ -681,6 +670,41 @@ class Workspace:
             finally:
                 _close(parent_fd)
         return _fit_output(f"wrote {rel}")
+
+    @staticmethod
+    def _publish_new_file(
+        parent_fd: int,
+        leaf: str,
+        data: bytes,
+        rel: str,
+        cancelled: threading.Event | None,
+        operation: str,
+    ) -> None:
+        """Stage and exclusively publish a complete new file in its parent."""
+
+        temp = f".aodev-create-{os.getpid()}-{next(_TEMP_COUNTER)}"
+        fd: int | None = None
+        try:
+            fd = os.open(temp, _TEMP_FLAGS, 0o600, dir_fd=parent_fd)
+            _write_all(fd, data)
+            os.fsync(fd)
+            os.close(fd)
+            fd = None
+            if cancelled is not None and cancelled.is_set():
+                raise WorkspaceError(f"{rel}: {operation} was cancelled before commit")
+            os.link(temp, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
+        except BaseException:
+            if fd is not None:
+                _close(fd)
+            try:
+                os.unlink(temp, dir_fd=parent_fd)
+            except OSError:
+                pass
+            raise
+        try:
+            os.unlink(temp, dir_fd=parent_fd)
+        except OSError:
+            pass
 
     @property
     def cwd(self) -> str:
@@ -1381,13 +1405,17 @@ class CreateTool:
 
 
 class WriteTool:
-    """Appends to or overwrites an existing UTF-8 workspace file."""
+    """Creates, appends to, or overwrites a UTF-8 workspace file."""
 
     def __init__(self, workspace: Workspace) -> None:
         self._workspace = workspace
         self.spec = ToolSpec(
             name="write",
-            description="Append UTF-8 text to a file, or replace it with mode='overwrite'.",
+            description=(
+                "Create a UTF-8 file and any missing parent directories; "
+                "append text to an existing "
+                "file by default, or replace its contents with mode='overwrite'."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
