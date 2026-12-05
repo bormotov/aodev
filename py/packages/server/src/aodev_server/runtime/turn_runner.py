@@ -24,6 +24,7 @@ from aodev_core.authors import (
     runtime_author,
 )
 from aodev_core.change_plans import PendingChangePlan
+from aodev_core.compaction import CompactionStore
 from aodev_core.domain import (
     AgentConfig,
     Author,
@@ -92,6 +93,7 @@ from aodev_server.change_plan_service import (
     SubmissionRequest,
 )
 from aodev_server.change_plan_tools import SubmitChangePlanTool
+from aodev_server.command_templates import CommandTemplate, discover_command_templates
 from aodev_server.composition import build_tools, resolve_turn_capabilities
 from aodev_server.config import ServerSettings
 from aodev_server.integrations import IntegrationService
@@ -99,6 +101,11 @@ from aodev_server.projects import (
     project_workspace_roots,
     resolve_project_workspace_roots,
     session_skill_context,
+)
+from aodev_server.runtime.session_commands import (
+    ResourceAccess,
+    SessionAccess,
+    SessionCommands,
 )
 from aodev_server.skill_discovery import (
     discover_built_in_skills,
@@ -299,6 +306,10 @@ class TurnRunner:
     async def start(self) -> None:
         """Reconcile orphaned turns, recover durable waits, start the janitor."""
         now = self._clock.now().isoformat()
+        if isinstance(self._store, CompactionStore):
+            # No compaction can be live before this process has started, so a
+            # reservation here belongs to a process that exited mid-operation.
+            await self._store.clear_compaction_reservations()
         await self._turn_store.mark_orphans(
             reason=TurnFailureReason.SERVER_RESTARTED.value,
             detail="previous server process exited while turns were running",
@@ -417,8 +428,57 @@ class TurnRunner:
         if self._closed:
             raise RuntimeError("server is shutting down")
 
-        session = await self._store.get(session_id)  # SessionNotFound if unknown
+        session = await self._store.get(session_id)
+        return await self._start_session_turn(
+            session, user_message, backend_id=backend_id, max_steps=max_steps
+        )
 
+    def session_commands(
+        self,
+        data_dir: Path,
+        can_access_session: SessionAccess,
+        *,
+        can_read_resource: ResourceAccess | None = None,
+    ) -> SessionCommands:
+        """Create the internal command entry point for an authorized adapter."""
+
+        async def resolve_templates(session: Session) -> dict[str, CommandTemplate]:
+            context = await session_skill_context(
+                self._store, session, self._skill_context, await self._plan_workspace_roots()
+            )
+            return await asyncio.to_thread(
+                discover_command_templates, context, data_dir, self._built_in_skill_roots
+            )
+
+        return SessionCommands(
+            self._store,
+            can_access_session,
+            resolve_templates,
+            self._start_text_turn,
+            clock=self._clock,
+            ids=self._ids,
+            workspace_id=self._skill_context.workspace_id,
+            memory=self._memory if isinstance(self._memory, MemoryService) else None,
+            can_read_resource=can_read_resource,
+            settle_memory_saves=self._settle_memory_save,
+        )
+
+    async def _start_text_turn(self, session: Session, actor: Author, text: str) -> Turn:
+        message = UserMessage(id=self._ids.new_id(), content=(TextPart(text),), author=actor)
+        return await self._start_session_turn(session, message)
+
+    async def _start_session_turn(
+        self,
+        session: Session,
+        user_message: Message,
+        *,
+        backend_id: str | None = None,
+        max_steps: int | None = None,
+    ) -> Turn:
+        if self._closed:
+            raise RuntimeError("server is shutting down")
+
+        session_id = session.id
         agent = _agent_for(session, backend_id, max_steps)
 
         backend = self._backends.get(agent.backend_id)
@@ -431,6 +491,10 @@ class TurnRunner:
                 active = self._turns.get(active_turn_id)
                 if active is not None and not active.terminal:
                     raise SessionConflict(session_id, 1, 1)
+            if isinstance(self._store, CompactionStore) and await self._store.compaction_reserved(
+                session_id
+            ):
+                raise SessionConflict(session_id, 1, 1)
 
             turn_id = self._ids.new_id()
             user_message_id = self._ids.new_id()
@@ -1375,6 +1439,20 @@ class TurnRunner:
         if task is None or task.done():
             task = asyncio.create_task(self._memory_save_worker(session_id, backend))
             self._memory_saves[session_id] = task
+
+    async def _settle_memory_save(self, session_id: str) -> None:
+        """Wait for an in-flight lifecycle save before explicit compaction."""
+        task = self._memory_saves.get(session_id)
+        if task is None or task.done():
+            return
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # The worker already reported its own failure; compaction still
+            # needs to decide coverage from durable receipts.
+            pass
 
     async def _memory_save_worker(self, session_id: str, backend: InferenceBackend) -> None:
         try:

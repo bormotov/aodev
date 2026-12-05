@@ -165,8 +165,12 @@ Rules for changing the API contract:
   The optional `memory-scope-filter` capability adds exact stored scope binding filters to the
   authenticated Memory list and search operations, independently of contextual recall.
   Memory database schema version 2 adds nullable workspace, project and user provenance.
-  To roll back, stop the service and restore the verified `<memory-db>.bak-1` with
-  matching older code. Restoring the backup discards writes made after the upgrade.
+  Memory database schema version 3 adds durable save coverage receipts. A lifecycle pass records
+  coverage only after a successful memory mutation, for the activity it actually offered; a
+  pass with no write or one that times out records nothing. Explicit compaction commits its
+  summary entry and receipts together and reuses matching receipts on retry. To roll back,
+  stop the service and restore the verified `<memory-db>.bak-2` (or `.bak-1` when upgrading from
+  version 1) with matching older code. Restoring the backup discards writes made after the upgrade.
 - Async by default for anything that does I/O. Type hints everywhere.
 - Logging: all Python components log through **loguru**. `aodev_core.logging.setup_logging(log_file,
   level, console, colorize)` is the only place that configures sinks; each entry point calls it once
@@ -289,6 +293,34 @@ Rules for changing the API contract:
   cataloged with their recorded workspace and project IDs; a project stores at most one durable
   alias for a matching legacy configured scope. Live turns still use the active session scope, and
   missing or inaccessible catalog locations are logged and skipped.
+- Chat command templates use OpenCode-style UTF-8 Markdown under `.opencode/commands/` in the
+  session's project, workspace and managed data directory, and under `commands/` in configured
+  built-in Skill roots. The legacy singular directory also works. Names come from relative file
+  paths, including nested names such as `team/review`. Optional YAML frontmatter supplies
+  `description`; the Markdown body supplies the prompt. Templates share the disk Skill trust
+  policy and resolve live in project, workspace, global, then built-in order. The harness
+  reserves `compact`, `search`, and `help`. Templates support `$ARGUMENTS`, quoted positional
+  arguments (`$1`, `$2`, and so on), and appending arguments after a blank line when the
+  template has no placeholders. The highest position takes the remaining arguments. Shell
+  blocks and attachment markers stay text.
+- The internal chat command service accepts text and structured invocations. A doubled leading
+  slash escapes the command prefix. `help` lists effective commands and `search` uses the existing
+  memory search with session context and caller authorization. Both return harness events.
+- Chat command history: session schema version 20 adds structured system-action events with
+  their own stable identities and ordering. Session history reads require session access and
+  check the result's resource permissions. Deleting a session deletes its command events.
+  To roll back, stop the service and restore the verified `<database>.bak-19` with matching
+  older code. The restore discards later session writes.
+- Explicit `compact` runs without inference. It deterministically summarizes older committed
+  user and assistant text, retains the last two complete exchanges, redacts the summary, and
+  publishes only when the projected prompt is smaller. A project session writes the summary to
+  project memory and a projectless session to system memory, using normal provenance, redaction
+  and exact-text deduplication; activity already covered by a lifecycle save is skipped. The
+  compact event reports the boundary, size and memory disposition. Original messages and their
+  IDs remain in the transcript; later turns use the summary followed by the retained suffix.
+  Session schema version 21 adds the compaction checkpoint and its reservation.
+  To roll back, stop the service and restore the verified `<database>.bak-20` with matching
+  version 20 code. The restore discards later session writes.
 - Workspace tools: with a valid `[workspace] root`, tool-capable regular turns receive `pwd` plus
   `cd`, `ls`, `grep`, `read`, and `cat`. Each turn starts in its stored project's available directory
   when it resolves inside the configured tool root, otherwise at the root. Relative paths resolve

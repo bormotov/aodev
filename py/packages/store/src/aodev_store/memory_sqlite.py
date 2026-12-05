@@ -7,7 +7,7 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -30,6 +30,7 @@ from aodev_core.domain import (
     MemoryScopeKind,
     MemorySource,
     Page,
+    SaveCoverage,
 )
 from aodev_core.error_reporting import report_server_error
 from aodev_core.errors import MemoryNotFound, StorageError
@@ -37,7 +38,7 @@ from aodev_core.memory import ContextualMemoryCounts
 from aodev_core.protocols import Clock, IdGenerator
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _INITIAL_SCHEMA = (
     """
     CREATE TABLE memory_entries (
@@ -78,6 +79,19 @@ _ADD_PROVENANCE = (
     "ALTER TABLE memory_entries ADD COLUMN source_workspace_id TEXT",
     "ALTER TABLE memory_entries ADD COLUMN source_project_id TEXT",
     "ALTER TABLE memory_entries ADD COLUMN source_user_id TEXT",
+)
+_ADD_SAVE_COVERAGE = (
+    """
+    CREATE TABLE memory_save_receipts (
+        receipt_key TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL,
+        operation_id TEXT,
+        from_position INTEGER NOT NULL CHECK (from_position >= 0),
+        through_position INTEGER NOT NULL CHECK (through_position >= from_position),
+        recorded_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX memory_save_receipts_session ON memory_save_receipts(session_id, from_position)",
 )
 
 _CONTEXT_GROUP = """
@@ -184,7 +198,8 @@ class SqliteMemoryStore:
         await conn.execute("BEGIN IMMEDIATE")
         async with conn.execute("PRAGMA user_version") as cursor:
             row = await cursor.fetchone()
-        version = row[0] if row is not None else 0
+        original_version = row[0] if row is not None else 0
+        version = original_version
         if version > SCHEMA_VERSION:
             raise StorageError(f"unsupported memory database schema version {version}")
         if version == 0:
@@ -199,6 +214,13 @@ class SqliteMemoryStore:
             for statement in _ADD_PROVENANCE:
                 await conn.execute(statement)
             await conn.execute("PRAGMA user_version = 2")
+            version = 2
+        if original_version == 2:
+            await self._backup_version(conn, 2)
+        if version < 3:
+            for statement in _ADD_SAVE_COVERAGE:
+                await conn.execute(statement)
+            await conn.execute("PRAGMA user_version = 3")
         # Access the virtual table on every adapter's first open to detect
         # missing FTS5 support even when the file was initialized elsewhere.
         await conn.execute("SELECT rowid FROM memory_fts LIMIT 0")
@@ -231,11 +253,32 @@ class SqliteMemoryStore:
                 await self._verify_v1_backup(copy)
             os.link(temp.name, backup)
 
+    async def _backup_version(self, conn: aiosqlite.Connection, version: int) -> None:
+        backup = self._path.with_name(f"{self._path.name}.bak-{version}")
+        if backup.exists():
+            async with aiosqlite.connect(backup.resolve().as_uri() + "?mode=ro", uri=True) as copy:
+                await self._verify_backup(copy, version)
+            return
+        # The writer lock on conn keeps the committed source stable while a
+        # second connection copies that snapshot under WAL.
+        with NamedTemporaryFile(dir=backup.parent, prefix=f".{backup.name}.") as temp:
+            async with (
+                aiosqlite.connect(self._path) as source,
+                aiosqlite.connect(temp.name) as copy,
+            ):
+                await source.backup(copy)
+                await self._verify_backup(copy, version)
+            os.link(temp.name, backup)
+
     @staticmethod
     async def _verify_v1_backup(conn: aiosqlite.Connection) -> None:
+        await SqliteMemoryStore._verify_backup(conn, 1)
+
+    @staticmethod
+    async def _verify_backup(conn: aiosqlite.Connection, version: int) -> None:
         integrity = await conn.execute_fetchall("PRAGMA integrity_check")
-        version = await conn.execute_fetchall("PRAGMA user_version")
-        if list(integrity) != [("ok",)] or list(version) != [(1,)]:
+        current = await conn.execute_fetchall("PRAGMA user_version")
+        if list(integrity) != [("ok",)] or list(current) != [(version,)]:
             raise StorageError("pre-migration memory backup verification failed")
 
     @asynccontextmanager
@@ -286,6 +329,87 @@ class SqliteMemoryStore:
             if row is not None:
                 return MemoryAddResult(_record(row), created=False)
             return MemoryAddResult(await self._insert(conn, entry, timestamp), created=True)
+
+    async def add_if_absent_with_coverage(
+        self,
+        entry: MemoryInput,
+        *,
+        timestamp: str,
+        coverage: Sequence[SaveCoverage],
+    ) -> MemoryAddResult:
+        """Insert an entry and its receipts in the same transaction."""
+        async with self._write() as conn:
+            async with conn.execute(
+                """
+                SELECT * FROM memory_entries
+                WHERE deleted_at IS NULL AND scope_kind = ? AND binding_id IS ?
+                    AND text COLLATE BINARY = ?
+                ORDER BY created_at, id LIMIT 1
+                """,
+                (entry.scope.kind, entry.scope.binding_id, entry.text),
+            ) as cursor:
+                row = await cursor.fetchone()
+            result = (
+                MemoryAddResult(_record(row), created=False)
+                if row is not None
+                else MemoryAddResult(await self._insert(conn, entry, timestamp), created=True)
+            )
+            for item in coverage:
+                await self._insert_receipt(conn, item)
+            return result
+
+    async def record_save_coverage(self, coverage: SaveCoverage) -> None:
+        async with self._write() as conn:
+            await self._insert_receipt(conn, coverage)
+
+    async def list_save_coverage(self, session_id: str) -> tuple[SaveCoverage, ...]:
+        async with self._connect() as conn:
+            async with conn.execute(
+                """
+                SELECT session_id, from_position, through_position, operation_id, recorded_at
+                FROM memory_save_receipts
+                WHERE session_id = ?
+                ORDER BY from_position, through_position, recorded_at, receipt_key
+                """,
+                (session_id,),
+            ) as cursor:
+                rows = await cursor.fetchall()
+        return tuple(
+            SaveCoverage(
+                row["session_id"],
+                row["from_position"],
+                row["through_position"],
+                row["operation_id"],
+                row["recorded_at"],
+            )
+            for row in rows
+        )
+
+    @staticmethod
+    async def _insert_receipt(conn: aiosqlite.Connection, coverage: SaveCoverage) -> None:
+        prefix = "compaction" if coverage.operation_id else "lifecycle"
+        operation = coverage.operation_id or coverage.session_id
+        key = f"{prefix}:{operation}:{coverage.from_position}:{coverage.through_position}"
+        await conn.execute(
+            """
+            INSERT OR IGNORE INTO memory_save_receipts
+                (receipt_key, session_id, operation_id, from_position, through_position,
+                 recorded_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                key,
+                coverage.session_id,
+                coverage.operation_id,
+                coverage.from_position,
+                coverage.through_position,
+                coverage.recorded_at or SqliteMemoryStore._timestamp_for_receipt(),
+            ),
+        )
+
+    @staticmethod
+    def _timestamp_for_receipt() -> str:
+        return datetime.now(UTC).isoformat(timespec="microseconds")
 
     async def _insert(
         self, conn: aiosqlite.Connection, entry: MemoryInput, timestamp: str

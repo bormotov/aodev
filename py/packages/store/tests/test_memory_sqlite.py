@@ -176,7 +176,7 @@ async def test_v1_memory_migration_preserves_backup_and_retries(
         old_copy = backup.read_bytes()
         stores = SqliteMemoryStore(path), SqliteMemoryStore(path)
         await asyncio.gather(*(store.initialize() for store in stores))
-        assert original.execute("PRAGMA user_version").fetchone() == (2,)
+        assert original.execute("PRAGMA user_version").fetchone() == (3,)
         assert backup.read_bytes() == old_copy
         assert len(original.execute("SELECT * FROM memory_entries").fetchall()) == 3
 

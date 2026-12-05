@@ -32,6 +32,7 @@ from aodev_core.change_plans import (
     PlanJournalEntry,
     RegisteredWorkspace,
 )
+from aodev_core.command_history import CommandEvent, CommandResult
 from aodev_core.domain import (
     Agent,
     AgentConfig,
@@ -42,6 +43,7 @@ from aodev_core.domain import (
     Page,
     Project,
     Session,
+    SessionCompaction,
     SessionSummary,
     Skill,
     SkillFile,
@@ -101,7 +103,9 @@ from aodev_store.message_codec import (
 
 AGENT_SCHEMA_VERSION = 6
 CHANGE_PLAN_LIFECYCLE_SCHEMA_VERSION = 19
-SCHEMA_VERSION = CHANGE_PLAN_LIFECYCLE_SCHEMA_VERSION
+COMMAND_HISTORY_SCHEMA_VERSION = 20
+COMPACTION_SCHEMA_VERSION = 21
+SCHEMA_VERSION = COMPACTION_SCHEMA_VERSION
 _PROJECT_SELECT = "SELECT id, workspace_id, name, directory, legacy_scope_id FROM projects "
 _CHANGE_PLAN_COMPLETE = """
     json_type(change_plans.payload_json, '$.items') = 'array'
@@ -465,6 +469,36 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             ON change_plan_events(session_id, reviewer_id, sequence);
         """,
     ),
+    (
+        COMMAND_HISTORY_SCHEMA_VERSION,
+        """
+        CREATE TABLE command_events (
+            sequence INTEGER PRIMARY KEY,
+            id TEXT NOT NULL UNIQUE,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            result_json TEXT NOT NULL
+        );
+        CREATE INDEX command_events_by_session ON command_events(session_id, sequence);
+        """,
+    ),
+    (
+        COMPACTION_SCHEMA_VERSION,
+        """
+        ALTER TABLE sessions ADD COLUMN compaction_summary TEXT;
+        ALTER TABLE sessions ADD COLUMN compaction_boundary_id TEXT;
+        ALTER TABLE sessions ADD COLUMN compaction_created_at TEXT;
+        CREATE TABLE compaction_reservations (
+            session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            token TEXT NOT NULL,
+            boundary_message_id TEXT NOT NULL,
+            expected_message_count INTEGER NOT NULL CHECK (expected_message_count >= 0),
+            previous_boundary_id TEXT,
+            claimed_at TEXT NOT NULL
+        );
+        """,
+    ),
 )
 
 _SKILL_SELECT = """
@@ -786,6 +820,18 @@ class SqliteSessionStore:
             # opens it with the default umask.
             self._path.touch(mode=0o600)
         os.chmod(self._path, 0o600)
+
+    @staticmethod
+    async def _has_table(conn: aiosqlite.Connection, name: str) -> bool:
+        cursor = await conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+        )
+        return await cursor.fetchone() is not None
+
+    @staticmethod
+    async def _has_column(conn: aiosqlite.Connection, table: str, column: str) -> bool:
+        async with conn.execute(f"PRAGMA table_info({table})") as cursor:
+            return any(row["name"] == column for row in await cursor.fetchall())
 
     async def _apply_settings(self, conn: aiosqlite.Connection) -> None:
         mode = await (await conn.execute("PRAGMA journal_mode")).fetchone()
@@ -2134,9 +2180,15 @@ class SqliteSessionStore:
     async def get(self, session_id: str) -> Session:
         async with self._connect() as conn:
             await conn.execute("BEGIN")
+            compaction_columns = await self._has_column(conn, "sessions", "compaction_summary")
+            columns = (
+                "id, title, created_at, updated_at, agent_ref, project_id, "
+                "compaction_summary, compaction_boundary_id, compaction_created_at"
+                if compaction_columns
+                else "id, title, created_at, updated_at, agent_ref, project_id"
+            )
             cursor = await conn.execute(
-                "SELECT id, title, created_at, updated_at, agent_ref, project_id "
-                "FROM sessions WHERE id = ?",
+                f"SELECT {columns} FROM sessions WHERE id = ?",
                 (session_id,),
             )
             row = await cursor.fetchone()
@@ -2156,6 +2208,18 @@ class SqliteSessionStore:
             )
             message_rows = await cursor.fetchall()
             messages = tuple(row_to_message(row) for row in message_rows)
+            compaction = None
+            if (
+                compaction_columns
+                and row["compaction_summary"] is not None
+                and row["compaction_boundary_id"] is not None
+                and row["compaction_created_at"] is not None
+            ):
+                compaction = SessionCompaction(
+                    row["compaction_summary"],
+                    row["compaction_boundary_id"],
+                    row["compaction_created_at"],
+                )
             return Session(
                 id=row["id"],
                 agent=agent,
@@ -2165,6 +2229,7 @@ class SqliteSessionStore:
                 messages=messages,
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
+                compaction=compaction,
             )
 
     async def _resolve_agent(self, conn: aiosqlite.Connection, agent_id: str) -> AgentConfig | None:
@@ -2210,6 +2275,14 @@ class SqliteSessionStore:
                 if await cursor.fetchone() is None:
                     await conn.rollback()
                     raise SessionNotFound(session_id)
+                if await self._has_table(conn, "compaction_reservations"):
+                    cursor = await conn.execute(
+                        "SELECT 1 FROM compaction_reservations WHERE session_id = ?",
+                        (session_id,),
+                    )
+                    if await cursor.fetchone() is not None:
+                        await conn.rollback()
+                        raise SessionConflict(session_id, current_count, current_count)
                 now = self._clock.now().isoformat()
                 cursor = await conn.execute(
                     "SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE session_id = ?",
@@ -2288,12 +2361,14 @@ class SqliteSessionStore:
                     (session_id, previous, boundary, limit + 1),
                 )
                 rows = await cursor.fetchall()
-                messages = tuple(row_to_message(row) for row in reversed(rows[:limit]))
+                selected = list(reversed(rows[:limit]))
+                messages = tuple(row_to_message(row) for row in selected)
+                positions = tuple(int(row["seq"]) - 1 for row in selected)
                 await conn.execute(
                     "UPDATE sessions SET memory_save_seq = ? WHERE id = ?", (boundary, session_id)
                 )
                 await conn.commit()
-                return MemorySaveActivity(messages, len(rows) > limit)
+                return MemorySaveActivity(messages, len(rows) > limit, positions)
             finally:
                 if conn.in_transaction:
                     await conn.rollback()
@@ -2328,12 +2403,258 @@ class SqliteSessionStore:
             next_cursor = str(rows[limit - 1]["seq"])
         return Page(items=messages, cursor=next_cursor)
 
+    async def append_command_event(self, event: CommandEvent) -> None:
+        async with self._connect() as conn:
+            inserted = await conn.execute(
+                """
+                INSERT INTO command_events (id, session_id, name, created_at, result_json)
+                SELECT ?, id, ?, ?, ? FROM sessions WHERE id = ?
+                """,
+                (
+                    event.id,
+                    event.name,
+                    event.created_at,
+                    json.dumps(asdict(event.result), allow_nan=False),
+                    event.session_id,
+                ),
+            )
+            if inserted.rowcount == 0:
+                raise SessionNotFound(event.session_id)
+            await conn.commit()
+
+    async def list_command_events(
+        self, session_id: str, limit: int, cursor: str | None = None
+    ) -> Page[CommandEvent]:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            check = await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+            if await check.fetchone() is None:
+                raise SessionNotFound(session_id)
+            result = await conn.execute(
+                """
+                SELECT id, sequence, name, created_at, result_json FROM command_events
+                WHERE session_id = ? AND sequence > ? ORDER BY sequence LIMIT ?
+                """,
+                (session_id, int(cursor) if cursor is not None else 0, limit + 1),
+            )
+            rows = await result.fetchall()
+        items = tuple(
+            CommandEvent(
+                row["id"],
+                session_id,
+                row["name"],
+                row["created_at"],
+                CommandResult(**json.loads(row["result_json"])),
+            )
+            for row in rows[:limit]
+        )
+        return Page(
+            items=items, cursor=str(rows[limit - 1]["sequence"]) if len(rows) > limit else None
+        )
+
+    # -- Compaction --------------------------------------------------------
+
+    async def compaction_reserved(self, session_id: str) -> bool:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                "SELECT 1 FROM compaction_reservations WHERE session_id = ?", (session_id,)
+            )
+            return await cursor.fetchone() is not None
+
+    async def clear_compaction_reservations(self) -> None:
+        """Release reservations left by a process that did not shut down."""
+        async with self._connect() as conn:
+            if await self._has_table(conn, "compaction_reservations"):
+                await conn.execute("DELETE FROM compaction_reservations")
+                await conn.commit()
+
+    async def claim_compaction(
+        self,
+        session_id: str,
+        *,
+        token: str,
+        boundary_message_id: str,
+        expected_message_count: int,
+        previous_boundary_id: str | None,
+        claimed_at: str,
+        stale_before: str,
+    ) -> bool:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await conn.execute(
+                    "SELECT compaction_boundary_id FROM sessions WHERE id = ?", (session_id,)
+                )
+                session_row = await cursor.fetchone()
+                if session_row is None:
+                    raise SessionNotFound(session_id)
+                if session_row["compaction_boundary_id"] != previous_boundary_id:
+                    return False
+                cursor = await conn.execute(
+                    "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?", (session_id,)
+                )
+                row = await cursor.fetchone()
+                if int(row["n"]) != expected_message_count:
+                    return False
+                cursor = await conn.execute(
+                    "SELECT 1 FROM messages WHERE session_id = ? AND id = ?",
+                    (session_id, boundary_message_id),
+                )
+                if await cursor.fetchone() is None:
+                    return False
+                cursor = await conn.execute(
+                    "SELECT 1 FROM turns WHERE session_id = ? AND status = 'running' LIMIT 1",
+                    (session_id,),
+                )
+                if await cursor.fetchone() is not None:
+                    return False
+                cursor = await conn.execute(
+                    "SELECT 1 FROM user_input_checkpoints WHERE session_id = ? LIMIT 1",
+                    (session_id,),
+                )
+                if await cursor.fetchone() is not None:
+                    return False
+                cursor = await conn.execute(
+                    "SELECT claimed_at FROM compaction_reservations WHERE session_id = ?",
+                    (session_id,),
+                )
+                existing = await cursor.fetchone()
+                if existing is not None and float(existing["claimed_at"]) > float(stale_before):
+                    return False
+                await conn.execute(
+                    """
+                    INSERT INTO compaction_reservations
+                        (session_id, token, boundary_message_id, expected_message_count,
+                         previous_boundary_id, claimed_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(session_id) DO UPDATE SET
+                        token = excluded.token,
+                        boundary_message_id = excluded.boundary_message_id,
+                        expected_message_count = excluded.expected_message_count,
+                        previous_boundary_id = excluded.previous_boundary_id,
+                        claimed_at = excluded.claimed_at
+                    """,
+                    (
+                        session_id,
+                        token,
+                        boundary_message_id,
+                        expected_message_count,
+                        previous_boundary_id,
+                        claimed_at,
+                    ),
+                )
+                await conn.commit()
+                return True
+            finally:
+                if conn.in_transaction:
+                    await conn.rollback()
+
+    async def release_compaction(self, session_id: str, token: str) -> None:
+        async with self._connect() as conn:
+            await conn.execute(
+                "DELETE FROM compaction_reservations WHERE session_id = ? AND token = ?",
+                (session_id, token),
+            )
+            await conn.commit()
+
+    async def publish_compaction(
+        self,
+        session_id: str,
+        *,
+        token: str,
+        summary: str,
+        boundary_message_id: str,
+        event: CommandEvent,
+        published_at: str,
+    ) -> bool:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await conn.execute(
+                    """
+                    SELECT boundary_message_id, expected_message_count, previous_boundary_id
+                    FROM compaction_reservations
+                    WHERE session_id = ? AND token = ?
+                    """,
+                    (session_id, token),
+                )
+                reservation = await cursor.fetchone()
+                if reservation is None:
+                    return False
+                if reservation["boundary_message_id"] != boundary_message_id:
+                    return False
+                cursor = await conn.execute(
+                    "SELECT compaction_boundary_id FROM sessions WHERE id = ?", (session_id,)
+                )
+                session_row = await cursor.fetchone()
+                if session_row is None:
+                    raise SessionNotFound(session_id)
+                if session_row["compaction_boundary_id"] != reservation["previous_boundary_id"]:
+                    return False
+                cursor = await conn.execute(
+                    "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?", (session_id,)
+                )
+                row = await cursor.fetchone()
+                if int(row["n"]) != int(reservation["expected_message_count"]):
+                    return False
+                cursor = await conn.execute(
+                    "SELECT 1 FROM messages WHERE session_id = ? AND id = ?",
+                    (session_id, boundary_message_id),
+                )
+                if await cursor.fetchone() is None:
+                    return False
+                cursor = await conn.execute(
+                    "SELECT 1 FROM turns WHERE session_id = ? AND status = 'running' LIMIT 1",
+                    (session_id,),
+                )
+                if await cursor.fetchone() is not None:
+                    return False
+                await conn.execute(
+                    """
+                    UPDATE sessions
+                    SET compaction_summary = ?, compaction_boundary_id = ?,
+                        compaction_created_at = ?
+                    WHERE id = ?
+                    """,
+                    (summary, boundary_message_id, published_at, session_id),
+                )
+                await conn.execute(
+                    "DELETE FROM compaction_reservations WHERE session_id = ? AND token = ?",
+                    (session_id, token),
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO command_events (id, session_id, name, created_at, result_json)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        event.id,
+                        session_id,
+                        event.name,
+                        event.created_at,
+                        json.dumps(asdict(event.result), allow_nan=False),
+                    ),
+                )
+                await conn.commit()
+                return True
+            finally:
+                if conn.in_transaction:
+                    await conn.rollback()
+
     # -- TurnStore ---------------------------------------------------------
 
     async def create_turn(self, turn: Turn) -> None:
         source = turn.source if turn.status == "failed" else None
         async with self._connect() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
             try:
+                if await self._has_table(conn, "compaction_reservations"):
+                    cursor = await conn.execute(
+                        "SELECT 1 FROM compaction_reservations WHERE session_id = ?",
+                        (turn.session_id,),
+                    )
+                    if await cursor.fetchone() is not None:
+                        raise SessionConflict(turn.session_id, 1, 1)
                 await conn.execute(
                     """
                     INSERT INTO turns
@@ -2363,6 +2684,10 @@ class SqliteSessionStore:
                 # The partial unique index turns_one_running rejects a second
                 # running turn for the same session.
                 raise SessionConflict(turn.session_id, 1, 1) from exc
+            except BaseException:
+                if conn.in_transaction:
+                    await conn.rollback()
+                raise
 
     async def finish_turn(
         self,

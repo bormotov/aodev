@@ -10,6 +10,7 @@ from enum import StrEnum
 from loguru import logger
 
 from aodev_core.authors import client_executor_author, native_executor_author
+from aodev_core.compaction import uncovered_ranges
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
@@ -19,6 +20,7 @@ from aodev_core.domain import (
     MemoryToolName,
     Message,
     ReasoningDelta,
+    SaveCoverage,
     Session,
     SystemMessage,
     TextDelta,
@@ -78,11 +80,15 @@ class MemorySaveRequest:
     turn_id: str | None = None
 
 
-def _render_activity(activity: MemorySaveActivity) -> tuple[str, bool] | None:
+def _render_activity(
+    activity: MemorySaveActivity,
+) -> tuple[str, bool, tuple[int, ...]] | None:
     entries = []
+    covered: list[int] = []
     truncated = activity.truncated
     remaining = _MAX_ACTIVITY_BYTES - len(_ACTIVITY_START) - len(_ACTIVITY_END)
-    for message in reversed(activity.messages):
+    positions = activity.positions or tuple(range(len(activity.messages)))
+    for index, message in reversed(list(enumerate(activity.messages))):
         text = message.text
         if not text:
             continue
@@ -115,10 +121,15 @@ def _render_activity(activity: MemorySaveActivity) -> tuple[str, bool] | None:
             entry = encode_prompt_data({"role": message.role, "text": excerpt})
         truncated |= len(excerpt) < len(text)
         entries.append(entry)
+        covered.append(positions[index])
         remaining -= len(entry) + separator_bytes
     if not entries:
         return None
-    return _ACTIVITY_START + ",".join(reversed(entries)) + _ACTIVITY_END, truncated
+    return (
+        _ACTIVITY_START + ",".join(reversed(entries)) + _ACTIVITY_END,
+        truncated,
+        tuple(sorted(covered)),
+    )
 
 
 class _WorkLimit(Exception):
@@ -136,6 +147,7 @@ class _SaveExecution:
     writes: int = 0
     duplicates: int = 0
     failed: int = 0
+    mutations: int = 0
 
     def check_deadline(self) -> None:
         if self.stopped:
@@ -172,9 +184,11 @@ class _SaveExecution:
             self.failed += 1
         elif isinstance(result, MemoryToolResult) and result.duplicate:
             self.duplicates += 1
+            self.mutations += int(call.name in _MUTATION_TOOLS)
         else:
             self.succeeded += 1
             self.writes += int(call.name in _MUTATION_TOOLS)
+            self.mutations += int(call.name in _MUTATION_TOOLS)
         return result
 
 
@@ -295,15 +309,44 @@ async def save_session_memory(
         execution.check_deadline()
         if activity is None:
             return "no_new_activity"
+        if memory.supports_save_coverage:
+            coverage = await memory.save_coverage(request.session.id)
+            if coverage:
+                positions = activity.positions or tuple(range(len(activity.messages)))
+                allowed = {
+                    position
+                    for start, end in uncovered_ranges(positions, coverage)
+                    for position in range(start, end + 1)
+                }
+                selected = [
+                    (position, message)
+                    for position, message in zip(positions, activity.messages, strict=False)
+                    if position in allowed
+                ]
+                if not selected:
+                    return "no_new_activity"
+                activity = MemorySaveActivity(
+                    tuple(message for _, message in selected),
+                    activity.truncated,
+                    tuple(position for position, _ in selected),
+                )
         rendered = _render_activity(activity)
         if rendered is None:
             return "no_new_text"
-        text, execution.truncated = rendered
+        text, execution.truncated, covered = rendered
         log.info("memory save started trigger={} truncated={}", trigger, execution.truncated)
         if mode is ToolMode.native:
             execution.native = NativeToolExecutor()
         await _run_inference(request, backend, tools, ids, text, execution)
         execution.check_deadline()
+        if execution.mutations and covered:
+            await memory.record_save_coverage(
+                SaveCoverage(
+                    request.session.id,
+                    covered[0],
+                    covered[-1],
+                )
+            )
         return "finished"
 
     outcome = "failed"

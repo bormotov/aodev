@@ -19,6 +19,7 @@ from aodev_core.domain import (
     MemorySource,
     Project,
     ReasoningPart,
+    SaveCoverage,
     Skill,
     TextDelta,
     TextPart,
@@ -260,6 +261,56 @@ async def test_inherited_save_without_writes_and_with_large_activity(
     )
 
 
+async def test_successful_save_records_offered_coverage_once(tmp_path, save_session):
+    sessions, request = save_session
+    memory = MemoryService(SqliteMemoryStore(tmp_path / "memory.db"))
+    backend = SaveBackend(
+        ToolMode.client,
+        (ToolCall("write", "memory_add", {"text": "private covered fact"}),),
+        (),
+    )
+    await _save(sessions, request, backend, memory)
+
+    coverage = await memory.save_coverage(request.session.id)
+    assert [(item.from_position, item.through_position) for item in coverage] == [(0, 3)]
+    assert all(item.operation_id is None for item in coverage)
+
+    # The claim is consumed once and a second identical pass writes nothing new.
+    await _save(sessions, request, backend, memory)
+    assert len(backend.requests) == 2
+    assert len(await memory.save_coverage(request.session.id)) == 1
+
+
+async def test_lifecycle_pass_skips_activity_already_covered_by_compaction(tmp_path, save_session):
+    sessions, request = save_session
+    memory = MemoryService(SqliteMemoryStore(tmp_path / "memory.db"))
+
+    for position in range(4):
+        await memory.record_save_coverage(
+            SaveCoverage(request.session.id, position, position, operation_id="compaction")
+        )
+    backend = SaveBackend(ToolMode.client, ())
+
+    await _save(sessions, request, backend, memory)
+    assert backend.requests == []
+
+    await _save(sessions, replace(request, through_message_id="later"), backend, memory)
+    [completion] = backend.requests
+    assert json.loads(completion.messages[1].text.splitlines()[1]) == [
+        {"role": "user", "text": "later activity"}
+    ]
+
+
+async def test_save_without_a_write_records_no_coverage(tmp_path, save_session):
+    sessions, request = save_session
+    memory = MemoryService(SqliteMemoryStore(tmp_path / "memory.db"))
+    backend = SaveBackend(ToolMode.client, ())
+
+    await _save(sessions, request, backend, memory)
+
+    assert await memory.save_coverage(request.session.id) == ()
+
+
 async def test_timeout_preserves_a_committed_write_and_does_not_wait_for_backend_cleanup(
     tmp_path, save_session, save_logs, monkeypatch
 ):
@@ -295,6 +346,7 @@ async def test_timeout_preserves_a_committed_write_and_does_not_wait_for_backend
             await memory.list(10, query=MemoryQuery(MemoryContext(project_id="project")))
         ).items
         assert record.text == "private committed fact"
+        assert await memory.save_coverage(request.session.id) == ()
         messages = "\n".join(row["message"] for row in save_logs)
         assert "outcome=timeout" in messages
         assert "writes=1" in messages

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, cast
 
+from aodev_core.command_history import CommandEvent
 from aodev_core.domain import (
     Agent,
     AgentConfig,
@@ -17,6 +19,7 @@ from aodev_core.domain import (
     Page,
     Project,
     Session,
+    SessionCompaction,
     SessionSummary,
     Skill,
     TextPart,
@@ -69,6 +72,16 @@ class _Record:
     updated_at: datetime
     project_id: str | None
     memory_save_seq: int = 0
+    compaction: SessionCompaction | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _CompactionReservation:
+    token: str
+    boundary_message_id: str
+    expected_message_count: int
+    previous_boundary_id: str | None
+    claimed_at: str
 
 
 class InMemorySessionStore:
@@ -88,6 +101,9 @@ class InMemorySessionStore:
         self._inline_successors: dict[str, str] = {}
         self._sessions: dict[str, _Record] = {}
         self._turns: dict[str, Turn] = {}
+        self._command_events: dict[str, list[CommandEvent]] = {}
+        self._command_event_ids: set[str] = set()
+        self._compaction_reservations: dict[str, _CompactionReservation] = {}
         self._user_input: dict[str, UserInputCheckpoint] = {}
         self._user_input_resolutions: dict[tuple[str, str], UserInputResolutionRecord] = {}
         self._user_input_event_marks: dict[str, int] = {}
@@ -557,6 +573,7 @@ class InMemorySessionStore:
             messages=record.messages,
             created_at=record.created_at.isoformat(),
             updated_at=record.updated_at.isoformat(),
+            compaction=record.compaction,
         )
 
     async def append(
@@ -568,6 +585,8 @@ class InMemorySessionStore:
         record = self._sessions.get(session_id)
         if record is None:
             raise SessionNotFound(session_id)
+        if session_id in self._compaction_reservations:
+            raise SessionConflict(session_id, len(record.messages), len(record.messages))
         if expected_count is not None and len(record.messages) != expected_count:
             raise SessionConflict(session_id, expected_count, len(record.messages))
         now = self._clock.now()
@@ -596,15 +615,20 @@ class InMemorySessionStore:
         if boundary <= record.memory_save_seq:
             return None
 
-        messages = []
+        collected: list[tuple[int, Message]] = []
         for index in range(boundary - 1, record.memory_save_seq - 1, -1):
             message = record.messages[index]
             if message.role in {"user", "assistant"}:
-                messages.append(message)
-                if len(messages) > limit:
+                collected.append((index, message))
+                if len(collected) > limit:
                     break
+        selected = list(reversed(collected[:limit]))
         self._sessions[session_id] = replace(record, memory_save_seq=boundary)
-        return MemorySaveActivity(tuple(reversed(messages[:limit])), len(messages) > limit)
+        return MemorySaveActivity(
+            tuple(message for _, message in selected),
+            len(collected) > limit,
+            tuple(index for index, _ in selected),
+        )
 
     async def list_messages(
         self,
@@ -628,11 +652,134 @@ class InMemorySessionStore:
             next_cursor = str(start + len(page) - 1)
         return Page(items=tuple(page), cursor=next_cursor)
 
+    async def append_command_event(self, event: CommandEvent) -> None:
+        self._ensure_open()
+        if event.session_id not in self._sessions:
+            raise SessionNotFound(event.session_id)
+        if event.id in self._command_event_ids:
+            raise StorageError("duplicate command event identity")
+        self._command_events.setdefault(event.session_id, []).append(deepcopy(event))
+        self._command_event_ids.add(event.id)
+
+    async def list_command_events(
+        self, session_id: str, limit: int, cursor: str | None = None
+    ) -> Page[CommandEvent]:
+        self._ensure_open()
+        if session_id not in self._sessions:
+            raise SessionNotFound(session_id)
+        events = self._command_events.get(session_id, [])
+        start = int(cursor) if cursor is not None else 0
+        end = start + limit
+        return Page(
+            items=tuple(deepcopy(events[start:end])),
+            cursor=str(end) if end < len(events) else None,
+        )
+
+    # -- Compaction --------------------------------------------------------
+
+    async def compaction_reserved(self, session_id: str) -> bool:
+        self._ensure_open()
+        return session_id in self._compaction_reservations
+
+    async def clear_compaction_reservations(self) -> None:
+        self._ensure_open()
+        self._compaction_reservations.clear()
+
+    async def claim_compaction(
+        self,
+        session_id: str,
+        *,
+        token: str,
+        boundary_message_id: str,
+        expected_message_count: int,
+        previous_boundary_id: str | None,
+        claimed_at: str,
+        stale_before: str,
+    ) -> bool:
+        self._ensure_open()
+        record = self._sessions.get(session_id)
+        if record is None:
+            raise SessionNotFound(session_id)
+        current_boundary = record.compaction.boundary_message_id if record.compaction else None
+        if current_boundary != previous_boundary_id:
+            return False
+        if len(record.messages) != expected_message_count:
+            return False
+        if not any(message.id == boundary_message_id for message in record.messages):
+            return False
+        if any(
+            turn.session_id == session_id and turn.status == "running"
+            for turn in self._turns.values()
+        ):
+            return False
+        if any(item.session_id == session_id for item in self._user_input.values()):
+            return False
+        existing = self._compaction_reservations.get(session_id)
+        if existing is not None and float(existing.claimed_at) > float(stale_before):
+            return False
+        self._compaction_reservations[session_id] = _CompactionReservation(
+            token,
+            boundary_message_id,
+            expected_message_count,
+            previous_boundary_id,
+            claimed_at,
+        )
+        return True
+
+    async def release_compaction(self, session_id: str, token: str) -> None:
+        self._ensure_open()
+        existing = self._compaction_reservations.get(session_id)
+        if existing is not None and existing.token == token:
+            del self._compaction_reservations[session_id]
+
+    async def publish_compaction(
+        self,
+        session_id: str,
+        *,
+        token: str,
+        summary: str,
+        boundary_message_id: str,
+        event: CommandEvent,
+        published_at: str,
+    ) -> bool:
+        self._ensure_open()
+        reservation = self._compaction_reservations.get(session_id)
+        record = self._sessions.get(session_id)
+        if reservation is None or record is None or reservation.token != token:
+            return False
+        if reservation.boundary_message_id != boundary_message_id:
+            return False
+        current_boundary = record.compaction.boundary_message_id if record.compaction else None
+        if current_boundary != reservation.previous_boundary_id:
+            return False
+        if len(record.messages) != reservation.expected_message_count:
+            return False
+        if not any(message.id == boundary_message_id for message in record.messages):
+            return False
+        if any(
+            turn.session_id == session_id and turn.status == "running"
+            for turn in self._turns.values()
+        ):
+            return False
+        if event.session_id != session_id or event.id in self._command_event_ids:
+            return False
+        self._sessions[session_id] = replace(
+            record,
+            compaction=SessionCompaction(summary, boundary_message_id, published_at),
+            updated_at=self._clock.now(),
+        )
+        del self._compaction_reservations[session_id]
+        self._command_events.setdefault(session_id, []).append(deepcopy(event))
+        self._command_event_ids.add(event.id)
+        return True
+
     # -- TurnStore ---------------------------------------------------------
 
     async def create_turn(self, turn: Turn) -> None:
         if self._closed:
             raise StorageError("store is closed")
+        if turn.session_id in self._compaction_reservations:
+            raise SessionConflict(turn.session_id, 1, 1)
         if turn.status == "running" and any(
             t.session_id == turn.session_id and t.status == "running" for t in self._turns.values()
         ):
@@ -1079,6 +1226,10 @@ class InMemorySessionStore:
         if session_id not in self._sessions:
             raise SessionNotFound(session_id)
         del self._sessions[session_id]
+        self._compaction_reservations.pop(session_id, None)
+        self._command_event_ids.difference_update(
+            event.id for event in self._command_events.pop(session_id, ())
+        )
         # Resolution identity and event marks follow their session, matching
         # the foreign-key cascade of the durable store.
         self._user_input_resolutions = {

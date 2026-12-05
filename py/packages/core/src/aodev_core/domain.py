@@ -709,6 +709,27 @@ class Project:
 
 
 @dataclass(frozen=True, slots=True)
+class SessionCompaction:
+    """A committed compact summary and the last message it replaces.
+
+    ``boundary_message_id`` identifies the final stored message covered by the
+    summary. Later messages, including the retained suffix, stay in the prompt.
+    """
+
+    summary: str
+    boundary_message_id: str
+    created_at: str
+
+    def __post_init__(self) -> None:
+        if not self.summary.strip():
+            raise ValueError("compaction summary is required")
+        if not self.boundary_message_id:
+            raise ValueError("compaction boundary is required")
+        if not self.created_at:
+            raise ValueError("compaction timestamp is required")
+
+
+@dataclass(frozen=True, slots=True)
 class Session:
     """A conversation context and its ordered history.
 
@@ -724,6 +745,7 @@ class Session:
     updated_at: str | None = None
     agent_id: str | None = None
     project_id: str | None = None
+    compaction: SessionCompaction | None = None
 
 
 class MemoryMode(StrEnum):
@@ -853,10 +875,34 @@ class Page[T]:
 
 @dataclass(frozen=True, slots=True)
 class MemorySaveActivity:
-    """Most recent ordinary messages from a claimed session range, in append order."""
+    """Most recent ordinary messages from a claimed session range, in append order.
+
+    ``positions`` aligns with ``messages`` and holds each message's zero-based
+    transcript position so successful saves can record durable coverage.
+    """
 
     messages: tuple[Message, ...]
     truncated: bool
+    positions: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SaveCoverage:
+    """One durable record of successfully saved transcript activity."""
+
+    session_id: str
+    from_position: int
+    through_position: int
+    operation_id: str | None = None
+    recorded_at: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.session_id:
+            raise ValueError("coverage session is required")
+        if self.from_position < 0 or self.through_position < self.from_position:
+            raise ValueError("coverage range is invalid")
+        if self.operation_id is not None and not self.operation_id:
+            raise ValueError("coverage operation must be nonblank")
 
 
 @dataclass(frozen=True, slots=True)

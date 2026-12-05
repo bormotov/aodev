@@ -24,6 +24,7 @@ from aodev_core.domain import (
     MemoryScopeKind,
     MemorySource,
     Page,
+    SaveCoverage,
     Session,
     SystemMessage,
 )
@@ -119,7 +120,7 @@ async def resolve_session_memory_context(
     sessions: SessionStore,
     session: Session,
     workspace_id: str | None,
-    agent_id: str,
+    agent_id: str | None,
     user_id: str | None,
 ) -> MemoryContext:
     if session.project_id is not None:
@@ -156,6 +157,19 @@ class MemoryWriter(Protocol):
         timestamp: str,
         query: MemoryQuery | None = None,
     ) -> MemoryRecord: ...
+
+
+@runtime_checkable
+class MemoryCoverageWriter(Protocol):
+    """Memory storage that can persist save coverage with its entries."""
+
+    async def add_if_absent_with_coverage(
+        self, entry: MemoryInput, *, timestamp: str, coverage: Sequence[SaveCoverage]
+    ) -> MemoryAddResult: ...
+
+    async def record_save_coverage(self, coverage: SaveCoverage) -> None: ...
+
+    async def list_save_coverage(self, session_id: str) -> tuple[SaveCoverage, ...]: ...
 
 
 @runtime_checkable
@@ -208,6 +222,19 @@ class MemoryService:
     def supports_agent_tools(self) -> bool:
         return isinstance(self._store, MemoryWriter)
 
+    @property
+    def supports_save_coverage(self) -> bool:
+        return isinstance(self._store, MemoryCoverageWriter)
+
+    async def save_coverage(self, session_id: str) -> tuple[SaveCoverage, ...]:
+        if not isinstance(self._store, MemoryCoverageWriter):
+            return ()
+        return await self._store.list_save_coverage(session_id)
+
+    async def record_save_coverage(self, coverage: SaveCoverage) -> None:
+        if isinstance(self._store, MemoryCoverageWriter):
+            await self._store.record_save_coverage(coverage)
+
     def _timestamp(self) -> str:
         return self._clock.now().astimezone(UTC).isoformat(timespec="microseconds")
 
@@ -255,6 +282,64 @@ class MemoryService:
             raise
         logger.debug(
             "memory write succeeded operation=add created={} redacted_kinds={}",
+            saved.created,
+            redacted_kinds,
+        )
+        return MemoryAddOutcome(saved.record, saved.created, redacted_kinds)
+
+    async def add_with_coverage(
+        self,
+        text: str,
+        *,
+        context: MemoryWriteContext,
+        coverage: Sequence[SaveCoverage],
+        metadata: Mapping[str, Any] | None = None,
+        scope_kind: MemoryScopeKind | None = None,
+    ) -> MemoryAddOutcome:
+        """Store an entry and its durable coverage receipts in one operation."""
+        if not isinstance(self._store, MemoryWriter):
+            raise StorageError("memory writes are unavailable")
+        session = context.session
+        project_id = session.project_id if session is not None else None
+        agent_id = context.agent_id
+        if agent_id is None and session is not None:
+            agent_id = session.agent_id or (session.agent.id if session.agent is not None else None)
+        source = MemorySource(
+            agent_id=agent_id,
+            session_id=session.id if session is not None else None,
+            workspace_id=context.workspace_id,
+            project_id=project_id,
+            user_id=context.user_id,
+        )
+        if scope_kind is None:
+            scope_kind = MemoryScopeKind.project if project_id else MemoryScopeKind.system
+        bindings = {
+            MemoryScopeKind.workspace: source.workspace_id,
+            MemoryScopeKind.project: source.project_id,
+            MemoryScopeKind.agent: source.agent_id,
+            MemoryScopeKind.user: source.user_id,
+        }
+        scope = MemoryScope(scope_kind, bindings.get(scope_kind))
+        redacted_kinds: tuple[str, ...] = ()
+        try:
+            text, redacted_kinds = redact_memory_text(text)
+            entry = MemoryInput(text, scope, source, dict(metadata) if metadata is not None else {})
+            timestamp = self._timestamp()
+            if isinstance(self._store, MemoryCoverageWriter):
+                saved = await self._store.add_if_absent_with_coverage(
+                    entry, timestamp=timestamp, coverage=coverage
+                )
+            else:
+                saved = await self._store.add_if_absent(entry, timestamp=timestamp)
+        except Exception as exc:
+            logger.debug(
+                "memory write failed operation=add_with_coverage redacted_kinds={} error_type={}",
+                redacted_kinds,
+                type(exc).__name__,
+            )
+            raise
+        logger.debug(
+            "memory write succeeded operation=add_with_coverage created={} redacted_kinds={}",
             saved.created,
             redacted_kinds,
         )

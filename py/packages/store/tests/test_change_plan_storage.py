@@ -25,13 +25,15 @@ async def test_change_plan_migration_and_agent_metadata(tmp_path, monkeypatch):
     agent = Agent("agent", "Agent")
     with monkeypatch.context() as legacy:
         legacy.setattr(sqlite_store, "SCHEMA_VERSION", 17)
-        legacy.setattr(sqlite_store, "MIGRATIONS", sqlite_store.MIGRATIONS[:-2])
+        legacy.setattr(
+            sqlite_store, "MIGRATIONS", tuple(m for m in sqlite_store.MIGRATIONS if m[0] <= 17)
+        )
         store = SqliteSessionStore(path)
         await store.create_agent(agent)
         session = await store.create_for_agent(agent.id)
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 19
+    assert await store.schema_version() == 21
     assert await store.get_agent(agent.id) == agent
     await store.update_agent(replace(agent, change_plans_enabled=True))
     await store.create_agent(Agent("limited", "Limited", capability_ceiling=()))
@@ -105,7 +107,9 @@ async def test_v18_plan_status_migration_and_audit_after_session_deletion(tmp_pa
     path = tmp_path / "session.db"
     with monkeypatch.context() as legacy:
         legacy.setattr(sqlite_store, "SCHEMA_VERSION", 18)
-        legacy.setattr(sqlite_store, "MIGRATIONS", sqlite_store.MIGRATIONS[:-1])
+        legacy.setattr(
+            sqlite_store, "MIGRATIONS", tuple(m for m in sqlite_store.MIGRATIONS if m[0] <= 18)
+        )
         store = SqliteSessionStore(path)
         await store.create_agent(Agent("agent", "Agent"))
         session = await store.create_for_agent("agent")

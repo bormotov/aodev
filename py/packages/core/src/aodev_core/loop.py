@@ -18,6 +18,7 @@ from aodev_core.authors import (
     local_human_author,
     runtime_author,
 )
+from aodev_core.compaction import project_session_messages
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
@@ -264,6 +265,8 @@ class AgentLoop:
         skills = agent.skills
         # Retain tool-call linkage in the prompt while deferring historical
         # payloads that could contain previously authorized inspection state.
+        full_history = session.messages
+        projected_history = project_session_messages(full_history, session.compaction)
         messages: list[Message] = [
             replace(
                 message,
@@ -276,9 +279,9 @@ class AgentLoop:
             if isinstance(message, ToolMessage)
             and message.author in {LOAD_SKILL_AUTHOR, *SYSTEM_INFORMATION_AUTHORS}
             else message
-            for message in session.messages
+            for message in projected_history
         ]
-        expected_count = len(messages)
+        expected_count = len(full_history)
         if not already_persisted:
             try:
                 await self._sessions.append(
