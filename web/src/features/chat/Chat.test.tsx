@@ -1164,6 +1164,7 @@ it("shows one author heading across consecutive steps by the same agent", async 
   });
   const thinking = screen.getByTitle("Thinking");
   expect(thinking.getAttribute("data-pulsing")).toBe("true");
+  expect(screen.queryByText(/Waiting for response/)).toBeNull();
   await emit(2, {
     type: "model.delta",
     step: 1,
@@ -1172,6 +1173,7 @@ it("shows one author heading across consecutive steps by the same agent", async 
     text: "First draft",
   });
   expect(thinking.hasAttribute("data-pulsing")).toBe(false);
+  expect(screen.getByText("First draft")).toBeTruthy();
   await emit(3, {
     type: "model.delta",
     step: 2,
@@ -1182,7 +1184,6 @@ it("shows one author heading across consecutive steps by the same agent", async 
   const headings = document.querySelectorAll(".transcript-author-heading");
   expect(headings).toHaveLength(1);
   expect(headings[0].textContent).toContain("Writer");
-  expect(screen.getByText("First draft")).toBeTruthy();
   expect(screen.getByText("Second draft")).toBeTruthy();
 });
 

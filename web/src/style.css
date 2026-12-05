@@ -1009,9 +1009,15 @@ details[open] > .transcript-disclosure > .transcript-activity-icon:only-child {
   0%,
   100% {
     opacity: 1;
+    stroke: var(--chat-ink);
+    filter: drop-shadow(
+      0 0 2px color-mix(in srgb, var(--chat-link) 65%, transparent)
+    );
   }
   50% {
     opacity: 0.65;
+    stroke: currentColor;
+    filter: none;
   }
 }
 /* The label clips to one line with an ellipsis so the trailing chevron stays

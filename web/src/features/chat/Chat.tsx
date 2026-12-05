@@ -1672,16 +1672,7 @@ export function Chat({
                       }
                     />
                   )}
-                  {/* While streaming, show accumulated text or the waiting
-                      placeholder; once the authoritative message arrives, show
-                      its text and keep an empty step empty like history. */}
-                  {step.message ? (
-                    step.text ? (
-                      <TranscriptProse text={step.text} />
-                    ) : null
-                  ) : (
-                    <TranscriptProse text={step.text || ui.waiting} />
-                  )}
+                  {step.text && <TranscriptProse text={step.text} />}
                   {step.message?.role === "assistant" &&
                     step.message.generation && (
                       <TranscriptGenerationDetails

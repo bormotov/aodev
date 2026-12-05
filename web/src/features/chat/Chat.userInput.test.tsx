@@ -845,13 +845,14 @@ it("keeps resolved and cancelled cards directly in the chronological history", a
 it("transitions from waiting to running and idle in the open chat", async () => {
   const capture = captureStream();
   let waiting = true;
+  let active = true;
   mocks.get.mockImplementation(async (path: string) => {
     if (path === "/sessions/{session_id}")
       return {
         data: {
           id: "s1",
           title: "",
-          active_turn_id: waiting ? "active" : null,
+          active_turn_id: active ? "active" : null,
           waiting_for_user: waiting,
         },
       };
@@ -880,7 +881,6 @@ it("transitions from waiting to running and idle in the open chat", async () => 
     outcome: "answered",
   });
   await waitFor(() => expect(screen.queryByText(ui.waitingForUser)).toBeNull());
-  // Running: the live step shows the response placeholder.
   await emit(capture, 2, {
     type: "model.delta",
     turn_id: "active",
@@ -888,9 +888,12 @@ it("transitions from waiting to running and idle in the open chat", async () => 
     part: "text",
     text: "",
   });
-  expect(screen.getByText(ui.waiting)).toBeTruthy();
+  expect(screen.queryByText(/Waiting for response/)).toBeNull();
+  expect(screen.getByRole("button", { name: ui.stop })).toBeEnabled();
+  expect(screen.getByLabelText(ui.message)).toBeDisabled();
 
   // Idle: the turn finishes and the composer re-enables.
+  active = false;
   await emit(capture, 3, {
     type: "turn.finished",
     turn_id: "active",
@@ -904,5 +907,5 @@ it("transitions from waiting to running and idle in the open chat", async () => 
   });
   await waitFor(() => expect(screen.getByLabelText(ui.message)).toBeEnabled());
   expect(screen.queryByText(ui.waitingForUser)).toBeNull();
-  expect(screen.queryByText(ui.waiting)).toBeNull();
+  expect(screen.queryByRole("button", { name: ui.stop })).toBeNull();
 });

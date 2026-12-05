@@ -383,7 +383,6 @@ export const text = {
   generationDetails: "Generation details",
   inputTokens: "input tokens",
   outputTokens: "output tokens",
-  waiting: "Waiting for response…",
   cancelled: "Turn cancelled.",
   message: "Message",
   sessionCommands: "Session commands",

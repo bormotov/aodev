@@ -327,8 +327,12 @@ Thinking, tool calls, and tool results SHALL have separate, initially collapsed 
 
 #### Scenario: Reasoning is streaming
 - **WHEN** the current assistant step is streaming reasoning and reduced motion is not requested
-- **THEN** its lightbulb gently pulses
-- **AND** it is static after the step advances, when the turn stops, and when reduced motion is requested
+- **THEN** its lightbulb pulses smoothly with a peak visibly more prominent than the resting icon on the active chat palette
+- **AND** the pulse stops when reply text begins, the step advances, the turn waits for user input, or the turn stops
+
+#### Scenario: Reduced motion is requested
+- **WHEN** the current assistant step is streaming reasoning and reduced motion is requested
+- **THEN** the lightbulb stays static and its Thinking disclosure remains available
 
 #### Scenario: A result arrives with intervening activity
 - **WHEN** multiple calls or assistant text appear before an earlier call's result
@@ -398,7 +402,7 @@ The UI SHALL build a draft from ordered text and reasoning deltas, tool calls an
 SHALL distinguish model output by the author's `kind` and `id` together with the step. Each
 authoritative `model.responded` message SHALL replace its corresponding draft. Tool results SHALL
 remain linked to their calls by call id. A terminal event SHALL stop streaming and refresh persisted
-messages; failed and cancelled outcomes SHALL remain visibly marked.
+messages; failed and cancelled outcomes SHALL remain visibly marked. Live assistant prose SHALL appear only when reply text is available.
 
 #### Scenario: Multi-step turn completes
 - **WHEN** a turn streams assistant output, a tool call and a subsequent assistant response
@@ -427,6 +431,12 @@ messages; failed and cancelled outcomes SHALL remain visibly marked.
 - **WHEN** a model event lacks an event-level author
 - **THEN** the UI uses the embedded message author when available and continues to assemble legacy
   step drafts
+
+#### Scenario: The assistant step has no reply text yet
+- **WHEN** an active step has no reply text, including when it only has reasoning
+- **THEN** the transcript omits “Waiting for response…” and leaves the reply prose area empty
+- **AND** any available reasoning is accessible through the Thinking disclosure
+- **AND** the reply starts appearing as its text arrives
 
 ### Requirement: Recover the event stream
 The UI SHALL read authenticated SSE with fetch, parse split frames, LF and CRLF, heartbeat comments, multiline data, event and id fields, and retry dropped streams with exponential backoff and jitter from the last processed event id.

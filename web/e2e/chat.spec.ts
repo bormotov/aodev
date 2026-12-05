@@ -46,21 +46,75 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
   await expect(thinkingControl).not.toHaveAttribute("data-pulsing");
   const lightbulb = thinkingControl.locator(".transcript-activity-icon");
   await expect(lightbulb).toHaveCSS("animation-name", "none");
-  for (const [reducedMotion, animation] of [
-    ["no-preference", "transcript-thinking-pulse"],
-    ["reduce", "none"],
-  ] as const) {
-    await page.emulateMedia({ reducedMotion });
-    // Check the active style on one DOM node even if history reconciles.
-    const activeAnimation = await lightbulb.evaluate((icon) => {
-      const summary = icon.closest("summary");
-      summary?.setAttribute("data-pulsing", "true");
-      const name = getComputedStyle(icon).animationName;
-      summary?.removeAttribute("data-pulsing");
-      return name;
-    });
-    expect(activeAnimation).toBe(animation);
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme, reducedMotion: "no-preference" });
+    for (const palette of ["blue", "brown", "sand"]) {
+      for (const open of [false, true]) {
+        // Sample the existing disclosure without waiting for a live turn.
+        const { resting, peak, trough } = await lightbulb.evaluate(
+          (icon, { palette, open }) => {
+            const summary = icon.closest("summary");
+            const details = icon.closest("details");
+            if (!summary || !details) throw new Error("Missing disclosure");
+            const root = document.documentElement;
+            const previousPalette = root.getAttribute("data-palette");
+            root.setAttribute("data-palette", palette);
+            details.open = open;
+            const readStyle = () => {
+              const { stroke, opacity, filter } = getComputedStyle(icon);
+              return { stroke, opacity, filter };
+            };
+            try {
+              const resting = readStyle();
+              summary.setAttribute("data-pulsing", "true");
+              const [pulse] = icon.getAnimations();
+              if (
+                !(pulse instanceof CSSAnimation) ||
+                pulse.animationName !== "transcript-thinking-pulse"
+              ) {
+                throw new Error("Missing Thinking pulse");
+              }
+              pulse.pause();
+              pulse.currentTime = 0;
+              const peak = readStyle();
+              pulse.currentTime = 1400;
+              return { resting, peak, trough: readStyle() };
+            } finally {
+              summary.removeAttribute("data-pulsing");
+              details.open = false;
+              if (previousPalette === null) {
+                root.removeAttribute("data-palette");
+              } else {
+                root.setAttribute("data-palette", previousPalette);
+              }
+            }
+          },
+          { palette, open },
+        );
+        expect(resting.filter).toBe("none");
+        expect(peak.filter).toContain("drop-shadow(");
+        expect(peak.opacity).toBe("1");
+        expect(trough.opacity).toBe("0.65");
+        expect(trough.stroke).toBe(resting.stroke);
+        expect(trough.filter).toContain("rgba(0, 0, 0, 0)");
+        if (!open) expect(peak.stroke).not.toBe(resting.stroke);
+      }
+    }
   }
+  await page.emulateMedia({ colorScheme: null, reducedMotion: "reduce" });
+  const reducedMotion = await lightbulb.evaluate((icon) => {
+    const summary = icon.closest("summary");
+    summary?.setAttribute("data-pulsing", "true");
+    const { animationName, filter, opacity } = getComputedStyle(icon);
+    summary?.removeAttribute("data-pulsing");
+    return { animationName, filter, opacity };
+  });
+  expect(reducedMotion).toEqual({
+    animationName: "none",
+    filter: "none",
+    opacity: "1",
+  });
+  await page.emulateMedia({ reducedMotion: null });
   const reasoning = thinking.locator(".transcript-reasoning");
   await expect(reasoning).toBeHidden();
   await thinkingControl.click();
