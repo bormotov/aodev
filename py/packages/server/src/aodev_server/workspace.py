@@ -18,12 +18,13 @@ the same fragment.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import itertools
 import os
 import shlex
+import signal
 import stat
-import subprocess
 import threading
 from collections.abc import Sequence
 from pathlib import Path
@@ -1112,24 +1113,24 @@ class ExecError(Exception):
     """A workspace program execution failure reported as a tool error."""
 
 
-class _ExecResult:
-    """Outcome of one exec invocation."""
+_EXEC_STREAM_LIMIT = (MAX_OUTPUT_BYTES - 256) // 2
 
-    __slots__ = ("returncode", "signal", "stdout", "stderr", "timed_out")
 
-    def __init__(
-        self,
-        returncode: int | None,
-        signal: int | None,
-        stdout: str,
-        stderr: str,
-        timed_out: bool,
-    ) -> None:
-        self.returncode = returncode
-        self.signal = signal
-        self.stdout = stdout
-        self.stderr = stderr
-        self.timed_out = timed_out
+class _ExecOutput(asyncio.SubprocessProtocol):
+    """Drain both pipes while retaining only the prefix used in the result."""
+
+    def __init__(self) -> None:
+        self.finished = asyncio.Event()
+        self.streams = {1: bytearray(), 2: bytearray()}
+
+    def pipe_data_received(self, fd: int, data: bytes) -> None:
+        stream = self.streams[fd]
+        # One extra byte distinguishes exactly full output from truncated output.
+        remaining = _EXEC_STREAM_LIMIT + 1 - len(stream)
+        stream.extend(data[:remaining])
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        self.finished.set()
 
 
 def _limit_text(text: str, limit: int) -> str:
@@ -1143,15 +1144,6 @@ def _limit_text(text: str, limit: int) -> str:
     return head + marker.decode()
 
 
-def _decode(data: bytes | None) -> str:
-    if data is None:
-        return ""
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        return data.decode("utf-8", errors="replace")
-
-
 def _child_env() -> dict[str, str]:
     """A minimal child environment without service credentials."""
 
@@ -1162,146 +1154,190 @@ def _child_env() -> dict[str, str]:
     return env
 
 
-class ExecTool:
-    """Launches one program with a workspace-contained startup directory.
+def _execution_directory(workspace: Workspace, cwd: str | None) -> str:
+    if not cwd:
+        fd, logical = _walk(workspace.root, workspace._cwd, ".", final="dir")
+    else:
+        path = Path(cwd)
+        if path.is_absolute():
+            try:
+                cwd = path.relative_to(workspace.root).as_posix()
+            except ValueError:
+                raise ToolArgumentError("absolute cwd must be inside the workspace root") from None
+        fd, logical = _walk(workspace.root, (), cwd, final="dir")
+    _close(fd)
+    return os.path.join(workspace.root, *logical)
 
-    The program runs with the service account's OS permissions, starts in the
-    turn's current directory (or an explicit directory inside the root), and
-    is bounded by a deadline and an output limit. Executable and argument paths are not
-    workspace-restricted. Shell expansion is disabled: the command line is
-    split with POSIX quoting and the resulting argument vector is executed
-    directly.
-    """
 
-    def __init__(self, workspace: Workspace) -> None:
-        self._workspace = workspace
-        self.spec = ToolSpec(
-            name="exec",
-            description=(
-                "Run one program and return its outcome. 'command' is one "
-                "program and its arguments, not a shell command or chain; "
-                "do not prefix it with 'cd' or use shell operators such as '&&'. "
-                "Use 'cwd' to select an existing directory inside the workspace "
-                "(relative to the workspace root or an absolute path inside it). "
-                "If omitted, the current turn directory is used. Executable and "
-                "argument paths are handled by the operating system with the "
-                "service account's permissions. Shell expansion is disabled."
-            ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "command": {
-                        "type": "string",
-                        "description": (
-                            "One program and its arguments, split with POSIX quoting; "
-                            "shell operators are not interpreted. Executable and "
-                            "argument paths are not restricted to the workspace."
-                        ),
-                    },
-                    "cwd": {
-                        "type": "string",
-                        "description": (
-                            "Existing directory inside the workspace, relative to the "
-                            "workspace root or an absolute path inside it."
-                        ),
-                    },
-                },
-                "required": ["command"],
-                "additionalProperties": False,
-            },
+async def _execute(tool: str, args: Sequence[str], cwd: str) -> str:
+    output = _ExecOutput()
+    loop = asyncio.get_running_loop()
+    launch = asyncio.create_task(
+        loop.subprocess_exec(
+            lambda: output,
+            *args,
+            cwd=cwd,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=_child_env(),
+            start_new_session=True,
         )
+    )
+    transport = None
+    timed_out = False
+    try:
+        try:
+            transport, _ = await asyncio.shield(launch)
+        except OSError as exc:
+            report_server_error(
+                "workspace", tool, error=exc, kind=f"{tool}_launch", diagnostic=exc.strerror
+            )
+            raise ExecError(f"launch failed: {exc.strerror or exc}") from None
+
+        try:
+            async with asyncio.timeout(EXEC_DEADLINE_SECONDS):
+                await output.finished.wait()
+        except TimeoutError:
+            timed_out = True
+            report_server_error("workspace", tool, kind="timeout", diagnostic=f"{tool} deadline")
+    except asyncio.CancelledError:
+        # The child may already exist even if pipe setup has not finished.
+        if transport is None:
+            with contextlib.suppress(OSError):
+                transport, _ = await launch
+        raise
+    finally:
+        if transport is not None and not output.finished.is_set():
+            try:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(transport.get_pid(), signal.SIGKILL)
+            finally:
+                # Close our pipes even if a descendant left the process group.
+                transport.close()
+                await output.finished.wait()
+
+    return _format_execution(output, transport.get_returncode(), timed_out)
+
+
+def _format_execution(output: _ExecOutput, returncode: int | None, timed_out: bool) -> str:
+    exited = not timed_out and returncode is not None and returncode >= 0
+    lines = [f"exit_code={returncode if exited else ''}"]
+    if not timed_out and returncode is not None and returncode < 0:
+        lines.append(f"signal={-returncode}")
+    if timed_out:
+        lines.append(f"timeout={EXEC_DEADLINE_SECONDS}s")
+        lines.append("[timeout] process group stopped")
+    for fd, label in ((1, "stdout"), (2, "stderr")):
+        text = output.streams[fd].decode("utf-8", errors="replace")
+        lines.extend((f"{label}:", _limit_text(text, _EXEC_STREAM_LIMIT) or "(empty)"))
+    return _fit_output("\n".join(lines))
+
+
+def _execution_spec(name: str, description: str, command_help: str) -> ToolSpec:
+    return ToolSpec(
+        name=name,
+        description=description,
+        parameters={
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": command_help},
+                "cwd": {
+                    "type": "string",
+                    "description": (
+                        "Existing directory inside the workspace, relative to the workspace "
+                        "root or an absolute path inside it. Use the turn's current directory "
+                        "by omitting cwd or passing an empty string."
+                    ),
+                },
+            },
+            "required": ["command"],
+            "additionalProperties": False,
+        },
+    )
+
+
+class _WorkspaceExecutionTool:
+    def __init__(self, workspace: Workspace, spec: ToolSpec) -> None:
+        self._workspace = workspace
+        self.spec = spec
 
     async def invoke(self, call: ToolCall) -> ToolResult:
         arguments = checked_arguments(call, "command", "cwd")
+        name = self.spec.name
         if "command" not in arguments:
-            raise ToolArgumentError("exec requires a 'command' argument")
+            raise ToolArgumentError(f"{name} requires a 'command' argument")
         command = arguments["command"]
-        if not isinstance(command, str) or command == "":
-            raise ToolArgumentError("exec command must be a non-empty string")
-        cwd = arguments.get("cwd")
-        if cwd is not None and not isinstance(cwd, str):
-            raise ToolArgumentError("exec cwd must be a string")
-        result = self._run_sync(command, cwd)
-        return ToolResult(tool_call_id=call.id, content=self._format(result))
+        if not isinstance(command, str) or not command or "\x00" in command:
+            raise ToolArgumentError(f"{name} command must be a non-empty string without NUL")
+        cwd = arguments.get("cwd", "")
+        if not isinstance(cwd, str):
+            raise ToolArgumentError(f"{name} cwd must be a string")
 
-    def _run_sync(self, command: str, cwd: str | None) -> _ExecResult:
+        args = self._command_args(command)
+        cwd_path = _execution_directory(self._workspace, cwd)
+        content = await _execute(name, args, cwd_path)
+        return ToolResult(tool_call_id=call.id, content=content)
+
+    def _command_args(self, command: str) -> list[str]:
+        raise NotImplementedError
+
+
+class ExecTool(_WorkspaceExecutionTool):
+    """Launch a single executable directly."""
+
+    def __init__(self, workspace: Workspace) -> None:
+        super().__init__(
+            workspace,
+            _execution_spec(
+                "exec",
+                "Run one executable directly with literal arguments. "
+                "Use 'shell' for shell built-ins, chains, pipes, redirections, and expansion. "
+                "To change only the starting directory, put that directory in 'cwd' "
+                "and leave the leading 'cd' out of 'command'. For a single program in "
+                'a subdirectory, pass {"command":"make test","cwd":"subdir"}. '
+                "With no 'cwd', the program starts in the turn's current directory. "
+                "The program runs with the service account's OS permissions.",
+                "One executable and its literal arguments, split with POSIX quoting. "
+                "Use 'cwd' for the starting directory and 'shell' for built-ins, "
+                "chains such as '&&', pipes, redirections, or expansion.",
+            ),
+        )
+
+    def _command_args(self, command: str) -> list[str]:
         try:
             args = shlex.split(command)
         except ValueError as exc:
             raise ExecError(f"invalid command: {exc}") from None
         if not args:
             raise ExecError("empty command")
+        return args
 
-        try:
-            if cwd is None or cwd == "":
-                fd, logical = _walk(self._workspace.root, self._workspace._cwd, ".", final="dir")
-                _close(fd)
-                cwd_path = os.path.join(self._workspace.root, *logical)
-            else:
-                cwd_path = Path(cwd)
-                if cwd_path.is_absolute():
-                    try:
-                        cwd = cwd_path.relative_to(self._workspace.root).as_posix()
-                    except ValueError:
-                        raise ToolArgumentError(
-                            "absolute cwd must be inside the workspace root"
-                        ) from None
-                fd, logical = _walk(self._workspace.root, (), cwd, final="dir")
-                _close(fd)
-                cwd_path = os.path.join(self._workspace.root, *logical)
-        except WorkspaceError:
-            raise
 
-        env = _child_env()
-        try:
-            proc = subprocess.Popen(
-                args,
-                cwd=cwd_path,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env=env,
-                start_new_session=True,
-            )
-        except OSError as exc:
-            report_server_error(
-                "workspace", "exec", error=exc, kind="exec_launch", diagnostic=exc.strerror
-            )
-            raise ExecError(f"launch failed: {exc.strerror or exc}") from None
+class ShellTool(_WorkspaceExecutionTool):
+    """Interpret the supplied script in a non-interactive POSIX shell."""
 
-        try:
-            stdout, stderr = proc.communicate(timeout=EXEC_DEADLINE_SECONDS)
-        except subprocess.TimeoutExpired:
-            report_server_error("workspace", "exec", kind="timeout", diagnostic="exec deadline")
-            proc.kill()
-            stdout, stderr = proc.communicate()
-            return _ExecResult(None, None, stdout, stderr, True)
+    def __init__(self, workspace: Workspace) -> None:
+        super().__init__(
+            workspace,
+            _execution_spec(
+                "shell",
+                "Run a POSIX shell script with /bin/sh for built-ins, chains, pipes, "
+                "redirections, and expansion. Use 'exec' for one executable with literal "
+                "arguments. Use 'cwd' to choose the starting directory. For a pipeline in "
+                'a subdirectory, pass {"command":"git status --short | wc -l","cwd":"subdir"}. '
+                "With no 'cwd', the shell starts in the turn's current directory. "
+                "The script runs with the service account's OS permissions.",
+                "A POSIX shell script for built-ins, chains, pipes, redirections, or expansion. "
+                "Use 'cwd' for the starting directory and 'exec' for one executable "
+                "with literal arguments.",
+            ),
+        )
 
-        returncode = proc.returncode
-        signal = None
-        if returncode is not None and returncode < 0:
-            signal = -returncode
-            returncode = None
-        return _ExecResult(returncode, signal, stdout, stderr, False)
-
-    def _format(self, result: _ExecResult) -> str:
-        out_text = _limit_text(_decode(result.stdout), MAX_OUTPUT_BYTES // 2)
-        err_text = _limit_text(_decode(result.stderr), MAX_OUTPUT_BYTES // 2)
-        if result.returncode is None:
-            exit_text = ""
-        else:
-            exit_text = str(result.returncode)
-        lines: list[str] = [f"exit_code={exit_text}"]
-        if result.signal is not None:
-            lines.append(f"signal={result.signal}")
-        if result.timed_out:
-            lines.append(f"timeout={EXEC_DEADLINE_SECONDS}s")
-            lines.append("[timeout] process group stopped")
-        lines.append("stdout:")
-        lines.append(out_text if out_text else "(empty)")
-        lines.append("stderr:")
-        lines.append(err_text if err_text else "(empty)")
-        return _fit_output("\n".join(lines))
+    def _command_args(self, command: str) -> list[str]:
+        if not command.strip():
+            raise ToolArgumentError("shell command must be a nonblank string")
+        return ["/bin/sh", "-c", command]
 
 
 class EditTool:

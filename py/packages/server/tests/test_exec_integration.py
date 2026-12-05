@@ -1,8 +1,8 @@
-"""Deterministic HTTP integration test for the ``exec`` workspace tool.
+"""Deterministic HTTP integration tests for the workspace execution tools.
 
 Runs the real Python server through Starlette's test client with
 ``[workspace].exec_enabled = true`` and a temporary workspace containing a
-fixture program. A scripted backend issues one ``exec`` tool call on its first
+fixture program. A scripted backend issues one tool call on its first
 completion, then returns a final reply after receiving the tool result.
 
 Verifies ``tool.called`` and ``tool.returned`` events, persisted transcript
@@ -15,7 +15,9 @@ import json
 import shlex
 import sys
 import time
+from contextlib import ExitStack
 
+import pytest
 from aodev_core.domain import (
     BackendConfig,
     Capabilities,
@@ -27,7 +29,8 @@ from aodev_core.domain import (
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_server.api.app import create_app
-from aodev_server.config import ServerSettings
+from aodev_server.composition import inventory_tool_registry
+from aodev_server.config import LoadedBackends, ServerSettings
 from aodev_server.config_snapshot import capture_config_snapshot
 from aodev_store import InMemorySessionStore, StubMemory
 from starlette.testclient import TestClient
@@ -62,20 +65,24 @@ class ScriptedBackend:
 
     capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
 
-    def __init__(self, tool_name: str, command: str, result: str) -> None:
+    def __init__(self, tool_name: str, command: str, result: str, cwd: str | None = None) -> None:
         self._tool_name = tool_name
         self._command = command
+        self._cwd = cwd
         self._result = result
         self.calls = 0
 
     async def stream(self, request):
         self.calls += 1
         if self.calls == 1:
+            arguments = {"command": self._command}
+            if self._cwd is not None:
+                arguments["cwd"] = self._cwd
             yield ToolCallChunk(
                 ToolCall(
                     id="exec-call-1",
                     name=self._tool_name,
-                    arguments={"command": self._command},
+                    arguments=arguments,
                 )
             )
         else:
@@ -104,29 +111,37 @@ class NavigateThenExecBackend(ScriptedBackend):
         yield Done()
 
 
-def _build_client(tmp_path, backend):
+def _build_app(tmp_path, backend):
     (tmp_path / "fixture.sh").write_text("#!/bin/sh\necho hello-from-fixture\n", encoding="utf-8")
     (tmp_path / "fixture.sh").chmod(0o755)
     store = InMemorySessionStore()
-    return (
-        TestClient(
-            create_app(
-                settings=_settings(),
-                backends={"stub": backend},
-                backend_configs={"stub": BackendConfig(id="stub", kind="stub")},
-                store=store,
-                turn_store=store,
-                tools=None,
-                workspace_root=tmp_path,
-                exec_enabled=True,
-                memory_obj=StubMemory(),
-                config_snapshot=capture_config_snapshot(None),
-                clock=SystemClock(),
-                ids=Uuid4IdGenerator(),
-            )
+    config = BackendConfig(id="stub", kind="stub")
+    backends = {"stub": backend}
+    return create_app(
+        settings=_settings(),
+        backends=backends,
+        backend_configs={"stub": config},
+        store=store,
+        turn_store=store,
+        tools=None,
+        inventory_tools=inventory_tool_registry(
+            LoadedBackends(configs=(config,), backends=backends), tmp_path, exec_enabled=True
         ),
-        store,
+        workspace_root=tmp_path,
+        exec_enabled=True,
+        memory_obj=StubMemory(),
+        config_snapshot=capture_config_snapshot(None),
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
     )
+
+
+@pytest.fixture
+def build_client():
+    with ExitStack() as stack:
+        yield lambda tmp_path, backend: stack.enter_context(
+            TestClient(_build_app(tmp_path, backend))
+        )
 
 
 def _create_session(client) -> str:
@@ -158,9 +173,9 @@ def _wait_for_terminal(client, session_id, turn_id, timeout: float = 10.0):
     raise AssertionError(f"turn {turn_id} did not reach terminal status")
 
 
-def test_exec_tool_call_round_trip_over_http(tmp_path) -> None:
+def test_exec_tool_call_round_trip_over_http(tmp_path, build_client) -> None:
     backend = ScriptedBackend(tool_name="exec", command="./fixture.sh", result="the fixture ran")
-    client, store = _build_client(tmp_path, backend)
+    client = build_client(tmp_path, backend)
 
     session_id = _create_session(client)
     resp = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "run the fixture program"})
@@ -211,10 +226,10 @@ def test_exec_tool_call_round_trip_over_http(tmp_path) -> None:
     assert "the fixture ran" in messages[3]["content"][0]["text"]
 
 
-def test_exec_uses_turn_directory_after_cd_over_http(tmp_path) -> None:
+def test_exec_uses_turn_directory_after_cd_over_http(tmp_path, build_client) -> None:
     (tmp_path / "sub").mkdir()
     backend = NavigateThenExecBackend(tool_name="exec", command="pwd", result="directory checked")
-    client, _ = _build_client(tmp_path, backend)
+    client = build_client(tmp_path, backend)
 
     session_id = _create_session(client)
     response = client.post(
@@ -234,7 +249,9 @@ def test_exec_uses_turn_directory_after_cd_over_http(tmp_path) -> None:
     assert f"{tmp_path}/sub" in returned["tool_result"]
 
 
-def test_exec_can_use_executable_and_argument_paths_outside_workspace(tmp_path) -> None:
+def test_exec_can_use_executable_and_argument_paths_outside_workspace(
+    tmp_path, build_client
+) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     external_file = tmp_path / "outside.txt"
@@ -248,7 +265,7 @@ def test_exec_can_use_executable_and_argument_paths_outside_workspace(tmp_path) 
         ]
     )
     backend = ScriptedBackend(tool_name="exec", command=command, result="external path worked")
-    client, _ = _build_client(workspace, backend)
+    client = build_client(workspace, backend)
 
     session_id = _create_session(client)
     response = client.post(
@@ -260,3 +277,40 @@ def test_exec_can_use_executable_and_argument_paths_outside_workspace(tmp_path) 
 
     messages = client.get(f"/v1/sessions/{session_id}/messages").json()["items"]
     assert "outside workspace content" in messages[2]["content"][0]["text"]
+
+
+def test_shell_tool_call_with_cwd_round_trip_over_http(tmp_path, build_client) -> None:
+    subdir = tmp_path / "sub"
+    subdir.mkdir()
+    (subdir / "notes").write_text("ready", encoding="utf-8")
+    backend = ScriptedBackend(
+        tool_name="shell",
+        command="test -f notes && cat notes | tr a-z A-Z",
+        cwd="sub",
+        result="shell completed",
+    )
+    client = build_client(tmp_path, backend)
+    inventory = client.get("/v1/inventory")
+    assert inventory.status_code == 200
+    tools = {tool["name"]: tool for tool in inventory.json()["tools"]}
+    assert all(tools[name]["availability"] == "available" for name in ("exec", "shell"))
+
+    session_id = _create_session(client)
+    response = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "run a pipeline"})
+    assert response.status_code == 202, response.text
+    turn_id = response.json()["id"]
+    assert _wait_for_terminal(client, session_id, turn_id) == "finished"
+    response = client.get(
+        f"/v1/sessions/{session_id}/turns/{turn_id}/events",
+        headers={"Accept": "text/event-stream"},
+    )
+    assert response.status_code == 200
+    events = _parse_sse_events(response.text)
+    called = next(event["tool_call"] for event in events if event["type"] == "tool.called")
+    returned = next(event for event in events if event["type"] == "tool.returned")
+    assert called["name"] == "shell"
+    assert called["arguments"]["cwd"] == "sub"
+    assert returned["tool_call_id"] == called["id"]
+    assert "exit_code=0" in returned["tool_result"]
+    assert "stdout:\nREADY" in returned["tool_result"]
+    assert events[-1]["type"] == "turn.finished"

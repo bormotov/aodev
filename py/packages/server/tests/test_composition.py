@@ -185,10 +185,20 @@ def test_build_tools_write_enabled_native_and_mode_none(tmp_path) -> None:
     assert tool_names(none) == []
 
 
-def test_build_tools_exec_enabled_with_root_adds_exec_tool(tmp_path) -> None:
-    registry = build_tools(StubInferenceBackend("stub"), tmp_path, exec_enabled=True)
-
-    assert tool_names(registry) == ["echo", "pwd", "cd", "ls", "read", "cat", "grep", "exec"]
+def test_build_tools_exec_enabled_with_root_adds_both_execution_tools(tmp_path) -> None:
+    for mode in (ToolMode.client, ToolMode.native):
+        registry = build_tools(_FakeBackend(mode), tmp_path, exec_enabled=True)
+        assert tool_names(registry) == [
+            "echo",
+            "pwd",
+            "cd",
+            "ls",
+            "read",
+            "cat",
+            "grep",
+            "exec",
+            "shell",
+        ]
 
 
 def test_build_tools_exec_enabled_without_root_is_echo_only(tmp_path) -> None:

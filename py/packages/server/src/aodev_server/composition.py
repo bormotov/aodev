@@ -50,6 +50,7 @@ from aodev_server.workspace import (
     LsTool,
     PwdTool,
     ReadTool,
+    ShellTool,
     Workspace,
     WriteTool,
 )
@@ -158,8 +159,8 @@ def build_tools(
 
     Tool mode ``none`` receives an empty registry. Otherwise the registry
     carries ``echo`` plus the read-only workspace tools when a root is
-    configured, ``edit`` when the operator has enabled editing and ``exec``
-    when the operator has enabled execution. The two switches are independent.
+    configured, ``edit`` when the operator has enabled editing and ``exec`` and
+    ``shell`` when the operator has enabled execution.
     A fresh registry (and thus a fresh turn-local working directory) is
     returned on every call.
     """
@@ -185,7 +186,7 @@ def build_tools(
         if write_enabled:
             tools.extend([CreateTool(workspace), WriteTool(workspace)])
         if exec_enabled:
-            tools.append(ExecTool(workspace))
+            tools.extend([ExecTool(workspace), ShellTool(workspace)])
     return CoreToolRegistry(tools)
 
 

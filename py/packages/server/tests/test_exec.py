@@ -1,18 +1,21 @@
-"""Tests for the deterministic ``echo`` tool."""
+"""Tests for the workspace ``exec`` tool."""
 
 from __future__ import annotations
 
+import asyncio
 import os
-import tempfile
+import signal
 from pathlib import Path
 
 import pytest
 from aodev_core.domain import ToolCall
+from aodev_server import workspace as workspace_module
 from aodev_server.tools import ToolArgumentError
 from aodev_server.workspace import (
     CdTool,
     ExecError,
     ExecTool,
+    ShellTool,
     Workspace,
     WorkspaceError,
 )
@@ -30,18 +33,23 @@ async def invoke(tool, call_id: str = "call-1", **arguments) -> object:
 # -- 1.1: schema, argument validation, cwd resolution -----------------------
 
 
-def test_echo_schema_advertises_required_command() -> None:
-    _, tool = build(Path(tempfile.mkdtemp()))
+def test_exec_and_shell_schemas_explain_tool_selection(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    for tool in (ExecTool(workspace), ShellTool(workspace)):
+        parameters = tool.spec.parameters
+        assert parameters["required"] == ["command"]
+        assert parameters["properties"]["command"]["type"] == "string"
+        assert "absolute path inside it" in parameters["properties"]["cwd"]["description"]
+        assert parameters["additionalProperties"] is False
 
-    assert tool.spec.name == "exec"
-    assert tool.spec.parameters["required"] == ["command"]
-    assert tool.spec.parameters["properties"]["command"]["type"] == "string"
-    assert "cwd" in tool.spec.parameters["properties"]
-    assert tool.spec.parameters["additionalProperties"] is False
-    assert "not a shell command or chain" in tool.spec.description
-    assert "do not prefix it with 'cd'" in tool.spec.description
-    assert "Use 'cwd'" in tool.spec.description
-    assert "absolute path inside it" in tool.spec.parameters["properties"]["cwd"]["description"]
+    direct = ExecTool(workspace).spec
+    shell = ShellTool(workspace).spec
+    assert '{"command":"make test","cwd":"subdir"}' in direct.description
+    assert "Use 'shell'" in direct.description
+    assert "'shell'" in direct.parameters["properties"]["command"]["description"]
+    assert "/bin/sh" in shell.description
+    assert "Use 'exec'" in shell.description
+    assert "'exec'" in shell.parameters["properties"]["command"]["description"]
 
 
 async def test_exec_runs_in_workspace_root_by_default(tmp_path: Path) -> None:
@@ -90,9 +98,9 @@ async def test_exec_empty_cwd_uses_current_directory(tmp_path: Path) -> None:
 async def test_exec_quoted_arguments(tmp_path: Path) -> None:
     _, tool = build(tmp_path)
 
-    result = await invoke(tool, command='printf %s "a b c"')
+    result = await invoke(tool, command='printf %s "a b && $(pwd) | c"')
 
-    assert "a b c" in result.content
+    assert "a b && $(pwd) | c" in result.content
 
 
 async def test_exec_rejects_empty_and_missing_command(tmp_path: Path) -> None:
@@ -202,7 +210,7 @@ async def test_exec_invalid_cwd_fails_before_launch(tmp_path: Path, monkeypatch)
         launched = True
         raise AssertionError("invalid cwd reached subprocess launch")
 
-    monkeypatch.setattr("aodev_server.workspace.subprocess.Popen", unexpected_launch)
+    monkeypatch.setattr(asyncio.get_running_loop(), "subprocess_exec", unexpected_launch)
 
     invalid_cwds = [
         ("/tmp", ToolArgumentError),
@@ -250,32 +258,96 @@ async def test_exec_signal_termination_is_identifiable(tmp_path: Path) -> None:
     assert "signal=15" in result.content
 
 
-async def test_exec_output_is_truncated(tmp_path: Path) -> None:
-    _, tool = build(tmp_path)
+@pytest.mark.parametrize("tool_type", [ExecTool, ShellTool])
+async def test_execution_output_is_truncated(tmp_path: Path, tool_type) -> None:
+    tool = tool_type(Workspace(tmp_path))
 
-    result = await invoke(tool, command="python3 -c 'import sys; sys.stdout.write(\"x\" * 40000)'")
+    result = await invoke(
+        tool,
+        command=(
+            'python3 -c \'import sys; print("x" * 40000); print("y" * 40000, file=sys.stderr)\''
+        ),
+    )
 
-    assert "[truncated]" in result.content
+    assert result.content.count("[truncated]") == 2
     assert len(result.content.encode("utf-8")) <= 32 * 1024
 
 
-async def test_exec_times_out_and_stops_process_group(tmp_path: Path) -> None:
+async def test_exec_times_out_and_stops_process_group(tmp_path: Path, monkeypatch) -> None:
     _, tool = build(tmp_path)
+    monkeypatch.setattr("aodev_server.workspace.EXEC_DEADLINE_SECONDS", 0.1)
 
-    result = await invoke(tool, command="sleep 60")
+    result = await asyncio.wait_for(invoke(tool, command="sleep 60"), timeout=5)
 
-    assert "timeout=30s" in result.content
+    assert "timeout=0.1s" in result.content
     assert "process group stopped" in result.content
 
 
-async def test_exec_descendant_is_reaped_on_timeout(tmp_path: Path) -> None:
-    _, tool = build(tmp_path)
+@pytest.mark.parametrize(
+    ("tool_type", "command"),
+    [(ExecTool, "sh -c 'sleep 60 &'"), (ShellTool, "sleep 60 &")],
+)
+async def test_execution_stops_descendant_after_parent_exits(
+    tmp_path: Path, monkeypatch, tool_type, command: str
+) -> None:
+    tool = tool_type(Workspace(tmp_path))
+    monkeypatch.setattr("aodev_server.workspace.EXEC_DEADLINE_SECONDS", 0.1)
+    killpg = os.killpg
+    stopped = []
 
-    result = await invoke(tool, command="sh -c 'sleep 60 &'")
+    def stop_group(pid: int, sig: int) -> None:
+        killpg(pid, sig)
+        stopped.append(sig)
+
+    monkeypatch.setattr(os, "killpg", stop_group)
+    result = await asyncio.wait_for(invoke(tool, command=command), timeout=5)
 
     # The shell exits immediately but its sleep child holds the pipe, so the
     # deadline applies and the whole process group is stopped.
-    assert "timeout=30s" in result.content
+    assert "timeout=0.1s" in result.content
+    assert stopped == [signal.SIGKILL]
+
+
+@pytest.mark.parametrize(
+    ("tool_type", "command"),
+    [
+        (ExecTool, "sh -c 'sleep 60 & echo ready; wait'"),
+        (ShellTool, "sleep 60 & echo ready; wait"),
+    ],
+)
+async def test_execution_cancellation_stops_process_group(
+    tmp_path: Path, monkeypatch, tool_type, command: str
+) -> None:
+    tool = tool_type(Workspace(tmp_path))
+    killpg = os.killpg
+    stopped = []
+
+    def stop_group(pid: int, sig: int) -> None:
+        killpg(pid, sig)
+        stopped.append(pid)
+
+    monkeypatch.setattr(os, "killpg", stop_group)
+    child_started = asyncio.Event()
+    capture = workspace_module._ExecOutput.pipe_data_received
+
+    def capture_output(output, fd: int, data: bytes) -> None:
+        capture(output, fd, data)
+        if output.streams[1].endswith(b"ready\n"):
+            child_started.set()
+
+    monkeypatch.setattr(workspace_module._ExecOutput, "pipe_data_received", capture_output)
+    async with asyncio.TaskGroup() as tasks:
+        turn = tasks.create_task(invoke(tool, command=command))
+        try:
+            await asyncio.wait_for(child_started.wait(), timeout=5)
+        finally:
+            turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(turn, timeout=5)
+
+    assert len(stopped) == 1
+    with pytest.raises(ProcessLookupError):
+        os.kill(stopped[0], 0)
 
 
 async def test_exec_omits_service_credentials(tmp_path: Path, monkeypatch) -> None:
@@ -304,3 +376,77 @@ async def test_exec_respects_turn_local_cwd_independence(tmp_path: Path) -> None
     result = await invoke(tool, command="cat notes.txt")
 
     assert "sub content" in result.content
+
+
+async def test_shell_interprets_syntax_without_changing_turn_directory(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    workspace = Workspace(tmp_path)
+    tool = ShellTool(workspace)
+
+    result = await invoke(
+        tool,
+        call_id="shell-call",
+        command='cd sub && name=hello && printf "%s" "$name" | tr a-z A-Z > output && cat output',
+    )
+
+    assert result.tool_call_id == "shell-call"
+    assert "stdout:\nHELLO" in result.content
+    assert (tmp_path / "sub" / "output").read_text() == "HELLO"
+    result = await invoke(tool, command="pwd -P")
+    assert f"stdout:\n{workspace.root}\n" in result.content
+
+
+async def test_shell_uses_explicit_and_turn_local_cwd(tmp_path: Path) -> None:
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "notes").write_text("subdir contents")
+    workspace = Workspace(tmp_path)
+    tool = ShellTool(workspace)
+
+    for cwd in ("sub", str(sub)):
+        result = await invoke(tool, command="cat notes", cwd=cwd)
+        assert "subdir contents" in result.content
+
+    await invoke(CdTool(workspace), path="sub")
+    for kwargs in ({}, {"cwd": ""}):
+        result = await invoke(tool, command="cat notes", **kwargs)
+        assert "subdir contents" in result.content
+
+
+@pytest.mark.parametrize("cwd", ["..", "missing", "file", "link"])
+async def test_shell_rejects_invalid_startup_directory(tmp_path: Path, cwd: str) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "sub")
+    (tmp_path / "file").touch()
+    tool = ShellTool(Workspace(tmp_path))
+
+    with pytest.raises(WorkspaceError):
+        await invoke(tool, command="echo should-not-run", cwd=cwd)
+    with pytest.raises(ToolArgumentError, match="inside the workspace root"):
+        await invoke(tool, command="echo should-not-run", cwd=str(tmp_path.parent))
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"command": 123},
+        {"command": "  "},
+        {"command": "echo ok", "cwd": None},
+        {"command": "echo ok", "env": "no"},
+    ],
+)
+async def test_shell_rejects_invalid_arguments(tmp_path: Path, arguments: dict) -> None:
+    with pytest.raises(ToolArgumentError):
+        await invoke(ShellTool(Workspace(tmp_path)), **arguments)
+
+
+async def test_shell_nonzero_outcome_is_a_tool_result(tmp_path: Path) -> None:
+    tool = ShellTool(Workspace(tmp_path))
+
+    result = await invoke(tool, command="echo out; echo error >&2; exit 7")
+    assert "exit_code=7\nstdout:\nout\n" in result.content
+    assert "stderr:\nerror\n" in result.content
+
+    result = await invoke(tool, command="echo 'unclosed")
+    assert "exit_code=2" in result.content

@@ -1,6 +1,7 @@
 """Tests for the `aodev` CLI."""
 
 import asyncio
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -2234,13 +2235,19 @@ def test_conformance_turn_does_not_offer_the_bundled_question_guide(tmp_path, mo
     monkeypatch.setattr(cli.uvicorn, "Server", Server)
     monkeypatch.setattr(cli.ConformanceBackend, "stream", stream)
     monkeypatch.setenv("AODEV_DATA_DIR", str(tmp_path))
+    (tmp_path / "aodev.toml").write_text(
+        f"[workspace]\nroot = {json.dumps(str(tmp_path))}\nexec_enabled = true\n",
+        encoding="utf-8",
+    )
     result = runner.invoke(
         cli.app, ["serve", "--conformance", "--log-file", str(tmp_path / "server.log")]
     )
     assert result.exit_code == 0, result.output
     with TestClient(applications[0], base_url="http://127.0.0.1") as client:
         inventory = client.get("/v1/inventory")
-        assert "pwd" not in {tool["name"] for tool in inventory.json()["tools"]}
+        assert {"pwd", "exec", "shell"}.isdisjoint(
+            tool["name"] for tool in inventory.json()["tools"]
+        )
         catalog = client.get("/v1/disk-skills", params={"include_built_in": "true"})
         assert "/!/asking-the-user" in {item["skill_ref"] for item in catalog.json()["items"]}
         response = client.post("/v1/sessions", json={"backend_id": "conformance"})
@@ -2254,7 +2261,9 @@ def test_conformance_turn_does_not_offer_the_bundled_question_guide(tmp_path, mo
         assert "turn.finished" in events.text
     (request,) = requests
     assert all("asking-the-user" not in message.text for message in request.messages)
-    assert "ask_user" in {tool.name for tool in request.tools}
+    names = {tool.name for tool in request.tools}
+    assert "ask_user" in names
+    assert {"exec", "shell"}.isdisjoint(names)
 
 
 def test_cli_continuation_invokes_selected_memory_tool(tmp_path, monkeypatch):

@@ -8,21 +8,21 @@ Let an operator enable local program execution for agents and control where each
 
 ### Requirement: Program execution requires explicit configuration
 
-The Python CLI and regular HTTP server SHALL register `exec` only when `[workspace].exec_enabled = true` and a valid `[workspace].root` is configured. The flag SHALL default to false. Enabling it without a valid root SHALL fail startup. Client and native tool modes SHALL receive the enabled tool. Mode `none` and the conformance profile SHALL omit it.
+The Python CLI and regular HTTP server SHALL register `exec` and `shell` only when `[workspace].exec_enabled = true` and a valid `[workspace].root` is configured. The flag SHALL default to false. Enabling it without a valid root SHALL fail startup. Client and native tool modes SHALL receive both enabled tools. Mode `none` and the conformance profile SHALL omit both tools.
 
 #### Scenario: Workspace enabled for inspection only
 
 - **WHEN** the operator sets a root and omits `exec_enabled`
-- **THEN** the agent registry does not contain `exec`
+- **THEN** the agent registry omits both `exec` and `shell`
 
 #### Scenario: Operator enables execution
 
 - **WHEN** execution is enabled with a valid root and the backend supports tools
-- **THEN** the model receives the `exec` specification and can call it
+- **THEN** the model receives both tool specifications and can call either tool
 
 ### Requirement: Exec launches one program in the workspace
 
-The tool SHALL accept a required `command` string and an optional `cwd` string. It SHALL split the command using POSIX quoting and launch the resulting program and arguments directly, without validating executable or argument paths against the workspace. Shell expansion and implicit shell interpretation SHALL be disabled. The default startup directory SHALL be the turn's current working directory. A nonempty explicit `cwd` SHALL identify an existing directory within the workspace, either as a path relative to the workspace root or as an absolute path. Absolute paths outside the workspace SHALL be rejected. Both forms SHALL reject paths that escape the workspace or contain a symlink component. The tool description SHALL instruct agents to select the startup directory with `cwd` or rely on the turn's current directory, and SHALL state that `command` is one program and its arguments, not a shell command or chain; agents SHALL NOT prefix it with `cd` or shell operators such as `&&`.
+The tool SHALL accept a required `command` string and an optional `cwd` string. It SHALL split the command using POSIX quoting and launch the resulting program and arguments directly, without validating executable or argument paths against the workspace. Shell expansion and implicit shell interpretation SHALL be disabled. The default startup directory SHALL be the turn's current working directory. A nonempty explicit `cwd` SHALL identify an existing directory within the workspace, either as a path relative to the workspace root or as an absolute path. Absolute paths outside the workspace SHALL be rejected. Both forms SHALL reject paths that escape the workspace or contain a symlink component. The tool description SHALL instruct agents to select the startup directory with `cwd` or rely on the turn's current directory, and SHALL state that `command` is one executable and its literal arguments. The description and `command` parameter help SHALL direct agents to `shell` for built-ins, chains, pipelines, redirections, and expansions. The description SHALL show a call with `command = "make test"` and `cwd = "subdir"` for a program that needs to start in `subdir`.
 
 #### Scenario: Default before navigation
 
@@ -71,8 +71,8 @@ The tool SHALL accept a required `command` string and an optional `cwd` string. 
 #### Scenario: Shell-style command chain is not interpreted
 
 - **WHEN** the agent supplies `cd <directory> && command` as the `command` value
-- **THEN** the tool does not interpret it as a shell command chain
-- **AND** the agent-facing description directs the agent to pass the directory with `cwd` and the program separately
+- **THEN** `exec` retains direct execution semantics
+- **AND** the agent-facing description directs the agent to pass the directory with `cwd` and the program separately, or use `shell` when the command needs shell syntax
 
 ### Requirement: Exec returns the program outcome
 
@@ -96,3 +96,57 @@ The tool SHALL provide no interactive input, enforce a 30-second execution deadl
 
 - **WHEN** a running process exceeds the deadline or the user cancels the turn
 - **THEN** the execution stops and the child is reaped
+
+### Requirement: Shell interprets POSIX shell commands
+
+The Python `shell` tool SHALL accept a required nonblank `command` string and optional string `cwd`. It SHALL interpret the entire command string in one non-interactive POSIX shell. Its description and command parameter help SHALL identify built-ins, chains, pipelines, redirections, and expansions as shell use cases and direct agents to `exec` for a single executable with literal arguments.
+
+#### Scenario: Shell command chain and pipeline
+
+- **WHEN** the agent calls `shell` with a chain containing `cd` and a pipeline
+- **THEN** the shell interprets the chain and pipeline in the same invocation
+- **AND** its directory change affects only that invocation
+
+#### Scenario: Invalid shell arguments
+
+- **WHEN** the agent omits `command`, supplies a blank or invalid command value, or sends unknown arguments
+- **THEN** the tool reports an argument error before launching the shell
+
+### Requirement: Shell uses the workspace startup directory rules
+
+The `shell` tool SHALL apply the same startup-directory rules as `exec`. Its description SHALL direct agents to use `cwd` to select the startup directory for a script. The workspace check SHALL govern the startup directory. The script and programs it launches SHALL run with the service account's OS permissions.
+
+#### Scenario: Omitted and empty cwd
+
+- **WHEN** the agent omits `cwd` or provides an empty string
+- **THEN** the shell starts in the turn's current directory, including the directory selected by a preceding workspace `cd` call
+
+#### Scenario: Explicit cwd
+
+- **WHEN** `cwd` is a workspace-root-relative path or an absolute path to an eligible directory inside the workspace
+- **THEN** the shell starts there and the turn's current directory is preserved
+
+#### Scenario: Invalid startup directory
+
+- **WHEN** `cwd` identifies a missing directory, a file, a path outside the workspace, or traverses a symlink
+- **THEN** the tool reports an error before launching the shell
+
+### Requirement: Shell applies the workspace execution limits
+
+The `shell` tool SHALL match the `exec` result format, 30-second deadline, and 32 KiB serialized output limit. It SHALL use the same minimal child environment and provide no interactive input. On timeout or turn cancellation it SHALL stop the launched process group and reap the shell. Launch failures SHALL use the existing tool error behavior.
+
+#### Scenario: Shell exits unsuccessfully
+
+- **WHEN** the shell writes to both streams and exits with a nonzero status, including a shell syntax error
+- **THEN** the agent receives the streams and exit status in the normal tool result linked to the call
+
+#### Scenario: Output exceeds the limit
+
+- **WHEN** shell output exceeds the result budget
+- **THEN** the result stays within 32 KiB and identifies truncation
+
+#### Scenario: Deadline or cancellation with children
+
+- **WHEN** a shell command with children in its process group exceeds the deadline or the turn is cancelled
+- **THEN** the process group is stopped and the shell is reaped
+- **AND** the tool reports timeout or propagates cancellation through the existing turn lifecycle

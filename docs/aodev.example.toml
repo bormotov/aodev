@@ -122,16 +122,16 @@ shutdown_grace_seconds = 10
 # Its opaque ID is stable across restarts for the same canonical directory.
 # Changing the canonical directory selects a different workspace. With no
 # root configured, only global agents are listed and selectable.
-# Optional: enable the exec agent tool. Requires a valid [workspace] root;
-# enabling it without one is a startup configuration error. The workspace root
-# constrains the process startup directory (and optional cwd), but executable
-# and argument paths are handled by the OS with the service account's normal
-# permissions. Tool mode `none` and the conformance profile never receive the
-# tool, regardless of this setting.
-# A turn starts in its eligible project directory (or the workspace root).
-# exec without cwd uses that turn-local directory, including after cd. An
-# explicit cwd remains relative to the workspace root and does not change the
-# turn's directory. The pwd tool reports the current absolute directory.
+# Enable the exec and shell tools for tool-capable turns. Defaults to false
+# and requires a valid [workspace] root. Tool mode none and the conformance
+# profile omit both tools. Programs run with the service account's OS permissions.
+# exec runs one program directly, for example {"command":"make test","cwd":"subdir"}.
+# shell uses /bin/sh for pipelines and other shell syntax, for example
+# {"command":"git status --short | wc -l","cwd":"subdir"}.
+# A turn starts in its eligible project directory or the workspace root.
+# Omit cwd or pass an empty string to use the turn's current directory, including
+# after a workspace cd call. Explicit cwd accepts a path relative to the workspace
+# root or an absolute path inside it and leaves the turn directory as it was.
 # exec_enabled = true
 # Optional: enable the edit agent tool, allowing the model to replace one exact
 # occurrence of text in a workspace file. It is independent of exec_enabled and

@@ -350,14 +350,16 @@ Rules for changing the API contract:
   `status=all` on the session list. The session-level SSE feed spans turns and replays retained
   transitions for that reviewer. Directory application journals the staged directory and root
   identities before publishing the directory with an exclusive rename.
-- Workspace execution: an optional `[workspace] exec_enabled = true` in the config file additionally
-  enables the `exec` agent tool for `run`, `chat` and the regular server. The root must be an absolute
-  path to an existing directory and is resolved at startup; a relative, missing or non-directory
-  root is a configuration error before any turn runs. The process starts in the turn's current
-  directory by default; optional nonempty `cwd` remains relative to the workspace root and must pass
-  the workspace path checks, without changing the turn's directory. Executable and argument paths
-  are handled by the operating system with the service account's permissions. Omitting the key
-  keeps `exec` disabled.
+- Workspace execution uses the optional `[workspace] exec_enabled = true` setting to enable
+  `exec` and `shell` for `run`, `chat`, and the regular server with a tool-capable backend.
+  The flag defaults to false and requires an absolute root pointing to an existing directory.
+  The conformance profile and tool mode `none` omit both tools. Use `exec` to launch one program
+  directly with literal arguments, for example `{"command":"make test","cwd":"subdir"}`.
+  Use `shell` for POSIX shell syntax, for example
+  `{"command":"git status --short | wc -l","cwd":"subdir"}`. Both start in the turn's current
+  directory when `cwd` is omitted or empty. A nonempty `cwd` is relative to the workspace root
+  or an absolute path inside it, passes workspace directory checks, and leaves the turn directory
+  as it was. Programs and scripts run with the service account's OS permissions.
 - Workspace editing: an optional `[workspace] edit_enabled = true` in the config file additionally
   enables the `edit` agent tool for `run`, `chat` and the regular server. It is independent of
   `exec_enabled` and defaults to false; the value must be a boolean, and enabling it without a valid
