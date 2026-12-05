@@ -22,7 +22,7 @@ The Python CLI and regular HTTP server SHALL register `exec` only when `[workspa
 
 ### Requirement: Exec launches one program in the workspace
 
-The tool SHALL accept a required `command` string and an optional `cwd` string. It SHALL split the command using POSIX quoting and launch the resulting program and arguments directly, without validating executable or argument paths against the workspace. Shell expansion and implicit shell interpretation SHALL be disabled. The default startup directory SHALL be the turn's current working directory. A nonempty explicit `cwd` SHALL be relative to the workspace root and name an existing directory within it.
+The tool SHALL accept a required `command` string and an optional `cwd` string. It SHALL split the command using POSIX quoting and launch the resulting program and arguments directly, without validating executable or argument paths against the workspace. Shell expansion and implicit shell interpretation SHALL be disabled. The default startup directory SHALL be the turn's current working directory. A nonempty explicit `cwd` SHALL identify an existing directory within the workspace, either as a path relative to the workspace root or as an absolute path. Absolute paths outside the workspace SHALL be rejected. Both forms SHALL reject paths that escape the workspace or contain a symlink component. The tool description SHALL instruct agents to select the startup directory with `cwd` or rely on the turn's current directory, and SHALL state that `command` is one program and its arguments, not a shell command or chain; agents SHALL NOT prefix it with `cd` or shell operators such as `&&`.
 
 #### Scenario: Default before navigation
 
@@ -40,6 +40,18 @@ The tool SHALL accept a required `command` string and an optional `cwd` string. 
 - **WHEN** the agent passes `cwd = "subdir"` and it names a directory inside the workspace
 - **THEN** the program starts there and a later call without `cwd` starts in the turn's current directory
 
+#### Scenario: Absolute working directory inside workspace
+
+- **WHEN** the agent passes an absolute `cwd` that names an existing directory inside the workspace without traversing a symlink
+- **THEN** the program starts in that directory
+- **AND** a later call without `cwd` starts in the turn's current directory
+
+#### Scenario: Agent selects a directory without shell composition
+
+- **WHEN** the agent needs a program to start in a directory other than the turn's current directory
+- **THEN** the agent passes that workspace-relative directory through `cwd` or first changes the turn directory with `cd`
+- **AND** the `command` contains only the program and its arguments without a `cd` prefix or shell operator
+
 #### Scenario: Command paths outside the workspace
 
 - **WHEN** the command names an executable or argument path outside the workspace
@@ -53,8 +65,14 @@ The tool SHALL accept a required `command` string and an optional `cwd` string. 
 
 #### Scenario: Absolute explicit working directory
 
-- **WHEN** the agent supplies an absolute `cwd`
+- **WHEN** the agent supplies an absolute `cwd` outside the workspace
 - **THEN** the tool reports an error without starting a program
+
+#### Scenario: Shell-style command chain is not interpreted
+
+- **WHEN** the agent supplies `cd <directory> && command` as the `command` value
+- **THEN** the tool does not interpret it as a shell command chain
+- **AND** the agent-facing description directs the agent to pass the directory with `cwd` and the program separately
 
 ### Requirement: Exec returns the program outcome
 

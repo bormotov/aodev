@@ -1166,8 +1166,8 @@ class ExecTool:
     """Launches one program with a workspace-contained startup directory.
 
     The program runs with the service account's OS permissions, starts in the
-    turn's current directory (or an explicit subdirectory of the root), and is bounded by a
-    deadline and an output limit. Executable and argument paths are not
+    turn's current directory (or an explicit directory inside the root), and
+    is bounded by a deadline and an output limit. Executable and argument paths are not
     workspace-restricted. Shell expansion is disabled: the command line is
     split with POSIX quoting and the resulting argument vector is executed
     directly.
@@ -1178,11 +1178,14 @@ class ExecTool:
         self.spec = ToolSpec(
             name="exec",
             description=(
-                "Run one program and return its outcome. The current turn "
-                "directory is the default startup directory; optional 'cwd' must name an "
-                "existing directory inside that root. Executable and argument "
-                "paths are handled by the operating system with the service "
-                "account's permissions. Shell expansion is disabled."
+                "Run one program and return its outcome. 'command' is one "
+                "program and its arguments, not a shell command or chain; "
+                "do not prefix it with 'cd' or use shell operators such as '&&'. "
+                "Use 'cwd' to select an existing directory inside the workspace "
+                "(relative to the workspace root or an absolute path inside it). "
+                "If omitted, the current turn directory is used. Executable and "
+                "argument paths are handled by the operating system with the "
+                "service account's permissions. Shell expansion is disabled."
             ),
             parameters={
                 "type": "object",
@@ -1190,13 +1193,17 @@ class ExecTool:
                     "command": {
                         "type": "string",
                         "description": (
-                            "Command line to execute, split with POSIX quoting. "
-                            "Paths are not restricted to the workspace."
+                            "One program and its arguments, split with POSIX quoting; "
+                            "shell operators are not interpreted. Executable and "
+                            "argument paths are not restricted to the workspace."
                         ),
                     },
                     "cwd": {
                         "type": "string",
-                        "description": "Directory relative to the workspace root.",
+                        "description": (
+                            "Existing directory inside the workspace, relative to the "
+                            "workspace root or an absolute path inside it."
+                        ),
                     },
                 },
                 "required": ["command"],
@@ -1231,6 +1238,14 @@ class ExecTool:
                 _close(fd)
                 cwd_path = os.path.join(self._workspace.root, *logical)
             else:
+                cwd_path = Path(cwd)
+                if cwd_path.is_absolute():
+                    try:
+                        cwd = cwd_path.relative_to(self._workspace.root).as_posix()
+                    except ValueError:
+                        raise ToolArgumentError(
+                            "absolute cwd must be inside the workspace root"
+                        ) from None
                 fd, logical = _walk(self._workspace.root, (), cwd, final="dir")
                 _close(fd)
                 cwd_path = os.path.join(self._workspace.root, *logical)

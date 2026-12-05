@@ -38,6 +38,10 @@ def test_echo_schema_advertises_required_command() -> None:
     assert tool.spec.parameters["properties"]["command"]["type"] == "string"
     assert "cwd" in tool.spec.parameters["properties"]
     assert tool.spec.parameters["additionalProperties"] is False
+    assert "not a shell command or chain" in tool.spec.description
+    assert "do not prefix it with 'cd'" in tool.spec.description
+    assert "Use 'cwd'" in tool.spec.description
+    assert "absolute path inside it" in tool.spec.parameters["properties"]["cwd"]["description"]
 
 
 async def test_exec_runs_in_workspace_root_by_default(tmp_path: Path) -> None:
@@ -114,11 +118,45 @@ async def test_exec_rejects_unknown_arguments(tmp_path: Path) -> None:
         await invoke(tool, command="echo x", env="x")
 
 
-async def test_exec_rejects_absolute_cwd(tmp_path: Path) -> None:
+async def test_exec_absolute_cwd_inside_workspace(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "notes.txt").write_text("absolute cwd content\n", encoding="utf-8")
     _, tool = build(tmp_path)
 
-    with pytest.raises(ToolArgumentError, match="absolute paths are not allowed"):
-        await invoke(tool, command="echo x", cwd="/tmp")
+    result = await invoke(tool, command="cat notes.txt", cwd=str(tmp_path / "sub"))
+
+    assert "absolute cwd content" in result.content
+
+
+async def test_exec_rejects_absolute_cwd_outside_workspace(tmp_path: Path) -> None:
+    _, tool = build(tmp_path)
+
+    with pytest.raises(ToolArgumentError, match="inside the workspace root"):
+        await invoke(tool, command="echo x", cwd=str(tmp_path.parent))
+
+
+async def test_exec_rejects_absolute_cwd_traversal(tmp_path: Path) -> None:
+    _, tool = build(tmp_path)
+    traversal = tmp_path / ".." / tmp_path.name / "sub"
+
+    with pytest.raises(WorkspaceError, match="escapes the workspace root"):
+        await invoke(tool, command="echo x", cwd=str(traversal))
+
+
+async def test_exec_rejects_missing_absolute_cwd(tmp_path: Path) -> None:
+    _, tool = build(tmp_path)
+
+    with pytest.raises(WorkspaceError, match="no such file or directory"):
+        await invoke(tool, command="echo x", cwd=str(tmp_path / "missing"))
+
+
+async def test_exec_rejects_symlink_absolute_cwd(tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    os.symlink(tmp_path / "real", tmp_path / "link")
+    _, tool = build(tmp_path)
+
+    with pytest.raises(WorkspaceError, match="symbolic link"):
+        await invoke(tool, command="echo x", cwd=str(tmp_path / "link"))
 
 
 async def test_exec_rejects_missing_cwd(tmp_path: Path) -> None:
