@@ -36,7 +36,7 @@ from aodev_core.domain import (
     ToolResult,
     Usage,
 )
-from aodev_core.errors import BackendError, BackendErrorKind, ToolNotFound
+from aodev_core.errors import BackendError, BackendErrorKind, ToolExecutionError, ToolNotFound
 from aodev_core.integrations import IntegrationTool
 from aodev_core.protocols import Tool
 from aodev_core.tools import StubTool
@@ -194,7 +194,10 @@ class _PermissiveTool:
 
     async def invoke(self, call: ToolCall) -> ToolResult:
         if self._name == "fail":
-            raise RuntimeError("conformance tool invocation failed")
+            raise ToolExecutionError(
+                "The conformance tool failed as requested.",
+                detail="conformance tool invocation failed",
+            )
         return ToolResult(
             tool_call_id=call.id,
             content=f"{TOOL_RESULT_PREFIX}{call.name}={dict(call.arguments)}",

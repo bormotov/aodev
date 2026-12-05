@@ -6,10 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from aodev_core.domain import ToolCall, ToolResult, ToolSpec
-
-
-class ToolArgumentError(ValueError):
-    """Raised when a tool call carries arguments outside the advertised schema."""
+from aodev_core.errors import ToolArgumentError as ToolArgumentError
 
 
 def checked_arguments(call: ToolCall, *allowed: str) -> Mapping[str, Any]:
@@ -18,9 +15,15 @@ def checked_arguments(call: ToolCall, *allowed: str) -> Mapping[str, Any]:
     arguments = call.arguments
     if not isinstance(arguments, Mapping):
         raise ToolArgumentError("arguments must be an object")
-    unknown = sorted(set(arguments).difference(allowed))
+    unknown = arguments.keys() - set(allowed)
     if unknown:
-        raise ToolArgumentError(f"unexpected argument {unknown[0]!r}")
+        allowed_names = ", ".join(allowed)
+        reason = (
+            f"Allowed arguments are {allowed_names}."
+            if allowed_names
+            else "This tool takes no arguments."
+        )
+        raise ToolArgumentError(reason, detail=f"unexpected argument {min(unknown)!r}")
     return arguments
 
 

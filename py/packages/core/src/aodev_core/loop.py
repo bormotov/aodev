@@ -39,7 +39,6 @@ from aodev_core.domain import (
     ToolCallChunk,
     ToolMessage,
     ToolMode,
-    ToolResult,
     ToolSpec,
     UserMessage,
 )
@@ -93,7 +92,7 @@ from aodev_core.repetition import (
     validate_repetition_settings,
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
-from aodev_core.tools import LoadSkillTool, NativeToolExecutor
+from aodev_core.tools import LoadSkillTool, NativeToolExecutor, tool_failure_result
 from aodev_core.user_input import (
     ASK_USER_TOOL_NAME,
     AskUserTool,
@@ -635,13 +634,7 @@ class AgentLoop:
                             call.arguments, request_id=self._ids.new_id(), ids=self._ids
                         )
                     except ValueError as exc:
-                        failure_detail = _failure_detail(exc)
-                        result_author = client_executor_author()
-                        result = ToolResult(
-                            tool_call_id=call.id,
-                            content="[tool error] Tool call failed.",
-                            author=result_author,
-                        )
+                        resolved = exc
                     else:
                         yield TurnSuspended(
                             turn_id=resolved_turn_id,
@@ -666,11 +659,7 @@ class AgentLoop:
                 except Exception as exc:
                     failure_detail = _failure_detail(exc)
                     result_author = client_executor_author()
-                    result = ToolResult(
-                        tool_call_id=call.id,
-                        content="[tool error] Tool call failed.",
-                        author=result_author,
-                    )
+                    result = tool_failure_result(call, exc, result_author)
                 tool_messages = [
                     ToolMessage(
                         id=self._ids.new_id(),
@@ -872,10 +861,13 @@ class AgentLoop:
                             )
                             return
                         steps += 1
-                        resolved = self._resolve_tool(
-                            call, skill_loader, memory_tools, ask_user_tool, allowed
-                        )
-                        tool_author = None if isinstance(resolved, ToolNotFound) else resolved[1]
+                        try:
+                            resolved = self._resolve_tool(
+                                call, skill_loader, memory_tools, ask_user_tool, allowed
+                            )
+                        except Exception as exc:
+                            resolved = exc
+                        tool_author = None if isinstance(resolved, Exception) else resolved[1]
                         yield ToolCalled(
                             call=self._scrub_call(call), author=author, tool_author=tool_author
                         )
@@ -990,7 +982,10 @@ class AgentLoop:
         # not name, so a tool that slipped into a shared registry or a resumed
         # turn can never run for a restricted agent.
         if allowed is not None and call.name not in allowed:
-            return ToolNotFound(f"tool is not permitted: {call.name}")
+            return ToolNotFound(
+                f"tool is not permitted: {call.name}",
+                explanation="The requested tool is not permitted for this agent.",
+            )
         if call.name == LoadSkillTool.spec.name and skill_loader is not None:
             return skill_loader, LOAD_SKILL_AUTHOR
         # Dispatch gate: ask_user resolves only to the turn-scoped tool. A call
@@ -999,7 +994,10 @@ class AgentLoop:
         if call.name == ASK_USER_TOOL_NAME:
             if ask_user_tool is not None:
                 return ask_user_tool, ASK_USER_AUTHOR
-            return ToolNotFound(f"tool is unavailable: {ASK_USER_TOOL_NAME}")
+            return ToolNotFound(
+                f"tool is unavailable: {ASK_USER_TOOL_NAME}",
+                explanation="The ask_user tool is unavailable in this turn.",
+            )
         registry = memory_tools if call.name in MemoryToolName else self._tools
         try:
             return registry.get(call.name), registry.author_for(call.name)

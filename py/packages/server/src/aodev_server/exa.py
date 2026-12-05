@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 from aodev_core.domain import ToolCall, ToolResult, ToolSpec
 from aodev_core.error_reporting import report_server_error
+from aodev_core.errors import ToolExecutionError
 
 from aodev_server.tools import ToolArgumentError, checked_arguments
 
@@ -95,7 +96,7 @@ class ExaTool:
         *,
         kind: str,
         status: int | None = None,
-    ) -> RuntimeError:
+    ) -> ToolExecutionError:
         report_server_error(
             "integration",
             f"exa_{self.operation}",
@@ -103,7 +104,7 @@ class ExaTool:
             status=status,
             diagnostic=detail,
         )
-        return RuntimeError(detail)
+        return ToolExecutionError(detail)
 
     @staticmethod
     def _result(call: ToolCall, payload: object) -> ToolResult:
@@ -141,7 +142,7 @@ class ExaSearchTool(ExaTool):
         )
         rows = response.get("results")
         if not isinstance(rows, list):
-            raise RuntimeError("Exa returned an invalid response.")
+            raise ToolExecutionError("Exa returned an invalid response.")
         results = []
         for row in rows[:limit]:
             if not isinstance(row, dict) or not isinstance(row.get("url"), str):
@@ -194,7 +195,7 @@ class ExaContentsTool(ExaTool):
         response = await self._post({"urls": urls, "text": True})
         rows = response.get("results")
         if not isinstance(rows, list):
-            raise RuntimeError("Exa returned an invalid response.")
+            raise ToolExecutionError("Exa returned an invalid response.")
         pages: list[dict[str, Any]] = []
         for row in rows[: len(urls)]:
             if not isinstance(row, dict) or not isinstance(row.get("url"), str):

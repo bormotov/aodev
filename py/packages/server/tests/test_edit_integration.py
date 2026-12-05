@@ -19,6 +19,7 @@ from aodev_core.domain import (
     BackendConfig,
     BackendStatus,
     Capabilities,
+    CompletionRequest,
     Done,
     TextDelta,
     ToolCall,
@@ -68,11 +69,11 @@ class ScriptedBackend:
         self._old_text = old_text
         self._new_text = new_text
         self._result = result
-        self.calls = 0
+        self.requests: list[CompletionRequest] = []
 
     async def stream(self, request):
-        self.calls += 1
-        if self.calls == 1:
+        self.requests.append(request)
+        if len(self.requests) == 1:
             yield ToolCallChunk(
                 ToolCall(
                     id="edit-call-1",
@@ -287,6 +288,45 @@ def test_edit_tool_call_round_trip_over_http(tmp_path) -> None:
         assert messages[2]["author"]["id"]
         # The event and the stored message agree on the author.
         assert returned["message"]["author"] == messages[2]["author"]
+
+
+def test_failed_edit_reaches_live_chat_history_and_the_next_model_request(tmp_path) -> None:
+    backend = ScriptedBackend("notes.txt", "absent text", "replacement text", "ready to retry")
+    app = _build_app(tmp_path, backend)
+    explanation = "[tool error] text to replace was not found"
+
+    with TestClient(app) as client:
+        session_id = _create_session(client)
+        session_url = f"/v1/sessions/{session_id}"
+        response = client.post(f"{session_url}/turns", json={"text": "edit the notes"})
+        assert response.status_code == 202, response.text
+        turn_id = response.json()["id"]
+
+        with client.stream("GET", f"{session_url}/turns/{turn_id}/events") as stream:
+            assert stream.status_code == 200
+            events = _parse_sse_events("\n".join(stream.iter_lines()))
+        returned, failed = events[-2:]
+        assert returned["type"] == "tool.returned"
+        assert returned["tool_call_id"] == "edit-call-1"
+        assert returned["tool_result"] == explanation
+        assert failed["type"] == "turn.failed"
+        assert failed["turn"]["reason"] == "tool_error"
+        assert len(backend.requests) == 1
+
+        history = client.get(f"{session_url}/messages")
+        assert history.status_code == 200
+        stored = history.json()["items"][-1]
+        assert stored == returned["message"]
+        assert stored["content"] == [{"type": "text", "text": explanation}]
+
+        retry = client.post(f"{session_url}/turns", json={"text": "try again"})
+        assert retry.status_code == 202, retry.text
+        assert _wait_for_terminal(client, session_id, retry.json()["id"]) == "finished"
+        replies = [message for message in backend.requests[-1].messages if message.role == "tool"]
+        assert [(message.tool_call_id, message.text) for message in replies] == [
+            ("edit-call-1", explanation)
+        ]
+        assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "alpha beta gamma\n"
 
 
 def test_write_missing_project_file_round_trip_over_http(tmp_path) -> None:

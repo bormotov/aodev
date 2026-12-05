@@ -6,7 +6,7 @@ import threading
 
 from aodev_core.authors import builtin_tool_author, native_executor_author
 from aodev_core.domain import ToolCall
-from aodev_core.errors import ToolNotFound
+from aodev_core.errors import ToolExecutionError, ToolNotFound
 from aodev_core.tools import NativeToolExecutor
 from helpers import RecordingTool
 
@@ -103,7 +103,7 @@ async def test_execute_with_unknown_tool_returns_error_text() -> None:
     result = await executor.execute(ToolCall(id="call-1", name="missing"), ToolNotFound("missing"))
 
     assert result.tool_call_id == "call-1"
-    assert result.content.startswith("[tool error]")
+    assert result.content == "[tool error] The requested tool is unknown."
 
 
 async def test_execute_with_failing_tool_returns_error_text() -> None:
@@ -115,7 +115,23 @@ async def test_execute_with_failing_tool_returns_error_text() -> None:
     )
 
     assert result.tool_call_id == "call-1"
-    assert result.content == "[tool error] RuntimeError: boom"
+    assert result.content == "[tool error] An internal error prevented the tool from completing."
+
+
+async def test_safe_diagnostic_is_single_line_bounded_and_delivered_to_the_callback() -> None:
+    error = ToolExecutionError("Target\nwas not found.\t" + "🧪" * 150, detail="private error")
+    tool = RecordingTool("echo", error=error)
+    executor = NativeToolExecutor()
+    call = ToolCall(id="call-1", name="echo")
+
+    result = await executor.execute(call, (tool, builtin_tool_author("echo")))
+
+    assert executor.submit(call) == result
+    assert result.content.startswith("[tool error] Target was not found. 🧪")
+    assert result.content.endswith("...")
+    assert len(result.content.encode("utf-8")) <= 512
+    assert len(result.content.splitlines()) == 1
+    assert "private error" not in result.content
 
 
 # -- producer identity ----------------------------------------------------
@@ -131,7 +147,7 @@ async def test_diagnostics_from_a_failing_tool_name_the_runtime() -> None:
         ToolCall(id="call-1", name="echo"), (tool, builtin_tool_author("echo"))
     )
 
-    assert result.content == "[tool error] RuntimeError: boom"
+    assert result.content == "[tool error] An internal error prevented the tool from completing."
     assert result.author == native_executor_author()
     # Distinct from the identity the registry gives the tool itself.
     assert result.author != builtin_tool_author("echo")
@@ -144,7 +160,7 @@ async def test_diagnostics_from_an_unknown_tool_name_the_runtime() -> None:
 
     result = await executor.execute(ToolCall(id="call-1", name="missing"), ToolNotFound("missing"))
 
-    assert result.content.startswith("[tool error]")
+    assert result.content == "[tool error] The requested tool is unknown."
     assert result.author == native_executor_author()
     assert result.tool_call_id == "call-1"
 

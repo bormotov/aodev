@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from aodev_core.domain import ToolCall, ToolResult, ToolSpec
 from aodev_core.error_reporting import report_server_error
+from aodev_core.errors import ToolExecutionError
 
 from aodev_server.tools import ToolArgumentError, checked_arguments
 
@@ -139,8 +140,8 @@ class TavilyTool:
             raise self._invalid_response(status=status)
         return status, result
 
-    def _failure(self, detail: str, *, kind: str, status: int | None = None) -> RuntimeError:
-        error = RuntimeError(detail)
+    def _failure(self, detail: str, *, kind: str, status: int | None = None) -> ToolExecutionError:
+        error = ToolExecutionError(detail)
         report_server_error(
             "integration",
             f"tavily_{self.operation}",
@@ -151,7 +152,7 @@ class TavilyTool:
         )
         return error
 
-    def _invalid_response(self, *, status: int | None = None) -> RuntimeError:
+    def _invalid_response(self, *, status: int | None = None) -> ToolExecutionError:
         return self._failure(
             "Tavily returned an invalid response.", kind="bad_response", status=status
         )

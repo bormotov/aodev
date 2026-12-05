@@ -2391,7 +2391,8 @@ export interface components {
             tool_call_id?: string | null;
             /**
              * @description Tool result text (tool.returned only). If a client-mode tool call fails,
-             *     the executor's persisted diagnostic is returned before turn.failed.
+             *     the executor's plain-language diagnostic matches the persisted tool
+             *     message text and is returned before turn.failed.
              */
             tool_result?: string;
             /** @description The structured input request (user_input.requested and user_input.resolved only). */

@@ -294,7 +294,8 @@ conformance mode exposes a backend with id `conformance`:
   two `model.delta` events.
 - A user message starting with `/tool <name> <rest>` causes one tool call,
   its result and a final reply. The reserved `fail` tool resolves successfully
-  and then fails during invocation.
+  and then fails during invocation with the tool reply
+  `[tool error] The conformance tool failed as requested.`.
 - A user message `/fail` makes the backend fail.
 - A user message `/slow` keeps the turn running until it is cancelled.
 - A user message `/think <text>` emits `<text>` as reasoning before the normal reply.

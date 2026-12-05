@@ -49,6 +49,7 @@ from aodev_core.errors import (
     BackendErrorKind,
     SessionConflict,
     StorageError,
+    ToolExecutionError,
 )
 from aodev_core.events import (
     MemoryRecalled,
@@ -501,7 +502,7 @@ async def test_backend_error_keeps_the_appended_user_message() -> None:
 async def test_tool_error_ends_the_turn() -> None:
     call = ToolCall(id="call-1", name="broken")
     backend = ScriptedBackend(Completion(tool_calls=(call,)))
-    tool = RecordingTool("broken", error=RuntimeError("tool boom"))
+    tool = RecordingTool("broken", error=RuntimeError("secret=tool boom"))
     store = FakeStore()
     loop = build_loop(backend, store=store, tools=FakeToolRegistry(tool))
     agent = AgentConfig(id="agent-1", name="aodev")
@@ -524,7 +525,11 @@ async def test_tool_error_ends_the_turn() -> None:
     assert returned.message == session.messages[-1]
     assert returned.author == client_executor_author()
     assert returned.message.tool_call_id == call.id
-    assert returned.message.text == "[tool error] Tool call failed."
+    assert (
+        returned.message.text
+        == "[tool error] An internal error prevented the tool from completing."
+    )
+    assert returned.result.content == returned.message.text
 
 
 async def test_client_tool_lookup_miss_identifies_registry_source() -> None:
@@ -557,7 +562,7 @@ async def test_failed_tool_batch_leaves_complete_pairs_for_the_next_turn() -> No
     )
     store = FakeStore()
     echo = RecordingTool("echo")
-    broken = RecordingTool("broken", error=RuntimeError("tool boom"))
+    broken = RecordingTool("broken", error=ToolExecutionError("The target was not found."))
     skipped = RecordingTool("skipped")
     loop = build_loop(backend, store=store, tools=FakeToolRegistry(echo, broken, skipped))
     agent = AgentConfig(id="agent-1", name="aodev")
@@ -574,6 +579,7 @@ async def test_failed_tool_batch_leaves_complete_pairs_for_the_next_turn() -> No
         client_executor_author(),
         client_executor_author(),
     ]
+    assert history[-2].text == "[tool error] The target was not found."
     assert history[-1].text == "[tool error] Skipped after an earlier tool failure."
 
     second_turn = [event async for event in loop.run(agent, session_id, user_input="continue")]
@@ -1194,7 +1200,10 @@ async def test_native_tool_failure_becomes_an_error_text_result() -> None:
 
     assert isinstance(events[-1], TurnFinished)
     session = await store.get(session_id)
-    assert session.messages[2].text == "[tool error] RuntimeError: boom"
+    assert (
+        session.messages[2].text
+        == "[tool error] An internal error prevented the tool from completing."
+    )
     called = next(event for event in events if isinstance(event, ToolCalled))
     returned = next(event for event in events if isinstance(event, ToolReturned))
     assert called.author == agent_author(agent.id)
@@ -1742,6 +1751,31 @@ class _AnsweringAdapter:
         )
 
 
+async def test_malformed_resumable_ask_user_returns_the_validation_reason() -> None:
+    call = ToolCall(id="call-1", name=ASK_USER_TOOL_NAME, arguments={"questions": []})
+    backend = ScriptedBackend(Completion(tool_calls=(call,)))
+    adapter = _AnsweringAdapter()
+    store = FakeStore()
+    loop = build_loop(backend, store=store)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [
+        event async for event in loop.run(agent, session_id, user_input="go", human_input=adapter)
+    ]
+
+    assert not any(isinstance(event, TurnSuspended) for event in events)
+    assert adapter.requests == []
+    returned, failed = events[-2:]
+    assert isinstance(returned, ToolReturned)
+    assert returned.result.content == (
+        "[tool error] invalid ask_user argument: at least one question is required"
+    )
+    assert returned.message == (await store.get(session_id)).messages[-1]
+    assert isinstance(failed, TurnFailed)
+    assert failed.reason == TurnFailureReason.TOOL_ERROR
+
+
 async def test_eligible_turn_suspends_at_ask_user_and_resumes() -> None:
     call_a = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
     call_user = ToolCall(id="call-2", name=ASK_USER_TOOL_NAME, arguments=ASK_USER_QUESTIONS)
@@ -1896,7 +1930,7 @@ async def test_turn_without_human_input_fails_ask_user_immediately() -> None:
 
     assert ASK_USER_TOOL_NAME not in [spec.name for spec in backend.requests[0].tools]
     returned = [event for event in events if isinstance(event, ToolReturned)][0]
-    assert returned.result.content == "[tool error] Tool call failed."
+    assert returned.result.content == "[tool error] The ask_user tool is unavailable in this turn."
     failed = [event for event in events if isinstance(event, TurnFailed)][0]
     assert failed.reason == TurnFailureReason.TOOL_ERROR
     assert "unavailable" in failed.detail

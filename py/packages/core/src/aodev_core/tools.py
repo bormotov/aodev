@@ -15,7 +15,7 @@ from aodev_core.authors import (
     tool_author_id,
 )
 from aodev_core.domain import Author, Skill, ToolCall, ToolResult, ToolSpec
-from aodev_core.errors import ToolNotFound
+from aodev_core.errors import ToolArgumentError, ToolExecutionError, ToolNotFound
 from aodev_core.protocols import Tool
 
 
@@ -56,7 +56,7 @@ class LoadSkillTool:
         skill_id = call.arguments.get("skill_id")
         skill = self._skills.get(skill_id) if isinstance(skill_id, str) else None
         if skill is None:
-            raise ValueError("requested skill is not attached to this session")
+            raise ToolArgumentError("requested skill is not attached to this session")
         return ToolResult(tool_call_id=call.id, content=skill.body)
 
 
@@ -148,23 +148,25 @@ class NativeToolExecutor:
     # -- loop side -----------------------------------------------------
 
     async def execute(
-        self, call: ToolCall, resolved: tuple[Tool, Author] | ToolNotFound
+        self, call: ToolCall, resolved: tuple[Tool, Author] | Exception
     ) -> ToolResult:
         """Run the resolved tool (or return a lookup diagnostic) and release its caller."""
-        if isinstance(resolved, ToolNotFound):
-            result = _error_result(call, str(resolved))
+        if isinstance(resolved, Exception):
+            result = tool_failure_result(call, resolved, native_executor_author())
         else:
             tool, author = resolved
             try:
                 result = replace(await tool.invoke(call), author=author)
             except Exception as exc:  # noqa: BLE001 - tool failures become error text
-                result = _error_result(call, f"{type(exc).__name__}: {exc}")
+                result = tool_failure_result(call, exc, native_executor_author())
         self._release(call.id, result)
         return result
 
     def reject(self, call: ToolCall, detail: str) -> None:
         """Release a caller without executing its call."""
-        self._release(call.id, _error_result(call, detail))
+        self._release(
+            call.id, tool_failure_result(call, ToolExecutionError(detail), native_executor_author())
+        )
 
     def abort(self, detail: str) -> None:
         """Release every blocked caller and refuse later submissions."""
@@ -193,15 +195,25 @@ class NativeToolExecutor:
             future.set_result(result)
 
 
-def _error_result(call: ToolCall, detail: str) -> ToolResult:
-    """Error text synthesized by the executor itself.
+_TOOL_ERROR_PREFIX = "[tool error] "
+_TOOL_ERROR_MAX_BYTES = 512
 
-    It is attributed to the runtime rather than to the tool, because the tool
-    never produced it; successful output keeps the tool's own identity.
-    """
 
+def tool_failure_result(call: ToolCall, error: Exception, author: Author) -> ToolResult:
+    """Build an executor-authored reply from an explicitly safe explanation."""
+    explanation = (
+        " ".join(error.explanation.split()) if isinstance(error, ToolExecutionError) else ""
+    )
+    if not explanation:
+        explanation = "An internal error prevented the tool from completing."
+    content = f"{_TOOL_ERROR_PREFIX}{explanation}"
+    encoded = content.encode("utf-8", errors="replace")
+    if len(encoded) > _TOOL_ERROR_MAX_BYTES:
+        content = encoded[: _TOOL_ERROR_MAX_BYTES - 3].decode("utf-8", errors="ignore") + "..."
+    else:
+        content = encoded.decode("utf-8")
     return ToolResult(
         tool_call_id=call.id,
-        content=f"[tool error] {detail}",
-        author=native_executor_author(),
+        content=content,
+        author=author,
     )

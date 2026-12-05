@@ -7,6 +7,7 @@ import pytest
 import pytest_asyncio
 from aodev_core import error_reporting
 from aodev_core.domain import ToolCall
+from aodev_core.errors import ToolExecutionError
 from aodev_server import tavily
 from aodev_server.integrations import BUILTIN_INTEGRATIONS
 from aodev_server.tools import ToolArgumentError
@@ -128,13 +129,16 @@ async def test_transport_errors_are_safe_and_make_one_request(
         )
     )
 
-    with pytest.raises(RuntimeError, match=detail) as failure:
+    with pytest.raises(ToolExecutionError, match=detail) as failure:
         await Probe(_ENDPOINT, _KEY).run()
     assert error_reporting.error_already_reported(failure.value)
     error_reporting.report_server_error("tool", "invoke", error=failure.value)
     assert len(requests) == len(reports) == 1
-    assert f"operation=tavily_probe error=RuntimeError kind={kind} status={status}" in reports[0]
-    for text in (str(failure.value), reports[0]):
+    assert (
+        f"operation=tavily_probe error=ToolExecutionError kind={kind} status={status}" in reports[0]
+    )
+    assert detail in failure.value.explanation
+    for text in (str(failure.value), failure.value.explanation, reports[0]):
         assert _KEY not in text
         assert "Upstream body" not in text
         assert "elsewhere.test" not in text

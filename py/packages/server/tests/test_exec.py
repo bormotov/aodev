@@ -362,8 +362,10 @@ async def test_exec_omits_service_credentials(tmp_path: Path, monkeypatch) -> No
 async def test_exec_rejects_launch_failure(tmp_path: Path) -> None:
     _, tool = build(tmp_path)
 
-    with pytest.raises(ExecError):
+    with pytest.raises(ExecError) as error:
         await invoke(tool, command="no-such-command-xyz")
+
+    assert error.value.explanation == "The program or working directory was not found."
 
 
 async def test_exec_respects_turn_local_cwd_independence(tmp_path: Path) -> None:

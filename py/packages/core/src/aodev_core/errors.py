@@ -150,12 +150,28 @@ class SkillNameConflict(SkillConflict):
         super().__init__(skill_id, "name is already used by another skill")
 
 
-class ToolNotFound(LookupError):
+class ToolExecutionError(RuntimeError):
+    """A tool failure with a vetted explanation for the model and transcript.
+
+    Build the explanation from controlled wording and safe facts. The optional
+    detail keeps the existing exception text used by the reporting path.
+    """
+
+    def __init__(self, explanation: str, *, detail: str | None = None) -> None:
+        self.explanation = explanation
+        super().__init__(explanation if detail is None else detail)
+
+
+class ToolArgumentError(ToolExecutionError, ValueError):
+    """A call did not conform to the tool's advertised arguments."""
+
+
+class ToolNotFound(ToolExecutionError, LookupError):
     """Raised when a tool registry does not know the requested tool."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, *, explanation: str = "The requested tool is unknown.") -> None:
         self.name = name
-        super().__init__(f"tool not found: {name}")
+        super().__init__(explanation, detail=f"tool not found: {name}")
 
 
 class SessionConflict(RuntimeError):

@@ -46,10 +46,11 @@ async def test_six_tools_reject_unknown_arguments():
         "system_get_config",
         "system_memory_stats",
     }
-    with pytest.raises(ToolArgumentError):
+    with pytest.raises(ToolArgumentError) as error:
         await tools["system_list"].invoke(
             ToolCall("call", "system_list", {"kind": "agents", "extra": True})
         )
+    assert error.value.explanation == "Allowed arguments are kind, cursor, limit."
 
 
 async def test_list_pagination_is_stable_and_cursors_are_bound():

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import stat
 from pathlib import Path
@@ -47,8 +48,10 @@ async def test_edit_requires_path_old_text_and_new_text(tmp_path: Path) -> None:
 async def test_edit_rejects_unknown_arguments(tmp_path: Path) -> None:
     _, edit = build(tmp_path)
 
-    with pytest.raises(ToolArgumentError):
-        await invoke(edit, path="a.txt", old_text="x", new_text="y", extra=1)
+    with pytest.raises(ToolArgumentError) as error:
+        await invoke(edit, path="a.txt", old_text="x", new_text="y", private_key=1)
+
+    assert error.value.explanation == "Allowed arguments are path, old_text, new_text."
 
 
 async def test_edit_rejects_invalid_argument_values(tmp_path: Path) -> None:
@@ -125,8 +128,10 @@ async def test_edit_reports_a_missing_match(tmp_path: Path) -> None:
     target.write_text("alpha\n", encoding="utf-8")
     _, edit = build(tmp_path)
 
-    with pytest.raises(WorkspaceError, match="was not found"):
+    with pytest.raises(WorkspaceError, match="was not found") as error:
         await invoke(edit, path="notes.txt", old_text="beta", new_text="gamma")
+
+    assert error.value.explanation == "text to replace was not found"
 
     assert target.read_text(encoding="utf-8") == "alpha\n"
 
@@ -136,8 +141,10 @@ async def test_edit_reports_an_ambiguous_match(tmp_path: Path) -> None:
     target.write_text("aaa\n", encoding="utf-8")
     _, edit = build(tmp_path)
 
-    with pytest.raises(WorkspaceError, match="not unique"):
+    with pytest.raises(WorkspaceError, match="not unique") as error:
         await invoke(edit, path="notes.txt", old_text="aa", new_text="b")
+
+    assert error.value.explanation == "text to replace is not unique (2 occurrences)"
 
     assert target.read_text(encoding="utf-8") == "aaa\n"
 
@@ -148,8 +155,10 @@ async def test_edit_counts_overlapping_occurrences(tmp_path: Path) -> None:
     _, edit = build(tmp_path)
 
     # "aa" occurs three times in "aaaa" when overlaps count.
-    with pytest.raises(WorkspaceError, match="not unique"):
+    with pytest.raises(WorkspaceError, match="not unique") as error:
         await invoke(edit, path="notes.txt", old_text="aa", new_text="b")
+
+    assert error.value.explanation == "text to replace is not unique (3 occurrences)"
 
     assert target.read_text(encoding="utf-8") == "aaaa\n"
 
@@ -267,8 +276,10 @@ async def test_edit_rejects_a_symlink_component(tmp_path: Path) -> None:
     (tmp_path / "link").symlink_to(tmp_path / "real")
     _, edit = build(tmp_path)
 
-    with pytest.raises(WorkspaceError, match="symbolic link"):
+    with pytest.raises(WorkspaceError, match="symbolic link") as error:
         await invoke(edit, path="link/notes.txt", old_text="alpha", new_text="beta")
+
+    assert error.value.explanation == "path traverses a symbolic link"
 
     assert (tmp_path / "real" / "notes.txt").read_text(encoding="utf-8") == "alpha\n"
 
@@ -276,8 +287,10 @@ async def test_edit_rejects_a_symlink_component(tmp_path: Path) -> None:
 async def test_edit_rejects_a_missing_target(tmp_path: Path) -> None:
     _, edit = build(tmp_path)
 
-    with pytest.raises(WorkspaceError, match="no such file or directory"):
+    with pytest.raises(WorkspaceError, match="no such file or directory") as error:
         await invoke(edit, path="missing.txt", old_text="alpha", new_text="beta")
+
+    assert error.value.explanation == "no such file or directory"
 
 
 async def test_edit_rejects_a_directory_target(tmp_path: Path) -> None:
@@ -322,21 +335,26 @@ async def test_edit_preserves_permission_bits(tmp_path: Path) -> None:
     assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
 
 
+@pytest.mark.parametrize(
+    ("error_number", "reason"),
+    [(errno.ENOSPC, "The filesystem is out of space."), (errno.EACCES, "permission denied")],
+)
 async def test_edit_leaves_the_original_intact_after_a_pre_commit_failure(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, error_number: int, reason: str
 ) -> None:
     target = tmp_path / "notes.txt"
     target.write_text("alpha\n", encoding="utf-8")
     _, edit = build(tmp_path)
 
     def fail_rename(*args, **kwargs):
-        raise OSError(28, "no space left on device")
+        raise OSError(error_number, os.strerror(error_number))
 
     monkeypatch.setattr(workspace_module.os, "rename", fail_rename)
 
-    with pytest.raises(OSError):
+    with pytest.raises(WorkspaceError) as error:
         await invoke(edit, path="notes.txt", old_text="alpha", new_text="beta")
 
+    assert error.value.explanation == reason
     assert target.read_text(encoding="utf-8") == "alpha\n"
     # The staged replacement is removed rather than left behind.
     assert [name for name in os.listdir(tmp_path) if name.startswith(".aodev-edit")] == []

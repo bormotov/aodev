@@ -3,6 +3,7 @@ import json
 import httpx
 import pytest
 from aodev_core.domain import ToolCall
+from aodev_core.errors import ToolExecutionError
 from aodev_server import exa
 from aodev_server.integrations import BUILTIN_INTEGRATIONS
 from aodev_server.tools import ToolArgumentError
@@ -124,10 +125,11 @@ async def test_safe_provider_errors(monkeypatch, status, message):
         lambda _request: httpx.Response(status, text="contains-secret-and-upstream-details"),
     )
     tool = exa.ExaSearchTool("https://exa.test", "very-secret")
-    with pytest.raises(RuntimeError, match=message) as error:
+    with pytest.raises(ToolExecutionError, match=message) as error:
         await tool.invoke(ToolCall("1", "exa_search", {"query": "query"}))
     assert "very-secret" not in str(error.value)
     assert "upstream-details" not in str(error.value)
+    assert error.value.explanation == str(error.value)
 
 
 async def test_malformed_timeout_and_response_size_fail_safely(monkeypatch):

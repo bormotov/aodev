@@ -178,6 +178,8 @@ def test_failure_source_matches_producer_and_persisted_turn(
         diagnostic = returned["message"]
         assert diagnostic["role"] == "tool"
         assert diagnostic["tool_call_id"] == returned["tool_call_id"] == called["tool_call"]["id"]
+        assert returned["tool_result"] == "[tool error] The conformance tool failed as requested."
+        assert diagnostic["content"] == [{"type": "text", "text": returned["tool_result"]}]
         assert returned["author"] == diagnostic["author"]
         assert returned["author"] != expected_source
         history = _request("GET", f"{session_url}/messages").json()["items"]

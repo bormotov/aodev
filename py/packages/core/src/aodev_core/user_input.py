@@ -23,6 +23,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from aodev_core.domain import Author, ToolCall, ToolMode, ToolResult, ToolSpec
+from aodev_core.errors import ToolArgumentError
 
 if TYPE_CHECKING:
     from aodev_core.protocols import IdGenerator
@@ -39,13 +40,13 @@ class ChoiceMode(StrEnum):
 
 def _require_text(value: Any, what: str) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"invalid ask_user argument: {what} must be nonblank text")
+        raise ToolArgumentError(f"invalid ask_user argument: {what} must be nonblank text")
     return value
 
 
 def _require_id(value: Any, what: str) -> str:
     if not isinstance(value, str) or not value:
-        raise ValueError(f"invalid ask_user argument: {what} must be an identifier")
+        raise ToolArgumentError(f"invalid ask_user argument: {what} must be an identifier")
     return value
 
 
@@ -61,7 +62,7 @@ class QuestionOption:
         _require_id(self.id, "option id")
         _require_text(self.label, "option label")
         if self.description is not None and not isinstance(self.description, str):
-            raise ValueError("invalid ask_user argument: option description must be text")
+            raise ToolArgumentError("invalid ask_user argument: option description must be text")
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,12 +78,14 @@ class UserQuestion:
         _require_id(self.id, "question id")
         _require_text(self.text, "question text")
         if not isinstance(self.mode, ChoiceMode):
-            raise ValueError("invalid ask_user argument: question mode must be single or multiple")
+            raise ToolArgumentError(
+                "invalid ask_user argument: question mode must be single or multiple"
+            )
         if not isinstance(self.options, tuple) or not self.options:
-            raise ValueError("invalid ask_user argument: question needs at least one option")
+            raise ToolArgumentError("invalid ask_user argument: question needs at least one option")
         option_ids = [option.id for option in self.options]
         if len(set(option_ids)) != len(option_ids):
-            raise ValueError("invalid ask_user argument: option ids must be distinct")
+            raise ToolArgumentError("invalid ask_user argument: option ids must be distinct")
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,10 +98,12 @@ class UserInputRequest:
     def __post_init__(self) -> None:
         _require_id(self.id, "request id")
         if not isinstance(self.questions, tuple) or not self.questions:
-            raise ValueError("invalid ask_user argument: request needs at least one question")
+            raise ToolArgumentError(
+                "invalid ask_user argument: request needs at least one question"
+            )
         question_ids = [question.id for question in self.questions]
         if len(set(question_ids)) != len(question_ids):
-            raise ValueError("invalid ask_user argument: question ids must be distinct")
+            raise ToolArgumentError("invalid ask_user argument: question ids must be distinct")
 
     def question(self, question_id: str) -> UserQuestion:
         for question in self.questions:
@@ -320,24 +325,30 @@ ASK_USER_TOOL_SPEC = ToolSpec(
 
 def _parse_option(payload: Any) -> tuple[str, str | None]:
     if not isinstance(payload, Mapping) or not payload.keys() <= {"label", "description"}:
-        raise ValueError("invalid ask_user argument: option must carry label and description")
+        raise ToolArgumentError(
+            "invalid ask_user argument: option must carry label and description"
+        )
     label = _require_text(payload.get("label"), "option label")
     description = payload.get("description")
     if description is not None and not isinstance(description, str):
-        raise ValueError("invalid ask_user argument: option description must be text")
+        raise ToolArgumentError("invalid ask_user argument: option description must be text")
     return label, description
 
 
 def _parse_question(payload: Any) -> tuple[str, ChoiceMode, tuple[tuple[str, str | None], ...]]:
     if not isinstance(payload, Mapping) or not payload.keys() <= {"text", "mode", "options"}:
-        raise ValueError("invalid ask_user argument: question must carry text, mode and options")
+        raise ToolArgumentError(
+            "invalid ask_user argument: question must carry text, mode and options"
+        )
     text = _require_text(payload.get("text"), "question text")
     mode = payload.get("mode")
     if mode not in (ChoiceMode.single.value, ChoiceMode.multiple.value):
-        raise ValueError("invalid ask_user argument: question mode must be single or multiple")
+        raise ToolArgumentError(
+            "invalid ask_user argument: question mode must be single or multiple"
+        )
     options = payload.get("options")
     if not isinstance(options, Sequence) or isinstance(options, (str, bytes)) or not options:
-        raise ValueError("invalid ask_user argument: question needs at least one option")
+        raise ToolArgumentError("invalid ask_user argument: question needs at least one option")
     return text, ChoiceMode(mode), tuple(_parse_option(option) for option in options)
 
 
@@ -352,10 +363,10 @@ def build_user_input_request(
     partial request.
     """
     if not isinstance(arguments, Mapping) or not arguments.keys() <= {"questions"}:
-        raise ValueError("invalid ask_user argument: only questions are accepted")
+        raise ToolArgumentError("invalid ask_user argument: only questions are accepted")
     questions = arguments.get("questions")
     if not isinstance(questions, Sequence) or isinstance(questions, (str, bytes)) or not questions:
-        raise ValueError("invalid ask_user argument: at least one question is required")
+        raise ToolArgumentError("invalid ask_user argument: at least one question is required")
     parsed = tuple(_parse_question(question) for question in questions)
     return UserInputRequest(
         id=_require_id(request_id, "request id"),

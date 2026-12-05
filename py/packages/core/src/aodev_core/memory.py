@@ -28,7 +28,7 @@ from aodev_core.domain import (
     Session,
     SystemMessage,
 )
-from aodev_core.errors import ProjectNotFound, StorageError
+from aodev_core.errors import ProjectNotFound, StorageError, ToolArgumentError
 from aodev_core.memory_redaction import redact_memory_text
 from aodev_core.protocols import Clock, Memory, MemoryList, ProjectStore, SessionStore
 from aodev_core.runtime import SystemClock
@@ -268,7 +268,12 @@ class MemoryService:
             MemoryScopeKind.agent: source.agent_id,
             MemoryScopeKind.user: source.user_id,
         }
-        scope = MemoryScope(scope_kind, bindings.get(scope_kind))
+        try:
+            scope = MemoryScope(scope_kind, bindings.get(scope_kind))
+        except ValueError as exc:
+            raise ToolArgumentError(
+                "The requested memory scope is not available in this session.", detail=str(exc)
+            ) from exc
         try:
             text, redacted_kinds = redact_memory_text(text)
             entry = MemoryInput(text, scope, source, dict(metadata) if metadata is not None else {})

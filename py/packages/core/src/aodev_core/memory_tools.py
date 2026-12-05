@@ -16,7 +16,7 @@ from aodev_core.domain import (
     ToolResult,
     ToolSpec,
 )
-from aodev_core.errors import MemoryNotFound, StorageError
+from aodev_core.errors import MemoryNotFound, StorageError, ToolArgumentError, ToolExecutionError
 from aodev_core.memory import MEMORY_RECALL_LIMIT, MemoryService, MemoryWriteContext, render_memory
 from aodev_core.tools import ToolRegistry
 
@@ -141,10 +141,10 @@ class MemoryTool:
         args = call.arguments
         properties = self.spec.parameters["properties"]
         if not isinstance(args, Mapping) or not args.keys() <= properties.keys():
-            raise ValueError("unexpected memory tool arguments")
+            raise ToolArgumentError("unexpected memory tool arguments")
         for key in self.spec.parameters["required"]:
             if key not in args:
-                raise ValueError(f"missing memory tool argument: {key}")
+                raise ToolArgumentError(f"missing memory tool argument: {key}")
         for key, value in args.items():
             field = properties[key]
             if (
@@ -152,13 +152,25 @@ class MemoryTool:
                 or ("enum" in field and value not in field["enum"])
                 or (field.get("minLength") and not value)
             ):
-                raise ValueError(f"invalid memory tool argument: {key}")
+                if "enum" in field:
+                    choices = ", ".join(field["enum"])
+                    raise ToolArgumentError(
+                        f"{key} must be one of: {choices}.",
+                        detail=f"invalid memory tool argument: {key}",
+                    )
+                required_form = "nonempty text" if field.get("minLength") else "text"
+                raise ToolArgumentError(
+                    f"{key} must be {required_form}.", detail=f"invalid memory tool argument: {key}"
+                )
         try:
             content, duplicate = await self._execute(args)
         except MemoryNotFound:
-            raise ValueError("memory entry not found") from None
+            raise ToolArgumentError("memory entry not found") from None
         except StorageError:
-            raise StorageError("memory operation failed") from None
+            raise ToolExecutionError(
+                "The memory store could not complete the operation.",
+                detail="storage error: memory operation failed",
+            ) from None
         return MemoryToolResult(tool_call_id=call.id, content=content, duplicate=duplicate)
 
     async def _execute(self, args: Mapping[str, Any]) -> tuple[str, bool]:

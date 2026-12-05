@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from aodev_core.domain import ToolCall, ToolResult, ToolSpec
+from aodev_core.errors import StorageError, ToolArgumentError, ToolExecutionError
 
 from aodev_server.change_plan_service import SUBMIT_CHANGE_PLAN_TOOL
 
@@ -92,6 +93,11 @@ class SubmitChangePlanTool:
     async def invoke(self, call: ToolCall) -> ToolResult:
         arguments = call.arguments
         if not isinstance(arguments, Mapping):
-            raise ValueError("arguments must be an object")
-        content = await self._submit(arguments)
+            raise ToolArgumentError("arguments must be an object")
+        try:
+            content = await self._submit(arguments)
+        except StorageError as exc:
+            raise ToolExecutionError(
+                "The change plan could not be saved.", detail=str(exc)
+            ) from exc
         return ToolResult(tool_call_id=call.id, content=content)

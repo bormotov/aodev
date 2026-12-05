@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 from aodev_core.change_plans import ChangePlanApproval
-from aodev_core.domain import AgentConfig, Capabilities, SkillContext, ToolMode
+from aodev_core.domain import AgentConfig, Capabilities, SkillContext, ToolCall, ToolMode
+from aodev_core.errors import StorageError, ToolExecutionError
 from aodev_core.runtime import Uuid4IdGenerator
 from aodev_server.change_plan_config import ChangePlanSettings
 from aodev_server.change_plan_service import (
@@ -175,3 +176,13 @@ def test_approval_is_not_an_agent_tool():
     # service operation with no tool registration.
     assert SubmitChangePlanTool.spec.name == SUBMIT_CHANGE_PLAN_TOOL
     assert "approve" not in SubmitChangePlanTool.spec.name
+
+
+async def test_submit_tool_explains_a_storage_failure_without_echoing_details():
+    async def fail_to_save(arguments):
+        raise StorageError("private storage detail")
+
+    tool = SubmitChangePlanTool(fail_to_save)
+    with pytest.raises(ToolExecutionError) as error:
+        await tool.invoke(ToolCall("call-1", SUBMIT_CHANGE_PLAN_TOOL, {"items": []}))
+    assert error.value.explanation == "The change plan could not be saved."

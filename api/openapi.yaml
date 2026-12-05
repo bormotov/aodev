@@ -2510,7 +2510,7 @@ paths:
 
                     event: tool.returned
                     id: 4
-                    data: {"type":"tool.returned","turn_id":"turn-3d8e","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"tool_call_id":"call-1","tool_result":"[tool error] Tool call failed.","message":{"id":"msg-7a1d","role":"tool","tool_call_id":"call-1","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"content":[{"type":"text","text":"[tool error] Tool call failed."}]}}
+                    data: {"type":"tool.returned","turn_id":"turn-3d8e","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"tool_call_id":"call-1","tool_result":"[tool error] The conformance tool failed as requested.","message":{"id":"msg-7a1d","role":"tool","tool_call_id":"call-1","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"content":[{"type":"text","text":"[tool error] The conformance tool failed as requested."}]}}
 
                     event: turn.failed
                     id: 5
@@ -6071,7 +6071,8 @@ components:
           type: string
           description: |
             Tool result text (tool.returned only). If a client-mode tool call fails,
-            the executor's persisted diagnostic is returned before turn.failed.
+            the executor's plain-language diagnostic matches the persisted tool
+            message text and is returned before turn.failed.
         request:
           $ref: '#/components/schemas/UserInputRequest'
           description: The structured input request (user_input.requested and user_input.resolved only).

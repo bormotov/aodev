@@ -20,7 +20,7 @@ from aodev_core.domain import (
     Session,
     ToolCall,
 )
-from aodev_core.errors import StorageError
+from aodev_core.errors import StorageError, ToolArgumentError
 from aodev_core.memory import MemoryService, MemoryWriteContext, read_memory_digest, render_memory
 from aodev_core.memory_tools import MemoryTool
 from helpers import FakeClock, FakeMemory
@@ -121,6 +121,18 @@ async def test_memory_tools_report_redaction_and_render_sanitized_entry() -> Non
     assert "Use the returned entry" in result.content
     assert r"\u005bREDACTED" in result.content and "password" in result.content
     assert "fixture-secret" not in result.content
+
+
+async def test_memory_tool_explains_an_unavailable_scope_without_echoing_text() -> None:
+    tool = MemoryTool(
+        MemoryToolName.add, MemoryService(WritableMemory()), Session("session"), MemoryContext()
+    )
+    with pytest.raises(ToolArgumentError) as error:
+        await tool.invoke(
+            ToolCall("call", "memory_add", {"text": "private entry", "scope": "project"})
+        )
+
+    assert error.value.explanation == "The requested memory scope is not available in this session."
 
 
 async def test_memory_write_debug_diagnostics_omit_supplied_secret() -> None:

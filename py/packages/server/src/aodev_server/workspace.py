@@ -32,6 +32,7 @@ from typing import Literal
 
 from aodev_core.domain import ToolCall, ToolResult, ToolSpec
 from aodev_core.error_reporting import report_server_error
+from aodev_core.errors import ToolExecutionError
 
 from aodev_server.tools import ToolArgumentError, checked_arguments
 
@@ -80,25 +81,32 @@ def _write_all(fd: int, data: bytes) -> None:
         offset += os.write(fd, data[offset:])
 
 
-class WorkspaceError(Exception):
-    """A workspace path, filesystem or limit failure reported as a tool error."""
+class WorkspaceError(ToolExecutionError):
+    """Keep the path in the exception detail and the reason in the tool reply."""
+
+    def __init__(self, reason: str, *, path: str | None = None, detail: str | None = None) -> None:
+        detail = reason if detail is None else detail
+        super().__init__(reason, detail=f"{path}: {detail}" if path is not None else detail)
 
 
 def _fs_error(rel: str, exc: OSError) -> WorkspaceError:
     """Sanitize a filesystem failure so no absolute path reaches the loop."""
 
-    if exc.errno == errno.ELOOP:
-        detail = "path traverses a symbolic link"
-    elif exc.errno == errno.ENOENT:
-        detail = "no such file or directory"
-    elif exc.errno == errno.ENOTDIR:
-        detail = "not a directory"
-    elif exc.errno == errno.EACCES:
-        detail = "permission denied"
-    else:
-        detail = exc.strerror or f"errno {exc.errno}"
+    known_reason = {
+        errno.ELOOP: "path traverses a symbolic link",
+        errno.ENOENT: "no such file or directory",
+        errno.ENOTDIR: "not a directory",
+        errno.EACCES: "permission denied",
+    }.get(exc.errno)
+    detail = known_reason or exc.strerror or f"errno {exc.errno}"
     report_server_error("workspace", "filesystem", error=exc, diagnostic=detail)
-    return WorkspaceError(f"{rel}: {detail}")
+    reason = known_reason or {
+        errno.EPERM: "permission denied",
+        errno.EEXIST: "The destination already exists.",
+        errno.ENOSPC: "The filesystem is out of space.",
+        errno.EROFS: "The filesystem is read-only.",
+    }.get(exc.errno, "The filesystem operation failed.")
+    return WorkspaceError(reason, path=rel, detail=detail)
 
 
 def _close(fd: int) -> None:
@@ -116,7 +124,10 @@ def _components(path: object) -> list[str]:
     if path == "":
         raise ToolArgumentError("path must not be empty")
     if path.startswith("/"):
-        raise ToolArgumentError(f"absolute paths are not allowed: {path}")
+        raise ToolArgumentError(
+            "Use a path relative to the workspace.",
+            detail=f"absolute paths are not allowed: {path}",
+        )
     return [part for part in path.split("/") if part not in ("", ".")]
 
 
@@ -133,7 +144,7 @@ def _open_error(parent_fd: int, part: str, path: str, exc: OSError) -> Workspace
         except OSError:
             info = None
         if info is not None and stat.S_ISLNK(info.st_mode):
-            return WorkspaceError(f"{path}: path traverses a symbolic link")
+            return WorkspaceError("path traverses a symbolic link", path=path)
     return _fs_error(path, exc)
 
 
@@ -275,9 +286,9 @@ def _require_kind(fd: int, final: Literal["dir", "file", "any"], path: str) -> N
         return
     kind = _fstat_kind(fd, path)
     if final == "dir" and kind != "dir":
-        raise WorkspaceError(f"{path}: not a directory")
+        raise WorkspaceError("not a directory", path=path)
     if final == "file" and kind != "file":
-        raise WorkspaceError(f"{path}: not a regular file")
+        raise WorkspaceError("not a regular file", path=path)
 
 
 def _escape(name: str) -> str:
@@ -361,7 +372,7 @@ def _read_line_range(fd: int, rel: str, start_line: int, line_count: int) -> str
         while boundary is None and len(data) < size:
             allowance = MAX_READ_BYTES - len(data)
             if allowance <= 0:
-                raise WorkspaceError(f"{rel}: read limit of {MAX_READ_BYTES} bytes exceeded")
+                raise WorkspaceError(f"read limit of {MAX_READ_BYTES} bytes exceeded", path=rel)
             chunk = os.read(fd, min(_READ_CHUNK_BYTES, allowance))
             if not chunk:
                 break
@@ -375,7 +386,7 @@ def _read_line_range(fd: int, rel: str, start_line: int, line_count: int) -> str
     try:
         payload.decode("utf-8")
     except UnicodeDecodeError:
-        raise WorkspaceError(f"{rel}: not valid UTF-8") from None
+        raise WorkspaceError("not valid UTF-8", path=rel) from None
     selected = _split_byte_lines(payload)[start_line - 1 : start_line - 1 + line_count]
     return b"".join(selected).decode("utf-8")
 
@@ -395,7 +406,7 @@ def _read_whole(fd: int, rel: str, state: _Scan) -> bytes:
 
     size = _file_size(fd, rel)
     if state.bytes_read + size > MAX_READ_BYTES:
-        raise WorkspaceError(f"{rel}: read limit of {MAX_READ_BYTES} bytes exceeded")
+        raise WorkspaceError(f"read limit of {MAX_READ_BYTES} bytes exceeded", path=rel)
     chunks: list[bytes] = []
     read = 0
     try:
@@ -440,7 +451,7 @@ def _matches_in_file(
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         if strict:
-            raise WorkspaceError(f"{rel}: not valid UTF-8") from None
+            raise WorkspaceError("not valid UTF-8", path=rel) from None
         return []
     return [
         (rel, number, line)
@@ -475,7 +486,7 @@ def _scan_tree(
                 state.entries += len(names)
                 if state.entries > MAX_ENTRIES:
                     raise WorkspaceError(
-                        f"{rel_dir}: directory entry limit of {MAX_ENTRIES} exceeded"
+                        f"directory entry limit of {MAX_ENTRIES} exceeded", path=rel_dir
                     )
                 for name in sorted(names):
                     rel = _relative([*components, name])
@@ -548,13 +559,13 @@ def _replace_once(data: bytes, old: bytes, new: bytes, rel: str) -> bytes:
 
     count = _count_occurrences(data, old)
     if count == 0:
-        raise WorkspaceError(f"{rel}: text to replace was not found")
+        raise WorkspaceError("text to replace was not found", path=rel)
     if count > 1:
-        raise WorkspaceError(f"{rel}: text to replace is not unique ({count} occurrences)")
+        raise WorkspaceError(f"text to replace is not unique ({count} occurrences)", path=rel)
     index = data.find(old)
     result = data[:index] + new + data[index + len(old) :]
     if len(result) > MAX_EDIT_BYTES:
-        raise WorkspaceError(f"{rel}: result exceeds the edit limit of {MAX_EDIT_BYTES} bytes")
+        raise WorkspaceError(f"result exceeds the edit limit of {MAX_EDIT_BYTES} bytes", path=rel)
     return result
 
 
@@ -563,7 +574,7 @@ def _read_for_edit(fd: int, rel: str) -> bytes:
 
     size = _file_size(fd, rel)
     if size > MAX_EDIT_BYTES:
-        raise WorkspaceError(f"{rel}: file exceeds the edit limit of {MAX_EDIT_BYTES} bytes")
+        raise WorkspaceError(f"file exceeds the edit limit of {MAX_EDIT_BYTES} bytes", path=rel)
     chunks: list[bytes] = []
     read = 0
     try:
@@ -586,9 +597,9 @@ def _require_unchanged(parent_fd: int, leaf: str, before: os.stat_result, rel: s
     except OSError as exc:
         raise _fs_error(rel, exc) from None
     if (current.st_dev, current.st_ino) != (before.st_dev, before.st_ino):
-        raise WorkspaceError(f"{rel}: file was replaced during the edit")
+        raise WorkspaceError("file was replaced during the edit", path=rel)
     if current.st_mtime_ns != before.st_mtime_ns or current.st_size != before.st_size:
-        raise WorkspaceError(f"{rel}: file changed during the edit")
+        raise WorkspaceError("file changed during the edit", path=rel)
 
 
 class Workspace:
@@ -629,7 +640,9 @@ class Workspace:
     ) -> str:
         addition = _encode_text(text, "write")
         if len(addition) > MAX_EDIT_BYTES:
-            raise WorkspaceError(f"{path}: text exceeds the file limit of {MAX_EDIT_BYTES} bytes")
+            raise WorkspaceError(
+                f"text exceeds the file limit of {MAX_EDIT_BYTES} bytes", path=path
+            )
         with _edit_lock(self._root):
             parent_fd, leaf, logical = _open_parent(
                 self._root, self._cwd, path, create_parents=True
@@ -650,17 +663,17 @@ class Workspace:
                     raise _open_error(parent_fd, leaf, rel, exc) from None
                 try:
                     if _fstat_kind(fd, rel) != "file":
-                        raise WorkspaceError(f"{rel}: not a regular file")
+                        raise WorkspaceError("not a regular file", path=rel)
                     before = os.fstat(fd)
                     original = _read_for_edit(fd, rel)
                     try:
                         original.decode("utf-8")
                     except UnicodeDecodeError:
-                        raise WorkspaceError(f"{rel}: not valid UTF-8") from None
+                        raise WorkspaceError("not valid UTF-8", path=rel) from None
                     result = original + addition if mode == "append" else addition
                     if len(result) > MAX_EDIT_BYTES:
                         raise WorkspaceError(
-                            f"{rel}: result exceeds the file limit of {MAX_EDIT_BYTES} bytes"
+                            f"result exceeds the file limit of {MAX_EDIT_BYTES} bytes", path=rel
                         )
                     try:
                         self._commit(parent_fd, leaf, result, before, rel, cancelled)
@@ -692,7 +705,7 @@ class Workspace:
             os.close(fd)
             fd = None
             if cancelled is not None and cancelled.is_set():
-                raise WorkspaceError(f"{rel}: {operation} was cancelled before commit")
+                raise WorkspaceError(f"{operation} was cancelled before commit", path=rel)
             os.link(temp, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
         except BaseException:
             if fd is not None:
@@ -740,7 +753,7 @@ class Workspace:
         try:
             names = os.listdir(fd)
             if len(names) > MAX_ENTRIES:
-                raise WorkspaceError(f"{rel}: directory entry limit of {MAX_ENTRIES} exceeded")
+                raise WorkspaceError(f"directory entry limit of {MAX_ENTRIES} exceeded", path=rel)
             entries = [(name, _entry_type(name, fd, logical)) for name in sorted(names)]
         except OSError as exc:
             raise _fs_error(rel, exc) from None
@@ -772,7 +785,7 @@ class Workspace:
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
-            raise WorkspaceError(f"{rel}: not valid UTF-8") from None
+            raise WorkspaceError("not valid UTF-8", path=rel) from None
         return _fit_output(text)
 
     def search(self, path: str, pattern: str) -> str:
@@ -795,7 +808,7 @@ class Workspace:
                 _close(fd)
         else:
             _close(fd)
-            raise WorkspaceError(f"{rel}: not a regular file or directory")
+            raise WorkspaceError("not a regular file or directory", path=rel)
         matches.sort(key=lambda match: (match[0], match[1]))
         lines = [f"{_escape(match_rel)}:{number}:{text}" for match_rel, number, text in matches]
         return _fit_output("\n".join(lines))
@@ -836,13 +849,13 @@ class Workspace:
                 raise _open_error(parent_fd, leaf, path, exc) from None
             try:
                 if _fstat_kind(leaf_fd, rel) != "file":
-                    raise WorkspaceError(f"{rel}: not a regular file")
+                    raise WorkspaceError("not a regular file", path=rel)
                 before = os.fstat(leaf_fd)
                 data = _read_for_edit(leaf_fd, rel)
                 try:
                     data.decode("utf-8")
                 except UnicodeDecodeError:
-                    raise WorkspaceError(f"{rel}: not valid UTF-8") from None
+                    raise WorkspaceError("not valid UTF-8", path=rel) from None
                 try:
                     old = old_text.encode("utf-8")
                     new = new_text.encode("utf-8")
@@ -850,6 +863,8 @@ class Workspace:
                     raise WorkspaceError("edit text is not valid UTF-8") from None
                 result = _replace_once(data, old, new, rel)
                 self._commit(parent_fd, leaf, result, before, rel, cancelled)
+            except OSError as exc:
+                raise _fs_error(rel, exc) from None
             finally:
                 _close(leaf_fd)
         finally:
@@ -887,7 +902,7 @@ class Workspace:
             temp_fd = None
             _require_unchanged(parent_fd, leaf, before, rel)
             if cancelled is not None and cancelled.is_set():
-                raise WorkspaceError(f"{rel}: edit was cancelled before it was committed")
+                raise WorkspaceError("edit was cancelled before it was committed", path=rel)
             os.rename(temp_name, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         except BaseException:
             if temp_fd is not None:
@@ -1109,7 +1124,7 @@ class GrepTool:
         return ToolResult(tool_call_id=call.id, content=content)
 
 
-class ExecError(Exception):
+class ExecError(ToolExecutionError):
     """A workspace program execution failure reported as a tool error."""
 
 
@@ -1193,7 +1208,13 @@ async def _execute(tool: str, args: Sequence[str], cwd: str) -> str:
             report_server_error(
                 "workspace", tool, error=exc, kind=f"{tool}_launch", diagnostic=exc.strerror
             )
-            raise ExecError(f"launch failed: {exc.strerror or exc}") from None
+            reason = {
+                errno.ENOENT: "The program or working directory was not found.",
+                errno.EACCES: "Permission was denied when starting the program.",
+                errno.EPERM: "Permission was denied when starting the program.",
+                errno.ENOEXEC: "The program is not in an executable format.",
+            }.get(exc.errno, "The operating system could not start the program.")
+            raise ExecError(reason, detail=f"launch failed: {exc.strerror or exc}") from None
 
         try:
             async with asyncio.timeout(EXEC_DEADLINE_SECONDS):
@@ -1308,7 +1329,10 @@ class ExecTool(_WorkspaceExecutionTool):
         try:
             args = shlex.split(command)
         except ValueError as exc:
-            raise ExecError(f"invalid command: {exc}") from None
+            raise ExecError(
+                "The command could not be parsed. Check its quoting and escapes.",
+                detail=f"invalid command: {exc}",
+            ) from None
         if not args:
             raise ExecError("empty command")
         return args
