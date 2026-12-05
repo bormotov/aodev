@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
+import shlex
 import signal
 from pathlib import Path
 
 import pytest
+from aodev_core.authors import client_executor_author
 from aodev_core.domain import ToolCall
+from aodev_core.tools import tool_failure_result
 from aodev_server import workspace as workspace_module
 from aodev_server.tools import ToolArgumentError
 from aodev_server.workspace import (
@@ -154,8 +158,10 @@ async def test_exec_rejects_absolute_cwd_traversal(tmp_path: Path) -> None:
 async def test_exec_rejects_missing_absolute_cwd(tmp_path: Path) -> None:
     _, tool = build(tmp_path)
 
-    with pytest.raises(WorkspaceError, match="no such file or directory"):
+    with pytest.raises(WorkspaceError, match="no such file or directory") as error:
         await invoke(tool, command="echo x", cwd=str(tmp_path / "missing"))
+
+    assert error.value.explanation == "The working directory was not found."
 
 
 async def test_exec_rejects_symlink_absolute_cwd(tmp_path: Path) -> None:
@@ -359,13 +365,111 @@ async def test_exec_omits_service_credentials(tmp_path: Path, monkeypatch) -> No
     assert "super-secret-value" not in result.content
 
 
-async def test_exec_rejects_launch_failure(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("command", "executable"),
+    [("for f in x; do echo x; done", "for"), ("whatever --flag", "whatever")],
+)
+async def test_exec_rejects_launch_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, executable: str
+) -> None:
     _, tool = build(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
 
     with pytest.raises(ExecError) as error:
-        await invoke(tool, command="no-such-command-xyz")
+        await invoke(tool, command=command)
 
-    assert error.value.explanation == "The program or working directory was not found."
+    expected = f"Could not launch executable {executable!r} (file not found)."
+    assert error.value.explanation == expected
+
+
+async def test_exec_reports_missing_interpreter(tmp_path: Path) -> None:
+    _, tool = build(tmp_path)
+    script = tmp_path / "script"
+    script.write_text("#!/nonexistent-aodev-test-interpreter\n")
+    script.chmod(0o700)
+
+    with pytest.raises(ExecError) as error:
+        await invoke(tool, command="./script")
+
+    assert error.value.explanation == "Could not launch executable 'script' (file not found)."
+
+
+@pytest.mark.parametrize(
+    ("name", "target"),
+    [
+        ("missing-program", "executable 'missing-program'"),
+        ("sk-testcredential12345", "the executable"),
+        ("unsafe\nname", "the executable"),
+        ("x" * 81, "the executable"),
+    ],
+)
+async def test_exec_launch_failure_reply_uses_safe_display_name(
+    tmp_path: Path, name: str, target: str
+) -> None:
+    _, tool = build(tmp_path)
+    executable = shlex.quote(str(tmp_path / "private-dir" / name))
+    call = ToolCall(
+        id="call-1",
+        name="exec",
+        arguments={"command": f"{executable} --token private-value"},
+    )
+
+    with pytest.raises(ExecError) as error:
+        await tool.invoke(call)
+
+    reply = tool_failure_result(call, error.value, client_executor_author())
+
+    assert reply.content == f"[tool error] Could not launch {target} (file not found)."
+
+
+async def test_exec_reports_directory_removed_before_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, tool = build(tmp_path)
+    directory = tmp_path / "subdir"
+    directory.mkdir()
+    resolve_directory = workspace_module._execution_directory
+
+    def remove_validated_directory(workspace: Workspace, cwd: str | None) -> str:
+        resolved = resolve_directory(workspace, cwd)
+        directory.rmdir()
+        return resolved
+
+    monkeypatch.setattr(workspace_module, "_execution_directory", remove_validated_directory)
+    with pytest.raises(ExecError) as error:
+        await invoke(tool, command="/bin/echo x", cwd="subdir")
+
+    assert error.value.explanation == "The working directory was not found."
+
+
+@pytest.mark.parametrize("filename", [None, "unrelated-path"])
+async def test_exec_reports_ambiguous_launch_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filename: str | None
+) -> None:
+    _, tool = build(tmp_path)
+
+    async def failed_launch(*args, **kwargs):
+        raise FileNotFoundError(errno.ENOENT, "No such file or directory", filename)
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "subprocess_exec", failed_launch)
+    with pytest.raises(ExecError) as error:
+        await invoke(tool, command="whatever")
+
+    assert error.value.explanation == "Process launch failed (file not found)."
+
+
+async def test_exec_can_launch_an_executable_named_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, tool = build(tmp_path)
+    program = tmp_path / "for"
+    program.write_text("#!/bin/sh\nprintf '%s' ok\n")
+    program.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    result = await invoke(tool, command="for")
+
+    assert "ok" in result.content
 
 
 async def test_exec_respects_turn_local_cwd_independence(tmp_path: Path) -> None:

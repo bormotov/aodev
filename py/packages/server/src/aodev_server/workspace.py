@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Literal
 
 from aodev_core.domain import ToolCall, ToolResult, ToolSpec
-from aodev_core.error_reporting import report_server_error
+from aodev_core.error_reporting import report_server_error, safe_diagnostic
 from aodev_core.errors import ToolExecutionError
 
 from aodev_server.tools import ToolArgumentError, checked_arguments
@@ -89,6 +89,10 @@ class WorkspaceError(ToolExecutionError):
         super().__init__(reason, detail=f"{path}: {detail}" if path is not None else detail)
 
 
+class _MissingWorkspacePath(WorkspaceError):
+    """A workspace lookup failed because a path component was missing."""
+
+
 def _fs_error(rel: str, exc: OSError) -> WorkspaceError:
     """Sanitize a filesystem failure so no absolute path reaches the loop."""
 
@@ -106,7 +110,8 @@ def _fs_error(rel: str, exc: OSError) -> WorkspaceError:
         errno.ENOSPC: "The filesystem is out of space.",
         errno.EROFS: "The filesystem is read-only.",
     }.get(exc.errno, "The filesystem operation failed.")
-    return WorkspaceError(reason, path=rel, detail=detail)
+    error_type = _MissingWorkspacePath if exc.errno == errno.ENOENT else WorkspaceError
+    return error_type(reason, path=rel, detail=detail)
 
 
 def _close(fd: int) -> None:
@@ -1184,6 +1189,20 @@ def _execution_directory(workspace: Workspace, cwd: str | None) -> str:
     return os.path.join(workspace.root, *logical)
 
 
+_MISSING_EXEC_DIRECTORY = "The working directory was not found."
+
+
+def _missing_exec_target(filename: str | None, executable: str, cwd: str) -> str:
+    if filename == cwd and filename != executable:
+        return _MISSING_EXEC_DIRECTORY
+    if filename == executable and filename != cwd:
+        name = os.path.basename(executable)
+        if name.isprintable() and safe_diagnostic(name, limit=80) == name:
+            return f"Could not launch executable {name!r} (file not found)."
+        return "Could not launch the executable (file not found)."
+    return "Process launch failed (file not found)."
+
+
 async def _execute(tool: str, args: Sequence[str], cwd: str) -> str:
     output = _ExecOutput()
     loop = asyncio.get_running_loop()
@@ -1214,6 +1233,8 @@ async def _execute(tool: str, args: Sequence[str], cwd: str) -> str:
                 errno.EPERM: "Permission was denied when starting the program.",
                 errno.ENOEXEC: "The program is not in an executable format.",
             }.get(exc.errno, "The operating system could not start the program.")
+            if tool == "exec" and exc.errno == errno.ENOENT:
+                reason = _missing_exec_target(exc.filename, args[0], cwd)
             raise ExecError(reason, detail=f"launch failed: {exc.strerror or exc}") from None
 
         try:
@@ -1296,7 +1317,12 @@ class _WorkspaceExecutionTool:
             raise ToolArgumentError(f"{name} cwd must be a string")
 
         args = self._command_args(command)
-        cwd_path = _execution_directory(self._workspace, cwd)
+        try:
+            cwd_path = _execution_directory(self._workspace, cwd)
+        except _MissingWorkspacePath as exc:
+            if name != "exec":
+                raise
+            raise WorkspaceError(_MISSING_EXEC_DIRECTORY, detail=str(exc)) from exc
         content = await _execute(name, args, cwd_path)
         return ToolResult(tool_call_id=call.id, content=content)
 

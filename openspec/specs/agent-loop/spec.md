@@ -574,6 +574,11 @@ and single line. It MUST exclude secrets, raw exception and provider payloads, s
 raw tool argument values. When a safe specific cause is unavailable, it SHALL explain that an
 internal error prevented the operation.
 
+For an `exec` launch failure, the diagnostic MAY include the executable display name derived from
+the parsed launch target. The name MUST be bounded, single line, and sanitized. The diagnostic
+MUST omit the name when it cannot be safely displayed and exclude the executable directory, working
+directory path, and remaining command arguments.
+
 #### Scenario: An edit fails to find a unique match
 
 - **WHEN** `edit` finds no occurrence of the requested old text or finds multiple occurrences
@@ -600,6 +605,11 @@ internal error prevented the operation.
 - **WHEN** invocation or lookup fails during a native tool callback
 - **THEN** the active model invocation receives the same safe explanation stored in the linked
   reply, through the existing continuation path
+
+#### Scenario: Exec reports an executable launch failure
+
+- **WHEN** an `exec` diagnostic can safely identify the executable
+- **THEN** the tool reply includes the executable display name and omits any directory and other arguments
 
 ### Requirement: Model events use transcript producer identity
 

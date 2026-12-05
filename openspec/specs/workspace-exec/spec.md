@@ -74,6 +74,30 @@ The tool SHALL accept a required `command` string and an optional `cwd` string. 
 - **THEN** `exec` retains direct execution semantics
 - **AND** the agent-facing description directs the agent to pass the directory with `cwd` and the program separately, or use `shell` when the command needs shell syntax
 
+### Requirement: Exec identifies the target of file-not-found launch failures
+
+When an `exec` launch fails because a file was not found, the tool SHALL identify the working directory if the error points to it, or report that the executable could not be launched if the error points to the executable. For an executable failure, it SHALL include a safe display name when available. If the error does not identify the target unambiguously, the diagnostic SHALL describe the launch failure without attributing it to either target.
+
+#### Scenario: Unavailable executable
+
+- **WHEN** an `exec` launch fails with file not found for a program such as `whatever`, including when the first token of shell syntax is treated as a program such as `for`
+- **THEN** the reply uses the same diagnostic template and identifies the program by its safe display name
+
+#### Scenario: Executable has a missing interpreter
+
+- **WHEN** the OS reports file not found while launching an existing executable whose interpreter is missing
+- **THEN** the reply states that launching the executable failed with file not found
+
+#### Scenario: Working directory is missing
+
+- **WHEN** directory validation or subprocess launch identifies the working directory as missing
+- **THEN** the reply identifies the working directory as the missing target and omits its path
+
+#### Scenario: Executable display name cannot be safely shown
+
+- **WHEN** the executable launch fails with file not found and its display name cannot be safely included
+- **THEN** the reply identifies the executable launch failure with a generic label
+
 ### Requirement: Exec returns the program outcome
 
 The tool SHALL return stdout, stderr, exit status and truncation indicators through the existing text result linked to the call ID. A nonzero exit SHALL remain a tool result. Signal termination SHALL be identifiable. A malformed command or launch failure SHALL use the existing tool error behavior for the active mode.
