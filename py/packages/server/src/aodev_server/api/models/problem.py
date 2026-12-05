@@ -55,6 +55,7 @@ class Code(Enum):
     user_input_not_pending = "user_input_not_pending"
     change_plan_not_found = "change_plan_not_found"
     change_plan_not_pending = "change_plan_not_pending"
+    command_not_found = "command_not_found"
 
 
 class Problem(BaseModel):
@@ -83,4 +84,9 @@ class Problem(BaseModel):
     errors: list[str] | None = Field(
         None,
         description=("Optional list of offending field names or locations when validation fails."),
+    )
+    active_turn_id: str | None = Field(
+        None,
+        description=("Active turn blocking session admission, when known."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
     )

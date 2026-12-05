@@ -38,6 +38,7 @@ class Capability(Enum):
     openrouter_backend = "openrouter-backend"
     change_plans = "change-plans"
     change_plan_review = "change-plan-review"
+    session_commands = "session-commands"
 
 
 class Info(BaseModel):

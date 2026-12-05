@@ -52,7 +52,8 @@
           "stream-repetition-detection",
           "openrouter-backend",
           "change-plans",
-          "change-plan-review"
+          "change-plan-review",
+          "session-commands"
         ]
       },
       "uniqueItems": true

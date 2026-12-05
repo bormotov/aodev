@@ -1429,6 +1429,7 @@ def serve(
         if conformance
         else configured_integrations(store),
         workspace_root=runner_workspace_root,
+        data_dir=data_dir,
         skill_workspace_roots=skill_workspace_roots,
         change_plan_settings=change_plan_settings,
         change_plans_enabled=not conformance,

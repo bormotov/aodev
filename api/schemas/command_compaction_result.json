@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/command_compaction_result.json",
+  "title": "CommandCompactionResult",
+  "type": "object",
+  "required": [
+    "compaction",
+    "memory"
+  ],
+  "properties": {
+    "compaction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "boundary_message_id",
+            "summary_bytes",
+            "removed_messages",
+            "retained_messages",
+            "redacted"
+          ],
+          "properties": {
+            "boundary_message_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "summary_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "removed_messages": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "retained_messages": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "redacted": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "memory": {
+      "type": "object",
+      "required": [
+        "write"
+      ],
+      "properties": {
+        "write": {
+          "type": "string",
+          "enum": [
+            "created",
+            "duplicate",
+            "skipped",
+            "failed"
+          ]
+        },
+        "covered_ranges": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "redacted_kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

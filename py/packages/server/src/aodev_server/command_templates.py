@@ -104,15 +104,30 @@ def _read_template(
     return CommandTemplate(name, origin, description, body.strip())
 
 
+def command_argument_hint(body: str) -> str:
+    numbered = sorted(_command_placeholders(body) - {"ARGUMENTS"}, key=_position_order)
+    if numbered:
+        return " ".join([*(f"[${number}]" for number in numbered[:-1]), f"[${numbered[-1]} ...]"])
+    return "[arguments]"
+
+
+def _command_placeholders(body: str) -> set[str]:
+    return {match[1] for match in _PLACEHOLDER.finditer(body)}
+
+
+def _position_order(number: str) -> tuple[int, str]:
+    return len(number), number
+
+
 def expand_command_template(body: str, arguments: str) -> str:
-    placeholders = {match[1] for match in _PLACEHOLDER.finditer(body)}
+    placeholders = _command_placeholders(body)
     if not placeholders:
         return f"{body}\n\n{arguments}" if arguments.strip() else body
 
     values = {"ARGUMENTS": arguments}
     numbered = placeholders - values.keys()
     if numbered:
-        highest = max(numbered, key=lambda number: (len(number), number))
+        highest = max(numbered, key=_position_order)
         try:
             positions = shlex.split(arguments)
         except ValueError:

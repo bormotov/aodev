@@ -24,10 +24,12 @@ from aodev_core.authors import (
     runtime_author,
 )
 from aodev_core.change_plans import PendingChangePlan
+from aodev_core.command_history import CommandInvocationStore, TurnAdmissionStore
 from aodev_core.compaction import CompactionStore
 from aodev_core.domain import (
     AgentConfig,
     Author,
+    CommandProvenance,
     EffectiveSkill,
     Message,
     Session,
@@ -102,6 +104,7 @@ from aodev_server.projects import (
     resolve_project_workspace_roots,
     session_skill_context,
 )
+from aodev_server.runtime.command_workers import CommandWorkers
 from aodev_server.runtime.session_commands import (
     ResourceAccess,
     SessionAccess,
@@ -292,6 +295,11 @@ class TurnRunner:
         self._clock = clock
         self._ids = ids
         self._settings = settings
+        self._command_workers = (
+            CommandWorkers(store, clock, getattr(store, "db_path", None))
+            if isinstance(store, CommandInvocationStore)
+            else None
+        )
         self._turns: dict[str, _TurnState] = {}
         self._active_by_session: dict[str, str] = {}
         self._input_locks: dict[str, asyncio.Lock] = {}
@@ -306,9 +314,10 @@ class TurnRunner:
     async def start(self) -> None:
         """Reconcile orphaned turns, recover durable waits, start the janitor."""
         now = self._clock.now().isoformat()
+        if self._command_workers is not None:
+            await self._command_workers.recover()
         if isinstance(self._store, CompactionStore):
-            # No compaction can be live before this process has started, so a
-            # reservation here belongs to a process that exited mid-operation.
+            # Asynchronous reservations with a live owner survive startup.
             await self._store.clear_compaction_reservations()
         await self._turn_store.mark_orphans(
             reason=TurnFailureReason.SERVER_RESTARTED.value,
@@ -378,6 +387,8 @@ class TurnRunner:
             task.cancel()
         if saves:
             await asyncio.gather(*saves, return_exceptions=True)
+        if self._command_workers is not None:
+            await self._command_workers.shutdown()
 
     async def _recover_waits(self) -> None:
         """Rehydrate durable user-input continuations after a restart.
@@ -460,11 +471,16 @@ class TurnRunner:
             workspace_id=self._skill_context.workspace_id,
             memory=self._memory if isinstance(self._memory, MemoryService) else None,
             can_read_resource=can_read_resource,
+            workers=self._command_workers,
             settle_memory_saves=self._settle_memory_save,
         )
 
-    async def _start_text_turn(self, session: Session, actor: Author, text: str) -> Turn:
-        message = UserMessage(id=self._ids.new_id(), content=(TextPart(text),), author=actor)
+    async def _start_text_turn(
+        self, session: Session, actor: Author, text: str, command: CommandProvenance | None = None
+    ) -> Turn:
+        message = UserMessage(
+            id=self._ids.new_id(), content=(TextPart(text),), author=actor, command=command
+        )
         return await self._start_session_turn(session, message)
 
     async def _start_session_turn(
@@ -504,13 +520,9 @@ class TurnRunner:
                 content=user_message.content,
                 created_at=user_message.created_at,
                 author=user_message.author,
+                command=user_message.command if isinstance(user_message, UserMessage) else None,
             )
             expected_count = len(session.messages)
-            try:
-                await self._store.append(session_id, [stored_user], expected_count=expected_count)
-            except SessionConflict:
-                raise SessionConflict(session_id, expected_count, expected_count + 1) from None
-
             turn = Turn(
                 id=turn_id,
                 session_id=session_id,
@@ -519,11 +531,13 @@ class TurnRunner:
                 input_message_id=user_message_id,
                 started_at=self._clock.now().isoformat(),
             )
-            try:
+            if self._store is self._turn_store and isinstance(self._store, TurnAdmissionStore):
+                await self._store.admit_turn(turn, stored_user, expected_count=expected_count)
+            else:
+                if stored_user.command is not None:
+                    raise StorageError("Atomic command turn admission is unavailable.")
+                await self._store.append(session_id, [stored_user], expected_count=expected_count)
                 await self._turn_store.create_turn(turn)
-            except SessionConflict:
-                # Database backstop: another process already has a running turn.
-                raise SessionConflict(session_id, expected_count, expected_count + 1) from None
 
             log = TurnEventLog()
             state = _TurnState(turn=turn, log=log)

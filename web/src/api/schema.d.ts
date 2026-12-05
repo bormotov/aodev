@@ -873,6 +873,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/commands": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List session commands
+         * @description Available with session-commands. Lists the effective command catalog for the viewer in name order.
+         */
+        get: operations["listSessionCommands"];
+        put?: never;
+        /**
+         * Invoke a session command
+         * @description Available with session-commands. Resolves the command against the session and accepts it for execution.
+         */
+        post: operations["invokeSessionCommand"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/commands/invocations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List command invocations
+         * @description Available with session-commands. Lists admitted invocations in admission order, including current outcomes.
+         */
+        get: operations["listSessionCommandInvocations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v2/sessions/{session_id}/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit command-aware session input
+         * @description Available with session-commands. Dispatches slash-prefixed text through invokeSessionCommand. A double leading slash escapes command parsing and removes one slash. Typed parts remain literal. Use turn overrides with ordinary input only.
+         */
+        post: operations["submitSessionInput"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/turns": {
         parameters: {
             query?: never;
@@ -1162,7 +1226,7 @@ export interface paths {
         };
         /**
          * Stream session events
-         * @description Available when change-plans is advertised. Streams committed change plan transitions bound to the viewer. Uses event, id and data SSE fields with SessionEvent JSON in data and heartbeat comments at least every 15 seconds. The stream spans turns. Without Last-Event-ID, delivery starts with new events. A retained Last-Event-ID replays later events. If replay expired, open a fresh stream and read the pending list and plan detail.
+         * @description Available with change-plans or session-commands. Streams admitted commands and system outcomes visible to the viewer, and committed change-plan transitions bound to the viewer. Uses event, id and data SSE fields with SessionEvent JSON in data and heartbeat comments at least every 15 seconds. The stream spans turns. Without Last-Event-ID, delivery starts with new events. A retained Last-Event-ID replays later events. If replay expired, open a fresh stream and read command invocation history or the pending plan list and plan detail, as applicable.
          */
         get: operations["streamSessionEvents"];
         put?: never;
@@ -1330,8 +1394,198 @@ export interface components {
             /** @description Terminal outcomes in stored proposal order. */
             items?: components["schemas"]["ChangePlanItemOutcome"][];
         } & (unknown & unknown);
+        SessionCommand: {
+            name: string;
+            description: string;
+            /** @enum {string} */
+            kind: "system" | "template";
+            argument_hint: string | null;
+            /** @enum {string} */
+            source: "system" | "project" | "workspace" | "global" | "built-in";
+        };
+        SessionCommandPage: {
+            items: components["schemas"]["SessionCommand"][];
+            next_cursor: string | null;
+        };
+        SessionCommandInput: {
+            name: string;
+            /** @default  */
+            arguments: string;
+        };
+        CommandProvenance: {
+            invocation_id: string;
+            name: string;
+            /** @enum {string} */
+            source: "project" | "workspace" | "global" | "built-in";
+        };
+        CommandReceipt: {
+            invocation_id: string;
+            name: string;
+            /** @constant */
+            kind: "system";
+            /** @constant */
+            source: "system";
+        } | {
+            invocation_id: string;
+            name: string;
+            /** @constant */
+            kind: "template";
+            /** @enum {string} */
+            source: "project" | "workspace" | "global" | "built-in";
+            turn: components["schemas"]["Turn"];
+        };
+        CommandSearchResult: {
+            hits: {
+                /** @constant */
+                source: "memory";
+                id: string;
+                scope: components["schemas"]["MemoryScope"];
+                text: string;
+                truncated: boolean;
+            }[];
+        };
+        CommandCompactionResult: {
+            compaction: {
+                boundary_message_id: string;
+                summary_bytes: number;
+                removed_messages: number;
+                retained_messages: number;
+                redacted: boolean;
+            } | null;
+            memory: {
+                /** @enum {string} */
+                write: "created" | "duplicate" | "skipped" | "failed";
+                covered_ranges?: number[][];
+                redacted_kinds?: string[];
+            };
+        };
+        CommandOutcome: {
+            /** @constant */
+            code: "ok";
+            detail: string;
+            data: {
+                commands: components["schemas"]["SessionCommand"][];
+            };
+        } | {
+            /** @enum {string} */
+            code: "ok" | "empty";
+            detail: string;
+            data: components["schemas"]["CommandSearchResult"];
+        } | {
+            /** @enum {string} */
+            code: "ok" | "noop";
+            detail: string;
+            data: components["schemas"]["CommandCompactionResult"];
+        } | {
+            /** @enum {string} */
+            code: "unavailable" | "forbidden" | "conflict" | "failed" | "server_restarted";
+            detail: string;
+            data?: components["schemas"]["CommandCompactionResult"];
+        };
+        CommandInvocation: {
+            session_id: string;
+            /** Format: date-time */
+            created_at: string;
+            invocation_id: string;
+            name: string;
+            /** @constant */
+            kind: "template";
+            /** @enum {string} */
+            source: "project" | "workspace" | "global" | "built-in";
+            turn_id: string;
+            user_message_id: string;
+        } | {
+            session_id: string;
+            /** Format: date-time */
+            created_at: string;
+            invocation_id: string;
+            name: string;
+            /** @constant */
+            kind: "system";
+            /** @constant */
+            source: "system";
+            /** @constant */
+            status: "running";
+        } | {
+            session_id: string;
+            /** Format: date-time */
+            created_at: string;
+            invocation_id: string;
+            name: string;
+            /** @constant */
+            kind: "system";
+            /** @constant */
+            source: "system";
+            /** @enum {string} */
+            status: "done" | "failed";
+            result: components["schemas"]["CommandOutcome"];
+        };
+        CommandInvocationPage: {
+            items: components["schemas"]["CommandInvocation"][];
+            next_cursor: string | null;
+        };
+        CommandSessionEvent: {
+            /** @constant */
+            type: "command.invoked";
+            session_id: string;
+            /** Format: date-time */
+            created_at: string;
+            invocation_id: string;
+            name: string;
+            /** @constant */
+            kind: "template";
+            /** @enum {string} */
+            source: "project" | "workspace" | "global" | "built-in";
+            turn_id: string;
+            user_message_id: string;
+        } | {
+            /** @constant */
+            type: "command.invoked";
+            session_id: string;
+            /** Format: date-time */
+            created_at: string;
+            invocation_id: string;
+            name: string;
+            /** @constant */
+            kind: "system";
+            /** @constant */
+            source: "system";
+            /** @constant */
+            status: "running";
+        } | {
+            /** @constant */
+            type: "command.completed";
+            session_id: string;
+            /** Format: date-time */
+            created_at: string;
+            invocation_id: string;
+            name: string;
+            /** @constant */
+            kind: "system";
+            /** @constant */
+            source: "system";
+            /** @constant */
+            status: "done";
+            result: components["schemas"]["CommandOutcome"];
+        } | {
+            /** @constant */
+            type: "command.failed";
+            session_id: string;
+            /** Format: date-time */
+            created_at: string;
+            invocation_id: string;
+            name: string;
+            /** @constant */
+            kind: "system";
+            /** @constant */
+            source: "system";
+            /** @constant */
+            status: "failed";
+            result: components["schemas"]["CommandOutcome"];
+        };
+        SessionEvent: components["schemas"]["ChangePlanSessionEvent"] | components["schemas"]["CommandSessionEvent"];
         /** @description Committed change plan transition carried in a session SSE data field. */
-        SessionEvent: {
+        ChangePlanSessionEvent: {
             /** @enum {string} */
             type: "change_plan.submitted" | "change_plan.applied" | "change_plan.declined";
             /** @description Change plan identifier. */
@@ -1747,7 +2001,9 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
+            /** @description Active turn blocking session admission, when known. */
+            active_turn_id?: string;
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
         };
@@ -1968,6 +2224,7 @@ export interface components {
             turn_id?: string | null;
         };
         UserMessage: {
+            command?: components["schemas"]["CommandProvenance"];
             author: components["schemas"]["Author"];
             id: string;
             /**
@@ -2194,7 +2451,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "session-commands")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -5070,6 +5327,252 @@ export interface operations {
             };
             /** @description Session not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listSessionCommands: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor for the next page. */
+                cursor?: components["parameters"]["cursor"];
+            };
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of commands. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionCommandPage"];
+                };
+            };
+            /** @description Invalid request (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Session, command, or backend is unavailable, as applicable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    invokeSessionCommand: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionCommandInput"];
+            };
+        };
+        responses: {
+            /** @description Accepted command. */
+            202: {
+                headers: {
+                    /** @description URL of the created turn, present when a turn is created. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommandReceipt"];
+                };
+            };
+            /** @description Invalid request (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Session, command, or backend is unavailable, as applicable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Session busy (session_busy) or concurrent write (session_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listSessionCommandInvocations: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor for the next page. */
+                cursor?: components["parameters"]["cursor"];
+            };
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of command invocations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommandInvocationPage"];
+                };
+            };
+            /** @description Invalid request (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Session, command, or backend is unavailable, as applicable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    submitSessionInput: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Shorthand user message text. */
+                    text?: string;
+                    /** @description User text parts. */
+                    content?: components["schemas"]["TextPart"][];
+                    overrides?: components["schemas"]["TurnOverrides"];
+                } & (unknown | unknown);
+            };
+        };
+        responses: {
+            /** @description Ordinary turn or accepted command. */
+            202: {
+                headers: {
+                    /** @description URL of the created turn, present when a turn is created. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Turn"] | components["schemas"]["CommandReceipt"];
+                };
+            };
+            /** @description Invalid request (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Session, command, or backend is unavailable, as applicable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Session busy (session_busy) or concurrent write (session_conflict). */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

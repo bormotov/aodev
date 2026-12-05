@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/command_search_result.json",
+  "title": "CommandSearchResult",
+  "type": "object",
+  "required": [
+    "hits"
+  ],
+  "properties": {
+    "hits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "source",
+          "id",
+          "scope",
+          "text",
+          "truncated"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "const": "memory"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "scope": {
+            "$ref": "https://aodev.dev/schemas/memory_entry.json#/$defs/MemoryScope"
+          },
+          "text": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "maxItems": 20
+    }
+  },
+  "additionalProperties": false
+}

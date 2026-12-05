@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/session_command_input.json",
+  "title": "SessionCommandInput",
+  "type": "object",
+  "required": [
+    "name"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[^/\\s]\\S*$"
+    },
+    "arguments": {
+      "type": "string",
+      "default": ""
+    }
+  },
+  "additionalProperties": false
+}

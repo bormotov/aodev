@@ -99,6 +99,20 @@ class FakeStore:
     async def resolve_id(self, prefix: str) -> str:
         return prefix
 
+    async def latest_session_feed_event(self, session_id: str, reviewer_id: str) -> int:
+        return 0
+
+    async def list_session_feed_events(
+        self,
+        session_id: str,
+        reviewer_id: str,
+        *,
+        after: int,
+        retained_since=None,
+        limit: int = 200,
+    ):
+        return ()
+
     async def aclose(self) -> None:
         return None
 

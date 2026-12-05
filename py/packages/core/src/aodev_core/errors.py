@@ -174,6 +174,15 @@ class SessionConflict(RuntimeError):
         )
 
 
+class SessionBusy(RuntimeError):
+    """A turn or compaction already reserves this session."""
+
+    def __init__(self, session_id: str, active_turn_id: str | None = None) -> None:
+        self.session_id = session_id
+        self.active_turn_id = active_turn_id
+        super().__init__("The session is busy.")
+
+
 class AmbiguousSessionId(LookupError):
     """Raised when an id prefix matches more than one session."""
 

@@ -321,6 +321,11 @@ Rules for changing the API contract:
   Session schema version 21 adds the compaction checkpoint and its reservation.
   To roll back, stop the service and restore the verified `<database>.bak-20` with matching
   version 20 code. The restore discards later session writes.
+- Session schema version 22 adds durable command invocations and shared session event ordering.
+  Existing command results, message IDs, and change-plan replay IDs are retained. To roll back,
+  stop the service and restore the verified `<database>.bak-21` with matching version 21 code.
+  The restore discards later session writes and leaves writes and save receipts in the separate
+  memory database in place.
 - Workspace tools: with a valid `[workspace] root`, tool-capable regular turns receive `pwd` plus
   `cd`, `ls`, `grep`, `read`, and `cat`. Each turn starts in its stored project's available directory
   when it resolves inside the configured tool root, otherwise at the root. Relative paths resolve

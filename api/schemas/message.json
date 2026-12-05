@@ -233,6 +233,9 @@
         },
         "author": {
           "$ref": "#/$defs/Author"
+        },
+        "command": {
+          "$ref": "https://aodev.dev/schemas/command_provenance.json"
         }
       },
       "additionalProperties": false

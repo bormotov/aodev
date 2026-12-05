@@ -1,0 +1,26 @@
+{
+  "session_id": "sess-9f2c",
+  "created_at": "2026-11-11T15:30:00Z",
+  "invocation_id": "inv-2",
+  "name": "search",
+  "kind": "system",
+  "source": "system",
+  "status": "done",
+  "result": {
+    "code": "ok",
+    "detail": "Search results.",
+    "data": {
+      "hits": [
+        {
+          "source": "memory",
+          "id": "mem-51a",
+          "scope": {
+            "kind": "system"
+          },
+          "text": "Release notes",
+          "truncated": false
+        }
+      ]
+    }
+  }
+}

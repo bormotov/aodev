@@ -1074,6 +1074,7 @@ def test_get_info(client_and_store):
         "skill-references",
         "skill-installation",
         "stream-repetition-detection",
+        "session-commands",
         "user-input",
     }
     assert body["active_workspace_id"] is None

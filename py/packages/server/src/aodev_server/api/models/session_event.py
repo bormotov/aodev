@@ -4,8 +4,164 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
+
+
+class Source(Enum):
+    project = "project"
+    workspace = "workspace"
+    global_ = "global"
+    built_in = "built-in"
+
+
+class CommandSessionEvent1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    type: Literal["command.invoked"]
+    session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    created_at: AwareDatetime
+    invocation_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str = Field(..., pattern="^[^/\\s]\\S*$")
+    kind: Literal["template"]
+    source: Source
+    turn_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    user_message_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class CommandSessionEvent2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    type: Literal["command.invoked"]
+    session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    created_at: AwareDatetime
+    invocation_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str = Field(..., pattern="^[^/\\s]\\S*$")
+    kind: Literal["system"]
+    source: Literal["system"]
+    status: Literal["running"]
+
+
+class Code(Enum):
+    ok = "ok"
+    empty = "empty"
+
+
+class Code1(Enum):
+    ok = "ok"
+    noop = "noop"
+
+
+class Code2(Enum):
+    unavailable = "unavailable"
+    forbidden = "forbidden"
+    conflict = "conflict"
+    failed = "failed"
+    server_restarted = "server_restarted"
+
+
+class Kind(Enum):
+    system = "system"
+    template = "template"
+
+
+class Source1(Enum):
+    system = "system"
+    project = "project"
+    workspace = "workspace"
+    global_ = "global"
+    built_in = "built-in"
+
+
+class SessionCommand(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: str = Field(..., pattern="^[^/\\s]\\S*$")
+    description: str
+    kind: Kind
+    argument_hint: str | None
+    source: Source1
+
+
+class SystemMemoryScope(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["system"]
+    binding_id: None = Field(None)
+
+
+class Kind1(Enum):
+    workspace = "workspace"
+    project = "project"
+    agent = "agent"
+    user = "user"
+
+
+class BoundMemoryScope(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Kind1
+    binding_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class MemorySource(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    agent_id: str | None = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    session_id: str | None = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    workspace_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    user_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class Compaction(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    boundary_message_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    summary_bytes: int = Field(..., ge=0)
+    removed_messages: int = Field(..., ge=0)
+    retained_messages: int = Field(..., ge=0)
+    redacted: bool
+
+
+class Write(Enum):
+    created = "created"
+    duplicate = "duplicate"
+    skipped = "skipped"
+    failed = "failed"
+
+
+class CoveredRangeItem(RootModel[int]):
+    root: int = Field(..., ge=0)
+
+
+class CoveredRange(RootModel[list[CoveredRangeItem]]):
+    root: list[CoveredRangeItem] = Field(..., max_length=2, min_length=2)
+
+
+class Memory(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    write: Write
+    covered_ranges: list[CoveredRange] | None = None
+    redacted_kinds: list[str] | None = None
+
+
+class CommandCompactionResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    compaction: Compaction | None
+    memory: Memory
 
 
 class Type(Enum):
@@ -20,7 +176,7 @@ class Status(Enum):
     declined = "declined"
 
 
-class SessionEvent(BaseModel):
+class ChangePlanSessionEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
@@ -35,3 +191,122 @@ class SessionEvent(BaseModel):
         ..., description="Originating turn identifier.", pattern="^[A-Za-z0-9_-]{1,128}$"
     )
     status: Status
+
+
+class Data(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    commands: list[SessionCommand]
+
+
+class CommandOutcome1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    code: Literal["ok"]
+    detail: str
+    data: Data
+
+
+class CommandOutcome3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    code: Code1
+    detail: str
+    data: CommandCompactionResult
+
+
+class CommandOutcome4(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    code: Code2
+    detail: str
+    data: CommandCompactionResult | None = None
+
+
+class MemoryScope(RootModel[SystemMemoryScope | BoundMemoryScope]):
+    root: SystemMemoryScope | BoundMemoryScope = Field(
+        ..., description=("A memory scope and, for a non-system scope, its opaque binding ID.")
+    )
+
+
+class Hit(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source: Literal["memory"]
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    scope: MemoryScope
+    text: str
+    truncated: bool
+
+
+class CommandSearchResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    hits: list[Hit] = Field(..., max_length=20)
+
+
+class CommandOutcome2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    code: Code
+    detail: str
+    data: CommandSearchResult
+
+
+class CommandOutcome(
+    RootModel[CommandOutcome1 | CommandOutcome2 | CommandOutcome3 | CommandOutcome4]
+):
+    root: CommandOutcome1 | CommandOutcome2 | CommandOutcome3 | CommandOutcome4 = Field(
+        ..., title="CommandOutcome"
+    )
+
+
+class CommandSessionEvent3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    type: Literal["command.completed"]
+    session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    created_at: AwareDatetime
+    invocation_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str = Field(..., pattern="^[^/\\s]\\S*$")
+    kind: Literal["system"]
+    source: Literal["system"]
+    status: Literal["done"]
+    result: CommandOutcome
+
+
+class CommandSessionEvent4(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    type: Literal["command.failed"]
+    session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    created_at: AwareDatetime
+    invocation_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str = Field(..., pattern="^[^/\\s]\\S*$")
+    kind: Literal["system"]
+    source: Literal["system"]
+    status: Literal["failed"]
+    result: CommandOutcome
+
+
+class CommandSessionEvent(
+    RootModel[
+        CommandSessionEvent1 | CommandSessionEvent2 | CommandSessionEvent3 | CommandSessionEvent4
+    ]
+):
+    root: (
+        CommandSessionEvent1 | CommandSessionEvent2 | CommandSessionEvent3 | CommandSessionEvent4
+    ) = Field(..., title="CommandSessionEvent")
+
+
+class SessionEvent(RootModel[ChangePlanSessionEvent | CommandSessionEvent]):
+    root: ChangePlanSessionEvent | CommandSessionEvent = Field(..., title="SessionEvent")

@@ -85,6 +85,22 @@ class Interruption(BaseModel):
     )
 
 
+class Source(Enum):
+    project = "project"
+    workspace = "workspace"
+    global_ = "global"
+    built_in = "built-in"
+
+
+class CommandProvenance(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    invocation_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str = Field(..., pattern="^[^/\\s]\\S*$")
+    source: Source
+
+
 class Author(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -129,6 +145,7 @@ class UserMessage(BaseModel):
     content: list[TextPart | UnknownPart]
     created_at: AwareDatetime | None = None
     author: Author
+    command: CommandProvenance | None = None
 
 
 class AssistantMessage(BaseModel):

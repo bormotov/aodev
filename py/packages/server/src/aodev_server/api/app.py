@@ -23,6 +23,11 @@ from typing import Any
 
 from aodev_core.authors import local_human_author
 from aodev_core.change_plans import ChangePlanStatus
+from aodev_core.command_history import (
+    CommandHistoryStore,
+    CommandResult,
+    CommandSessionEvent,
+)
 from aodev_core.domain import (
     Agent,
     Author,
@@ -33,6 +38,7 @@ from aodev_core.domain import (
     MemoryRecord,
     MemoryScopeKind,
     Project,
+    Session,
     SessionSummary,
     Skill,
     SkillContext,
@@ -61,6 +67,7 @@ from aodev_core.errors import (
     ProjectNameConflict,
     ProjectNotFound,
     ProjectWorkspaceMismatch,
+    SessionBusy,
     SessionConflict,
     SessionNotFound,
     SkillConflict,
@@ -119,9 +126,11 @@ from aodev_server.api.mappers import (
     turn_to_dto,
     user_input_request_to_json,
 )
+from aodev_server.api.models import command_invocation as command_invocation_models
 from aodev_server.api.models import inventory as inventory_models
 from aodev_server.api.models import session as session_models
 from aodev_server.api.models import session_create as session_create_models
+from aodev_server.api.models import session_event as session_event_models
 from aodev_server.api.models.agent_create import AgentCreate
 from aodev_server.api.models.agent_create import MemoryTool as CreateMemoryTool
 from aodev_server.api.models.agent_patch import AgentPatch
@@ -181,6 +190,11 @@ from aodev_server.local_token import TokenError, read_token
 from aodev_server.managed_config import ManagedRevisionConflict
 from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.projects import project_workspace_roots, resolve_project_directory
+from aodev_server.runtime.session_commands import (
+    CommandInput,
+    SessionCommands,
+    UnknownCommand,
+)
 from aodev_server.runtime.turn_runner import TurnRunner
 from aodev_server.skill_discovery import (
     DiskSkillMetadata,
@@ -293,6 +307,7 @@ def _problem_response(
     detail: str | None = None,
     headers: Mapping[str, str] | None = None,
     errors: list[str] | None = None,
+    active_turn_id: str | None = None,
 ) -> JSONResponse:
     if status >= 500 and not getattr(request.state, "aodev_error_reported", False):
         _report_request_error(
@@ -310,6 +325,7 @@ def _problem_response(
         code=code,
         detail=detail,
         instance=str(request.url.path),
+        active_turn_id=active_turn_id,
     )
     if errors is not None:
         body.errors = errors
@@ -770,6 +786,7 @@ def create_app(
     inventory_tools: ToolRegistry | None = None,
     integrations: IntegrationService | None = None,
     workspace_root: Path | None = None,
+    data_dir: Path | None = None,
     disk_skills_snapshot: tuple[DiskSkillMetadata, ...] | None = None,
     skill_install_source: GitHubSkillSource | None = None,
     skill_install_enabled: bool = True,
@@ -879,6 +896,7 @@ def create_app(
         ids=ids,
     )
     plan_store = store if plan_service is not None and isinstance(store, ChangePlanStore) else None
+    session_commands_supported = isinstance(store, CommandHistoryStore)
     plan_cursor = ChangePlanPageCursor()
     catalog_backend_ids = {
         backend_id
@@ -935,6 +953,8 @@ def create_app(
             capabilities.append("stream-repetition-detection")
         if plan_store is not None:
             capabilities.extend(("change-plans", "change-plan-review"))
+        if session_commands_supported:
+            capabilities.append("session-commands")
         return capabilities
 
     system_information_factory = None
@@ -984,6 +1004,24 @@ def create_app(
         ids=ids,
         settings=settings,
     )
+
+    # -- session commands -------------------------------------------------
+
+    async def _can_access_session(actor: Author, session: Session) -> bool:
+        """Sessions are user-scoped and the viewer is the local human who
+        owns them, so any existing session is accessible."""
+        return True
+
+    async def _can_read_resource(actor: Author, session: Session, resource: str) -> bool:
+        return True
+
+    commands: SessionCommands | None = None
+    if session_commands_supported:
+        commands = runner.session_commands(
+            data_dir if data_dir is not None else Path.cwd(),
+            _can_access_session,
+            can_read_resource=_can_read_resource,
+        )
 
     @asynccontextmanager
     async def _lifespan(app: Starlette) -> AsyncIterator[None]:
@@ -3056,6 +3094,320 @@ def create_app(
             )
         return Response(status_code=204, headers={"x-request-id": _request_id(request)})
 
+    # -- session commands -------------------------------------------------
+
+    def _command_receipt(accepted) -> dict[str, Any]:
+        info = accepted.command
+        if accepted.turn is not None:
+            return {
+                "invocation_id": accepted.invocation_id,
+                "name": info.name,
+                "kind": "template",
+                "source": info.origin,
+                "turn": turn_to_dto(accepted.turn).model_dump(mode="json", exclude_none=True),
+            }
+        return {
+            "invocation_id": accepted.invocation_id,
+            "name": info.name,
+            "kind": "system",
+            "source": "system",
+        }
+
+    def _session_command_not_found(request: Request, name: str) -> JSONResponse:
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/command-not-found",
+            title="Command not found",
+            status=404,
+            code="command_not_found",
+            detail=(
+                f"No callable command {name!r} is available in this session. "
+                "List the session command catalog to discover available commands."
+            ),
+        )
+
+    def _command_validation_problem(request: Request, detail: str) -> JSONResponse:
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/validation-error",
+            title="Validation error",
+            status=400,
+            code="validation_error",
+            detail=detail,
+        )
+
+    async def list_session_commands(request: Request) -> Response:
+        assert commands is not None
+        session_id = request.path_params["session_id"]
+        if _OPAQUE_ID.fullmatch(session_id) is None:
+            return _agent_validation_problem(request, "invalid session ID", ["session_id"])
+        try:
+            limit = int(request.query_params.get("limit", "50"))
+            if not 1 <= limit <= 200:
+                raise ValueError
+        except ValueError:
+            return _command_validation_problem(request, "invalid limit")
+        cursor = request.query_params.get("cursor")
+        try:
+            start = int(cursor) if cursor is not None else 0
+            if start < 0:
+                raise ValueError
+        except ValueError:
+            return _command_validation_problem(request, "invalid cursor")
+        try:
+            catalog = await commands.catalog(session_id, _viewer_author())
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        page = catalog[start : start + limit]
+        next_cursor = str(start + len(page)) if start + len(page) < len(catalog) else None
+        items = [
+            {
+                "name": entry.name,
+                "description": entry.description,
+                "kind": entry.kind,
+                "argument_hint": entry.argument_hint,
+                "source": entry.origin,
+            }
+            for entry in page
+        ]
+        return _json_response(request, {"items": items, "next_cursor": next_cursor})
+
+    async def invoke_session_command(request: Request) -> Response:
+        assert commands is not None
+        session_id = request.path_params["session_id"]
+        if _OPAQUE_ID.fullmatch(session_id) is None:
+            return _agent_validation_problem(request, "invalid session ID", ["session_id"])
+        try:
+            body = await request.json()
+        except Exception:
+            return _command_validation_problem(request, "invalid JSON body")
+        valid = isinstance(body, dict) and set(body) <= {"name", "arguments"}
+        name = body.get("name") if isinstance(body, dict) else None
+        arguments = body.get("arguments", "") if isinstance(body, dict) else ""
+        valid = valid and isinstance(name, str) and isinstance(arguments, str)
+        if valid and not re.fullmatch(r"[^/\s]\S*", name):
+            valid = False
+        if not valid:
+            return _command_validation_problem(request, "invalid command input")
+        actor = _viewer_author()
+        try:
+            accepted = await commands.admit(session_id, actor, CommandInput(name, arguments))
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        except UnknownCommand:
+            return _session_command_not_found(request, name)
+        except SessionBusy as exc:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/session-busy",
+                title="Session busy",
+                status=409,
+                code="session_busy",
+                detail=(
+                    "A turn ("
+                    f"{exc.active_turn_id if exc.active_turn_id else 'unknown'}"
+                    ") is already running on this session."
+                ),
+                errors=["turn_id"],
+                active_turn_id=exc.active_turn_id,
+            )
+        except ValueError as exc:
+            return _command_validation_problem(request, str(exc))
+        receipt = _command_receipt(accepted)
+        headers = {}
+        if accepted.turn is not None:
+            headers["location"] = f"/v1/sessions/{session_id}/turns/{accepted.turn.id}"
+        return _json_response(request, receipt, status=202, headers=headers)
+
+    async def list_session_command_invocations(request: Request) -> Response:
+        assert commands is not None
+        session_id = request.path_params["session_id"]
+        if _OPAQUE_ID.fullmatch(session_id) is None:
+            return _agent_validation_problem(request, "invalid session ID", ["session_id"])
+        try:
+            limit = int(request.query_params.get("limit", "50"))
+            if not 1 <= limit <= 200:
+                raise ValueError
+        except ValueError:
+            return _command_validation_problem(request, "invalid limit")
+        cursor = request.query_params.get("cursor")
+        try:
+            start = int(cursor) if cursor is not None else 0
+            if start < 0:
+                raise ValueError
+        except ValueError:
+            return _command_validation_problem(request, "invalid cursor")
+        actor = _viewer_author()
+        try:
+            page = await commands.invocations(session_id, actor, limit=limit, cursor=cursor)
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        items = []
+        for invocation in page.items:
+            if invocation.source == "system":
+                item: dict[str, Any] = {
+                    "session_id": invocation.session_id,
+                    "created_at": invocation.created_at,
+                    "invocation_id": invocation.id,
+                    "name": invocation.name,
+                    "kind": "system",
+                    "source": "system",
+                    "status": invocation.status or "running",
+                }
+                if invocation.result is not None:
+                    item["result"] = {
+                        "code": invocation.result.code,
+                        "detail": invocation.result.detail,
+                    }
+                    if invocation.result.data:
+                        item["result"]["data"] = dict(invocation.result.data)
+            else:
+                item = {
+                    "session_id": invocation.session_id,
+                    "created_at": invocation.created_at,
+                    "invocation_id": invocation.id,
+                    "name": invocation.name,
+                    "kind": "template",
+                    "source": invocation.source,
+                    "turn_id": invocation.turn_id,
+                    "user_message_id": invocation.user_message_id,
+                }
+            items.append(
+                command_invocation_models.CommandInvocation.model_validate(item).model_dump(
+                    mode="json"
+                )
+            )
+        return _json_response(request, {"items": items, "next_cursor": page.cursor})
+
+    async def submit_session_input(request: Request) -> Response:
+        assert commands is not None
+        session_id = request.path_params["session_id"]
+        if _OPAQUE_ID.fullmatch(session_id) is None:
+            return _agent_validation_problem(request, "invalid session ID", ["session_id"])
+        try:
+            body = await request.json()
+        except Exception:
+            return _command_validation_problem(request, "invalid JSON body")
+        valid = isinstance(body, dict) and set(body) <= {"text", "content", "overrides"}
+        text = body.get("text") if isinstance(body, dict) else None
+        content = body.get("content") if isinstance(body, dict) else None
+        overrides = body.get("overrides", {}) if isinstance(body, dict) else {}
+        valid = valid and (("text" in body) != ("content" in body)) if valid else False
+        if valid:
+            if "text" in body:
+                valid = isinstance(text, str)
+            else:
+                valid = isinstance(content, list) and all(
+                    isinstance(p, dict)
+                    and set(p) == {"type", "text"}
+                    and p["type"] == "text"
+                    and isinstance(p["text"], str)
+                    for p in content
+                )
+        valid = (
+            valid
+            and isinstance(overrides, dict)
+            and set(overrides)
+            <= {
+                "backend_id",
+                "max_steps",
+            }
+        )
+        if valid:
+            valid = (
+                "backend_id" not in overrides
+                or isinstance(overrides["backend_id"], str)
+                and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", overrides["backend_id"]) is not None
+            ) and (
+                "max_steps" not in overrides
+                or type(overrides["max_steps"]) is int
+                and overrides["max_steps"] >= 1
+            )
+        if not valid:
+            return _command_validation_problem(request, "invalid turn input")
+        actor = _viewer_author()
+        backend_id = overrides.get("backend_id")
+        max_steps = overrides.get("max_steps")
+        if text is not None:
+            if text.startswith("//"):
+                text = text[1:]
+            elif text.startswith("/") and len(text) > 1 and not text[1].isspace():
+                if overrides:
+                    return _command_validation_problem(
+                        "command input does not accept turn overrides"
+                    )
+                name, *arguments = text[1:].split(maxsplit=1)
+                argument = arguments[0] if arguments else ""
+                try:
+                    accepted = await commands.admit(session_id, actor, CommandInput(name, argument))
+                except SessionNotFound:
+                    return _session_not_found_problem(request, session_id)
+                except UnknownCommand:
+                    return _session_command_not_found(request, name)
+                except SessionBusy as exc:
+                    return _problem_response(
+                        request,
+                        typ="https://aodev.dev/problems/session-busy",
+                        title="Session busy",
+                        status=409,
+                        code="session_busy",
+                        detail=(
+                            "A turn ("
+                            f"{exc.active_turn_id if exc.active_turn_id else 'unknown'}"
+                            ") is already running on this session."
+                        ),
+                        errors=["turn_id"],
+                        active_turn_id=exc.active_turn_id,
+                    )
+                except ValueError as exc:
+                    return _command_validation_problem(request, str(exc))
+                receipt = _command_receipt(accepted)
+                headers = {}
+                if accepted.turn is not None:
+                    headers["location"] = f"/v1/sessions/{session_id}/turns/{accepted.turn.id}"
+                return _json_response(request, receipt, status=202, headers=headers)
+        parts = (
+            (TextPart(text),) if text is not None else tuple(TextPart(p["text"]) for p in content)
+        )
+        user_message = UserMessage(id=ids.new_id(), content=parts, author=actor)
+        try:
+            turn = await runner.start_turn(
+                session_id, user_message, backend_id=backend_id, max_steps=max_steps
+            )
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        except SessionConflict:
+            active = await runner.active_turn_for_session(session_id)
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/session-busy",
+                title="Session busy",
+                status=409,
+                code="session_busy",
+                detail=(
+                    f"A turn ({active.id if active else 'unknown'}) is already running "
+                    f"on this session."
+                ),
+                errors=["turn_id"],
+            )
+        except KeyError as exc:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/backend-not-found",
+                title="Backend not found",
+                status=404,
+                code="backend_not_found",
+                detail=str(exc),
+            )
+        headers = {"location": f"/v1/sessions/{session_id}/turns/{turn.id}"}
+        dto = turn_to_dto(turn)
+        return _json_response(
+            request,
+            dto.model_dump(mode="json", exclude={"source"} if dto.source is None else None),
+            status=202,
+            headers=headers,
+        )
+
     # -- user input --------------------------------------------------------
 
     def _session_not_found_problem(request: Request, session_id: str) -> JSONResponse:
@@ -3164,19 +3516,19 @@ def create_app(
         )
 
     async def stream_session_events(request: Request) -> Response:
-        assert plan_store is not None
         session_id = request.path_params["session_id"]
         if _OPAQUE_ID.fullmatch(session_id) is None:
             return _agent_validation_problem(request, "invalid session ID", ["session_id"])
-        reviewer_id = _viewer_author().id
+        actor = _viewer_author()
+        reviewer_id = actor.id
         try:
-            await store.get(session_id)
+            session = await store.get(session_id)
         except SessionNotFound:
             return _session_not_found_problem(request, session_id)
         cursor = request.headers.get("last-event-id")
-        initial = ()
+        initial: tuple = ()
         if cursor is None:
-            after = await plan_store.latest_change_plan_event(session_id, reviewer_id)
+            after = await store.latest_session_feed_event(session_id, reviewer_id)
         else:
             if (
                 re.fullmatch(r"[1-9a-f][0-9a-f]{0,15}", cursor) is None
@@ -3186,7 +3538,7 @@ def create_app(
                     request, "invalid Last-Event-ID", ["Last-Event-ID"]
                 )
             cutoff = clock.now() - timedelta(seconds=settings.event_retention_seconds)
-            replay = await plan_store.list_change_plan_events(
+            replay = await store.list_session_feed_events(
                 session_id, reviewer_id, after=after, retained_since=cutoff
             )
             if replay is None:
@@ -3200,6 +3552,80 @@ def create_app(
                 )
             initial = replay
 
+        def _change_plan_frame(event) -> str:
+            event_type = _CHANGE_PLAN_EVENT_TYPES[event.status]
+            return _sse_frame(
+                event_type,
+                format(event.sequence, "x"),
+                {
+                    "type": event_type,
+                    "plan_id": event.plan_id,
+                    "session_id": event.session_id,
+                    "turn_id": event.turn_id,
+                    "status": event.status.value,
+                },
+            )
+
+        async def _command_session_event_dto(event: CommandSessionEvent) -> dict[str, Any]:
+            invocation = event.invocation
+            base = {
+                "session_id": invocation.session_id,
+                "created_at": invocation.created_at,
+                "invocation_id": invocation.id,
+                "name": invocation.name,
+            }
+            result = invocation.result
+            if (
+                result is not None
+                and result.resource is not None
+                and not await _can_read_resource(actor, session, result.resource)
+            ):
+                result = CommandResult("forbidden", "Command result is unavailable.")
+            if event.type == "command.invoked":
+                if invocation.source == "system":
+                    item = {
+                        **base,
+                        "type": "command.invoked",
+                        "kind": "system",
+                        "source": "system",
+                        "status": "running",
+                    }
+                else:
+                    item = {
+                        **base,
+                        "type": "command.invoked",
+                        "kind": "template",
+                        "source": invocation.source,
+                        "turn_id": invocation.turn_id,
+                        "user_message_id": invocation.user_message_id,
+                    }
+            elif event.type == "command.completed":
+                item = {
+                    **base,
+                    "type": "command.completed",
+                    "kind": "system",
+                    "source": "system",
+                    "status": "done",
+                }
+            else:
+                item = {
+                    **base,
+                    "type": "command.failed",
+                    "kind": "system",
+                    "source": "system",
+                    "status": "failed",
+                }
+            if result is not None:
+                payload: dict[str, Any] = {"code": result.code, "detail": result.detail}
+                if result.data:
+                    payload["data"] = dict(result.data)
+                item["result"] = session_event_models.CommandOutcome.model_validate(
+                    payload
+                ).model_dump(mode="json")
+            return session_event_models.CommandSessionEvent.model_validate(item).model_dump(
+                mode="json"
+            )
+
         async def event_generator() -> AsyncIterator[str]:
             yield _heartbeat_frame()
             heartbeat_at = time.monotonic() + 10
@@ -3211,22 +3637,13 @@ def create_app(
                     heartbeat_at = time.monotonic() + 10
                 for event in batch:
                     position = event.sequence
-                    event_type = _CHANGE_PLAN_EVENT_TYPES[event.status]
-                    yield _sse_frame(
-                        event_type,
-                        format(position, "x"),
-                        {
-                            "type": event_type,
-                            "plan_id": event.plan_id,
-                            "session_id": event.session_id,
-                            "turn_id": event.turn_id,
-                            "status": event.status.value,
-                        },
-                    )
+                    if isinstance(event, CommandSessionEvent):
+                        data = await _command_session_event_dto(event)
+                        yield _sse_frame(event.type, format(position, "x"), data)
+                    else:
+                        yield _change_plan_frame(event)
                 batch = (
-                    await plan_store.list_change_plan_events(
-                        session_id, reviewer_id, after=position
-                    )
+                    await store.list_session_feed_events(session_id, reviewer_id, after=position)
                     or ()
                 )
                 if not batch:
@@ -3673,6 +4090,31 @@ def create_app(
             methods=["POST"],
         ),
     ]
+    if session_commands_supported:
+        routes.extend(
+            [
+                Route(
+                    "/v1/sessions/{session_id}/commands",
+                    list_session_commands,
+                    methods=["GET"],
+                ),
+                Route(
+                    "/v1/sessions/{session_id}/commands",
+                    invoke_session_command,
+                    methods=["POST"],
+                ),
+                Route(
+                    "/v1/sessions/{session_id}/commands/invocations",
+                    list_session_command_invocations,
+                    methods=["GET"],
+                ),
+                Route(
+                    "/v2/sessions/{session_id}/turns",
+                    submit_session_input,
+                    methods=["POST"],
+                ),
+            ]
+        )
     if managed_config_store is not None and system_config is not None:
         routes.append(Route("/v1/system/config", patch_system_config, methods=["PATCH"]))
 
@@ -3772,8 +4214,12 @@ def create_app(
                 Route("/v1/change-plans/{plan_id}", get_change_plan, methods=["GET"]),
                 Route("/v1/change-plans/{plan_id}/apply", decide_change_plan, methods=["POST"]),
                 Route("/v1/change-plans/{plan_id}/decline", decide_change_plan, methods=["POST"]),
-                Route("/v1/sessions/{session_id}/events", stream_session_events, methods=["GET"]),
             ]
+        )
+
+    if plan_store is not None or session_commands_supported:
+        routes.append(
+            Route("/v1/sessions/{session_id}/events", stream_session_events, methods=["GET"])
         )
 
     if settings.web_dir:

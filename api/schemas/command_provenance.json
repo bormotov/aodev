@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/command_provenance.json",
+  "title": "CommandProvenance",
+  "type": "object",
+  "required": [
+    "invocation_id",
+    "name",
+    "source"
+  ],
+  "properties": {
+    "invocation_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[^/\\s]\\S*$"
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "project",
+        "workspace",
+        "global",
+        "built-in"
+      ]
+    }
+  },
+  "additionalProperties": false
+}

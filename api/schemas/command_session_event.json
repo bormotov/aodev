@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/command_session_event.json",
+  "title": "CommandSessionEvent",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "session_id",
+        "created_at",
+        "invocation_id",
+        "name",
+        "kind",
+        "source",
+        "turn_id",
+        "user_message_id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "command.invoked"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "invocation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[^/\\s]\\S*$"
+        },
+        "kind": {
+          "type": "string",
+          "const": "template"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "project",
+            "workspace",
+            "global",
+            "built-in"
+          ]
+        },
+        "turn_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "user_message_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "session_id",
+        "created_at",
+        "invocation_id",
+        "name",
+        "kind",
+        "source",
+        "status"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "command.invoked"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "invocation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[^/\\s]\\S*$"
+        },
+        "kind": {
+          "type": "string",
+          "const": "system"
+        },
+        "source": {
+          "type": "string",
+          "const": "system"
+        },
+        "status": {
+          "type": "string",
+          "const": "running"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "session_id",
+        "created_at",
+        "invocation_id",
+        "name",
+        "kind",
+        "source",
+        "status",
+        "result"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "command.completed"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "invocation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[^/\\s]\\S*$"
+        },
+        "kind": {
+          "type": "string",
+          "const": "system"
+        },
+        "source": {
+          "type": "string",
+          "const": "system"
+        },
+        "status": {
+          "type": "string",
+          "const": "done"
+        },
+        "result": {
+          "$ref": "https://aodev.dev/schemas/command_outcome.json"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "session_id",
+        "created_at",
+        "invocation_id",
+        "name",
+        "kind",
+        "source",
+        "status",
+        "result"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "command.failed"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "invocation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[^/\\s]\\S*$"
+        },
+        "kind": {
+          "type": "string",
+          "const": "system"
+        },
+        "source": {
+          "type": "string",
+          "const": "system"
+        },
+        "status": {
+          "type": "string",
+          "const": "failed"
+        },
+        "result": {
+          "$ref": "https://aodev.dev/schemas/command_outcome.json"
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

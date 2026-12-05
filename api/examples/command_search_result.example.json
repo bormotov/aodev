@@ -1,0 +1,13 @@
+{
+  "hits": [
+    {
+      "source": "memory",
+      "id": "mem-51a",
+      "scope": {
+        "kind": "system"
+      },
+      "text": "Release notes",
+      "truncated": false
+    }
+  ]
+}

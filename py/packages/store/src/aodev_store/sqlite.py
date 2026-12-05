@@ -32,7 +32,14 @@ from aodev_core.change_plans import (
     PlanJournalEntry,
     RegisteredWorkspace,
 )
-from aodev_core.command_history import CommandEvent, CommandResult
+from aodev_core.command_history import (
+    CommandEvent,
+    CommandInvocation,
+    CommandResult,
+    CommandSessionEvent,
+    SessionFeedEvent,
+    command_status,
+)
 from aodev_core.domain import (
     Agent,
     AgentConfig,
@@ -53,6 +60,7 @@ from aodev_core.domain import (
     ToolCall,
     ToolMessage,
     Turn,
+    UserMessage,
 )
 from aodev_core.error_reporting import report_server_error
 from aodev_core.errors import (
@@ -65,6 +73,7 @@ from aodev_core.errors import (
     ProjectInUse,
     ProjectNameConflict,
     ProjectNotFound,
+    SessionBusy,
     SessionConflict,
     SessionNotFound,
     SkillConflict,
@@ -105,7 +114,23 @@ AGENT_SCHEMA_VERSION = 6
 CHANGE_PLAN_LIFECYCLE_SCHEMA_VERSION = 19
 COMMAND_HISTORY_SCHEMA_VERSION = 20
 COMPACTION_SCHEMA_VERSION = 21
-SCHEMA_VERSION = COMPACTION_SCHEMA_VERSION
+COMMAND_INVOCATION_SCHEMA_VERSION = 22
+SCHEMA_VERSION = COMMAND_INVOCATION_SCHEMA_VERSION
+_COMMAND_PROVENANCE = """
+    (SELECT json_object('invocation_id', invocation.id, 'name', invocation.name,
+                        'source', invocation.source)
+     FROM command_invocations AS invocation
+     WHERE invocation.session_id = messages.session_id
+       AND invocation.user_message_id = messages.id) AS command_json
+"""
+_SESSION_FEED = """
+    SELECT sequence, recorded_at, plan_id, status AS plan_status,
+           NULL AS invocation_id, NULL AS type
+    FROM change_plan_events WHERE session_id = ? AND reviewer_id = ?
+    UNION ALL
+    SELECT sequence, recorded_at, NULL, NULL, invocation_id, type
+    FROM command_session_events WHERE session_id = ?
+"""
 _PROJECT_SELECT = "SELECT id, workspace_id, name, directory, legacy_scope_id FROM projects "
 _CHANGE_PLAN_COMPLETE = """
     json_type(change_plans.payload_json, '$.items') = 'array'
@@ -499,6 +524,57 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         );
         """,
     ),
+    (
+        COMMAND_INVOCATION_SCHEMA_VERSION,
+        """
+        CREATE TABLE command_invocations (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            id TEXT NOT NULL UNIQUE,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            source TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            turn_id TEXT,
+            user_message_id TEXT,
+            status TEXT CHECK (status IN ('running', 'done', 'failed')),
+            result_json TEXT,
+            owner TEXT
+        );
+        CREATE INDEX command_invocations_session ON command_invocations(session_id, sequence);
+        CREATE UNIQUE INDEX command_invocation_message
+            ON command_invocations(session_id, user_message_id) WHERE user_message_id IS NOT NULL;
+        CREATE UNIQUE INDEX command_running_compaction
+            ON command_invocations(session_id) WHERE name = 'compact' AND status = 'running';
+        INSERT INTO command_invocations
+            (id, session_id, name, source, created_at, status, result_json)
+        SELECT id, session_id, name, 'system', created_at,
+            CASE WHEN json_extract(result_json, '$.code') IN ('ok', 'empty', 'noop')
+                 THEN 'done' ELSE 'failed' END, result_json
+        FROM command_events ORDER BY sequence;
+        CREATE TRIGGER legacy_command_invocation AFTER INSERT ON command_events
+        WHEN NOT EXISTS (SELECT 1 FROM command_invocations WHERE id = NEW.id)
+        BEGIN
+            INSERT INTO command_invocations
+                (id, session_id, name, source, created_at, status, result_json)
+            VALUES (NEW.id, NEW.session_id, NEW.name, 'system', NEW.created_at,
+                CASE WHEN json_extract(NEW.result_json, '$.code') IN ('ok', 'empty', 'noop')
+                     THEN 'done' ELSE 'failed' END, NEW.result_json);
+        END;
+        CREATE TABLE session_event_sequence (value INTEGER NOT NULL);
+        INSERT INTO session_event_sequence
+        SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'change_plan_events'), 0);
+        CREATE TABLE command_session_events (
+            sequence INTEGER PRIMARY KEY,
+            invocation_id TEXT NOT NULL REFERENCES command_invocations(id) ON DELETE CASCADE,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            type TEXT NOT NULL
+                CHECK (type IN ('command.invoked', 'command.completed', 'command.failed')),
+            recorded_at TEXT NOT NULL,
+            UNIQUE (invocation_id, type)
+        );
+        CREATE INDEX command_session_events_session ON command_session_events(session_id, sequence);
+        """,
+    ),
 )
 
 _SKILL_SELECT = """
@@ -871,9 +947,15 @@ class SqliteSessionStore:
                             logger.warning(
                                 "legacy message migration converts {} incompatible rows", count
                             )
-                    for statement in sql.split(";"):
-                        if statement.strip():
+                    statement = ""
+                    for fragment in sql.split(";")[:-1]:
+                        statement += fragment + ";"
+                        if sqlite3.complete_statement(statement):
                             await conn.execute(statement)
+                            statement = ""
+                    remainder = statement + sql.rsplit(";", 1)[-1]
+                    if remainder.strip():
+                        await conn.execute(remainder)
                     await conn.execute(f"PRAGMA user_version = {version}")
                     user_version = version
                     if version == AUTHOR_SCHEMA_VERSION:
@@ -1669,13 +1751,26 @@ class SqliteSessionStore:
     async def _append_change_plan_event(
         self, conn: aiosqlite.Connection, plan_id: str, status: ChangePlanStatus
     ) -> None:
+        sequence = (
+            await self._next_session_event(conn)
+            if await self._has_table(conn, "session_event_sequence")
+            else None
+        )
         await conn.execute(
             """
-            INSERT INTO change_plan_events (plan_id, session_id, reviewer_id, status, recorded_at)
-            SELECT id, session_id, reviewer_id, ?, ? FROM change_plans WHERE id = ?
+            INSERT INTO change_plan_events
+                (sequence, plan_id, session_id, reviewer_id, status, recorded_at)
+            SELECT ?, id, session_id, reviewer_id, ?, ? FROM change_plans WHERE id = ?
             """,
-            (status, _sortable_timestamp(self._clock.now().isoformat()), plan_id),
+            (sequence, status, _sortable_timestamp(self._clock.now().isoformat()), plan_id),
         )
+
+    @staticmethod
+    async def _next_session_event(conn: aiosqlite.Connection) -> int:
+        cursor = await conn.execute(
+            "UPDATE session_event_sequence SET value = value + 1 RETURNING value"
+        )
+        return int((await cursor.fetchone())[0])
 
     async def list_change_plans(
         self, session_id: str, reviewer_id: str
@@ -2196,10 +2291,11 @@ class SqliteSessionStore:
                 raise SessionNotFound(session_id)
             agent_id = row["agent_ref"]
             agent = await self._resolve_agent(conn, agent_id)
+            command = await self._command_provenance_column(conn)
             cursor = await conn.execute(
-                """
+                f"""
                 SELECT id, seq, role, content_json, generation_json, tool_calls,
-                       tool_call_id, created_at, author_json
+                       tool_call_id, created_at, author_json, {command}
                 FROM messages
                 WHERE session_id = ?
                 ORDER BY seq
@@ -2258,74 +2354,91 @@ class SqliteSessionStore:
         messages: Sequence[Message],
         expected_count: int | None = None,
     ) -> Sequence[Message]:
-        async with self._connect() as conn:
-            await conn.execute("BEGIN IMMEDIATE")
-            try:
-                cursor = await conn.execute(
-                    "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?",
-                    (session_id,),
-                )
-                row = await cursor.fetchone()
-                current_count = int(row["n"]) if row is not None else 0
-                if expected_count is not None and current_count != expected_count:
-                    await conn.rollback()
-                    raise SessionConflict(session_id, expected_count, current_count)
-                # Verify the session exists.
-                cursor = await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
-                if await cursor.fetchone() is None:
-                    await conn.rollback()
-                    raise SessionNotFound(session_id)
-                if await self._has_table(conn, "compaction_reservations"):
-                    cursor = await conn.execute(
-                        "SELECT 1 FROM compaction_reservations WHERE session_id = ?",
-                        (session_id,),
-                    )
-                    if await cursor.fetchone() is not None:
-                        await conn.rollback()
-                        raise SessionConflict(session_id, current_count, current_count)
-                now = self._clock.now().isoformat()
-                cursor = await conn.execute(
-                    "SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE session_id = ?",
-                    (session_id,),
-                )
-                row = await cursor.fetchone()
-                next_seq = int(row["m"]) if row is not None else 0
-                stored: list[Message] = []
-                for index, message in enumerate(messages, start=1):
-                    if isinstance(message, SystemMessage):
-                        raise ValueError("system messages cannot be stored in sessions")
-                    seq = next_seq + index
-                    await conn.execute(
-                        """
-                        INSERT INTO messages
-                            (session_id, seq, id, role, content_json, tool_calls,
-                             tool_call_id, created_at, generation_json, author_json)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            session_id,
-                            seq,
-                            message.id,
-                            message.role,
-                            parts_to_json(message),
-                            _tool_calls_to_json(
-                                message.tool_calls if isinstance(message, AssistantMessage) else ()
-                            ),
-                            message.tool_call_id if message.role == "tool" else None,
-                            message.created_at or now,
-                            generation_to_json(message),
-                            author_to_json(message.author),
-                        ),
-                    )
-                    stored.append(stored_message(message, now))
-                await conn.execute(
-                    "UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id)
-                )
-                await conn.commit()
-                return stored
-            except BaseException:
-                await conn.rollback()
-                raise
+        async with self._agent_transaction() as conn:
+            return await self._append_messages(conn, session_id, messages, expected_count)
+
+    async def _append_messages(
+        self,
+        conn: aiosqlite.Connection,
+        session_id: str,
+        messages: Sequence[Message],
+        expected_count: int | None,
+    ) -> Sequence[Message]:
+        cursor = await conn.execute(
+            "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?",
+            (session_id,),
+        )
+        row = await cursor.fetchone()
+        current_count = int(row["n"]) if row is not None else 0
+        if expected_count is not None and current_count != expected_count:
+            raise SessionConflict(session_id, expected_count, current_count)
+        # Verify the session exists.
+        cursor = await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+        if await cursor.fetchone() is None:
+            raise SessionNotFound(session_id)
+        if await self._compaction_reserved(conn, session_id):
+            raise SessionConflict(session_id, current_count, current_count)
+        now = self._clock.now().isoformat()
+        cursor = await conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE session_id = ?",
+            (session_id,),
+        )
+        row = await cursor.fetchone()
+        next_seq = int(row["m"]) if row is not None else 0
+        stored: list[Message] = []
+        for index, message in enumerate(messages, start=1):
+            if isinstance(message, SystemMessage):
+                raise ValueError("system messages cannot be stored in sessions")
+            seq = next_seq + index
+            await conn.execute(
+                """
+                INSERT INTO messages
+                    (session_id, seq, id, role, content_json, tool_calls,
+                     tool_call_id, created_at, generation_json, author_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    seq,
+                    message.id,
+                    message.role,
+                    parts_to_json(message),
+                    _tool_calls_to_json(
+                        message.tool_calls if isinstance(message, AssistantMessage) else ()
+                    ),
+                    message.tool_call_id if message.role == "tool" else None,
+                    message.created_at or now,
+                    generation_to_json(message),
+                    author_to_json(message.author),
+                ),
+            )
+            stored.append(stored_message(message, now))
+        await conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
+        return stored
+
+    async def _compaction_reserved(self, conn: aiosqlite.Connection, session_id: str) -> bool:
+        if await self._running_compaction(conn, session_id):
+            return True
+        if not await self._has_table(conn, "compaction_reservations"):
+            return False
+        result = await conn.execute(
+            "SELECT 1 FROM compaction_reservations WHERE session_id = ?", (session_id,)
+        )
+        return await result.fetchone() is not None
+
+    async def _running_compaction(
+        self, conn: aiosqlite.Connection, session_id: str, *, except_id: str = ""
+    ) -> bool:
+        if not await self._has_table(conn, "command_invocations"):
+            return False
+        result = await conn.execute(
+            """
+            SELECT 1 FROM command_invocations
+            WHERE session_id = ? AND name = 'compact' AND status = 'running' AND id <> ?
+            """,
+            (session_id, except_id),
+        )
+        return await result.fetchone() is not None
 
     async def claim_memory_save_activity(
         self, session_id: str, through_message_id: str, *, limit: int
@@ -2385,9 +2498,10 @@ class SqliteSessionStore:
             if await check.fetchone() is None:
                 raise SessionNotFound(session_id)
             params: list = [session_id]
+            command = await self._command_provenance_column(conn)
             sql = (
                 "SELECT id, seq, role, content_json, generation_json, tool_calls, "
-                "tool_call_id, created_at, author_json "
+                f"tool_call_id, created_at, author_json, {command} "
                 "FROM messages WHERE session_id = ?"
             )
             if cursor is not None:
@@ -2402,6 +2516,230 @@ class SqliteSessionStore:
         if len(rows) > limit and rows:
             next_cursor = str(rows[limit - 1]["seq"])
         return Page(items=messages, cursor=next_cursor)
+
+    async def _command_provenance_column(self, conn: aiosqlite.Connection) -> str:
+        if await self._has_table(conn, "command_invocations"):
+            return _COMMAND_PROVENANCE
+        return "NULL AS command_json"
+
+    async def begin_command_invocation(self, invocation: CommandInvocation, owner: str) -> None:
+        async with self._agent_transaction() as conn:
+            session_id = invocation.session_id
+            if (
+                await (
+                    await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+                ).fetchone()
+                is None
+            ):
+                raise SessionNotFound(session_id)
+            if invocation.name == "compact":
+                active = await conn.execute(
+                    """
+                    SELECT id FROM turns WHERE session_id = ? AND status = 'running'
+                    UNION ALL SELECT turn_id FROM user_input_checkpoints WHERE session_id = ?
+                    LIMIT 1
+                    """,
+                    (session_id, session_id),
+                )
+                row = await active.fetchone()
+                if row is not None:
+                    raise SessionBusy(session_id, row[0])
+                if await self._compaction_reserved(conn, session_id):
+                    raise SessionBusy(session_id)
+            await self._insert_command_invocation(conn, invocation, owner)
+
+    async def _insert_command_invocation(
+        self, conn: aiosqlite.Connection, invocation: CommandInvocation, owner: str | None
+    ) -> None:
+        await conn.execute(
+            """
+            INSERT INTO command_invocations (
+                id, session_id, name, source, created_at, turn_id, user_message_id, status, owner
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                invocation.id,
+                invocation.session_id,
+                invocation.name,
+                invocation.source,
+                invocation.created_at,
+                invocation.turn_id,
+                invocation.user_message_id,
+                invocation.status,
+                owner,
+            ),
+        )
+        await self._record_command_session_event(
+            conn, invocation.id, invocation.session_id, "command.invoked", invocation.created_at
+        )
+
+    async def _record_command_session_event(
+        self,
+        conn: aiosqlite.Connection,
+        invocation_id: str,
+        session_id: str,
+        event_type: str,
+        recorded_at: str,
+    ) -> None:
+        await conn.execute(
+            """
+            INSERT INTO command_session_events
+                (sequence, invocation_id, session_id, type, recorded_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                await self._next_session_event(conn),
+                invocation_id,
+                session_id,
+                event_type,
+                _sortable_timestamp(recorded_at),
+            ),
+        )
+
+    async def complete_command_invocation(
+        self, event: CommandEvent, owner: str, *, finished_at: str
+    ) -> bool:
+        async with self._agent_transaction() as conn:
+            return await self._complete_command_invocation(conn, event, owner, finished_at)
+
+    async def _complete_command_invocation(
+        self, conn: aiosqlite.Connection, event: CommandEvent, owner: str, finished_at: str
+    ) -> bool:
+        status = command_status(event.result)
+        result_json = json.dumps(asdict(event.result), allow_nan=False)
+        updated = await conn.execute(
+            """
+            UPDATE command_invocations SET status = ?, result_json = ?, owner = NULL
+            WHERE id = ? AND session_id = ? AND name = ? AND owner = ? AND status = 'running'
+            """,
+            (status, result_json, event.id, event.session_id, event.name, owner),
+        )
+        if updated.rowcount != 1:
+            return False
+        if event.name == "compact":
+            await conn.execute(
+                "DELETE FROM compaction_reservations WHERE session_id = ? AND token = ?",
+                (event.session_id, event.id),
+            )
+        await conn.execute(
+            """
+            INSERT INTO command_events (id, session_id, name, created_at, result_json)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (event.id, event.session_id, event.name, event.created_at, result_json),
+        )
+        await self._record_command_session_event(
+            conn,
+            event.id,
+            event.session_id,
+            "command.completed" if status == "done" else "command.failed",
+            finished_at,
+        )
+        return True
+
+    async def running_command_invocations(self) -> tuple[tuple[CommandInvocation, str], ...]:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                "SELECT * FROM command_invocations WHERE status = 'running' AND owner IS NOT NULL"
+            )
+            return tuple(
+                (self._command_invocation(row), row["owner"]) for row in await cursor.fetchall()
+            )
+
+    @staticmethod
+    def _command_invocation(row: aiosqlite.Row) -> CommandInvocation:
+        return CommandInvocation(
+            row["id"],
+            row["session_id"],
+            row["name"],
+            row["source"],
+            row["created_at"],
+            row["turn_id"],
+            row["user_message_id"],
+            row["status"],
+            CommandResult(**json.loads(row["result_json"]))
+            if row["result_json"] is not None
+            else None,
+        )
+
+    async def list_command_invocations(
+        self, session_id: str, limit: int, cursor: str | None = None
+    ) -> Page[CommandInvocation]:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            check = await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+            if await check.fetchone() is None:
+                raise SessionNotFound(session_id)
+            result = await conn.execute(
+                """
+                SELECT * FROM command_invocations
+                WHERE session_id = ? AND sequence > ? ORDER BY sequence LIMIT ?
+                """,
+                (session_id, int(cursor) if cursor is not None else 0, limit + 1),
+            )
+            rows = await result.fetchall()
+            return Page(
+                tuple(map(self._command_invocation, rows[:limit])),
+                str(rows[limit - 1]["sequence"]) if len(rows) > limit else None,
+            )
+
+    async def latest_session_feed_event(self, session_id: str, reviewer_id: str) -> int:
+        async with self._connect() as conn:
+            result = await conn.execute(
+                f"SELECT COALESCE(MAX(sequence), 0) FROM ({_SESSION_FEED})",
+                (session_id, reviewer_id, session_id),
+            )
+            return int((await result.fetchone())[0])
+
+    async def list_session_feed_events(
+        self,
+        session_id: str,
+        reviewer_id: str,
+        *,
+        after: int,
+        retained_since: datetime | None = None,
+        limit: int = 200,
+    ) -> tuple[SessionFeedEvent, ...] | None:
+        if after < 0 or not 1 <= limit <= 200:
+            raise ValueError("invalid session event position or limit")
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            scope = (session_id, reviewer_id, session_id)
+            if retained_since is not None:
+                anchor = await conn.execute(
+                    f"SELECT 1 FROM ({_SESSION_FEED}) WHERE sequence = ? AND recorded_at >= ?",
+                    (*scope, after, _sortable_timestamp(retained_since.isoformat())),
+                )
+                if await anchor.fetchone() is None:
+                    return None
+            result = await conn.execute(
+                f"""
+                SELECT feed.*, plan.turn_id AS plan_turn_id, invocation.*
+                FROM ({_SESSION_FEED}) AS feed
+                LEFT JOIN change_plans AS plan ON plan.id = feed.plan_id
+                LEFT JOIN command_invocations AS invocation ON invocation.id = feed.invocation_id
+                WHERE feed.sequence > ? ORDER BY feed.sequence LIMIT ?
+                """,
+                (*scope, after, limit),
+            )
+            events: list[SessionFeedEvent] = []
+            for row in await result.fetchall():
+                if row["plan_id"] is not None:
+                    events.append(
+                        ChangePlanEvent(
+                            row["sequence"],
+                            row["plan_id"],
+                            session_id,
+                            row["plan_turn_id"],
+                            ChangePlanStatus(row["plan_status"]),
+                        )
+                    )
+                    continue
+                invocation = self._command_invocation(row)
+                if row["type"] == "command.invoked" and invocation.status is not None:
+                    invocation = replace(invocation, status="running", result=None)
+                events.append(CommandSessionEvent(row["sequence"], row["type"], invocation))
+            return tuple(events)
 
     async def append_command_event(self, event: CommandEvent) -> None:
         async with self._connect() as conn:
@@ -2456,16 +2794,23 @@ class SqliteSessionStore:
 
     async def compaction_reserved(self, session_id: str) -> bool:
         async with self._connect() as conn:
-            cursor = await conn.execute(
-                "SELECT 1 FROM compaction_reservations WHERE session_id = ?", (session_id,)
-            )
-            return await cursor.fetchone() is not None
+            return await self._compaction_reserved(conn, session_id)
 
     async def clear_compaction_reservations(self) -> None:
         """Release reservations left by a process that did not shut down."""
         async with self._connect() as conn:
             if await self._has_table(conn, "compaction_reservations"):
-                await conn.execute("DELETE FROM compaction_reservations")
+                if await self._has_table(conn, "command_invocations"):
+                    await conn.execute(
+                        """
+                        DELETE FROM compaction_reservations WHERE NOT EXISTS (
+                            SELECT 1 FROM command_invocations
+                            WHERE id = token AND status = 'running'
+                        )
+                        """
+                    )
+                else:
+                    await conn.execute("DELETE FROM compaction_reservations")
                 await conn.commit()
 
     async def claim_compaction(
@@ -2488,6 +2833,8 @@ class SqliteSessionStore:
                 session_row = await cursor.fetchone()
                 if session_row is None:
                     raise SessionNotFound(session_id)
+                if await self._running_compaction(conn, session_id, except_id=token):
+                    return False
                 if session_row["compaction_boundary_id"] != previous_boundary_id:
                     return False
                 cursor = await conn.execute(
@@ -2622,6 +2969,23 @@ class SqliteSessionStore:
                     "DELETE FROM compaction_reservations WHERE session_id = ? AND token = ?",
                     (session_id, token),
                 )
+                owner_row = None
+                if await self._has_table(conn, "command_invocations"):
+                    owner_cursor = await conn.execute(
+                        """
+                        SELECT owner FROM command_invocations
+                        WHERE id = ? AND session_id = ? AND status = 'running'
+                        """,
+                        (event.id, session_id),
+                    )
+                    owner_row = await owner_cursor.fetchone()
+                if owner_row is not None:
+                    if token != event.id or not await self._complete_command_invocation(
+                        conn, event, owner_row["owner"], published_at
+                    ):
+                        return False
+                    await conn.commit()
+                    return True
                 await conn.execute(
                     """
                     INSERT INTO command_events (id, session_id, name, created_at, result_json)
@@ -2644,50 +3008,60 @@ class SqliteSessionStore:
     # -- TurnStore ---------------------------------------------------------
 
     async def create_turn(self, turn: Turn) -> None:
-        source = turn.source if turn.status == "failed" else None
-        async with self._connect() as conn:
-            await conn.execute("BEGIN IMMEDIATE")
-            try:
-                if await self._has_table(conn, "compaction_reservations"):
-                    cursor = await conn.execute(
-                        "SELECT 1 FROM compaction_reservations WHERE session_id = ?",
-                        (turn.session_id,),
-                    )
-                    if await cursor.fetchone() is not None:
-                        raise SessionConflict(turn.session_id, 1, 1)
-                await conn.execute(
-                    """
-                    INSERT INTO turns
-                        (id, session_id, status, reason, error_kind, detail,
-                         backend_id, input_message_id, started_at, finished_at,
-                         source_kind, source_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        turn.id,
+        async with self._agent_transaction() as conn:
+            if await self._compaction_reserved(conn, turn.session_id):
+                raise SessionConflict(turn.session_id, 1, 1)
+            await self._insert_turn(conn, turn)
+
+    async def admit_turn(self, turn: Turn, message: UserMessage, *, expected_count: int) -> None:
+        async with self._agent_transaction() as conn:
+            await self._append_messages(conn, turn.session_id, [message], expected_count)
+            await self._insert_turn(conn, turn)
+            if message.command is not None:
+                await self._insert_command_invocation(
+                    conn,
+                    CommandInvocation(
+                        message.command.invocation_id,
                         turn.session_id,
-                        turn.status,
-                        turn.reason,
-                        turn.error_kind,
-                        turn.detail,
-                        turn.backend_id,
-                        turn.input_message_id,
+                        message.command.name,
+                        message.command.source,
                         turn.started_at,
-                        turn.finished_at,
-                        source.kind if source else None,
-                        source.id if source else None,
+                        turn.id,
+                        message.id,
                     ),
+                    None,
                 )
-                await conn.commit()
-            except aiosqlite.IntegrityError as exc:
-                await conn.rollback()
-                # The partial unique index turns_one_running rejects a second
-                # running turn for the same session.
-                raise SessionConflict(turn.session_id, 1, 1) from exc
-            except BaseException:
-                if conn.in_transaction:
-                    await conn.rollback()
-                raise
+
+    @staticmethod
+    async def _insert_turn(conn: aiosqlite.Connection, turn: Turn) -> None:
+        source = turn.source if turn.status == "failed" else None
+        try:
+            await conn.execute(
+                """
+                INSERT INTO turns
+                    (id, session_id, status, reason, error_kind, detail,
+                     backend_id, input_message_id, started_at, finished_at,
+                     source_kind, source_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    turn.id,
+                    turn.session_id,
+                    turn.status,
+                    turn.reason,
+                    turn.error_kind,
+                    turn.detail,
+                    turn.backend_id,
+                    turn.input_message_id,
+                    turn.started_at,
+                    turn.finished_at,
+                    source.kind if source else None,
+                    source.id if source else None,
+                ),
+            )
+        except aiosqlite.IntegrityError as exc:
+            # The partial unique index rejects a second running turn.
+            raise SessionConflict(turn.session_id, 1, 1) from exc
 
     async def finish_turn(
         self,

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/session_command.json",
+  "title": "SessionCommand",
+  "type": "object",
+  "required": [
+    "name",
+    "description",
+    "kind",
+    "argument_hint",
+    "source"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[^/\\s]\\S*$"
+    },
+    "description": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "system",
+        "template"
+      ]
+    },
+    "argument_hint": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "system",
+        "project",
+        "workspace",
+        "global",
+        "built-in"
+      ]
+    }
+  },
+  "additionalProperties": false
+}

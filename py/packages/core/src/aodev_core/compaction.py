@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from aodev_core.command_history import CommandEvent, CommandResult
+from aodev_core.command_history import CommandEvent, CommandInvocation, CommandResult
 from aodev_core.domain import (
     AssistantMessage,
     Message,
@@ -286,6 +286,7 @@ class CompactionService:
         *,
         user_id: str | None,
         workspace_id: str | None,
+        invocation: CommandInvocation | None = None,
     ) -> CommandResult | CommandEvent:
         if not isinstance(self.sessions, CompactionStore):
             return _result("unavailable", "Compaction is unavailable.", {})
@@ -306,7 +307,7 @@ class CompactionService:
             )
 
         now = self.clock.now()
-        token = self.ids.new_id()
+        token = invocation.id if invocation is not None else self.ids.new_id()
         stale_before = now.timestamp() - self.stale_reservation_seconds
         claimed = await self.sessions.claim_compaction(
             session.id,
@@ -342,10 +343,10 @@ class CompactionService:
             if isinstance(memory_result, CommandResult):
                 return memory_result
             event = CommandEvent(
-                self.ids.new_id(),
+                invocation.id if invocation is not None else self.ids.new_id(),
                 session.id,
                 "compact",
-                now.isoformat(),
+                invocation.created_at if invocation is not None else now.isoformat(),
                 CommandResult(
                     "ok",
                     "Session context compacted.",
@@ -368,7 +369,7 @@ class CompactionService:
                     summary=plan.summary,
                     boundary_message_id=plan.boundary_message_id,
                     event=event,
-                    published_at=now.isoformat(),
+                    published_at=self.clock.now().isoformat(),
                 )
             except Exception as exc:  # noqa: BLE001
                 report_server_error("runtime", "command_compact", error=exc)

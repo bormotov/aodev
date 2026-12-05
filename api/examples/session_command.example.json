@@ -1,0 +1,7 @@
+{
+  "name": "search",
+  "description": "Search available data.",
+  "kind": "system",
+  "argument_hint": "<query>",
+  "source": "system"
+}

@@ -1,8 +1,11 @@
 """Explicit compaction through the harness entry point."""
 
 import asyncio
+import fcntl
+from uuid import uuid4
 
-from aodev_core.command_history import CommandEvent
+import pytest
+from aodev_core.command_history import CommandEvent, CommandInvocation
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
@@ -13,13 +16,23 @@ from aodev_core.domain import (
     Project,
     SaveCoverage,
     TextPart,
+    ToolCall,
     Turn,
     UserMessage,
 )
+from aodev_core.errors import SessionBusy, SessionConflict
 from aodev_core.memory import MemoryService
 from aodev_server import skill_discovery
+from aodev_server.runtime.session_commands import CommandInput
 from aodev_store import SqliteMemoryStore, SqliteSessionStore
-from test_runner import ScriptedBackend, _build_runner, _wait_for_terminal
+from test_runner import (
+    ASK_QUESTION,
+    ScriptedAskBackend,
+    ScriptedBackend,
+    _build_runner,
+    _wait_for_other_request,
+    _wait_for_terminal,
+)
 
 ACTOR = Author("human", "user")
 
@@ -162,12 +175,125 @@ async def test_compact_conflicts_with_an_active_turn(tmp_path):
         turn = await commands.submit(session.id, ACTOR, "hold")
         assert isinstance(turn, Turn)
         await asyncio.wait_for(started.wait(), 1)
+        with pytest.raises(SessionBusy) as rejected:
+            await commands.admit(session.id, ACTOR, CommandInput("compact"))
+        assert rejected.value.active_turn_id == turn.id
+        assert (await store.list_command_invocations(session.id, 5)).items == ()
         compact = await commands.submit(session.id, ACTOR, "/compact")
         assert isinstance(compact, CommandEvent)
         assert compact.result.code == "conflict"
         assert (await store.get(session.id)).compaction is None
         release.set()
         assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
+    finally:
+        await runner.shutdown(1)
+
+
+async def test_detached_compact_rejects_a_suspended_turn(tmp_path):
+    store, session, _, _, runner, commands = await build(tmp_path)
+    call = ToolCall(id="ask", name="ask_user", arguments={"questions": [ASK_QUESTION]})
+    runner._backends["stub"] = ScriptedAskBackend(Completion(tool_calls=(call,)))
+    try:
+        turn = await commands.submit(session.id, ACTOR, "hold")
+        await _wait_for_other_request(runner, session.id, "")
+        with pytest.raises(SessionBusy) as rejected:
+            await commands.admit(session.id, ACTOR, CommandInput("compact"))
+        assert rejected.value.active_turn_id == turn.id
+        assert (await store.list_command_invocations(session.id, 5)).items == ()
+    finally:
+        await runner.shutdown(1)
+
+
+async def wait_for_command(store, session_id, invocation_id):
+    async with asyncio.timeout(3):
+        while True:
+            page = await store.list_command_invocations(session_id, 50)
+            invocation = next(item for item in page.items if item.id == invocation_id)
+            if invocation.result is not None:
+                return invocation
+            await asyncio.sleep(0.01)
+
+
+async def test_detached_compact_reserves_session_and_retries_publication(tmp_path, monkeypatch):
+    store, session, memory, backend, runner, commands = await build(tmp_path)
+    original = store.publish_compaction
+    await add_exchanges(store, session.id, 4)
+    publishing = asyncio.Event()
+    publish = asyncio.Event()
+
+    async def fail_publication(*args, **kwargs):
+        publishing.set()
+        await publish.wait()
+        return False
+
+    monkeypatch.setattr(store, "publish_compaction", fail_publication)
+    try:
+        receipt = await commands.admit(session.id, ACTOR, CommandInput("compact"))
+        await asyncio.wait_for(publishing.wait(), 3)
+        running = (await store.list_command_invocations(session.id, 1)).items[0]
+        assert (running.id, running.status) == (receipt.invocation_id, "running")
+        concurrent = SqliteSessionStore(store.db_path)
+        with pytest.raises(SessionConflict):
+            await concurrent.admit_turn(
+                Turn("other", session.id, "running", input_message_id="input"),
+                UserMessage("input", (TextPart("Hello"),)),
+                expected_count=len((await store.get(session.id)).messages),
+            )
+        with pytest.raises(SessionBusy) as rejected:
+            await commands.admit(session.id, ACTOR, CommandInput("compact"))
+        assert rejected.value.active_turn_id is None
+        publish.set()
+        failed = await wait_for_command(store, session.id, receipt.invocation_id)
+        assert (failed.status, failed.result.code) == ("failed", "failed")
+        assert (await store.get(session.id)).compaction is None
+
+        monkeypatch.setattr(store, "publish_compaction", original)
+        receipt = await commands.admit(session.id, ACTOR, CommandInput("compact"))
+        done = await wait_for_command(store, session.id, receipt.invocation_id)
+        assert (done.status, done.result.code) == ("done", "ok")
+        assert done.result.data["memory"]["write"] == "skipped"
+        assert len(await memory.save_coverage(session.id)) == 1
+        assert (await store.get(session.id)).compaction.boundary_message_id == "topic-a1"
+        assert backend.requests == []
+        assert [
+            event.type
+            for event in await store.list_session_feed_events(session.id, ACTOR.id, after=0)
+        ] == ["command.invoked", "command.failed", "command.invoked", "command.completed"]
+    finally:
+        await runner.shutdown(1)
+
+
+async def test_recovery_fails_abandoned_commands_and_preserves_active_owners(tmp_path):
+    store, session, _, _, runner, _ = await build(tmp_path)
+    owner = uuid4().hex
+    invocation = CommandInvocation(
+        "interrupted",
+        session.id,
+        "compact",
+        "system",
+        "2026-12-05T00:00:00+00:00",
+        status="running",
+    )
+    await store.begin_command_invocation(invocation, owner)
+    owner_path = store.db_path.with_name(f".{store.db_path.name}.commands-{owner}")
+    with owner_path.open("wb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            await runner.start()
+            assert await store.compaction_reserved(session.id)
+            assert (await store.list_command_invocations(session.id, 1)).items == (invocation,)
+        finally:
+            await runner.shutdown(1)
+    reopened = SqliteSessionStore(store.db_path)
+    runner = _build_runner(store=reopened)
+    try:
+        await runner.start()
+        recovered = (await reopened.list_command_invocations(session.id, 1)).items[0]
+        assert (recovered.status, recovered.result.code) == ("failed", "server_restarted")
+        assert not await reopened.compaction_reserved(session.id)
+        assert not owner_path.exists()
+        events = await reopened.list_session_feed_events(session.id, ACTOR.id, after=0)
+        assert [event.type for event in events] == ["command.invoked", "command.failed"]
     finally:
         await runner.shutdown(1)
 

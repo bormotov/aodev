@@ -125,15 +125,20 @@ class Interruption(BaseModel):
     )
 
 
-class UserMessage(BaseModel):
+class Source(Enum):
+    project = "project"
+    workspace = "workspace"
+    global_ = "global"
+    built_in = "built-in"
+
+
+class CommandProvenance(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    role: Literal["user"]
-    content: list[TextPart | UnknownPart]
-    created_at: AwareDatetime | None = None
-    author: Author
+    invocation_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str = Field(..., pattern="^[^/\\s]\\S*$")
+    source: Source
 
 
 class ToolMessage(BaseModel):
@@ -299,6 +304,18 @@ class GenerationInfo(BaseModel):
             "ons."
         ),
     )
+
+
+class UserMessage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    role: Literal["user"]
+    content: list[TextPart | UnknownPart]
+    created_at: AwareDatetime | None = None
+    author: Author
+    command: CommandProvenance | None = None
 
 
 class AssistantMessage(BaseModel):

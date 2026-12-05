@@ -1,5 +1,7 @@
 """Harness-level chat command tests."""
 
+import asyncio
+
 import pytest
 from aodev_core.command_history import CommandEvent, CommandResult
 from aodev_core.domain import (
@@ -16,7 +18,7 @@ from aodev_core.errors import SessionNotFound, StorageError
 from aodev_core.memory import MemoryService
 from aodev_server import skill_discovery
 from aodev_server.command_templates import expand_command_template
-from aodev_server.runtime.session_commands import CommandInfo, UnknownCommand
+from aodev_server.runtime.session_commands import CommandInfo, CommandInput, UnknownCommand
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore
 from test_runner import ScriptedBackend, _build_runner, _wait_for_terminal
 
@@ -25,6 +27,52 @@ ACTOR = Author("human", "user")
 
 async def allow_session(actor, session):
     return actor == ACTOR
+
+
+async def test_detached_help_returns_while_resolving_and_uses_the_visible_catalog(tmp_path):
+    completed = asyncio.Event()
+
+    class ObservableStore(InMemorySessionStore):
+        async def complete_command_invocation(self, *args, **kwargs):
+            result = await super().complete_command_invocation(*args, **kwargs)
+            completed.set()
+            return result
+
+    store = ObservableStore()
+    session = await store.create(AgentConfig("agent", "Agent"))
+    runner = _build_runner(store=store)
+    commands = runner.session_commands(tmp_path, allow_session)
+    entered, release = asyncio.Event(), asyncio.Event()
+    resolve = commands._resolve_templates
+
+    async def blocked_resolution(session):
+        entered.set()
+        await release.wait()
+        return await resolve(session)
+
+    try:
+        expected = await commands.catalog(session.id, ACTOR, available_only=True)
+        commands._resolve_templates = blocked_resolution
+        with pytest.raises(UnknownCommand):
+            await commands.admit(session.id, ACTOR, CommandInput("search", "release"))
+        receipt = await asyncio.wait_for(commands.admit(session.id, ACTOR, CommandInput("help")), 1)
+        await asyncio.wait_for(entered.wait(), 1)
+        running = (await store.list_command_invocations(session.id, 1)).items[0]
+        assert (running.id, running.status, receipt.turn) == (
+            receipt.invocation_id,
+            "running",
+            None,
+        )
+        release.set()
+        await asyncio.wait_for(completed.wait(), 1)
+        events = await store.list_session_feed_events(session.id, ACTOR.id, after=0)
+        assert [event.type for event in events] == ["command.invoked", "command.completed"]
+        assert events[-1].invocation.result.data == {
+            "commands": [entry.catalog_entry() for entry in expected]
+        }
+        assert (await store.list_messages(session.id, 5)).items == ()
+    finally:
+        await runner.shutdown(1)
 
 
 async def test_submit_dispatches_slash_commands_before_starting_a_turn(tmp_path):
@@ -113,7 +161,9 @@ async def test_command_catalog_uses_live_session_roots(tmp_path, monkeypatch):
             item for item in await commands.catalog(session_id, ACTOR) if item.kind == "template"
         )
 
-    assert await templates(session.id) == (CommandInfo(name, "template", "project"),)
+    assert await templates(session.id) == (
+        CommandInfo(name, "template", "project", argument_hint="[arguments]"),
+    )
     assert [item.origin for item in await templates(other.id)] == [
         "project",
         "workspace",
@@ -125,7 +175,9 @@ async def test_command_catalog_uses_live_session_roots(tmp_path, monkeypatch):
     legacy_file.unlink()
     assert (await templates(session.id))[0].origin == "global"
     global_file.unlink()
-    assert await templates(session.id) == (CommandInfo(name, "template", "built-in", "Built-in"),)
+    assert await templates(session.id) == (
+        CommandInfo(name, "template", "built-in", "Built-in", "[arguments]"),
+    )
     monkeypatch.setattr(skill_discovery, "SKILL_DIRECTORIES_TRUSTED", False)
     assert await templates(session.id) == ()
 
@@ -177,6 +229,15 @@ async def test_template_runs_once_with_the_current_session_agent(tmp_path):
             "/help",
             "reply",
         ]
+        user = (await store.list_messages(session.id, 5)).items[0]
+        assert user.command is not None
+        assert (user.command.name, user.command.source) == ("run", "global")
+        invocation = (await store.list_command_invocations(session.id, 5)).items[0]
+        assert (invocation.id, invocation.turn_id, invocation.user_message_id) == (
+            user.command.invocation_id,
+            turn.id,
+            user.id,
+        )
     finally:
         await runner.shutdown(1)
 

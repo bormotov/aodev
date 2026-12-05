@@ -370,6 +370,7 @@ def problem_dto(
     detail: str | None = None,
     instance: str | None = None,
     errors: list[str] | None = None,
+    active_turn_id: str | None = None,
 ) -> problem_models.Problem:
     return problem_models.Problem(
         type=typ,
@@ -379,6 +380,7 @@ def problem_dto(
         detail=detail,
         instance=instance,
         errors=errors,
+        active_turn_id=active_turn_id,
     )
 
 

@@ -2,97 +2,109 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://aodev.dev/schemas/session_event.json",
   "title": "SessionEvent",
-  "type": "object",
-  "description": "Committed change plan transition carried in a session SSE data field.",
-  "required": [
-    "type",
-    "plan_id",
-    "session_id",
-    "turn_id",
-    "status"
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ChangePlanSessionEvent"
+    },
+    {
+      "$ref": "https://aodev.dev/schemas/command_session_event.json"
+    }
   ],
-  "properties": {
-    "type": {
-      "type": "string",
-      "enum": [
-        "change_plan.submitted",
-        "change_plan.applied",
-        "change_plan.declined"
-      ]
-    },
-    "plan_id": {
-      "type": "string",
-      "description": "Change plan identifier.",
-      "pattern": "^[A-Za-z0-9_-]{1,128}$"
-    },
-    "session_id": {
-      "type": "string",
-      "description": "Originating session identifier.",
-      "pattern": "^[A-Za-z0-9_-]{1,128}$"
-    },
-    "turn_id": {
-      "type": "string",
-      "description": "Originating turn identifier.",
-      "pattern": "^[A-Za-z0-9_-]{1,128}$"
-    },
-    "status": {
-      "type": "string",
-      "enum": [
-        "pending_review",
-        "applied",
-        "declined"
+  "$defs": {
+    "ChangePlanSessionEvent": {
+      "type": "object",
+      "description": "Committed change plan transition carried in a session SSE data field.",
+      "required": [
+        "type",
+        "plan_id",
+        "session_id",
+        "turn_id",
+        "status"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "change_plan.submitted",
+            "change_plan.applied",
+            "change_plan.declined"
+          ]
+        },
+        "plan_id": {
+          "type": "string",
+          "description": "Change plan identifier.",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Originating session identifier.",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "description": "Originating turn identifier.",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending_review",
+            "applied",
+            "declined"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "change_plan.submitted"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": "pending_review"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "change_plan.applied"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": "applied"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "change_plan.declined"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": "declined"
+              }
+            }
+          }
+        }
       ]
     }
-  },
-  "additionalProperties": false,
-  "allOf": [
-    {
-      "if": {
-        "properties": {
-          "type": {
-            "const": "change_plan.submitted"
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "status": {
-            "const": "pending_review"
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "type": {
-            "const": "change_plan.applied"
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "status": {
-            "const": "applied"
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "type": {
-            "const": "change_plan.declined"
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "status": {
-            "const": "declined"
-          }
-        }
-      }
-    }
-  ]
+  }
 }

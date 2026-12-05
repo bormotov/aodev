@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/command_receipt.json",
+  "title": "CommandReceipt",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "invocation_id",
+        "name",
+        "kind",
+        "source"
+      ],
+      "properties": {
+        "invocation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[^/\\s]\\S*$"
+        },
+        "kind": {
+          "type": "string",
+          "const": "system"
+        },
+        "source": {
+          "type": "string",
+          "const": "system"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "invocation_id",
+        "name",
+        "kind",
+        "source",
+        "turn"
+      ],
+      "properties": {
+        "invocation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[^/\\s]\\S*$"
+        },
+        "kind": {
+          "type": "string",
+          "const": "template"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "project",
+            "workspace",
+            "global",
+            "built-in"
+          ]
+        },
+        "turn": {
+          "$ref": "https://aodev.dev/schemas/turn.json"
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

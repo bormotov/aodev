@@ -82,7 +82,8 @@
         "user_input_not_found",
         "user_input_not_pending",
         "change_plan_not_found",
-        "change_plan_not_pending"
+        "change_plan_not_pending",
+        "command_not_found"
       ]
     },
     "errors": {
@@ -91,6 +92,11 @@
       "items": {
         "type": "string"
       }
+    },
+    "active_turn_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Active turn blocking session admission, when known."
     }
   },
   "additionalProperties": false

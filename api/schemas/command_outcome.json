@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/command_outcome.json",
+  "title": "CommandOutcome",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "code",
+        "detail",
+        "data"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "const": "ok"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object",
+          "required": [
+            "commands"
+          ],
+          "properties": {
+            "commands": {
+              "type": "array",
+              "items": {
+                "$ref": "https://aodev.dev/schemas/session_command.json"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "code",
+        "detail",
+        "data"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "empty"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "data": {
+          "$ref": "https://aodev.dev/schemas/command_search_result.json"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "code",
+        "detail",
+        "data"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "noop"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "data": {
+          "$ref": "https://aodev.dev/schemas/command_compaction_result.json"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "code",
+        "detail"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "unavailable",
+            "forbidden",
+            "conflict",
+            "failed",
+            "server_restarted"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "data": {
+          "$ref": "https://aodev.dev/schemas/command_compaction_result.json"
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

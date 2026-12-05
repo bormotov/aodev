@@ -49,6 +49,7 @@ if TYPE_CHECKING:
         PlanJournalEntry,
         RegisteredWorkspace,
     )
+    from aodev_core.command_history import SessionFeedEvent
     from aodev_core.user_input import (
         UserInputAnswer,
         UserInputCheckpoint,
@@ -392,6 +393,18 @@ class SessionStore(Protocol):
     async def delete(self, session_id: str) -> None: ...
 
     async def resolve_id(self, prefix: str) -> str: ...
+
+    async def latest_session_feed_event(self, session_id: str, reviewer_id: str) -> int: ...
+
+    async def list_session_feed_events(
+        self,
+        session_id: str,
+        reviewer_id: str,
+        *,
+        after: int,
+        retained_since: datetime | None = None,
+        limit: int = 200,
+    ) -> tuple[SessionFeedEvent, ...] | None: ...
 
     async def aclose(self) -> None: ...
 

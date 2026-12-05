@@ -8,7 +8,8 @@ them; all clients MAY rely on them.
 ## Base Path
 
 The default API base path is `/v1`. Versioned Memory create and edit operations
-use `/v2`. The contract is node-agnostic across paths and request and response fields.
+and command-aware turn submission use `/v2`. The contract is node-agnostic
+across paths and request and response fields.
 
 ## Content Types
 
@@ -64,8 +65,9 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `agent_not_found` | 404 | Agent does not exist |
 | `agent_name_conflict` | 409 | Another active agent uses the requested name |
 | `agent_archived` | 409 | An archived agent cannot be updated or selected for a new session |
-| `session_busy` | 409 | A turn is already running on the session |
+| `session_busy` | 409 | A running or suspended turn or a compaction blocks admission |
 | `session_conflict` | 409 | Concurrent write conflict on the session |
+| `command_not_found` | 404 | The command is unknown or unavailable in the caller's session context |
 | `user_input_not_found` | 404 | Structured input request does not exist in the session or is not visible to the caller |
 | `user_input_not_pending` | 409 | Structured input request was already answered, dismissed or cancelled |
 | `change_plan_not_found` | 404 | Change plan is unknown or unavailable to the reviewer |
@@ -121,6 +123,37 @@ or bind addresses.
   `server_shutdown` (the turn was ended by graceful shutdown) and
   `server_restarted` (a running turn was left behind by a previous process).
   Clients MUST tolerate unknown reasons.
+
+## Session Commands
+
+Servers supporting the command operations advertise `session-commands` in
+`getInfo`. All command operations use the session's current agent, workspace,
+and project, as well as the viewer's access.
+
+- List effective commands with `GET /v1/sessions/{session_id}/commands`. The
+  paginated catalog includes each command's name, description, kind, nullable
+  argument hint, and source.
+- Invoke a command with `POST /v1/sessions/{session_id}/commands`. For example,
+  send `{"name":"search","arguments":"release notes"}`. Names are case-sensitive
+  and can include a nested path such as `team/review`.
+- Submit input with `POST /v2/sessions/{session_id}/turns`. The payload
+  `{"text":"/search release notes"}` is equivalent to the structured search
+  invocation. A doubled leading slash submits literal text after removing one
+  slash. Typed `content` parts and input on the existing v1 turn operation are
+  literal. Use turn overrides with ordinary input.
+- An accepted command returns `202` and an invocation ID. For a template, the
+  receipt includes the new turn and its URL in `Location`. Its expanded text is
+  stored as the user message, with optional `command` provenance. Follow model
+  output through the usual turn stream. A system action runs in the harness.
+- Open `GET /v1/sessions/{session_id}/events` before submission to observe
+  live events. Match `command.invoked` and the system action's
+  `command.completed` or `command.failed` by invocation ID. A running system
+  action starts with status `running` and finishes with `done` or `failed`.
+  Search hits and compaction results carry typed data.
+- Send the last SSE ID in `Last-Event-ID` to resume retained delivery. If
+  replay returns `410 events_expired`, open a fresh stream and read paginated
+  history at `GET /v1/sessions/{session_id}/commands/invocations`. Result
+  payloads require current access to their source for both replay and history.
 
 ## Structured User Input
 

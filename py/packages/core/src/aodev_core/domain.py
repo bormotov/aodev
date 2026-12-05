@@ -168,6 +168,16 @@ class GenerationInfo:
             raise ValueError("duration_ms must be nonnegative")
 
 
+type CommandSource = Literal["system", "project", "workspace", "global", "built-in"]
+
+
+@dataclass(frozen=True, slots=True)
+class CommandProvenance:
+    invocation_id: str
+    name: str
+    source: CommandSource
+
+
 @dataclass(frozen=True, slots=True)
 class UserMessage(_MessageText):
     id: str
@@ -175,6 +185,7 @@ class UserMessage(_MessageText):
     created_at: str | None = None
     author: Author | None = None
     allow_unknown: InitVar[bool] = False
+    command: CommandProvenance | None = None
     role: Literal["user"] = field(default="user", init=False)
 
     def __post_init__(self, allow_unknown: bool) -> None:

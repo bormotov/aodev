@@ -6,7 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from aodev_core.domain import Page
+from aodev_core.change_plans import ChangePlanEvent
+from aodev_core.domain import CommandSource, Page, Turn, UserMessage
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +28,63 @@ class CommandEvent:
     origin: Literal["system"] = field(default="system", init=False)
 
 
+@dataclass(frozen=True, slots=True)
+class CommandInvocation:
+    id: str
+    session_id: str
+    name: str
+    source: CommandSource
+    created_at: str
+    turn_id: str | None = None
+    user_message_id: str | None = None
+    status: Literal["running", "done", "failed"] | None = None
+    result: CommandResult | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CommandSessionEvent:
+    sequence: int
+    type: Literal["command.invoked", "command.completed", "command.failed"]
+    invocation: CommandInvocation
+
+
+type SessionFeedEvent = ChangePlanEvent | CommandSessionEvent
+
+
+@runtime_checkable
+class TurnAdmissionStore(Protocol):
+    async def admit_turn(
+        self, turn: Turn, message: UserMessage, *, expected_count: int
+    ) -> None: ...
+
+
+@runtime_checkable
+class CommandInvocationStore(Protocol):
+    async def begin_command_invocation(self, invocation: CommandInvocation, owner: str) -> None: ...
+
+    async def complete_command_invocation(
+        self, event: CommandEvent, owner: str, *, finished_at: str
+    ) -> bool: ...
+
+    async def running_command_invocations(self) -> tuple[tuple[CommandInvocation, str], ...]: ...
+
+
+def command_status(result: CommandResult) -> Literal["done", "failed"]:
+    return "done" if result.code in {"ok", "empty", "noop"} else "failed"
+
+
+def historical_invocation(event: CommandEvent) -> CommandInvocation:
+    return CommandInvocation(
+        event.id,
+        event.session_id,
+        event.name,
+        event.origin,
+        event.created_at,
+        status=command_status(event.result),
+        result=event.result,
+    )
+
+
 @runtime_checkable
 class CommandHistoryStore(Protocol):
     async def append_command_event(self, event: CommandEvent) -> None: ...
@@ -34,3 +92,7 @@ class CommandHistoryStore(Protocol):
     async def list_command_events(
         self, session_id: str, limit: int, cursor: str | None = None
     ) -> Page[CommandEvent]: ...
+
+    async def list_command_invocations(
+        self, session_id: str, limit: int, cursor: str | None = None
+    ) -> Page[CommandInvocation]: ...

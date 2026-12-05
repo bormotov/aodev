@@ -8,7 +8,7 @@ info:
     contract. Specified first, implemented second.
 
     Conventions:
-    - Default base path /v1. Memory writes use /v2. JSON in UTF-8 except the event stream (text/event-stream).
+    - Default base path /v1. Memory writes and command-aware turn submission use /v2. JSON in UTF-8 except the event stream (text/event-stream).
     - Identifiers are opaque strings matching ^[A-Za-z0-9_-]{1,128}$.
     - Timestamps are RFC 3339 UTC with a trailing Z.
     - Pagination uses limit (1-200, default 50) and an opaque cursor.
@@ -2140,6 +2140,215 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
 
+  /sessions/{session_id}/commands:
+    get:
+      tags:
+      - sessions
+      operationId: listSessionCommands
+      summary: List session commands
+      description: Available with session-commands. Lists the effective command catalog for the viewer in
+        name order.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/sessionId'
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: Page of commands.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionCommandPage'
+        '400':
+          description: Invalid request (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Session, command, or backend is unavailable, as applicable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - sessions
+      operationId: invokeSessionCommand
+      summary: Invoke a session command
+      description: Available with session-commands. Resolves the command against the session and accepts
+        it for execution.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/sessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionCommandInput'
+      responses:
+        '202':
+          description: Accepted command.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandReceipt'
+          headers:
+            Location:
+              description: URL of the created turn, present when a turn is created.
+              schema:
+                type: string
+        '400':
+          description: Invalid request (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Session, command, or backend is unavailable, as applicable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Session busy (session_busy) or concurrent write (session_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sessions/{session_id}/commands/invocations:
+    get:
+      tags:
+      - sessions
+      operationId: listSessionCommandInvocations
+      summary: List command invocations
+      description: Available with session-commands. Lists admitted invocations in admission order, including
+        current outcomes.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/sessionId'
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: Page of command invocations.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandInvocationPage'
+        '400':
+          description: Invalid request (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Session, command, or backend is unavailable, as applicable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /v2/sessions/{session_id}/turns:
+    post:
+      tags:
+      - sessions
+      operationId: submitSessionInput
+      summary: Submit command-aware session input
+      description: Available with session-commands. Dispatches slash-prefixed text through invokeSessionCommand.
+        A double leading slash escapes command parsing and removes one slash. Typed parts remain literal.
+        Use turn overrides with ordinary input only.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/sessionId'
+      servers:
+      - url: /
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: []
+              oneOf:
+              - required:
+                - text
+              - required:
+                - content
+              properties:
+                text:
+                  type: string
+                  description: Shorthand user message text.
+                content:
+                  type: array
+                  description: User text parts.
+                  items:
+                    $ref: '#/components/schemas/TextPart'
+                overrides:
+                  $ref: '#/components/schemas/TurnOverrides'
+              additionalProperties: false
+      responses:
+        '202':
+          description: Ordinary turn or accepted command.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/Turn'
+                - $ref: '#/components/schemas/CommandReceipt'
+          headers:
+            Location:
+              description: URL of the created turn, present when a turn is created.
+              schema:
+                type: string
+        '400':
+          description: Invalid request (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Session, command, or backend is unavailable, as applicable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Session busy (session_busy) or concurrent write (session_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
   /sessions/{session_id}/turns:
     post:
       tags: [turns]
@@ -2803,11 +3012,11 @@ paths:
         - change-plans
       operationId: streamSessionEvents
       summary: Stream session events
-      description: Available when change-plans is advertised. Streams committed change plan transitions
-        bound to the viewer. Uses event, id and data SSE fields with SessionEvent JSON in data and heartbeat
+      description: Available with change-plans or session-commands. Streams admitted commands and system outcomes
+        visible to the viewer, and committed change-plan transitions bound to the viewer. Uses event, id and data SSE fields with SessionEvent JSON in data and heartbeat
         comments at least every 15 seconds. The stream spans turns. Without Last-Event-ID, delivery starts
         with new events. A retained Last-Event-ID replays later events. If replay expired, open a fresh
-        stream and read the pending list and plan detail.
+        stream and read command invocation history or the pending plan list and plan detail, as applicable.
       security:
         - bearerAuth: []
       parameters:
@@ -2823,6 +3032,11 @@ paths:
               x-event-schema:
                 $ref: '#/components/schemas/SessionEvent'
               examples:
+                command result:
+                  value: |
+                    event: command.completed
+                    id: 5
+                    data: {"type":"command.completed","session_id":"sess-9f2c","created_at":"2026-11-11T15:30:00Z","invocation_id":"inv-2","name":"search","kind":"system","source":"system","status":"done","result":{"code":"ok","detail":"Search results.","data":{"hits":[{"source":"memory","id":"mem-51a","scope":{"kind":"system"},"text":"Release notes","truncated":false}]}}}
                 plan decisions:
                   value: |
                     event: change_plan.submitted
@@ -3340,7 +3554,591 @@ components:
             not:
               required:
                 - conflict_preview
+    SessionCommand:
+      type: object
+      required:
+      - name
+      - description
+      - kind
+      - argument_hint
+      - source
+      properties:
+        name:
+          type: string
+          pattern: ^[^/\s]\S*$
+        description:
+          type: string
+        kind:
+          type: string
+          enum:
+          - system
+          - template
+        argument_hint:
+          type:
+          - string
+          - 'null'
+        source:
+          type: string
+          enum:
+          - system
+          - project
+          - workspace
+          - global
+          - built-in
+      additionalProperties: false
+    SessionCommandPage:
+      type: object
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionCommand'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+    SessionCommandInput:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          pattern: ^[^/\s]\S*$
+        arguments:
+          type: string
+          default: ''
+      additionalProperties: false
+    CommandProvenance:
+      type: object
+      required:
+      - invocation_id
+      - name
+      - source
+      properties:
+        invocation_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        name:
+          type: string
+          pattern: ^[^/\s]\S*$
+        source:
+          type: string
+          enum:
+          - project
+          - workspace
+          - global
+          - built-in
+      additionalProperties: false
+    CommandReceipt:
+      oneOf:
+      - type: object
+        required:
+        - invocation_id
+        - name
+        - kind
+        - source
+        properties:
+          invocation_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          name:
+            type: string
+            pattern: ^[^/\s]\S*$
+          kind:
+            type: string
+            const: system
+          source:
+            type: string
+            const: system
+        additionalProperties: false
+      - type: object
+        required:
+        - invocation_id
+        - name
+        - kind
+        - source
+        - turn
+        properties:
+          invocation_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          name:
+            type: string
+            pattern: ^[^/\s]\S*$
+          kind:
+            type: string
+            const: template
+          source:
+            type: string
+            enum:
+            - project
+            - workspace
+            - global
+            - built-in
+          turn:
+            $ref: '#/components/schemas/Turn'
+        additionalProperties: false
+    CommandSearchResult:
+      type: object
+      required:
+      - hits
+      properties:
+        hits:
+          type: array
+          items:
+            type: object
+            required:
+            - source
+            - id
+            - scope
+            - text
+            - truncated
+            properties:
+              source:
+                type: string
+                const: memory
+              id:
+                type: string
+                pattern: ^[A-Za-z0-9_-]{1,128}$
+              scope:
+                $ref: '#/components/schemas/MemoryScope'
+              text:
+                type: string
+              truncated:
+                type: boolean
+            additionalProperties: false
+          maxItems: 20
+      additionalProperties: false
+    CommandCompactionResult:
+      type: object
+      required:
+      - compaction
+      - memory
+      properties:
+        compaction:
+          oneOf:
+          - type: object
+            required:
+            - boundary_message_id
+            - summary_bytes
+            - removed_messages
+            - retained_messages
+            - redacted
+            properties:
+              boundary_message_id:
+                type: string
+                pattern: ^[A-Za-z0-9_-]{1,128}$
+              summary_bytes:
+                type: integer
+                minimum: 0
+              removed_messages:
+                type: integer
+                minimum: 0
+              retained_messages:
+                type: integer
+                minimum: 0
+              redacted:
+                type: boolean
+            additionalProperties: false
+          - type: 'null'
+        memory:
+          type: object
+          required:
+          - write
+          properties:
+            write:
+              type: string
+              enum:
+              - created
+              - duplicate
+              - skipped
+              - failed
+            covered_ranges:
+              type: array
+              items:
+                type: array
+                items:
+                  type: integer
+                  minimum: 0
+                minItems: 2
+                maxItems: 2
+            redacted_kinds:
+              type: array
+              items:
+                type: string
+          additionalProperties: false
+      additionalProperties: false
+    CommandOutcome:
+      oneOf:
+      - type: object
+        required:
+        - code
+        - detail
+        - data
+        properties:
+          code:
+            type: string
+            const: ok
+          detail:
+            type: string
+          data:
+            type: object
+            required:
+            - commands
+            properties:
+              commands:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SessionCommand'
+            additionalProperties: false
+        additionalProperties: false
+      - type: object
+        required:
+        - code
+        - detail
+        - data
+        properties:
+          code:
+            type: string
+            enum:
+            - ok
+            - empty
+          detail:
+            type: string
+          data:
+            $ref: '#/components/schemas/CommandSearchResult'
+        additionalProperties: false
+      - type: object
+        required:
+        - code
+        - detail
+        - data
+        properties:
+          code:
+            type: string
+            enum:
+            - ok
+            - noop
+          detail:
+            type: string
+          data:
+            $ref: '#/components/schemas/CommandCompactionResult'
+        additionalProperties: false
+      - type: object
+        required:
+        - code
+        - detail
+        properties:
+          code:
+            type: string
+            enum:
+            - unavailable
+            - forbidden
+            - conflict
+            - failed
+            - server_restarted
+          detail:
+            type: string
+          data:
+            $ref: '#/components/schemas/CommandCompactionResult'
+        additionalProperties: false
+    CommandInvocation:
+      oneOf:
+      - type: object
+        required:
+        - session_id
+        - created_at
+        - invocation_id
+        - name
+        - kind
+        - source
+        - turn_id
+        - user_message_id
+        properties:
+          session_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          created_at:
+            type: string
+            format: date-time
+          invocation_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          name:
+            type: string
+            pattern: ^[^/\s]\S*$
+          kind:
+            type: string
+            const: template
+          source:
+            type: string
+            enum:
+            - project
+            - workspace
+            - global
+            - built-in
+          turn_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          user_message_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+        additionalProperties: false
+      - type: object
+        required:
+        - session_id
+        - created_at
+        - invocation_id
+        - name
+        - kind
+        - source
+        - status
+        properties:
+          session_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          created_at:
+            type: string
+            format: date-time
+          invocation_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          name:
+            type: string
+            pattern: ^[^/\s]\S*$
+          kind:
+            type: string
+            const: system
+          source:
+            type: string
+            const: system
+          status:
+            type: string
+            const: running
+        additionalProperties: false
+      - type: object
+        required:
+        - session_id
+        - created_at
+        - invocation_id
+        - name
+        - kind
+        - source
+        - status
+        - result
+        properties:
+          session_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          created_at:
+            type: string
+            format: date-time
+          invocation_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          name:
+            type: string
+            pattern: ^[^/\s]\S*$
+          kind:
+            type: string
+            const: system
+          source:
+            type: string
+            const: system
+          status:
+            type: string
+            enum:
+            - done
+            - failed
+          result:
+            $ref: '#/components/schemas/CommandOutcome'
+        additionalProperties: false
+    CommandInvocationPage:
+      type: object
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CommandInvocation'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+    CommandSessionEvent:
+      oneOf:
+      - type: object
+        required:
+        - type
+        - session_id
+        - created_at
+        - invocation_id
+        - name
+        - kind
+        - source
+        - turn_id
+        - user_message_id
+        properties:
+          type:
+            type: string
+            const: command.invoked
+          session_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          created_at:
+            type: string
+            format: date-time
+          invocation_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          name:
+            type: string
+            pattern: ^[^/\s]\S*$
+          kind:
+            type: string
+            const: template
+          source:
+            type: string
+            enum:
+            - project
+            - workspace
+            - global
+            - built-in
+          turn_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          user_message_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+        additionalProperties: false
+      - type: object
+        required:
+        - type
+        - session_id
+        - created_at
+        - invocation_id
+        - name
+        - kind
+        - source
+        - status
+        properties:
+          type:
+            type: string
+            const: command.invoked
+          session_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          created_at:
+            type: string
+            format: date-time
+          invocation_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          name:
+            type: string
+            pattern: ^[^/\s]\S*$
+          kind:
+            type: string
+            const: system
+          source:
+            type: string
+            const: system
+          status:
+            type: string
+            const: running
+        additionalProperties: false
+      - type: object
+        required:
+        - type
+        - session_id
+        - created_at
+        - invocation_id
+        - name
+        - kind
+        - source
+        - status
+        - result
+        properties:
+          type:
+            type: string
+            const: command.completed
+          session_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          created_at:
+            type: string
+            format: date-time
+          invocation_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          name:
+            type: string
+            pattern: ^[^/\s]\S*$
+          kind:
+            type: string
+            const: system
+          source:
+            type: string
+            const: system
+          status:
+            type: string
+            const: done
+          result:
+            $ref: '#/components/schemas/CommandOutcome'
+        additionalProperties: false
+      - type: object
+        required:
+        - type
+        - session_id
+        - created_at
+        - invocation_id
+        - name
+        - kind
+        - source
+        - status
+        - result
+        properties:
+          type:
+            type: string
+            const: command.failed
+          session_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          created_at:
+            type: string
+            format: date-time
+          invocation_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          name:
+            type: string
+            pattern: ^[^/\s]\S*$
+          kind:
+            type: string
+            const: system
+          source:
+            type: string
+            const: system
+          status:
+            type: string
+            const: failed
+          result:
+            $ref: '#/components/schemas/CommandOutcome'
+        additionalProperties: false
+
     SessionEvent:
+      oneOf:
+        - $ref: '#/components/schemas/ChangePlanSessionEvent'
+        - $ref: '#/components/schemas/CommandSessionEvent'
+    ChangePlanSessionEvent:
       type: object
       description: Committed change plan transition carried in a session SSE data field.
       required:
@@ -4453,6 +5251,11 @@ components:
             - user_input_not_pending
             - change_plan_not_found
             - change_plan_not_pending
+            - command_not_found
+        active_turn_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Active turn blocking session admission, when known.
         errors:
           type: array
           description: Optional list of offending field names or locations when validation fails.
@@ -4917,6 +5720,8 @@ components:
       - content
       - author
       properties:
+        command:
+          $ref: '#/components/schemas/CommandProvenance'
         author:
           $ref: '#/components/schemas/Author'
         id:
@@ -5392,7 +6197,7 @@ components:
           description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, session-commands]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]

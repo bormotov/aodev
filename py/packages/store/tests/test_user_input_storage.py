@@ -110,7 +110,7 @@ async def test_user_input_migration_preserves_transcript_and_turns(tmp_path, mon
         await store.aclose()
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 21
+    assert await store.schema_version() == 22
 
     stored = await store.get(session.id)
     assert [(message.id, message.role) for message in stored.messages] == [
@@ -266,7 +266,7 @@ async def test_resolution_records_migrate_and_survive_restart(tmp_path, monkeypa
         conn.close()
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 21
+    assert await store.schema_version() == 22
 
     # Existing pending and ready checkpoints migrate intact.
     pending = await store.get_user_input("turn-1")
