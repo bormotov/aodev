@@ -122,6 +122,61 @@ it("merges paginated history, early completion, late receipts and replay by invo
   expect(stream.mock.lastCall?.[0].url).toContain("/s2/events");
 });
 
+it.each([
+  { returned: ["a", "a"], requested: [undefined, "a"] },
+  { returned: ["a", "b", "a"], requested: [undefined, "a", "b"] },
+])("stops command history pagination when cursors are $returned", async ({
+  returned,
+  requested,
+}) => {
+  const get = vi.fn(async (_path, _options) => ({
+    data: { items: [], next_cursor: null as string | null },
+  }));
+  for (const next_cursor of returned) {
+    get.mockResolvedValueOnce({ data: { items: [], next_cursor } });
+  }
+  const { result } = fixture(get);
+
+  await waitFor(() => expect(result.current.historyError).toBe(true));
+  expect(
+    get.mock.calls.map(([, options]) => options.params.query.cursor),
+  ).toEqual(requested);
+});
+
+it("preserves history and live updates after a cursor cycle and retries from the first page", async () => {
+  const live = { ...done, invocation_id: "live", type: "command.completed" };
+  const refreshed = { ...done, invocation_id: "refreshed" };
+  const get = vi.fn(async (_path, _options) => ({
+    data: { items: [refreshed], next_cursor: null as string | null },
+  }));
+  get.mockResolvedValueOnce({ data: { items: [done], next_cursor: null } });
+  const { result } = fixture(get);
+  const options = stream.mock.calls[0][0];
+  await waitFor(() => expect(result.current.invocations).toEqual([done]));
+  sendFrame(options, "1", live.type, live);
+
+  get
+    .mockResolvedValueOnce({ data: { items: [refreshed], next_cursor: "a" } })
+    .mockResolvedValueOnce({ data: { items: [], next_cursor: "a" } });
+  act(() => options.onOpen?.());
+
+  await waitFor(() => expect(result.current.historyError).toBe(true));
+  expect(result.current.invocations).toEqual([done, live]);
+
+  get.mockResolvedValueOnce({ data: { items: [], next_cursor: "a" } });
+  await act(async () => {
+    await result.current.retry();
+  });
+
+  await waitFor(() => {
+    expect(result.current.historyError).toBe(false);
+    expect(result.current.invocations).toEqual([refreshed, live]);
+  });
+  expect(
+    get.mock.calls.map(([, options]) => options.params.query.cursor),
+  ).toEqual([undefined, undefined, "a", undefined, "a"]);
+});
+
 it("recovers a missed terminal event by polling while offline", async () => {
   let entry: CommandInvocation = running;
   const get = vi.fn(async () => ({

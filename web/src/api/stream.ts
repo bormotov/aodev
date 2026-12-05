@@ -46,6 +46,8 @@ export async function streamEvents(options: StreamOptions): Promise<void> {
       const response = await fetch(options.url, {
         headers,
         signal: options.signal,
+        // An expired replay response must never satisfy a fresh connection.
+        cache: "no-store",
       });
       if (options.signal.aborted) return;
       if (response.status === 401) {

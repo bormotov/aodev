@@ -46,6 +46,10 @@ describe("stream recovery", () => {
     expect(fetcher.mock.calls[1][1].headers.Authorization).toBe(
       "Bearer secret",
     );
+    expect(fetcher.mock.calls.map(([, request]) => request.cache)).toEqual([
+      "no-store",
+      "no-store",
+    ]);
     expect(frames).toEqual(["1", "2"]);
     vi.restoreAllMocks();
   });
@@ -95,6 +99,7 @@ describe("stream recovery", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
     // The fresh connection carries no Last-Event-ID cursor.
     expect(fetcher.mock.calls[1][1].headers["Last-Event-ID"]).toBeUndefined();
+    expect(fetcher.mock.calls[1][1].cache).toBe("no-store");
     expect(frames).toEqual(["1"]);
   });
   it("stops retries when detached", async () => {

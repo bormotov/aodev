@@ -106,8 +106,15 @@ export function useSessionCommands({
     enabled,
     queryFn: async ({ signal }) => {
       const all: CommandInvocation[] = [];
+      const requestedCursors = new Set<string>();
       let cursor: string | null = null;
       do {
+        if (cursor) {
+          if (requestedCursors.has(cursor)) {
+            throw new Error(ui.loadCommandHistoryError);
+          }
+          requestedCursors.add(cursor);
+        }
         const { data }: { data?: CommandPage } = await api.GET(
           "/sessions/{session_id}/commands/invocations",
           {
