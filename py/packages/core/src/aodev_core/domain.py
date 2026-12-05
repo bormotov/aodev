@@ -172,10 +172,24 @@ type CommandSource = Literal["system", "project", "workspace", "global", "built-
 
 
 @dataclass(frozen=True, slots=True)
+class CommandArgumentRange:
+    start: int
+    end: int
+
+
+@dataclass(frozen=True, slots=True)
+class CommandDisplay:
+    command_line: str
+    argument_ranges: tuple[CommandArgumentRange, ...]
+    default_positions: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class CommandProvenance:
     invocation_id: str
     name: str
     source: CommandSource
+    display: CommandDisplay | None = None
 
 
 @dataclass(frozen=True, slots=True)

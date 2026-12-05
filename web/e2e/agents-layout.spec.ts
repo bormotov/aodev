@@ -28,8 +28,8 @@ test("Agents list and detail render at desktop and narrow widths in both themes"
       await row.click();
       await expect(page).toHaveURL(new RegExp(`#/agents/${agent.id}$`));
       await expect(
-        page.getByRole("heading", { level: 2, name: agent.name }),
-      ).toBeVisible();
+        page.getByRole("textbox", { name: "Name", exact: true }),
+      ).toHaveValue(agent.name);
       await expect(row).toHaveAttribute("aria-current", "true");
       if (width === 600) {
         const list = await page.locator(".backend-list-pane").boundingBox();
@@ -86,31 +86,31 @@ test("Agents selection follows keyboard, history and reload with an independent 
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`#/agents/${first.id}$`));
   await expect(
-    page.getByRole("heading", { level: 2, name: first.name }),
-  ).toBeVisible();
+    page.getByRole("textbox", { name: "Name", exact: true }),
+  ).toHaveValue(first.name);
 
   const secondRow = page.getByRole("link", { name: new RegExp(second.name) });
   await secondRow.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`#/agents/${second.id}$`));
   await expect(
-    page.getByRole("heading", { level: 2, name: second.name }),
-  ).toBeVisible();
+    page.getByRole("textbox", { name: "Name", exact: true }),
+  ).toHaveValue(second.name);
 
   await page.goBack();
   await expect(page).toHaveURL(new RegExp(`#/agents/${first.id}$`));
   await expect(
-    page.getByRole("heading", { level: 2, name: first.name }),
-  ).toBeVisible();
+    page.getByRole("textbox", { name: "Name", exact: true }),
+  ).toHaveValue(first.name);
   await page.goForward();
   await expect(page).toHaveURL(new RegExp(`#/agents/${second.id}$`));
   await expect(
-    page.getByRole("heading", { level: 2, name: second.name }),
-  ).toBeVisible();
+    page.getByRole("textbox", { name: "Name", exact: true }),
+  ).toHaveValue(second.name);
   await page.reload();
   await expect(
-    page.getByRole("heading", { level: 2, name: second.name }),
-  ).toBeVisible();
+    page.getByRole("textbox", { name: "Name", exact: true }),
+  ).toHaveValue(second.name);
 
   await page.evaluate(() =>
     localStorage.setItem("aodev.integrationListWidth", "200"),

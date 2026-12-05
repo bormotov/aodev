@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from aodev_core.domain import SkillContext
+from aodev_core.domain import CommandArgumentRange, CommandDisplay, SkillContext
 
 from aodev_server import skill_discovery
 from aodev_server.skill_markdown import split_skill_markdown
@@ -119,10 +119,17 @@ def _position_order(number: str) -> tuple[int, str]:
     return len(number), number
 
 
-def expand_command_template(body: str, arguments: str) -> str:
+def expand_command_template(
+    body: str, arguments: str, *, command_line: str
+) -> tuple[str, CommandDisplay]:
+    has_arguments = bool(arguments.strip())
     placeholders = _command_placeholders(body)
     if not placeholders:
-        return f"{body}\n\n{arguments}" if arguments.strip() else body
+        if has_arguments:
+            start = len(body) + 2
+            span = CommandArgumentRange(start, start + len(arguments))
+            return f"{body}\n\n{arguments}", CommandDisplay(command_line, (span,), ())
+        return body, CommandDisplay(command_line, (), (len(body),))
 
     values = {"ARGUMENTS": arguments}
     numbered = placeholders - values.keys()
@@ -136,4 +143,20 @@ def expand_command_template(body: str, arguments: str) -> str:
             number = str(index)
             values[number] = " ".join(positions[index - 1 :]) if number == highest else value
 
-    return _PLACEHOLDER.sub(lambda match: values.get(match[1], ""), body)
+    ranges: list[CommandArgumentRange] = []
+    defaults: list[int] = []
+    length_change = 0
+
+    def substitute(match: re.Match[str]) -> str:
+        nonlocal length_change
+        value = values.get(match[1], "")
+        start = match.start() + length_change
+        length_change += len(value) - len(match[0])
+        if not has_arguments:
+            defaults.append(start)
+        elif value:
+            ranges.append(CommandArgumentRange(start, start + len(value)))
+        return value
+
+    text = _PLACEHOLDER.sub(substitute, body)
+    return text, CommandDisplay(command_line, tuple(ranges), tuple(defaults))

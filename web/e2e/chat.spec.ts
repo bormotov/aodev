@@ -28,13 +28,16 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(page.getByText("hello", { exact: true })).toHaveCount(2);
 
-  await composer.fill("/think private\nsecond line");
+  await composer.fill("//think private\nsecond line");
   await page.keyboard.press("Enter");
   const thinking = page
     .locator("details")
     .filter({ has: page.getByTitle("Thinking", { exact: true }) })
     .first();
   await expect(thinking).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Send", exact: true }),
+  ).toBeVisible();
   await expect(thinking).not.toHaveAttribute("open", "");
   const thinkingControl = thinking.getByTitle("Thinking");
   await expect(thinkingControl).toHaveAccessibleName("Thinking");
@@ -58,9 +61,6 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
     });
     expect(activeAnimation).toBe(animation);
   }
-  await expect(
-    page.getByRole("button", { name: "Send", exact: true }),
-  ).toBeVisible();
   const reasoning = thinking.locator(".transcript-reasoning");
   await expect(reasoning).toBeHidden();
   await thinkingControl.click();
@@ -88,17 +88,17 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
       .first(),
   ).toBeVisible();
 
-  await composer.fill("/tool echo hello");
+  await composer.fill("//tool echo hello");
   await page.keyboard.press("Enter");
   await expect(page.getByTitle("Tool", { exact: true }).first()).toBeVisible();
 
-  await composer.fill("/fail");
+  await composer.fill("//fail");
   await page.keyboard.press("Enter");
   await expect(
     page.getByRole("alert").filter({ hasText: "backend_error" }),
   ).toBeVisible();
 
-  await composer.fill("/slow");
+  await composer.fill("//slow");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
   await page.reload();
@@ -134,8 +134,8 @@ test("manages an agent and refreshes settings on existing sessions", async ({
   await page.getByLabel("Maximum steps").fill("3");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(
-    page.getByRole("heading", { level: 2, name: unique }),
-  ).toBeVisible();
+    page.getByRole("textbox", { name: "Name", exact: true }),
+  ).toHaveValue(unique);
 
   await page.getByRole("link", { name: "New chat" }).click();
   await expect(page).toHaveURL(/#\/new$/);
@@ -152,7 +152,6 @@ test("manages an agent and refreshes settings on existing sessions", async ({
 
   await page.getByRole("link", { name: "Agents" }).click();
   await page.getByRole("link", { name: new RegExp(unique) }).click();
-  await page.getByRole("button", { name: "Edit" }).click();
   await page.getByLabel("System prompt").fill("updated prompt");
   await page.getByLabel("Maximum steps").fill("5");
   await page.getByRole("button", { name: "Save" }).click();
@@ -202,8 +201,8 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   await page.getByLabel(new RegExp(name)).check();
   await page.getByRole("button", { name: "Save" }).click();
   await expect(
-    page.getByRole("heading", { level: 2, name: `Attached ${name}` }),
-  ).toBeVisible();
+    page.getByRole("textbox", { name: "Name", exact: true }),
+  ).toHaveValue(`Attached ${name}`);
 
   await page.getByRole("link", { name: "New chat" }).click();
   await expect(page).toHaveURL(/#\/new$/);
@@ -215,11 +214,14 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   const originalUrl = page.url();
   await page.getByRole("button", { name: "More actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Details" }).click();
-  const skillSummary = page.locator(".session-skill summary");
+  const attachedSkill = page.locator(".session-skill").filter({
+    has: page.getByText(name, { exact: true }),
+  });
+  const skillSummary = attachedSkill.locator("summary");
   await expect(skillSummary).toBeVisible();
   await skillSummary.focus();
   await page.keyboard.press("Space");
-  await expect(page.locator(".session-skill")).toHaveAttribute("open", "");
+  await expect(attachedSkill).toHaveAttribute("open", "");
   await expect(page.getByText("Original instructions")).toBeVisible();
   await page.keyboard.press("Escape");
 
@@ -238,9 +240,8 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   await page.goto(originalUrl);
   await page.getByRole("button", { name: "More actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Details" }).click();
-  const refreshedSummary = page.locator(".session-skill summary");
-  await expect(refreshedSummary).toBeVisible();
-  await refreshedSummary.focus();
+  await expect(skillSummary).toBeVisible();
+  await skillSummary.focus();
   await page.keyboard.press("Space");
   await expect(page.getByText("Updated instructions")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -249,7 +250,6 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   await page
     .getByRole("link", { name: new RegExp(`Attached ${name}`) })
     .click();
-  await page.getByRole("button", { name: "Edit" }).click();
   await page.getByLabel(new RegExp(name)).uncheck();
   await page.getByRole("button", { name: "Save" }).click();
   await page.getByRole("link", { name: "Skills" }).click();
@@ -267,9 +267,8 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   await page.goto(originalUrl);
   await page.getByRole("button", { name: "More actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Details" }).click();
-  await expect(
-    page.getByText("No Skills are attached to this agent."),
-  ).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Details" })).toBeVisible();
+  await expect(attachedSkill).toHaveCount(0);
 
   await page.setViewportSize({ width: 600, height: 800 });
   await page.goto("/#/agents");

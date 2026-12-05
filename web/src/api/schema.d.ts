@@ -1417,6 +1417,20 @@ export interface components {
             name: string;
             /** @enum {string} */
             source: "project" | "workspace" | "global" | "built-in";
+            /** @description Optional template presentation metadata returned only by listMessages. */
+            display?: {
+                /** @description Exact submitted slash text, or its equivalent for structured invocation. */
+                command_line: string;
+                /** @description Inserted arguments in expansion order, indexed by Unicode code point. */
+                argument_ranges: {
+                    /** @description Inclusive offset in the stored expansion. */
+                    start: number;
+                    /** @description Exclusive offset in the stored expansion. */
+                    end: number;
+                }[];
+                /** @description Unicode code-point offsets for default markers when called without arguments. */
+                default_positions: number[];
+            };
         };
         CommandReceipt: {
             invocation_id: string;

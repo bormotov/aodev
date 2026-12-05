@@ -16,6 +16,7 @@ from aodev_core.command_history import (
 from aodev_core.compaction import DEFAULT_SUMMARY_BUDGET_BYTES, CompactionService
 from aodev_core.domain import (
     Author,
+    CommandDisplay,
     CommandProvenance,
     CommandSource,
     MemoryMode,
@@ -64,6 +65,7 @@ class CommandInfo:
 class CommandInput:
     name: str
     arguments: str = ""
+    command_line: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +73,7 @@ class PreparedCommand:
     info: CommandInfo
     arguments: str
     expanded_text: str | None = None
+    display: CommandDisplay | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +105,7 @@ def classify_session_input(text: str) -> str | CommandInput:
         return text[1:]
     if text.startswith("/") and len(text) > 1 and not text[1].isspace():
         name, *arguments = text[1:].split(maxsplit=1)
-        return CommandInput(name, arguments[0] if arguments else "")
+        return CommandInput(name, arguments[0] if arguments else "", text)
     return text
 
 
@@ -242,15 +245,21 @@ class SessionCommands:
         template = templates.get(name)
         if template is None:
             raise UnknownCommand(f"Unknown command {name!r}. Use /help to list available commands.")
-        return PreparedCommand(
-            _template_info(template), arguments, expand_command_template(template.body, arguments)
+        command_line = command.command_line
+        if command_line is None:
+            command_line = f"/{name} {arguments}" if arguments else f"/{name}"
+        expanded_text, display = expand_command_template(
+            template.body, arguments, command_line=command_line
         )
+        return PreparedCommand(_template_info(template), arguments, expanded_text, display)
 
     async def _start_template(
         self, session: Session, actor: Author, prepared: PreparedCommand
     ) -> tuple[CommandProvenance, Turn]:
         assert prepared.expanded_text is not None
-        origin = CommandProvenance(self._ids.new_id(), prepared.info.name, prepared.info.origin)
+        origin = CommandProvenance(
+            self._ids.new_id(), prepared.info.name, prepared.info.origin, prepared.display
+        )
         admission = asyncio.create_task(
             self._start_text_turn(session, actor, prepared.expanded_text, origin)
         )

@@ -194,6 +194,7 @@ from aodev_server.runtime.session_commands import (
     CommandInput,
     SessionCommands,
     UnknownCommand,
+    classify_session_input,
 )
 from aodev_server.runtime.turn_runner import TurnRunner
 from aodev_server.skill_discovery import (
@@ -3136,6 +3137,29 @@ def create_app(
             detail=detail,
         )
 
+    async def _session_command_busy(
+        request: Request, session_id: str, error: SessionBusy | SessionConflict
+    ) -> JSONResponse:
+        if isinstance(error, SessionBusy):
+            turn_id = error.active_turn_id
+        else:
+            active = await runner.active_turn_for_session(session_id)
+            turn_id = active.id if active else None
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/session-busy",
+            title="Session busy",
+            status=409,
+            code="session_busy",
+            detail=(
+                f"A turn ({turn_id}) is already running on this session."
+                if turn_id
+                else "The session is busy with another operation."
+            ),
+            errors=["turn_id"],
+            active_turn_id=turn_id,
+        )
+
     async def list_session_commands(request: Request) -> Response:
         assert commands is not None
         session_id = request.path_params["session_id"]
@@ -3196,21 +3220,8 @@ def create_app(
             return _session_not_found_problem(request, session_id)
         except UnknownCommand:
             return _session_command_not_found(request, name)
-        except SessionBusy as exc:
-            return _problem_response(
-                request,
-                typ="https://aodev.dev/problems/session-busy",
-                title="Session busy",
-                status=409,
-                code="session_busy",
-                detail=(
-                    "A turn ("
-                    f"{exc.active_turn_id if exc.active_turn_id else 'unknown'}"
-                    ") is already running on this session."
-                ),
-                errors=["turn_id"],
-                active_turn_id=exc.active_turn_id,
-            )
+        except (SessionBusy, SessionConflict) as exc:
+            return await _session_command_busy(request, session_id, exc)
         except ValueError as exc:
             return _command_validation_problem(request, str(exc))
         receipt = _command_receipt(accepted)
@@ -3329,36 +3340,20 @@ def create_app(
         backend_id = overrides.get("backend_id")
         max_steps = overrides.get("max_steps")
         if text is not None:
-            if text.startswith("//"):
-                text = text[1:]
-            elif text.startswith("/") and len(text) > 1 and not text[1].isspace():
+            submission = classify_session_input(text)
+            if isinstance(submission, CommandInput):
                 if overrides:
                     return _command_validation_problem(
-                        "command input does not accept turn overrides"
+                        request, "command input does not accept turn overrides"
                     )
-                name, *arguments = text[1:].split(maxsplit=1)
-                argument = arguments[0] if arguments else ""
                 try:
-                    accepted = await commands.admit(session_id, actor, CommandInput(name, argument))
+                    accepted = await commands.admit(session_id, actor, submission)
                 except SessionNotFound:
                     return _session_not_found_problem(request, session_id)
                 except UnknownCommand:
-                    return _session_command_not_found(request, name)
-                except SessionBusy as exc:
-                    return _problem_response(
-                        request,
-                        typ="https://aodev.dev/problems/session-busy",
-                        title="Session busy",
-                        status=409,
-                        code="session_busy",
-                        detail=(
-                            "A turn ("
-                            f"{exc.active_turn_id if exc.active_turn_id else 'unknown'}"
-                            ") is already running on this session."
-                        ),
-                        errors=["turn_id"],
-                        active_turn_id=exc.active_turn_id,
-                    )
+                    return _session_command_not_found(request, submission.name)
+                except (SessionBusy, SessionConflict) as exc:
+                    return await _session_command_busy(request, session_id, exc)
                 except ValueError as exc:
                     return _command_validation_problem(request, str(exc))
                 receipt = _command_receipt(accepted)
@@ -3366,6 +3361,7 @@ def create_app(
                 if accepted.turn is not None:
                     headers["location"] = f"/v1/sessions/{session_id}/turns/{accepted.turn.id}"
                 return _json_response(request, receipt, status=202, headers=headers)
+            text = submission
         parts = (
             (TextPart(text),) if text is not None else tuple(TextPart(p["text"]) for p in content)
         )
@@ -3817,7 +3813,9 @@ def create_app(
                 detail=f"No session exists with id {session_id!r}.",
             )
         items = [
-            message_to_dto(message, agent=session.agent).model_dump(mode="json", exclude_none=True)
+            message_to_dto(message, agent=session.agent, include_command=True).model_dump(
+                mode="json", exclude_none=True
+            )
             for message in page.items
         ]
         return _json_response(request, {"items": items, "next_cursor": page.cursor})

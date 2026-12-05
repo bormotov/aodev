@@ -6,7 +6,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
 
 class Status(Enum):
@@ -119,6 +119,37 @@ class Source(Enum):
     built_in = "built-in"
 
 
+class ArgumentRange(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    start: int = Field(..., description="Inclusive offset in the stored expansion.", ge=0)
+    end: int = Field(..., description="Exclusive offset in the stored expansion.", ge=0)
+
+
+class DefaultPosition(RootModel[int]):
+    root: int = Field(..., ge=0)
+
+
+class Display(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    command_line: str = Field(
+        ...,
+        description=("Exact submitted slash text, or its equivalent for structured invocation."),
+    )
+    argument_ranges: list[ArgumentRange] = Field(
+        ..., description=("Inserted arguments in expansion order, indexed by Unicode code point.")
+    )
+    default_positions: list[DefaultPosition] = Field(
+        ...,
+        description=(
+            "Unicode code-point offsets for default markers when called without arguments."
+        ),
+    )
+
+
 class CommandProvenance(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -126,6 +157,9 @@ class CommandProvenance(BaseModel):
     invocation_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     name: str = Field(..., pattern="^[^/\\s]\\S*$")
     source: Source
+    display: Display | None = Field(
+        None, description=("Optional template presentation metadata returned only by listMessages.")
+    )
 
 
 class ToolMessage(BaseModel):

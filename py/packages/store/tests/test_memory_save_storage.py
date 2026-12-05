@@ -27,7 +27,7 @@ async def test_memory_save_migration(tmp_path, monkeypatch):
         await store.aclose()
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 22
+    assert await store.schema_version() == 23
     assert (await store.get_agent(agent.id)).memory_save_on_events is None
     assert (await store.get(session.id)).agent.memory_save_on_events is None
     await store.update_agent(replace(agent, memory_save_on_events=False))

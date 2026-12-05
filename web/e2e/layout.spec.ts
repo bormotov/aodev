@@ -122,7 +122,7 @@ for (const width of [600, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     await page.goto("/#token=e2e-secret");
     const composer = page.getByLabel("Message", { exact: true });
-    await composer.fill("/think First paragraph.\n\nSecond paragraph.");
+    await composer.fill("//think First paragraph.\n\nSecond paragraph.");
     await composer.press("Enter");
     // Generation details only render for persisted messages, so their visible
     // summary confirms history loaded (the disclosure itself starts collapsed).
@@ -245,34 +245,40 @@ for (const width of [600, 1280]) {
     await page.goto("/#token=e2e-secret");
     const composer = page.getByLabel("Message", { exact: true });
     // A long tool name forces its one-line disclosure label to clip.
-    await composer.fill(`/tool ${"a".repeat(200)}`);
+    await composer.fill(`//tool ${"a".repeat(200)}`);
     await composer.press("Enter");
-    const summary = page.locator(".transcript-disclosure").first();
+    const summary = page
+      .locator('summary.transcript-disclosure[title="Tool"]')
+      .first();
     await expect(summary).toBeVisible();
-    const metrics = await summary.evaluate((node) => {
-      const chevron = node.querySelector(".transcript-chevron");
-      const label = node.querySelector("span");
-      if (!chevron || !label) throw new Error("missing chevron or label");
-      const row = node.getBoundingClientRect();
-      const chevronRect = chevron.getBoundingClientRect();
-      const labelRect = label.getBoundingClientRect();
-      const style = getComputedStyle(label);
-      return {
-        ellipsis:
-          style.textOverflow === "ellipsis" && style.overflow === "hidden",
-        labelClipped: label.scrollWidth > label.clientWidth,
-        chevronVisible:
-          chevronRect.width > 0 &&
-          chevronRect.height > 0 &&
-          chevronRect.right <= row.right + 0.5 &&
-          chevronRect.left >= row.left,
-        chevronAfterLabel: chevronRect.left >= labelRect.right - 1,
-      };
-    });
-    expect(metrics.ellipsis).toBe(true);
-    expect(metrics.labelClipped).toBe(true);
-    expect(metrics.chevronVisible).toBe(true);
-    expect(metrics.chevronAfterLabel).toBe(true);
+    const preview = summary.locator(":scope > span");
+    await expect(preview).toHaveCSS("text-overflow", "ellipsis");
+    await expect(preview).toHaveCSS("overflow-x", "hidden");
+    await expect
+      .poll(() =>
+        summary.evaluate((node) => {
+          const chevron = node.querySelector(".transcript-chevron");
+          const label = node.querySelector("span");
+          if (!chevron || !label) throw new Error("missing chevron or label");
+          const row = node.getBoundingClientRect();
+          const chevronRect = chevron.getBoundingClientRect();
+          const labelRect = label.getBoundingClientRect();
+          return {
+            labelClipped: label.scrollWidth > label.clientWidth,
+            chevronVisible:
+              chevronRect.width > 0 &&
+              chevronRect.height > 0 &&
+              chevronRect.right <= row.right + 0.5 &&
+              chevronRect.left >= row.left,
+            chevronAfterLabel: chevronRect.left >= labelRect.right - 1,
+          };
+        }),
+      )
+      .toEqual({
+        labelClipped: true,
+        chevronVisible: true,
+        chevronAfterLabel: true,
+      });
   });
 }
 
@@ -344,7 +350,7 @@ for (const [label, width] of [
     await page.goto("/#token=e2e-secret");
     const composer = page.getByLabel("Message", { exact: true });
     holdMessages = true;
-    await composer.fill("/tool echo hello");
+    await composer.fill("//tool echo hello");
     await composer.press("Enter");
 
     // The live draft renders the tool call and result directly under the
@@ -487,14 +493,14 @@ for (const palette of ["blue", "brown", "sand"] as const) {
         palette,
       );
       const composer = page.getByLabel("Message", { exact: true });
-      await composer.fill("/think palette contrast");
+      await composer.fill("//think palette contrast");
       await page.keyboard.press("Enter");
       await expect(
         page.locator(".transcript-block-assistant").filter({
           hasText: "palette contrast",
         }),
       ).toBeVisible();
-      await composer.fill("/tool echo palette");
+      await composer.fill("//tool echo palette");
       await page.keyboard.press("Enter");
       // The result row starts collapsed; open it so the scan covers its output.
       const resultDisclosure = page

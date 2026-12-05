@@ -45,6 +45,7 @@ from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
     Author,
+    CommandDisplay,
     MemorySaveActivity,
     Message,
     Page,
@@ -115,10 +116,11 @@ CHANGE_PLAN_LIFECYCLE_SCHEMA_VERSION = 19
 COMMAND_HISTORY_SCHEMA_VERSION = 20
 COMPACTION_SCHEMA_VERSION = 21
 COMMAND_INVOCATION_SCHEMA_VERSION = 22
-SCHEMA_VERSION = COMMAND_INVOCATION_SCHEMA_VERSION
+COMMAND_DISPLAY_SCHEMA_VERSION = 23
+SCHEMA_VERSION = COMMAND_DISPLAY_SCHEMA_VERSION
 _COMMAND_PROVENANCE = """
     (SELECT json_object('invocation_id', invocation.id, 'name', invocation.name,
-                        'source', invocation.source)
+                        'source', invocation.source, 'display', json(invocation.display_json))
      FROM command_invocations AS invocation
      WHERE invocation.session_id = messages.session_id
        AND invocation.user_message_id = messages.id) AS command_json
@@ -574,6 +576,10 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         );
         CREATE INDEX command_session_events_session ON command_session_events(session_id, sequence);
         """,
+    ),
+    (
+        COMMAND_DISPLAY_SCHEMA_VERSION,
+        "ALTER TABLE command_invocations ADD COLUMN display_json TEXT;",
     ),
 )
 
@@ -2549,13 +2555,19 @@ class SqliteSessionStore:
             await self._insert_command_invocation(conn, invocation, owner)
 
     async def _insert_command_invocation(
-        self, conn: aiosqlite.Connection, invocation: CommandInvocation, owner: str | None
+        self,
+        conn: aiosqlite.Connection,
+        invocation: CommandInvocation,
+        owner: str | None,
+        *,
+        display: CommandDisplay | None = None,
     ) -> None:
         await conn.execute(
             """
             INSERT INTO command_invocations (
-                id, session_id, name, source, created_at, turn_id, user_message_id, status, owner
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, session_id, name, source, created_at, turn_id, user_message_id, status, owner,
+                display_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 invocation.id,
@@ -2567,6 +2579,7 @@ class SqliteSessionStore:
                 invocation.user_message_id,
                 invocation.status,
                 owner,
+                json.dumps(asdict(display), ensure_ascii=False) if display else None,
             ),
         )
         await self._record_command_session_event(
@@ -3030,6 +3043,7 @@ class SqliteSessionStore:
                         message.id,
                     ),
                     None,
+                    display=message.command.display,
                 )
 
     @staticmethod

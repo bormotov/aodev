@@ -283,7 +283,12 @@ def user_input_request_to_json(checkpoint: UserInputCheckpoint) -> dict:
     }
 
 
-def message_to_dto(message: Message, *, agent: AgentConfig | None = None) -> message_models.Message:
+def message_to_dto(
+    message: Message,
+    *,
+    agent: AgentConfig | None = None,
+    include_command: bool = False,
+) -> message_models.Message:
     parts = [
         {"type": "text", "text": part.text}
         if isinstance(part, TextPart)
@@ -301,6 +306,8 @@ def message_to_dto(message: Message, *, agent: AgentConfig | None = None) -> mes
     }
     if message.created_at:
         data["created_at"] = message.created_at
+    if include_command and isinstance(message, UserMessage) and message.command is not None:
+        data["command"] = asdict(message.command)
     if isinstance(message, AssistantMessage):
         data["tool_calls"] = [asdict(call) for call in message.tool_calls]
         if message.generation:

@@ -41,6 +41,14 @@ import {
   formatLastActivity,
   formatMessageCount,
 } from "../sessions/sessionFormat";
+import { isSlashCommand, useCommandPicker } from "./CommandPicker";
+import {
+  compareAdmissionTime,
+  SystemCommandRow,
+  type SystemInvocation,
+  TemplateCommandContent,
+  type TemplateProvenance,
+} from "./CommandTranscript";
 import { QuestionFormCard, QuestionHistoryCard } from "./QuestionCard";
 import { buildQuestionPlan, type MessageQuestions } from "./questionPlan";
 import {
@@ -56,6 +64,7 @@ import {
   parseAskUserArguments,
   parseAskUserResult,
 } from "./userInput";
+import { useSessionCommands } from "./useSessionCommands";
 import { useUserInput } from "./useUserInput";
 
 type Message = components["schemas"]["Message"];
@@ -170,6 +179,37 @@ function buildTranscriptGroups(messages: Message[]) {
   return groups;
 }
 
+function buildTranscriptTimeline(
+  messages: Message[],
+  commands: SystemInvocation[],
+) {
+  const timeline: (
+    | { kind: "command"; command: SystemInvocation }
+    | { kind: "message"; message: Message; heading?: Author; grouped: boolean }
+  )[] = [];
+  let next = 0;
+  for (const group of buildTranscriptGroups(messages)) {
+    for (const [index, message] of group.messages.entries()) {
+      while (
+        message.created_at &&
+        commands[next] &&
+        compareAdmissionTime(commands[next].created_at, message.created_at) < 0
+      ) {
+        timeline.push({ kind: "command", command: commands[next++] });
+      }
+      timeline.push({
+        kind: "message",
+        message,
+        heading: index === 0 ? group.author : undefined,
+        grouped: Boolean(group.author),
+      });
+    }
+  }
+  for (const command of commands.slice(next))
+    timeline.push({ kind: "command", command });
+  return timeline;
+}
+
 export function TranscriptMessage({
   message,
   questions,
@@ -178,6 +218,7 @@ export function TranscriptMessage({
   showAuthorHeading = true,
   authorLabel,
   callNames,
+  templateCommand,
 }: {
   message: Message;
   /** Question classification for this message, when it carries any. */
@@ -197,6 +238,7 @@ export function TranscriptMessage({
   authorLabel?: string;
   /** Call id -> call name, so tool results identify their matching call. */
   callNames?: Map<string, string>;
+  templateCommand?: TemplateProvenance;
 }) {
   if (questions?.hideResult) return null;
   const author = message.author;
@@ -212,16 +254,21 @@ export function TranscriptMessage({
     message.role === "user" && author
       ? `${author.kind}:${author.id}`
       : undefined;
+  const template =
+    message.role === "user" ? (message.command ?? templateCommand) : undefined;
   return (
     <article
       className={`transcript-message transcript-message-${message.role}`}
       data-message-role={message.role}
+      data-command-kind={template ? "template" : undefined}
       aria-label={userAriaLabel}
     >
       {message.role === "assistant" && showAuthorHeading && (
         <TranscriptAuthorHeading author={author} label={authorLabel} />
       )}
-      {message.role === "assistant" ? (
+      {template ? (
+        <TemplateCommandContent command={template} text={text} />
+      ) : message.role === "assistant" ? (
         contentBlocks(message.content).map((block) =>
           block.kind === "reasoning" ? (
             <TranscriptThinking
@@ -762,6 +809,32 @@ export function Chat({
   const sendingRef = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const commandsEnabled = connection.capabilities.includes("session-commands");
+  const sessionCommands = useSessionCommands({
+    api,
+    connection,
+    sessionId,
+    enabled: commandsEnabled,
+    onUnauthorized,
+  });
+  const commandInputApi = useMemo(
+    () =>
+      commandsEnabled
+        ? createApi(
+            connection.baseUrl.replace(/\/v1\/?$/, ""),
+            connection.token,
+            onUnauthorized,
+          )
+        : undefined,
+    [commandsEnabled, connection.baseUrl, connection.token, onUnauthorized],
+  );
+  const commandPicker = useCommandPicker({
+    api,
+    sessionId,
+    input,
+    enabled: commandsEnabled && !turnId && !sending,
+    select: setInput,
+  });
   const [announcement, setAnnouncement] = useState("");
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsCloseRef = useRef<HTMLButtonElement>(null);
@@ -976,32 +1049,62 @@ export function Chat({
     setError("");
     setProblem(undefined);
     const text = input;
+    const command = commandsEnabled && isSlashCommand(text);
+    const options = {
+      params: { path: { session_id: sessionId } },
+      body: {
+        text,
+        ...(backend && !command ? { overrides: { backend_id: backend } } : {}),
+      },
+    };
     try {
-      const r = await api.POST("/sessions/{session_id}/turns", {
-        params: { path: { session_id: sessionId } },
-        body: {
-          text,
-          ...(backend ? { overrides: { backend_id: backend } } : {}),
-        },
-      });
+      const r = commandInputApi
+        ? await commandInputApi.POST("/v2/sessions/{session_id}/turns", options)
+        : await api.POST("/sessions/{session_id}/turns", options);
       if (r.data) {
         setInput("");
+        if ("kind" in r.data) {
+          if (r.data.kind === "system") {
+            sessionCommands.accept(r.data);
+            setAnnouncement(ui.commandAccepted(r.data.name));
+            void cache.invalidateQueries({ queryKey: ["session", sessionId] });
+            void cache.invalidateQueries({ queryKey: ["sessions"] });
+          } else {
+            setDraft(emptyTurn);
+            setPending(null);
+            setTurnId(r.data.turn.id);
+            void messages.refetch();
+          }
+          return;
+        }
         setBackend("");
         setDraft(emptyTurn);
         if (r.data.user_message_id)
           setPending({
             id: r.data.user_message_id,
             role: "user",
-            content: [{ type: "text", text }],
+            content: [
+              {
+                type: "text",
+                text:
+                  commandsEnabled && text.startsWith("//")
+                    ? text.slice(1)
+                    : text,
+              },
+            ],
             author: VIEWER,
           });
         setTurnId(r.data.id);
       } else if (r.response.status === 409) {
+        if (command && r.error) setProblem(r.error);
         const current = await session.refetch();
         if (current.data?.active_turn_id) {
           setDraft(emptyTurn);
           setTurnId(current.data.active_turn_id);
-        } else await messages.refetch();
+        } else {
+          if (commandInputApi && r.error) setProblem(r.error);
+          await messages.refetch();
+        }
       } else if (r.error) setProblem(r.error);
       else setError(ui.sendError);
     } catch {
@@ -1028,6 +1131,14 @@ export function Chat({
     }
   }
   const shown = messages.data || [];
+  const systemCommands = sessionCommands.invocations
+    .filter((entry) => entry.kind === "system")
+    .sort((a, b) => compareAdmissionTime(a.created_at, b.created_at));
+  const templateCommands = new Map(
+    sessionCommands.invocations
+      .filter((entry) => entry.kind === "template")
+      .map((entry) => [entry.user_message_id, entry]),
+  );
   const persistedIds = new Set(shown.map((message) => message.id));
   const sessionData = session.data;
   const hasPendingChangePlan =
@@ -1135,6 +1246,10 @@ export function Chat({
   // text accumulates within a step, not only when new blocks appear.
   const transcriptSize =
     shown.length +
+    systemCommands.reduce(
+      (size, command) => size + (command.status === "running" ? 1 : 2),
+      0,
+    ) +
     (pending ? 1 : 0) +
     (interactiveRequest ? 1 : 0) +
     draft.order.length +
@@ -1332,16 +1447,23 @@ export function Chat({
       footer={
         <div className="composer">
           <div className="composer-input">
+            {commandPicker.menu}
             <textarea
+              {...commandPicker.inputProps}
               ref={composerRef}
               rows={1}
               data-autofocus
               aria-label={ui.message}
               value={input}
               disabled={!!turnId || sending}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                commandPicker.onEdit();
+                setInput(e.target.value);
+              }}
               onKeyDown={(e) => {
+                commandPicker.onKeyDown(e);
                 if (
+                  !e.defaultPrevented &&
                   e.key === "Enter" &&
                   !e.shiftKey &&
                   !e.nativeEvent.isComposing
@@ -1461,6 +1583,14 @@ export function Chat({
         </p>
       )}
       <div className="transcript">
+        {sessionCommands.historyError && (
+          <p role="alert">
+            {ui.loadCommandHistoryError}
+            <button type="button" onClick={() => sessionCommands.retry()}>
+              {ui.retry}
+            </button>
+          </p>
+        )}
         {messages.isError && (
           <p role="alert">
             {ui.loadMessagesErrorFull}
@@ -1471,33 +1601,41 @@ export function Chat({
         )}
         {messages.isPending ? (
           <p>{ui.loadingMessages}</p>
-        ) : shown.length === 0 && !pending ? (
+        ) : shown.length === 0 && systemCommands.length === 0 && !pending ? (
           <p>{ui.noMessages}</p>
         ) : null}
-        {buildTranscriptGroups(shown).map((group) => (
-          <Fragment key={group.messages.map((m) => m.id).join("-")}>
-            {group.author && (
-              <TranscriptAuthorHeading
-                author={group.author}
-                label={participantLabelsMap.get(group.author.id)}
+        {buildTranscriptTimeline(shown, systemCommands).map((entry) => {
+          if (entry.kind === "command")
+            return (
+              <SystemCommandRow
+                key={`command-${entry.command.invocation_id}`}
+                command={entry.command}
               />
-            )}
-            {group.messages.map((m) => (
+            );
+          const { message: m, heading, grouped } = entry;
+          return (
+            <Fragment key={m.id}>
+              {heading && (
+                <TranscriptAuthorHeading
+                  author={heading}
+                  label={participantLabelsMap.get(heading.id)}
+                />
+              )}
               <TranscriptMessage
-                key={m.id}
                 message={m}
                 questions={questionPlan.byMessage.get(m.id)}
                 questionNodes={questionNodes(m)}
                 sourceLabel={agentLabel || undefined}
-                showAuthorHeading={!group.author}
+                showAuthorHeading={!grouped}
                 authorLabel={
                   m.author ? participantLabelsMap.get(m.author.id) : undefined
                 }
                 callNames={callNames}
+                templateCommand={templateCommands.get(m.id)}
               />
-            ))}
-          </Fragment>
-        ))}
+            </Fragment>
+          );
+        })}
         {pending && !shown.some((m) => m.id === pending.id) && (
           <TranscriptMessage message={pending} />
         )}

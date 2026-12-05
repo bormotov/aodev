@@ -200,7 +200,26 @@ async def test_command_catalog_uses_live_session_roots(tmp_path, monkeypatch):
     ],
 )
 def test_template_expansion_is_single_pass(template, arguments, expected):
-    assert expand_command_template(template, arguments) == expected
+    text, _ = expand_command_template(template, arguments, command_line="/review")
+    assert text == expected
+
+
+@pytest.mark.parametrize(
+    ("template", "arguments", "expected_spans", "expected_defaults"),
+    [
+        ("🔎 café $1/$2/$1", '"café" 😀', [(7, 11), (12, 13), (14, 18)], []),
+        ("$1/$2", "one", [(0, 3)], []),
+        ("$1$2/$ARGUMENTS", "", [], [0, 0, 1]),
+        ("Use", " ", [], [3]),
+        ("Use", " café ", [(5, 11)], []),
+    ],
+)
+def test_template_display_annotations(template, arguments, expected_spans, expected_defaults):
+    line = f"/review  {arguments}"
+    _, display = expand_command_template(template, arguments, command_line=line)
+    assert display.command_line == line
+    assert [(span.start, span.end) for span in display.argument_ranges] == expected_spans
+    assert list(display.default_positions) == expected_defaults
 
 
 async def test_template_runs_once_with_the_current_session_agent(tmp_path):

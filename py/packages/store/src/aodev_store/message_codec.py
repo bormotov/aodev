@@ -8,6 +8,8 @@ from dataclasses import asdict, replace
 from aodev_core.domain import (
     AssistantMessage,
     Author,
+    CommandArgumentRange,
+    CommandDisplay,
     CommandProvenance,
     GenerationInfo,
     Interruption,
@@ -86,9 +88,18 @@ def row_to_message(row) -> Message:
     }
     if row["role"] == "user":
         command = row["command_json"] if "command_json" in row.keys() else None
-        return UserMessage(
-            **kwargs, command=CommandProvenance(**json.loads(command)) if command else None
-        )
+        provenance = None
+        if command:
+            data = json.loads(command)
+            display = data.pop("display", None)
+            if display is not None:
+                data["display"] = CommandDisplay(
+                    display["command_line"],
+                    tuple(CommandArgumentRange(**span) for span in display["argument_ranges"]),
+                    tuple(display["default_positions"]),
+                )
+            provenance = CommandProvenance(**data)
+        return UserMessage(**kwargs, command=provenance)
     if row["role"] == "assistant":
         calls = tuple(
             ToolCall(id=call["id"], name=call["name"], arguments=call.get("arguments", {}))

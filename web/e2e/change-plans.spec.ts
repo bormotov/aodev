@@ -18,7 +18,7 @@ interface PlanSummary {
 }
 
 function proposal(items: Record<string, unknown>[]): string {
-  return `/change-plan-fixture ${JSON.stringify({ items })}`;
+  return `//change-plan-fixture ${JSON.stringify({ items })}`;
 }
 
 async function seedProposerSession(

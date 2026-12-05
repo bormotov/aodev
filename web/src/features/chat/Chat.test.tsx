@@ -15,22 +15,30 @@ import { Chat, ConversationDetails } from "./Chat";
 import type { Event } from "./turnReducer";
 
 const mocks = vi.hoisted(() => ({
+  createApi: vi.fn(),
   get: vi.fn(),
   post: vi.fn(),
   patch: vi.fn(),
   del: vi.fn(),
   stream: vi.fn(),
+  sessionStream: vi.fn(),
 }));
 vi.mock("../../api/client", async (original) => ({
   ...(await original()),
-  createApi: () => ({
-    GET: mocks.get,
-    POST: mocks.post,
-    PATCH: mocks.patch,
-    DELETE: mocks.del,
-  }),
+  createApi: (baseUrl: string) => {
+    mocks.createApi(baseUrl);
+    return {
+      GET: mocks.get,
+      POST: mocks.post,
+      PATCH: mocks.patch,
+      DELETE: mocks.del,
+    };
+  },
 }));
-vi.mock("../../api/stream", () => ({ streamTurn: mocks.stream }));
+vi.mock("../../api/stream", () => ({
+  streamTurn: mocks.stream,
+  streamEvents: mocks.sessionStream,
+}));
 const connection = {
   baseUrl: "http://localhost/v1",
   token: "",
@@ -39,17 +47,25 @@ const connection = {
   capabilities: ["sessions"],
   active_workspace_id: null as string | null,
 };
-function renderChat() {
+function renderChat(chatConnection = connection) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  const tree = (
+  const tree = (sessionId: string) => (
     <QueryClientProvider client={client}>
-      <Chat connection={connection} sessionId="s1" onUnauthorized={() => {}} />
+      <Chat
+        key={sessionId}
+        connection={chatConnection}
+        sessionId={sessionId}
+        onUnauthorized={() => {}}
+      />
     </QueryClientProvider>
   );
-  const view = render(tree);
-  return { ...view, rerenderChat: () => view.rerender(tree) };
+  const view = render(tree("s1"));
+  return {
+    ...view,
+    rerenderChat: (sessionId = "s1") => view.rerender(tree(sessionId)),
+  };
 }
 beforeEach(() => {
   vi.clearAllMocks();
@@ -61,6 +77,8 @@ beforeEach(() => {
       if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
       if (path === "/sessions/{session_id}")
         return { data: { id: "s1", title: "", active_turn_id: null } };
+      if (path.endsWith("/commands/invocations"))
+        return { data: { items: [], next_cursor: null } };
       if (path.endsWith("/messages"))
         return {
           data: options?.params?.query?.cursor
@@ -80,10 +98,548 @@ beforeEach(() => {
     },
   );
   mocks.stream.mockResolvedValue(undefined);
+  mocks.sessionStream.mockResolvedValue(undefined);
 });
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+const commandConnection = {
+  ...connection,
+  capabilities: ["sessions", "session-commands"],
+};
+const systemHelp = {
+  name: "help",
+  kind: "system",
+  source: "system",
+  description: "List commands",
+  argument_hint: null,
+};
+const templateReview = {
+  name: "team/Review",
+  kind: "template",
+  source: "project",
+  description: "Review a file",
+  argument_hint: "[file]",
+};
+
+it("loads and filters paginated session commands with keyboard completion", async () => {
+  const get = mocks.get.getMockImplementation();
+  mocks.get.mockImplementation((path, options) => {
+    if (path !== "/sessions/{session_id}/commands") return get?.(path, options);
+    return options.params.query.cursor
+      ? { data: { items: [templateReview], next_cursor: null } }
+      : { data: { items: [systemHelp], next_cursor: "commands-next" } };
+  });
+  const user = userEvent.setup();
+  renderChat(commandConnection);
+  const composer = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message",
+  });
+  await user.type(composer, "/");
+  const help = await screen.findByRole("option", { name: /\/help/ });
+  const review = await screen.findByRole("option", { name: /\/team\/Review/ });
+  expect(help.getAttribute("aria-selected")).toBe("true");
+  expect(review.textContent).toContain("[file]");
+  expect(review.textContent).toContain("Project");
+  expect(review.textContent).toContain("Review a file");
+  expect(screen.getByRole("img", { name: "System command" })).toBeTruthy();
+  expect(screen.getByRole("img", { name: "Template command" })).toBeTruthy();
+  await user.keyboard("{ArrowDown}");
+  expect(composer.getAttribute("aria-activedescendant")).toBe(review.id);
+  await user.keyboard("{ArrowUp}");
+  expect(composer.getAttribute("aria-activedescendant")).toBe(help.id);
+  await user.keyboard("TEAM/r");
+  expect(screen.queryByRole("option", { name: /\/help/ })).toBeNull();
+  await user.keyboard("{Tab}");
+  expect(composer.value).toBe("/team/Review ");
+  expect(document.activeElement).toBe(composer);
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it("dismisses command completion on Escape, literal slashes, and multiline input", async () => {
+  const get = mocks.get.getMockImplementation();
+  mocks.get.mockImplementation((path, options) =>
+    path === "/sessions/{session_id}/commands"
+      ? { data: { items: [systemHelp], next_cursor: null } }
+      : get?.(path, options),
+  );
+  const user = userEvent.setup();
+  renderChat(commandConnection);
+  const composer = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message",
+  });
+  await user.type(composer, "/");
+  await screen.findByRole("listbox");
+  fireEvent.keyDown(composer, { key: "Enter", isComposing: true });
+  expect(composer.value).toBe("/");
+  expect(mocks.post).not.toHaveBeenCalled();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(composer.value).toBe("/");
+  await user.keyboard("/");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(composer.value).toBe("//");
+  await user.clear(composer);
+  await user.type(composer, "/");
+  await screen.findByRole("listbox");
+  await user.keyboard("{Shift>}{Enter}{/Shift}");
+  expect(composer.value).toBe("/\n");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await user.clear(composer);
+  await user.type(composer, "/");
+  await user.click(await screen.findByRole("option", { name: /\/help/ }));
+  expect(composer.value).toBe("/help ");
+  expect(document.activeElement).toBe(composer);
+});
+
+it("uses the new session's command catalog and reports empty and failed results", async () => {
+  const get = mocks.get.getMockImplementation();
+  mocks.get.mockImplementation((path, options) => {
+    if (path !== "/sessions/{session_id}/commands") return get?.(path, options);
+    if (options.params.path.session_id === "s2")
+      return { response: { status: 503 } };
+    return { data: { items: [systemHelp], next_cursor: null } };
+  });
+  const user = userEvent.setup();
+  const view = renderChat(commandConnection);
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "/other");
+  expect(await screen.findByText("No matching commands.")).toBeTruthy();
+  view.rerenderChat("s2");
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "/");
+  expect(await screen.findByText("Could not load commands.")).toBeTruthy();
+  expect(screen.queryByRole("option", { name: /\/help/ })).toBeNull();
+});
+
+it("accepts a system command independently and preserves the selected turn backend", async () => {
+  mocks.post.mockResolvedValueOnce({
+    data: {
+      kind: "system",
+      invocation_id: "action",
+      name: "help",
+      source: "system",
+    },
+  });
+  const user = userEvent.setup();
+  renderChat(commandConnection);
+  await user.click(
+    screen.getByRole("button", {
+      name: "Backend for this turn: Session default",
+    }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "stub" }));
+  const composer = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message",
+  });
+  fireEvent.change(composer, { target: { value: "/help  " } });
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  expect(await screen.findByText("Command /help accepted.")).toBeTruthy();
+  expect(mocks.createApi).toHaveBeenCalledWith("http://localhost");
+  expect(mocks.post).toHaveBeenCalledWith("/v2/sessions/{session_id}/turns", {
+    params: { path: { session_id: "s1" } },
+    body: { text: "/help  " },
+  });
+  expect(composer.value).toBe("");
+  expect(mocks.stream).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Backend for this turn: stub" }),
+  ).toBeTruthy();
+
+  mocks.post.mockResolvedValueOnce({
+    data: { id: "ordinary", user_message_id: "ordinary-input" },
+  });
+  await user.type(composer, "//help{Enter}");
+  expect(mocks.post).toHaveBeenLastCalledWith(
+    "/v2/sessions/{session_id}/turns",
+    {
+      params: { path: { session_id: "s1" } },
+      body: { text: "//help", overrides: { backend_id: "stub" } },
+    },
+  );
+  expect(
+    await screen.findByText("/help", {
+      selector: "[data-message-role='user'] p",
+    }),
+  ).toBeTruthy();
+  expect(screen.queryByText("//help")).toBeNull();
+  await waitFor(() => expect(mocks.stream).toHaveBeenCalled());
+});
+
+it("streams the turn linked to a template receipt and immediately reads its expanded message", async () => {
+  const get = mocks.get.getMockImplementation();
+  const line = '/team/Review  "file with spaces"';
+  const expanded = "Review file with spaces";
+  let accepted = false;
+  mocks.get.mockImplementation((path, options) =>
+    accepted && path.endsWith("/messages")
+      ? {
+          data: {
+            items: [
+              {
+                ...example,
+                id: "template-input",
+                role: "user",
+                content: [{ type: "text", text: expanded }],
+              },
+            ],
+            next_cursor: null,
+          },
+        }
+      : get?.(path, options),
+  );
+  mocks.post.mockImplementationOnce(async () => {
+    accepted = true;
+    return {
+      data: {
+        kind: "template",
+        invocation_id: "invocation",
+        source: "project",
+        name: "team/Review",
+        turn: { id: "template-turn", user_message_id: "template-input" },
+      },
+    };
+  });
+  const user = userEvent.setup();
+  renderChat(commandConnection);
+  const composer = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message",
+  });
+  await user.type(composer, line);
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText(expanded)).toBeTruthy();
+  expect(mocks.post).toHaveBeenCalledWith("/v2/sessions/{session_id}/turns", {
+    params: { path: { session_id: "s1" } },
+    body: { text: line },
+  });
+  expect(mocks.stream).toHaveBeenCalledWith(
+    expect.objectContaining({
+      url: "http://localhost/v1/sessions/s1/turns/template-turn/events",
+    }),
+  );
+});
+
+it.each([
+  [404, "command_not_found", "Unknown command"],
+  [400, "validation_error", "Invalid arguments"],
+  [409, "session_busy", "Compaction is running"],
+])("preserves a draft when command submission returns %s", async (status, code, detail) => {
+  mocks.post.mockResolvedValueOnce({
+    response: { status },
+    error: { status, code, detail, title: "Command rejected" },
+  });
+  const user = userEvent.setup();
+  renderChat(commandConnection);
+  const composer = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message",
+  });
+  await user.type(composer, "/example with arguments{Enter}");
+  expect(await screen.findByText(detail)).toBeTruthy();
+  expect(composer.value).toBe("/example with arguments");
+  expect(
+    screen.queryByText("/example with arguments", { ignore: "textarea" }),
+  ).toBeNull();
+  expect(mocks.stream).not.toHaveBeenCalled();
+});
+
+it("uses literal v1 turn submission on servers without command support", async () => {
+  mocks.post.mockResolvedValueOnce({
+    data: { id: "legacy", user_message_id: "legacy-input" },
+  });
+  const user = userEvent.setup();
+  renderChat();
+  await user.type(
+    screen.getByRole("textbox", { name: "Message" }),
+    "//help{Enter}",
+  );
+  expect(await screen.findByText("//help")).toBeTruthy();
+  expect(mocks.post).toHaveBeenCalledWith("/sessions/{session_id}/turns", {
+    params: { path: { session_id: "s1" } },
+    body: { text: "//help" },
+  });
+  expect(mocks.get.mock.calls.map(([path]) => path)).not.toContain(
+    "/sessions/{session_id}/commands",
+  );
+});
+
+it("places a system action at admission and updates the same row in place", async () => {
+  const get = mocks.get.getMockImplementation();
+  const at = (time: string) => `2026-12-05T12:00:00.${time}Z`;
+  const entry = {
+    invocation_id: "compact-1",
+    kind: "system",
+    source: "system",
+    name: "compact",
+    session_id: "s1",
+    created_at: at("000002"),
+    status: "running",
+  };
+  mocks.get.mockImplementation((path, options) => {
+    if (path.endsWith("/commands/invocations"))
+      return { data: { items: [entry], next_cursor: null } };
+    if (path.endsWith("/messages"))
+      return {
+        data: {
+          items: [
+            {
+              ...example,
+              id: "before",
+              created_at: at("000001"),
+              content: [{ type: "text", text: "Before compact" }],
+            },
+            {
+              ...example,
+              id: "after",
+              created_at: at("000003"),
+              content: [{ type: "text", text: "After compact" }],
+            },
+          ],
+          next_cursor: null,
+        },
+      };
+    return get?.(path, options);
+  });
+  renderChat(commandConnection);
+  const name = await screen.findByText("/compact", { exact: true });
+  const row = name.closest("article");
+  expect(row?.textContent).toContain("System");
+  expect(row?.textContent).toContain("Running");
+  expect(screen.getByRole("img", { name: "System command" })).toBeTruthy();
+  const timeline = Array.from(
+    document.querySelectorAll(".transcript article"),
+    (node) => node.textContent,
+  );
+  expect(timeline).toEqual([
+    "Before compact",
+    expect.stringContaining("/compact"),
+    "After compact",
+  ]);
+  act(() => {
+    const frame = mocks.sessionStream.mock.calls[0][0].onFrame;
+    const event = {
+      ...entry,
+      type: "command.completed",
+      status: "done",
+      result: {
+        code: "ok",
+        detail: "Context compacted.",
+        data: {
+          compaction: {
+            removed_messages: 4,
+            retained_messages: 2,
+            boundary_message_id: "before",
+            summary_bytes: 120,
+            redacted: false,
+          },
+          memory: { write: "created" },
+        },
+      },
+    };
+    frame({ id: "1", event: event.type, data: JSON.stringify(event) });
+  });
+  expect(await screen.findByText("Context compacted.")).toBeTruthy();
+  expect(
+    screen.getByText(/4 messages summarized.*Saved to memory/),
+  ).toBeTruthy();
+  expect(screen.getByText("/compact", { exact: true }).closest("article")).toBe(
+    row,
+  );
+  expect(row?.textContent).toContain("Done");
+});
+
+it("renders help, search excerpts, and distinct command outcomes as literal text", async () => {
+  const get = mocks.get.getMockImplementation();
+  const outcome = (
+    invocation_id: string,
+    name: string,
+    status: string,
+    result: object,
+  ) => ({
+    invocation_id,
+    name,
+    status,
+    result,
+    session_id: "s1",
+    source: "system",
+    kind: "system",
+    created_at: "2026-12-05T12:00:00Z",
+  });
+  const history = [
+    outcome("hit", "search", "done", {
+      code: "ok",
+      detail: "Search results.",
+      data: {
+        hits: [
+          {
+            source: "memory",
+            id: "record",
+            scope: { kind: "project", binding_id: "p" },
+            text: "<b>literal excerpt</b>",
+            truncated: true,
+          },
+        ],
+      },
+    }),
+    outcome("empty", "search", "done", {
+      code: "empty",
+      detail: "No matches found.",
+      data: { hits: [] },
+    }),
+    outcome("unavailable", "search", "failed", {
+      code: "unavailable",
+      detail: "Memory search is unavailable.",
+    }),
+    outcome("failure", "search", "failed", {
+      code: "failed",
+      detail: "Memory search failed.",
+    }),
+    outcome("noop", "compact", "done", {
+      code: "noop",
+      detail: "No older context to summarize.",
+      data: {
+        compaction: null,
+        memory: { write: "skipped" },
+      },
+    }),
+    outcome("help", "help", "done", {
+      code: "ok",
+      detail: "Commands available.",
+      data: { commands: [templateReview] },
+    }),
+  ];
+  mocks.get.mockImplementation((path, options) =>
+    path.endsWith("/commands/invocations")
+      ? { data: { items: history, next_cursor: null } }
+      : get?.(path, options),
+  );
+  renderChat(commandConnection);
+  expect(await screen.findByText("<b>literal excerpt</b>")).toBeTruthy();
+  expect(screen.getByText("Memory · Project · Excerpt shortened")).toBeTruthy();
+  expect(screen.getByText("No matches found.")).toBeTruthy();
+  expect(
+    screen.getByText("Memory search is unavailable.").closest("article")
+      ?.textContent,
+  ).toContain("Failed");
+  expect(screen.getByText("Memory search failed.")).toBeTruthy();
+  expect(
+    screen.getByText("No older context to summarize.").closest("article")
+      ?.textContent,
+  ).toContain("Done");
+  expect(screen.getByText("/team/Review")).toBeTruthy();
+});
+
+it("renders template commands in place and discloses Unicode spans, defaults, and legacy prompts", async () => {
+  const get = mocks.get.getMockImplementation();
+  const command = {
+    invocation_id: "invocation",
+    name: "review",
+    source: "project",
+  };
+  const line = '/review  "café 😀"\nnext';
+  const seed = (id: string, text: string) => ({
+    ...example,
+    id,
+    role: "user",
+    content: [{ type: "text", text }],
+  });
+  mocks.get.mockImplementation((path, options) => {
+    if (path.endsWith("/messages"))
+      return {
+        data: {
+          items: [
+            {
+              ...seed("annotated", "🔎 café 😀\nnext <i>"),
+              command: {
+                ...command,
+                display: {
+                  command_line: line,
+                  argument_ranges: [{ start: 2, end: 8 }],
+                  default_positions: [],
+                },
+              },
+            },
+            {
+              ...seed("defaults", "Review from ."),
+              command: {
+                ...command,
+                name: "defaulted",
+                invocation_id: "defaulted",
+                display: {
+                  command_line: "/defaulted",
+                  argument_ranges: [],
+                  default_positions: [12, 12],
+                },
+              },
+            },
+            seed("legacy", "Legacy expansion"),
+            { ...seed("ordinary", "/literal") },
+          ],
+          next_cursor: null,
+        },
+      };
+    if (path.endsWith("/commands/invocations"))
+      return {
+        data: {
+          items: [
+            {
+              invocation_id: "legacy",
+              name: "old",
+              kind: "template",
+              source: "workspace",
+              user_message_id: "legacy",
+              turn_id: "old-turn",
+              session_id: "s1",
+              created_at: "2026-12-05T12:00:00Z",
+            },
+          ],
+          next_cursor: null,
+        },
+      };
+    return get?.(path, options);
+  });
+  renderChat(commandConnection);
+  await screen.findByText("/old");
+  const [first, second, legacy] = document.querySelectorAll(
+    ".transcript-template-command",
+  );
+  expect(document.querySelectorAll(".transcript article")).toHaveLength(4);
+  expect(first.querySelector(".transcript-command-line")?.textContent).toBe(
+    line,
+  );
+  expect(first.querySelector(".transcript-command-source")?.textContent).toBe(
+    "Project",
+  );
+  expect(first.querySelector(".transcript-command-prompt")?.textContent).toBe(
+    "🔎 café 😀\nnext <i>",
+  );
+  expect(first.hasAttribute("open")).toBe(false);
+  const user = userEvent.setup();
+  const summary = first.querySelector("summary");
+  if (!summary) throw new Error("Missing template disclosure");
+  await user.click(summary);
+  expect(first.hasAttribute("open")).toBe(true);
+  expect(
+    first.querySelector(".transcript-command-prompt strong")?.textContent,
+  ).toBe("café 😀");
+  expect(first.querySelector(".transcript-command-prompt i")).toBeNull();
+  expect(second.querySelector(".transcript-command-prompt")?.textContent).toBe(
+    "Review from <default><default>.",
+  );
+  expect(legacy.querySelector(".transcript-command-prompt strong")).toBeNull();
+  expect(legacy.querySelector(".transcript-command-prompt")?.textContent).toBe(
+    "Legacy expansion",
+  );
+  expect(legacy.querySelector(".transcript-command-source")?.textContent).toBe(
+    "Workspace",
+  );
+  expect(
+    screen
+      .getByText("/literal")
+      .closest("article")
+      ?.hasAttribute("data-command-kind"),
+  ).toBe(false);
 });
 
 it("resolves a deep-linked session's current project name by stored project ID", async () => {

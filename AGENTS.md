@@ -326,6 +326,10 @@ Rules for changing the API contract:
   stop the service and restore the verified `<database>.bak-21` with matching version 21 code.
   The restore discards later session writes and leaves writes and save receipts in the separate
   memory database in place.
+- Session schema version 23 adds template command display metadata to the invocation linked to
+  its user message. Authorized message history includes the original command line and display
+  annotations when available. To roll back, stop the service and restore the verified
+  `<database>.bak-22` with matching version 22 code. The restore discards later session writes.
 - Workspace tools: with a valid `[workspace] root`, tool-capable regular turns receive `pwd` plus
   `cd`, `ls`, `grep`, `read`, and `cat`. Each turn starts in its stored project's available directory
   when it resolves inside the configured tool root, otherwise at the root. Relative paths resolve
@@ -693,7 +697,7 @@ Product code never imports `devtools` or `xtask`.
   `api/openapi.yaml`; never edit them by hand. Fix contract gaps in `api/` first.
 - `just web-install`, `web-gen`, `web-gen-check`, `web-dev`, `web-build`, `web-test`,
   `web-lint`, `web-e2e` and `web-shots` are the web workflow entry points.
-- `just web-shots` writes deterministic review screenshots (conversation, empty chat, System with
+- `just web-shots` writes deterministic review screenshots (conversation, chat commands, empty chat, System with
   its configuration snapshot, the Backends list, a selected backend, the Integrations catalog and a
   selected integration, narrow viewport, Skills management, Agent selection and current attached
   Skill bodies across blue, brown and sand palettes in both themes) to the

@@ -17,7 +17,7 @@ test("answers and dismisses structured questions from the session list", async (
   // Open the session from the list and ask the structured question.
   await page.getByRole("link", { name: /Untitled/ }).click();
   const composer = page.getByLabel("Message", { exact: true });
-  await composer.fill("/ask-user");
+  await composer.fill("//ask-user");
   await page.keyboard.press("Enter");
 
   // One inline card identifies the questions and their options.
@@ -73,7 +73,7 @@ test("answers and dismisses structured questions from the session list", async (
   );
 
   // Dismissal case: the request resolves declined and stays in history.
-  await page.getByLabel("Message", { exact: true }).fill("/ask-user");
+  await page.getByLabel("Message", { exact: true }).fill("//ask-user");
   await page.keyboard.press("Enter");
   await expect(form).toHaveCount(1);
   await page.getByRole("button", { name: "Dismiss" }).click();

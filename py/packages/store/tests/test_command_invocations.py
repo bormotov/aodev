@@ -7,7 +7,15 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from aodev_core.change_plans import PendingChangePlan
 from aodev_core.command_history import CommandEvent, CommandInvocation, CommandResult
-from aodev_core.domain import AgentConfig, CommandProvenance, TextPart, Turn, UserMessage
+from aodev_core.domain import (
+    AgentConfig,
+    CommandArgumentRange,
+    CommandDisplay,
+    CommandProvenance,
+    TextPart,
+    Turn,
+    UserMessage,
+)
 from aodev_core.errors import SessionNotFound, StorageError
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from aodev_store import sqlite as sqlite_store
@@ -33,7 +41,8 @@ async def test_template_admission_commits_or_rolls_back_as_a_unit(tmp_path, dura
     assert (await store.list_command_invocations(session.id, 5)).items == (prior,)
     assert len(await store.list_session_feed_events(session.id, "viewer", after=0)) == 1
 
-    command = CommandProvenance("invoked", "review", "project")
+    display = CommandDisplay("/review  content", (CommandArgumentRange(9, 16),), ())
+    command = CommandProvenance("invoked", "review", "project", display)
     await store.admit_turn(turn, UserMessage("message", content, command=command), expected_count=0)
     if durable:
         await store.aclose()
@@ -47,6 +56,37 @@ async def test_template_admission_commits_or_rolls_back_as_a_unit(tmp_path, dura
         turn.id,
         message.id,
     )
+    await store.finish_turn(turn.id, status="finished")
+    await store.delete(session.id)
+    with pytest.raises(SessionNotFound):
+        await store.list_messages(session.id, 5)
+    if durable:
+        await store.aclose()
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("SELECT display_json FROM command_invocations").fetchall() == []
+
+
+async def test_upgrade_from_22_preserves_template_provenance_without_display(tmp_path):
+    path = tmp_path / "session.db"
+    store = SqliteSessionStore(path)
+    session = await store.create(AgentConfig("agent", "Agent"))
+    turn = Turn("turn", session.id, "running", input_message_id="message", started_at=STAMP)
+    command = CommandProvenance("invoked", "review", "project")
+    message = UserMessage("message", (TextPart("Expanded content"),), command=command)
+    await store.admit_turn(turn, message, expected_count=0)
+    await store.aclose()
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("ALTER TABLE command_invocations DROP COLUMN display_json")
+        db.execute("PRAGMA user_version = 22")
+        db.commit()
+
+    upgraded = SqliteSessionStore(path)
+    assert (await upgraded.list_messages(session.id, 5)).items[0].command == command
+    assert await upgraded.schema_version() == 23
+    await upgraded.aclose()
+    with closing(sqlite3.connect(f"{path}.bak-22")) as backup:
+        assert backup.execute("PRAGMA user_version").fetchone() == (22,)
+        assert backup.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 
 @pytest.mark.parametrize("durable", [False, True])

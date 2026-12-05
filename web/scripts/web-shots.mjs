@@ -96,6 +96,104 @@ const emptySession = {
   updated_at: T("2026-01-15T10:00:00Z"),
   message_count: 0,
 };
+const commandSession = {
+  ...convSession,
+  id: "sess-commands",
+  title: "Review the API client",
+  message_count: 2,
+};
+const commandMessages = {
+  items: [
+    {
+      id: "command-message",
+      role: "user",
+      content: [
+        { type: "text", text: "Review client.ts for retries and timeouts." },
+      ],
+      created_at: T("2026-01-15T09:00:05Z"),
+      command: {
+        invocation_id: "template",
+        name: "team/review",
+        source: "workspace",
+        display: {
+          command_line: '/team/review client.ts "retries and timeouts"',
+          argument_ranges: [
+            { start: 7, end: 16 },
+            { start: 21, end: 41 },
+          ],
+          default_positions: [],
+        },
+      },
+    },
+    {
+      id: "command-answer",
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: "The connection timeout is separate from the retry delay.",
+        },
+      ],
+      created_at: T("2026-01-15T09:00:10Z"),
+    },
+  ],
+  next_cursor: null,
+};
+const commandCatalog = {
+  items: [
+    {
+      name: "compact",
+      kind: "system",
+      source: "system",
+      description: "Reduce the active session context.",
+      argument_hint: null,
+    },
+    {
+      name: "search",
+      kind: "system",
+      source: "system",
+      description: "Search saved memory.",
+      argument_hint: "<query>",
+    },
+    {
+      name: "team/review",
+      kind: "template",
+      source: "workspace",
+      description: "Review a file for a specific concern.",
+      argument_hint: "[$1] [$2 ...]",
+    },
+  ],
+  next_cursor: null,
+};
+const commandHistory = {
+  items: [
+    {
+      session_id: commandSession.id,
+      invocation_id: "search",
+      created_at: T("2026-01-15T09:00:00Z"),
+      name: "search",
+      kind: "system",
+      source: "system",
+      status: "done",
+      result: {
+        code: "ok",
+        detail: "Search results.",
+        data: {
+          hits: [
+            {
+              id: "retry-notes",
+              source: "memory",
+              scope: { kind: "project", binding_id: "project-client" },
+              text: "Retry only after a transient network failure.",
+              truncated: false,
+            },
+          ],
+        },
+      },
+    },
+  ],
+  next_cursor: null,
+};
 const sessions = { items: [convSession, emptySession], next_cursor: null };
 const affectedSessions = {
   items: [
@@ -308,6 +406,11 @@ function fixtures(url) {
   if (path === "/v1/agents") return { items: [agent], next_cursor: null };
   if (path === "/v1/sessions")
     return url.searchParams.has("agent_id") ? affectedSessions : sessions;
+  if (path === "/v1/sessions/sess-commands") return commandSession;
+  if (path === "/v1/sessions/sess-commands/messages") return commandMessages;
+  if (path === "/v1/sessions/sess-commands/commands") return commandCatalog;
+  if (path === "/v1/sessions/sess-commands/commands/invocations")
+    return commandHistory;
   const msg = path.match(/^\/v1\/sessions\/([^/]+)\/messages$/);
   if (msg) return msg[1] === "sess-conv" ? convMessages : emptyMessages;
   const one = path.match(/^\/v1\/sessions\/([^/]+)$/);
@@ -363,6 +466,12 @@ const SUBJECTS = [
   {
     name: "empty-chat",
     hash: "#/sessions/sess-empty",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "chat-commands",
+    hash: "#/sessions/sess-commands",
+    action: "show-commands",
     viewport: { width: 1280, height: 800 },
   },
   { name: "system", hash: "#/system", viewport: { width: 1280, height: 800 } },
@@ -468,6 +577,11 @@ async function main() {
   const browser = await chromium.launch();
   try {
     for (const subject of SUBJECTS) {
+      info.capabilities = info.capabilities.filter(
+        (capability) => capability !== "session-commands",
+      );
+      if (subject.action === "show-commands")
+        info.capabilities.push("session-commands");
       info.active_workspace_id =
         subject.workspaceId === undefined
           ? "workspace-main"
@@ -515,9 +629,18 @@ async function main() {
           } else if (subject.action === "create-agent") {
             await page.getByRole("button", { name: "Create agent" }).click();
           } else if (subject.action === "edit-agent") {
-            await page.getByRole("button", { name: "Edit" }).click();
+            await page.getByRole("heading", { name: "Edit agent" }).waitFor();
             await page.getByText("Earlier: 3 chats").waitFor();
             await page.evaluate(() => window.scrollTo(0, 0));
+          } else if (subject.action === "show-commands") {
+            await page.locator(".transcript-template-command summary").click();
+            await page
+              .getByText("Retry only after a transient network failure.")
+              .waitFor();
+            await page.getByRole("textbox", { name: "Message" }).fill("/");
+            await page
+              .getByRole("listbox", { name: "Session commands" })
+              .waitFor();
           } else if (subject.action === "open-session-skills") {
             await page
               .getByRole("heading", { name: convSession.title })

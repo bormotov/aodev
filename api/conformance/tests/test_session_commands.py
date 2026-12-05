@@ -1,5 +1,6 @@
 """Black-box contract for the optional session-commands capability."""
 
+import os
 from collections.abc import Iterator
 
 import httpx
@@ -45,6 +46,56 @@ def session_path(command_api: httpx.Client) -> Iterator[str]:
 
 def v2_turns(client: httpx.Client, path: str) -> str:
     return str(client.base_url).removesuffix("/").removesuffix("/v1") + f"/v2/{path}/turns"
+
+
+@pytest.mark.parametrize("shorthand", [True, False])
+def test_template_display_metadata(command_api, session_path, shorthand):
+    # Configure a session-visible template whose body is "🔎 $1 / $2 / $1".
+    name = os.getenv("CONFORMANCE_COMMAND_TEMPLATE")
+    if not name:
+        pytest.skip("requires CONFORMANCE_COMMAND_TEMPLATE")
+    arguments = '"café noir" 😀'
+    expected_line = f"/{name}{'  ' if shorthand else ' '}{arguments}"
+    if shorthand:
+        url = v2_turns(command_api, session_path)
+        body = {"text": expected_line}
+    else:
+        url = f"{session_path}/commands"
+        body = {"name": name, "arguments": arguments}
+    with open_events(command_api, f"{session_path}/events") as events:
+        receipt = assert_json(command_api.post(url, json=body), 202, "command_receipt")
+        kind, _, event = next(events)
+    turn = receipt["turn"]
+    assert receipt["kind"] == "template"
+    assert kind == "command.invoked"
+    validator("session_event").validate(event)
+    assert event["invocation_id"] == receipt["invocation_id"]
+    assert event["user_message_id"] == turn["user_message_id"]
+    history = assert_json(
+        command_api.get(f"{session_path}/commands/invocations"), 200, "command_invocation_page"
+    )["items"]
+    assert len(history) == 1
+    assert history[0]["invocation_id"] == receipt["invocation_id"]
+    for projection in (event, history[0], receipt, turn):
+        assert {"arguments", "command_line", "display", "command"}.isdisjoint(projection)
+    messages = command_api.get(f"{session_path}/messages").raise_for_status().json()["items"]
+    user = next(message for message in messages if message["id"] == turn["user_message_id"])
+    validator("message").validate(user)
+    assert user["content"] == [{"type": "text", "text": "🔎 café noir / 😀 / café noir"}]
+    assert user["command"] == {
+        "invocation_id": receipt["invocation_id"],
+        "name": name,
+        "source": receipt["source"],
+        "display": {
+            "command_line": expected_line,
+            "argument_ranges": [
+                {"start": 2, "end": 11},
+                {"start": 14, "end": 15},
+                {"start": 18, "end": 27},
+            ],
+            "default_positions": [],
+        },
+    }
 
 
 def test_catalog_matches_help_and_history(command_api, session_path):
@@ -130,6 +181,19 @@ def test_rejections_match(command_api, session_path, text, body, status, code):
     assert command_api.get(f"{session_path}/messages").raise_for_status().json()["items"] == []
 
 
+def test_v2_commands_reject_turn_overrides(command_api, session_path):
+    assert_problem(
+        command_api.post(
+            v2_turns(command_api, session_path),
+            json={"text": "/help", "overrides": {"max_steps": 1}},
+        ),
+        400,
+        "validation_error",
+    )
+    history = command_api.get(f"{session_path}/commands/invocations").raise_for_status()
+    assert history.json()["items"] == []
+
+
 @pytest.mark.parametrize(
     ("body", "literal"),
     [
@@ -164,6 +228,14 @@ def test_compact_rejects_busy_session_with_active_turn(command_api, session_path
             "session_busy",
         )
         assert problem["active_turn_id"] == turn["id"]
+        if name := os.getenv("CONFORMANCE_COMMAND_TEMPLATE"):
+            structured = command_api.post(f"{session_path}/commands", json={"name": name})
+            shorthand = command_api.post(
+                v2_turns(command_api, session_path), json={"text": f"/{name}"}
+            )
+            for response in (structured, shorthand):
+                problem = assert_problem(response, 409, "session_busy")
+                assert problem["active_turn_id"] == turn["id"]
         history = command_api.get(f"{session_path}/commands/invocations").raise_for_status()
         assert history.json()["items"] == []
     finally:

@@ -25,6 +25,44 @@
         "global",
         "built-in"
       ]
+    },
+    "display": {
+      "type": "object",
+      "description": "Optional template presentation metadata returned only by listMessages.",
+      "required": ["command_line", "argument_ranges", "default_positions"],
+      "properties": {
+        "command_line": {
+          "type": "string",
+          "description": "Exact submitted slash text, or its equivalent for structured invocation."
+        },
+        "argument_ranges": {
+          "type": "array",
+          "description": "Inserted arguments in expansion order, indexed by Unicode code point.",
+          "items": {
+            "type": "object",
+            "required": ["start", "end"],
+            "properties": {
+              "start": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Inclusive offset in the stored expansion."
+              },
+              "end": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Exclusive offset in the stored expansion."
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "default_positions": {
+          "type": "array",
+          "description": "Unicode code-point offsets for default markers when called without arguments.",
+          "items": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

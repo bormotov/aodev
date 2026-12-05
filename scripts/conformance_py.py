@@ -451,6 +451,15 @@ def _serve_authenticated() -> None:
         data_dir = temporary_data.name
     else:
         Path(data_dir).mkdir(parents=True, exist_ok=True)
+    commands_data_dir = None
+    if os.environ.get("AODEV_E2E_COMMANDS") == "1":
+        commands_data_dir = Path(data_dir)
+        template = commands_data_dir / ".opencode" / "commands" / "team" / "review.md"
+        template.parent.mkdir(parents=True, exist_ok=True)
+        template.write_text(
+            "---\ndescription: Review files and concerns.\n---\n🔎 $1 / $2 / $1\n",
+            encoding="utf-8",
+        )
     store = SqliteSessionStore(Path(data_dir) / "conformance.db")
     memory = (
         SqliteMemoryStore(Path(data_dir) / "memory.db")
@@ -559,6 +568,7 @@ def _serve_authenticated() -> None:
         system_config=system_config,
         system_config_sources=system_config_sources,
         managed_config_store=managed_config_store,
+        data_dir=commands_data_dir,
         clock=SystemClock(),
         ids=Uuid4IdGenerator(),
     )

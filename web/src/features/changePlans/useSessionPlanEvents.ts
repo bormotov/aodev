@@ -11,18 +11,21 @@ import {
   supportsChangePlanReview,
 } from "./queries";
 
-type SessionEvent = components["schemas"]["SessionEvent"];
+type PlanEvent = Extract<
+  components["schemas"]["SessionEvent"],
+  { plan_id: string }
+>;
 
 const transitionStatus = {
   "change_plan.submitted": "pending_review",
   "change_plan.applied": "applied",
   "change_plan.declined": "declined",
-} satisfies Record<SessionEvent["type"], SessionEvent["status"]>;
+} satisfies Record<PlanEvent["type"], PlanEvent["status"]>;
 
 function planFromEvent(frame: SSEFrame, sessionId: string) {
   if (!Object.hasOwn(transitionStatus, frame.event)) return undefined;
   try {
-    const event: Partial<SessionEvent> | null = JSON.parse(frame.data);
+    const event: Partial<PlanEvent> | null = JSON.parse(frame.data);
     if (
       event?.type === frame.event &&
       event.status === transitionStatus[event.type] &&

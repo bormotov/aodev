@@ -165,8 +165,71 @@ samp {
 a {
   color: var(--accent);
 }
+.command-icon {
+  color: var(--accent);
+  vertical-align: middle;
+}
 .transcript article {
   color: var(--chat-ink);
+}
+.transcript-command {
+  font-size: var(--text-ui);
+}
+.transcript-command-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  overflow-wrap: anywhere;
+}
+.transcript-command-heading .command-icon {
+  flex: none;
+  align-self: center;
+  color: var(--chat-muted);
+}
+.transcript-command-source,
+.transcript-command-status {
+  color: var(--chat-muted);
+  font-size: var(--text-secondary);
+}
+.transcript-command-status[data-status="failed"] {
+  font-weight: var(--weight-title);
+}
+.transcript-command-result {
+  padding-inline-start: calc(16px + var(--space-2));
+  overflow-wrap: anywhere;
+}
+.transcript-command-result p,
+.transcript-command-result ul {
+  margin: var(--space-1) 0;
+}
+.transcript-command-result ul {
+  padding-inline-start: var(--space-5);
+}
+.transcript-command-result p {
+  white-space: pre-wrap;
+}
+.transcript-template-command summary {
+  flex-wrap: nowrap;
+  align-items: center;
+  font-size: var(--text-ui);
+}
+.transcript-command-line {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.transcript-command-prompt {
+  margin-top: var(--space-2);
+  padding-inline-start: calc(16px + var(--space-2));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.transcript-command-default {
+  margin-inline: 0.15em;
+  color: var(--chat-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-secondary);
 }
 .transcript a {
   color: var(--chat-link);
@@ -966,6 +1029,9 @@ details[open] > .transcript-disclosure > .transcript-activity-icon:only-child {
   flex: none;
   transition: transform 0.2s ease;
 }
+.transcript-template-command .transcript-chevron {
+  margin-inline-start: auto;
+}
 details[open] > .transcript-disclosure .transcript-chevron {
   transform: rotate(90deg);
 }
@@ -1160,9 +1226,59 @@ details[open] > .transcript-disclosure .transcript-chevron {
   gap: 0.5rem;
 }
 .composer-input {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 0.35rem;
+}
+.command-picker {
+  position: absolute;
+  z-index: 10;
+  inset-inline: 0;
+  bottom: calc(100% + 0.35rem);
+  max-height: min(18rem, 45vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--ink);
+}
+.command-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 0.55rem;
+  row-gap: 0.15rem;
+  padding: 0.4rem 0.55rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.command-option[aria-selected="true"],
+.command-option:hover {
+  background: var(--selected-bg);
+}
+.command-option-name {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  overflow-wrap: anywhere;
+}
+.command-option-name span,
+.command-option-source,
+.command-option-description,
+.command-picker-status {
+  color: var(--muted);
+  font-size: var(--text-secondary);
+}
+.command-option-description {
+  grid-column: 2 / -1;
+  overflow-wrap: anywhere;
+}
+.command-picker-status {
+  display: block;
+  padding: 0.45rem 0.55rem;
 }
 .composer textarea {
   flex: 1;
