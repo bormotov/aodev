@@ -14,6 +14,7 @@ from aodev_core.authors import client_executor_author
 from aodev_core.domain import ToolCall
 from aodev_core.tools import tool_failure_result
 from aodev_server import workspace as workspace_module
+from aodev_server.filesystem_names import FilesystemNameError
 from aodev_server.tools import ToolArgumentError
 from aodev_server.workspace import (
     CdTool,
@@ -228,8 +229,64 @@ async def test_exec_invalid_cwd_fails_before_launch(tmp_path: Path, monkeypatch)
     for cwd, error_type in invalid_cwds:
         with pytest.raises(error_type):
             await invoke(tool, command="echo x", cwd=cwd)
-
     assert not launched
+
+
+@pytest.mark.parametrize("tool_type", [ExecTool, ShellTool])
+async def test_explicit_cwd_name_and_full_path_fail_before_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool_type
+) -> None:
+    async def unexpected_launch(*args, **kwargs):
+        raise AssertionError("invalid cwd reached subprocess launch")
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "subprocess_exec", unexpected_launch)
+    workspace = Workspace(tmp_path)
+    tool = tool_type(workspace)
+    with pytest.raises(FilesystemNameError, match="Invalid directory name in cwd: NUL"):
+        await invoke(tool, command="echo x", cwd="invalid\0dir")
+
+    (tmp_path / "sub").mkdir()
+    launch_path = workspace.root / "sub"
+    limit = len(os.fsencode(launch_path))
+
+    def pathconf(path: str, setting: str) -> int:
+        assert path == os.sep
+        assert setting == "PC_PATH_MAX"
+        return limit
+
+    monkeypatch.setattr(os, "pathconf", pathconf)
+    with pytest.raises(FilesystemNameError, match=f"Invalid path in cwd.*{limit} bytes"):
+        await invoke(tool, command="echo x", cwd="sub")
+
+
+@pytest.mark.parametrize("tool_type", [ExecTool, ShellTool])
+async def test_native_cwd_length_failure_retains_cwd_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool_type
+) -> None:
+    (tmp_path / "sub").mkdir()
+    tool = tool_type(Workspace(tmp_path))
+
+    async def failed_launch(*args, **kwargs):
+        raise OSError(errno.ENAMETOOLONG, "native detail", kwargs["cwd"])
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "subprocess_exec", failed_launch)
+    with pytest.raises(FilesystemNameError, match="Invalid path in cwd") as captured:
+        await invoke(tool, command="echo x", cwd="sub")
+
+    assert str(tmp_path) not in str(captured.value)
+
+
+async def test_native_executable_length_failure_is_not_attributed_to_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, tool = build(tmp_path)
+
+    async def failed_launch(_protocol, *args, **kwargs):
+        raise OSError(errno.ENAMETOOLONG, "native detail", args[0])
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "subprocess_exec", failed_launch)
+    with pytest.raises(ExecError):
+        await invoke(tool, command="some-program", cwd=".")
 
 
 # -- 1.2: subprocess lifecycle and result serialization ---------------------

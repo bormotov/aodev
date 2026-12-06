@@ -335,6 +335,9 @@ Rules for changing the API contract:
   when it resolves inside the configured tool root, otherwise at the root. Relative paths resolve
   from that turn-local directory; successful `cd` affects later calls in that turn only. `pwd`
   returns its absolute path. The conformance profile and tool mode `none` omit these tools.
+  Workspace path arguments use filesystem-reported name limits and identify invalid names without
+  echoing the supplied value. File mutations check names before content validation or directory
+  creation. Explicit execution directories also check the full path used at launch.
 - Change plan storage: session schema version 19 adds lifecycle state, reviewer-scoped
   review queries and durable session notifications for submission, application and decline.
   The migration derives state from existing approval and item records. To roll back, stop the

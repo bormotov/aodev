@@ -549,3 +549,108 @@ async def test_require_valid_submission_passes_when_valid() -> None:
         workspace_roots={"ws": Path("/host/workspaces/ws")},
     )
     await require_valid_submission(plan, context)
+
+
+async def test_workspace_directory_with_valid_multilevel_path_passes() -> None:
+    plan = _item({"kind": "workspace", "key": "W", "name": "W", "directory": "teams/team"})
+    context = _context(
+        agent=_agent(workspace_id=None),
+        global_proposer_ids=frozenset({"Agent"}),
+    )
+    assert await validate_submission(plan, context) == ()
+
+
+async def test_project_directory_with_valid_path_passes() -> None:
+    ws = _workspace("ws", "ws", Path("/host/workspaces"))
+    plan = _item(
+        {
+            "kind": "project",
+            "key": "P",
+            "name": "P",
+            "workspace": {"kind": "existing", "id": "ws"},
+            "directory": "projects/demo",
+        }
+    )
+    context = _context(
+        agent=_agent(workspace_id="ws"),
+        workspace_id="ws",
+        registered_workspaces=(ws,),
+        workspace_roots={"ws": Path("/host/workspaces/ws")},
+    )
+    assert await validate_submission(plan, context) == ()
+
+
+async def test_workspace_directory_overlong_component_is_rejected(tmp_path: Path) -> None:
+    parent = tmp_path / "workspaces"
+    parent.mkdir()
+    plan = _item({"kind": "workspace", "key": "W", "name": "W", "directory": "a" * 300})
+    context = _context(
+        agent=_agent(workspace_id=None),
+        global_proposer_ids=frozenset({"Agent"}),
+        workspace_parent=parent,
+    )
+    diagnostics = await validate_submission(plan, context)
+    assert any(d.code == "directory_name_too_long" for d in diagnostics)
+
+
+async def test_workspace_directory_at_limit_passes(tmp_path: Path) -> None:
+    parent = tmp_path / "workspaces"
+    parent.mkdir()
+    plan = _item({"kind": "workspace", "key": "W", "name": "W", "directory": "a" * 255})
+    context = _context(
+        agent=_agent(workspace_id=None),
+        global_proposer_ids=frozenset({"Agent"}),
+        workspace_parent=parent,
+    )
+    assert await validate_submission(plan, context) == ()
+
+
+async def test_project_directory_overlong_component_is_rejected(tmp_path: Path) -> None:
+    parent = tmp_path / "workspaces"
+    parent.mkdir()
+    ws_dir = parent / "ws"
+    ws_dir.mkdir()
+    ws = _workspace("ws", "ws", str(parent))
+    plan = _item(
+        {
+            "kind": "project",
+            "key": "P",
+            "name": "P",
+            "workspace": {"kind": "existing", "id": "ws"},
+            "directory": "a" * 300,
+        }
+    )
+    context = _context(
+        agent=_agent(workspace_id="ws"),
+        workspace_id="ws",
+        registered_workspaces=(ws,),
+        workspace_roots={"ws": ws_dir},
+        workspace_parent=parent,
+    )
+    diagnostics = await validate_submission(plan, context)
+    assert any(d.code == "directory_name_too_long" for d in diagnostics)
+
+
+async def test_project_directory_at_limit_passes(tmp_path: Path) -> None:
+    parent = tmp_path / "workspaces"
+    parent.mkdir()
+    ws_dir = parent / "ws"
+    ws_dir.mkdir()
+    ws = _workspace("ws", "ws", str(parent))
+    plan = _item(
+        {
+            "kind": "project",
+            "key": "P",
+            "name": "P",
+            "workspace": {"kind": "existing", "id": "ws"},
+            "directory": "a" * 255,
+        }
+    )
+    context = _context(
+        agent=_agent(workspace_id="ws"),
+        workspace_id="ws",
+        registered_workspaces=(ws,),
+        workspace_roots={"ws": ws_dir},
+        workspace_parent=parent,
+    )
+    assert await validate_submission(plan, context) == ()

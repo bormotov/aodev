@@ -34,6 +34,13 @@ from aodev_core.domain import ToolCall, ToolResult, ToolSpec
 from aodev_core.error_reporting import report_server_error, safe_diagnostic
 from aodev_core.errors import ToolExecutionError
 
+from aodev_server.filesystem_names import (
+    NameTarget,
+    PathField,
+    classify_name_error,
+    validate_full_path,
+    validate_name,
+)
 from aodev_server.tools import ToolArgumentError, checked_arguments
 
 MAX_READ_BYTES = 8 * 1024 * 1024
@@ -131,7 +138,7 @@ def _components(path: object) -> list[str]:
     if path.startswith("/"):
         raise ToolArgumentError(
             "Use a path relative to the workspace.",
-            detail=f"absolute paths are not allowed: {path}",
+            detail="absolute paths are not allowed",
         )
     return [part for part in path.split("/") if part not in ("", ".")]
 
@@ -153,6 +160,18 @@ def _open_error(parent_fd: int, part: str, path: str, exc: OSError) -> Workspace
     return _fs_error(path, exc)
 
 
+def _raise_name_error(
+    exc: OSError,
+    *,
+    field: PathField,
+    target: NameTarget,
+) -> None:
+    error = classify_name_error(exc, field=field, target=target)
+    if error is not None:
+        report_server_error("workspace", "filesystem", error=error, diagnostic=error.explanation)
+        raise error from None
+
+
 def _fstat_kind(fd: int, rel: str) -> str:
     try:
         info = os.fstat(fd)
@@ -171,6 +190,7 @@ def _walk(
     path: str,
     *,
     final: Literal["dir", "file", "any"],
+    field: PathField = "path",
 ) -> tuple[int, tuple[str, ...]]:
     """Open ``path`` from the root, returning its descriptor and components.
 
@@ -198,9 +218,12 @@ def _walk(
                 logical.pop()
             else:
                 flags = _FILE_FLAGS if last and final != "dir" else _DIR_FLAGS
+                target = "directory name" if flags == _DIR_FLAGS else "filename"
+                validate_name(part, fd, field=field, target=target)
                 try:
                     next_fd = os.open(part, flags, dir_fd=fd)
                 except OSError as exc:
+                    _raise_name_error(exc, field=field, target=target)
                     raise _open_error(fd, part, path, exc) from None
                 logical.append(part)
             os.close(fd)
@@ -220,7 +243,7 @@ def _open_parent(
     cwd: tuple[str, ...],
     path: str,
     *,
-    create_parents: bool = False,
+    parents: Literal["existing", "create", "preflight"] = "existing",
 ) -> tuple[int, str, tuple[str, ...]]:
     """Open the directory that holds the target and return the leaf's name.
 
@@ -230,11 +253,10 @@ def _open_parent(
     symlink following disabled, and ``..`` walks the validated ancestry, so a
     link can never redirect the lookup. The caller owns the returned descriptor.
 
-    With ``create_parents`` a missing directory component is created relative to
-    the already-open parent descriptor and then opened with the same no-follow
-    flags, so a concurrently created file or symlink still fails. Directories
-    created earlier in the traversal remain if a later component fails, matching
-    recursive directory creation semantics.
+    In create mode, missing directories are created relative to their parent and
+    opened with the same no-follow flags. In preflight mode, the returned
+    descriptor may be the nearest existing ancestor. Names below that ancestor
+    are checked provisionally against its limits, without creating directories.
     """
 
     path_parts = _components(path)
@@ -245,6 +267,7 @@ def _open_parent(
         raise WorkspaceError("path escapes the workspace root")
     parts = [*cwd, *path_parts]
     logical: list[str] = []
+    missing_depth = 0
     try:
         fd = os.open(root, _DIR_FLAGS)
     except OSError as exc:
@@ -254,17 +277,30 @@ def _open_parent(
             if part == "..":
                 if not logical:
                     raise WorkspaceError("path escapes the workspace root")
+                logical.pop()
+                if missing_depth:
+                    missing_depth -= 1
+                    continue
                 try:
                     next_fd = os.open("..", _DIR_FLAGS, dir_fd=fd)
                 except OSError as exc:
                     raise _fs_error(path, exc) from None
-                logical.pop()
             else:
+                validate_name(part, fd, field="path", target="directory name")
+                if missing_depth:
+                    logical.append(part)
+                    missing_depth += 1
+                    continue
                 try:
                     next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
                 except OSError as exc:
-                    if not (create_parents and exc.errno == errno.ENOENT):
+                    if exc.errno != errno.ENOENT or parents == "existing":
+                        _raise_name_error(exc, field="path", target="directory name")
                         raise _open_error(fd, part, path, exc) from None
+                    if parents == "preflight":
+                        logical.append(part)
+                        missing_depth = 1
+                        continue
                     try:
                         os.mkdir(part, dir_fd=fd)
                     except FileExistsError:
@@ -272,14 +308,17 @@ def _open_parent(
                         # open below still refuses a symlink or non-directory.
                         pass
                     except OSError as mkdir_exc:
+                        _raise_name_error(mkdir_exc, field="path", target="directory name")
                         raise _open_error(fd, part, path, mkdir_exc) from None
                     try:
                         next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
                     except OSError as retry_exc:
+                        _raise_name_error(retry_exc, field="path", target="directory name")
                         raise _open_error(fd, part, path, retry_exc) from None
                 logical.append(part)
             os.close(fd)
             fd = next_fd
+        validate_name(leaf, fd, field="path", target="filename")
     except BaseException:
         _close(fd)
         raise
@@ -600,6 +639,7 @@ def _require_unchanged(parent_fd: int, leaf: str, before: os.stat_result, rel: s
     try:
         current = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
     except OSError as exc:
+        _raise_name_error(exc, field="path", target="filename")
         raise _fs_error(rel, exc) from None
     if (current.st_dev, current.st_ino) != (before.st_dev, before.st_ino):
         raise WorkspaceError("file was replaced during the edit", path=rel)
@@ -623,14 +663,17 @@ class Workspace:
                 # Projects can become unavailable or ineligible between turns.
                 self._cwd = ()
 
+    def check_mutation_path(self, path: str) -> None:
+        """Check name constraints before inspecting content or creating directories."""
+        fd, _, _ = _open_parent(self._root, self._cwd, path, parents="preflight")
+        _close(fd)
+
     def create_file(self, path: str, text: str, cancelled: threading.Event | None = None) -> str:
         encoded = _encode_text(text, "create")
         if len(encoded) > MAX_EDIT_BYTES:
             raise WorkspaceError(f"result exceeds the file limit of {MAX_EDIT_BYTES} bytes")
         with _edit_lock(self._root):
-            parent_fd, leaf, logical = _open_parent(
-                self._root, self._cwd, path, create_parents=True
-            )
+            parent_fd, leaf, logical = _open_parent(self._root, self._cwd, path, parents="create")
             rel = _relative((*logical, leaf))
             try:
                 self._publish_new_file(parent_fd, leaf, encoded, rel, cancelled, "create")
@@ -649,9 +692,7 @@ class Workspace:
                 f"text exceeds the file limit of {MAX_EDIT_BYTES} bytes", path=path
             )
         with _edit_lock(self._root):
-            parent_fd, leaf, logical = _open_parent(
-                self._root, self._cwd, path, create_parents=True
-            )
+            parent_fd, leaf, logical = _open_parent(self._root, self._cwd, path, parents="create")
             rel = _relative((*logical, leaf))
             try:
                 try:
@@ -665,6 +706,7 @@ class Workspace:
                         except OSError as publish_error:
                             raise _fs_error(rel, publish_error) from None
                         return _fit_output(f"wrote {rel}")
+                    _raise_name_error(exc, field="path", target="filename")
                     raise _open_error(parent_fd, leaf, rel, exc) from None
                 try:
                     if _fstat_kind(fd, rel) != "file":
@@ -711,7 +753,14 @@ class Workspace:
             fd = None
             if cancelled is not None and cancelled.is_set():
                 raise WorkspaceError(f"{operation} was cancelled before commit", path=rel)
-            os.link(temp, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
+            validate_name(leaf, parent_fd, field="path", target="filename")
+            try:
+                os.link(
+                    temp, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False
+                )
+            except OSError as exc:
+                _raise_name_error(exc, field="path", target="filename")
+                raise
         except BaseException:
             if fd is not None:
                 _close(fd)
@@ -851,6 +900,7 @@ class Workspace:
             try:
                 leaf_fd = os.open(leaf, _LEAF_WRITE_FLAGS, dir_fd=parent_fd)
             except OSError as exc:
+                _raise_name_error(exc, field="path", target="filename")
                 raise _open_error(parent_fd, leaf, path, exc) from None
             try:
                 if _fstat_kind(leaf_fd, rel) != "file":
@@ -905,10 +955,15 @@ class Workspace:
             os.fsync(temp_fd)
             os.close(temp_fd)
             temp_fd = None
+            validate_name(leaf, parent_fd, field="path", target="filename")
             _require_unchanged(parent_fd, leaf, before, rel)
             if cancelled is not None and cancelled.is_set():
                 raise WorkspaceError("edit was cancelled before it was committed", path=rel)
-            os.rename(temp_name, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            try:
+                os.rename(temp_name, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            except OSError as exc:
+                _raise_name_error(exc, field="path", target="filename")
+                raise
         except BaseException:
             if temp_fd is not None:
                 _close(temp_fd)
@@ -1184,9 +1239,13 @@ def _execution_directory(workspace: Workspace, cwd: str | None) -> str:
                 cwd = path.relative_to(workspace.root).as_posix()
             except ValueError:
                 raise ToolArgumentError("absolute cwd must be inside the workspace root") from None
-        fd, logical = _walk(workspace.root, (), cwd, final="dir")
+        fd, logical = _walk(workspace.root, (), cwd, final="dir", field="cwd")
     _close(fd)
-    return os.path.join(workspace.root, *logical)
+    launch_path = os.path.join(workspace.root, *logical)
+    if cwd:
+        # A subprocess receives an absolute pathname, so lookup starts at /.
+        validate_full_path(launch_path, os.sep, field="cwd")
+    return launch_path
 
 
 _MISSING_EXEC_DIRECTORY = "The working directory was not found."
@@ -1203,7 +1262,7 @@ def _missing_exec_target(filename: str | None, executable: str, cwd: str) -> str
     return "Process launch failed (file not found)."
 
 
-async def _execute(tool: str, args: Sequence[str], cwd: str) -> str:
+async def _execute(tool: str, args: Sequence[str], cwd: str, *, explicit_cwd: bool) -> str:
     output = _ExecOutput()
     loop = asyncio.get_running_loop()
     launch = asyncio.create_task(
@@ -1224,6 +1283,8 @@ async def _execute(tool: str, args: Sequence[str], cwd: str) -> str:
         try:
             transport, _ = await asyncio.shield(launch)
         except OSError as exc:
+            if explicit_cwd and exc.filename == cwd and cwd != args[0]:
+                _raise_name_error(exc, field="cwd", target="path")
             report_server_error(
                 "workspace", tool, error=exc, kind=f"{tool}_launch", diagnostic=exc.strerror
             )
@@ -1318,12 +1379,12 @@ class _WorkspaceExecutionTool:
 
         args = self._command_args(command)
         try:
-            cwd_path = _execution_directory(self._workspace, cwd)
+            cwd_path = await asyncio.to_thread(_execution_directory, self._workspace, cwd)
         except _MissingWorkspacePath as exc:
             if name != "exec":
                 raise
             raise WorkspaceError(_MISSING_EXEC_DIRECTORY, detail=str(exc)) from exc
-        content = await _execute(name, args, cwd_path)
+        content = await _execute(name, args, cwd_path, explicit_cwd=bool(cwd))
         return ToolResult(tool_call_id=call.id, content=content)
 
     def _command_args(self, command: str) -> list[str]:
@@ -1437,14 +1498,17 @@ class EditTool:
 
     async def invoke(self, call: ToolCall) -> ToolResult:
         arguments = checked_arguments(call, "path", "old_text", "new_text")
-        for name in ("path", "old_text", "new_text"):
-            if name not in arguments:
-                raise ToolArgumentError(f"edit requires a '{name}' argument")
+        if "path" not in arguments:
+            raise ToolArgumentError("edit requires a 'path' argument")
         path = arguments["path"]
-        old_text = arguments["old_text"]
-        new_text = arguments["new_text"]
         if not isinstance(path, str) or path == "":
             raise ToolArgumentError("edit path must be a non-empty string")
+        await asyncio.to_thread(self._workspace.check_mutation_path, path)
+        for name in ("old_text", "new_text"):
+            if name not in arguments:
+                raise ToolArgumentError(f"edit requires a '{name}' argument")
+        old_text = arguments["old_text"]
+        new_text = arguments["new_text"]
         if not isinstance(old_text, str) or old_text == "":
             raise ToolArgumentError("edit old_text must be a non-empty string")
         if not isinstance(new_text, str):
@@ -1493,6 +1557,7 @@ class CreateTool:
         path, content = args.get("path"), args.get("text", "")
         if not isinstance(path, str) or not path:
             raise ToolArgumentError("create path must be a non-empty string")
+        await asyncio.to_thread(self._workspace.check_mutation_path, path)
         if not isinstance(content, str):
             raise ToolArgumentError("create text must be a string")
         _encode_text(content, "create")
@@ -1538,6 +1603,7 @@ class WriteTool:
         path, content, mode = args.get("path"), args.get("text"), args.get("mode", "append")
         if not isinstance(path, str) or not path:
             raise ToolArgumentError("write path must be a non-empty string")
+        await asyncio.to_thread(self._workspace.check_mutation_path, path)
         if not isinstance(content, str):
             raise ToolArgumentError("write text must be a string")
         _encode_text(content, "write")

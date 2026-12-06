@@ -11,6 +11,7 @@ from pathlib import Path
 import aodev_server.workspace as workspace_module
 import pytest
 from aodev_core.domain import ToolCall
+from aodev_server.filesystem_names import FilesystemNameError
 from aodev_server.tools import ToolArgumentError
 from aodev_server.workspace import (
     MAX_EDIT_BYTES,
@@ -29,6 +30,56 @@ async def invoke(tool, **arguments):
 def build(root: Path):
     workspace = Workspace(root)
     return workspace, CreateTool(workspace), WriteTool(workspace)
+
+
+async def test_write_reports_overlong_name_before_missing_text(tmp_path: Path) -> None:
+    _, _, write = build(tmp_path)
+    limit = os.pathconf(tmp_path, "PC_NAME_MAX")
+    if limit < 0:
+        pytest.skip("the test filesystem does not publish a name limit")
+    mixed_input = 'logging.py\ntext">\n' + "x" * (limit + 1)
+    with pytest.raises(FilesystemNameError, match=f"limit of {limit} bytes"):
+        await invoke(write, path=f"missing/{mixed_input}")
+    assert os.listdir(tmp_path) == []
+
+    with pytest.raises(ToolArgumentError, match="write text must be a string"):
+        await invoke(write, path="missing/logging.py")
+    assert os.listdir(tmp_path) == []
+
+
+@pytest.mark.parametrize("tool_type", [CreateTool, WriteTool, EditTool])
+async def test_file_tools_check_invalid_leaf_before_content(tmp_path: Path, tool_type) -> None:
+    with pytest.raises(FilesystemNameError, match="Invalid filename in path: NUL"):
+        await invoke(tool_type(Workspace(tmp_path)), path="missing/child/invalid\0name")
+
+    assert os.listdir(tmp_path) == []
+
+
+@pytest.mark.parametrize("tool_type", [CreateTool, WriteTool])
+async def test_file_tools_publish_names_at_filesystem_limit(tmp_path: Path, tool_type) -> None:
+    limit = os.pathconf(tmp_path, "PC_NAME_MAX")
+    if limit < 0:
+        pytest.skip("the test filesystem does not publish a name limit")
+    name = "x" * limit
+    await invoke(tool_type(Workspace(tmp_path)), path=f"missing/{name}", text="content")
+
+    assert (tmp_path / "missing" / name).read_text() == "content"
+
+
+async def test_write_rechecks_name_after_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, _, write = build(tmp_path)
+    original_check = workspace.check_mutation_path
+
+    def check_then_change_limit(path: str) -> None:
+        original_check(path)
+        monkeypatch.setattr(os, "fpathconf", lambda _fd, _setting: 4)
+
+    monkeypatch.setattr(workspace, "check_mutation_path", check_then_change_limit)
+    with pytest.raises(FilesystemNameError, match="limit of 4 bytes"):
+        await invoke(write, path="longname", text="content")
+    assert os.listdir(tmp_path) == []
 
 
 def test_tool_schemas_and_defaults(tmp_path: Path) -> None:

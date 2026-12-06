@@ -9,6 +9,7 @@ the agent can correct and resubmit; no resource is created by validation.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,7 @@ from aodev_server.change_plans import (
     PlanDiagnostic,
     PlanItemRef,
 )
+from aodev_server.filesystem_names import FilesystemNameError, validate_name
 
 _NOT_ELIGIBLE = "change_plans_disabled"
 _GLOBAL_GRANT_REQUIRED = "global_creation_requires_grant"
@@ -38,6 +40,75 @@ _UNKNOWN_BACKEND = "unknown_backend"
 _UNKNOWN_MODEL = "unknown_model"
 _MODEL_CATALOG_UNAVAILABLE = "model_catalog_unavailable"
 _SKILL_NOT_VISIBLE = "skill_not_visible"
+_DIRECTORY_NAME_EMPTY = "directory_name_empty"
+_DIRECTORY_NAME_NUL = "directory_name_nul"
+_DIRECTORY_NAME_SEPARATOR = "directory_name_separator"
+_DIRECTORY_NAME_ENCODING = "directory_name_encoding"
+_DIRECTORY_NAME_TOO_LONG = "directory_name_too_long"
+_DIRECTORY_PATH_TOO_LONG = "directory_path_too_long"
+
+
+def _open_directory_fd(path: Path | None) -> int | None:
+    """Open a directory for limit queries, returning ``None`` when unavailable."""
+    if path is None:
+        return None
+    try:
+        return os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None
+
+
+def _directory_diagnostic(
+    error: FilesystemNameError, field_path: tuple[str | int, ...]
+) -> PlanDiagnostic:
+    codes: dict[str, str] = {
+        "empty": _DIRECTORY_NAME_EMPTY,
+        "nul": _DIRECTORY_NAME_NUL,
+        "separator": _DIRECTORY_NAME_SEPARATOR,
+        "encoding": _DIRECTORY_NAME_ENCODING,
+        "too_long": _DIRECTORY_NAME_TOO_LONG,
+    }
+    return PlanDiagnostic(codes[error.violation], (*field_path,))
+
+
+def _validate_directory_value(
+    directory: str,
+    parent_fd: int | None,
+    *,
+    field_path: tuple[str | int, ...],
+) -> PlanDiagnostic | None:
+    """Validate each component of a change-plan directory against its parent filesystem."""
+    parts = [part for part in directory.split("/") if part not in ("", ".")]
+    for part in parts:
+        try:
+            validate_name(part, parent_fd, field="directory", target="directory name")
+        except FilesystemNameError as exc:
+            return _directory_diagnostic(exc, field_path)
+    return None
+
+
+def _workspace_directory_parent(context: SubmissionContext) -> int | None:
+    """Return an fd to the host-configured workspace parent, if it can be opened."""
+    return _open_directory_fd(context.workspace_parent)
+
+
+def _project_directory_parent(
+    workspace: object,
+    context: SubmissionContext,
+) -> int | None:
+    """Return an fd to a project's workspace root, if it can be resolved and opened."""
+    if isinstance(workspace, ExistingRef):
+        root = context.workspace_roots.get(workspace.id)
+        if root is None:
+            for registered in context.registered_workspaces:
+                if registered.id == workspace.id:
+                    try:
+                        root = Path(registered.parent_path) / registered.directory
+                    except (OSError, RuntimeError, ValueError):
+                        root = None
+                    break
+        return _open_directory_fd(root)
+    return None
 
 
 class ChangePlanRejected(Exception):
@@ -105,6 +176,15 @@ async def validate_submission(
             # registered beneath it.
             if context.workspace_parent is None:
                 diagnostics.append(PlanDiagnostic(_WORKSPACE_PARENT_MISSING, (*base,)))
+            # Validate the workspace directory name against the host parent
+            # filesystem so an invalid or overlong component blocks submission.
+            directory_diagnostic = _validate_directory_value(
+                item.directory,
+                _workspace_directory_parent(context),
+                field_path=(*base, "directory"),
+            )
+            if directory_diagnostic is not None:
+                diagnostics.append(directory_diagnostic)
 
         elif isinstance(item, CreateProject):
             workspace = item.workspace
@@ -116,6 +196,14 @@ async def validate_submission(
                     diagnostics.append(PlanDiagnostic(_WORKSPACE_MISMATCH, (*base, "workspace")))
             # A plan-item workspace reference targets a new workspace created by
             # the same plan; its kind was already validated structurally.
+            if item.directory is not None:
+                directory_diagnostic = _validate_directory_value(
+                    item.directory,
+                    _project_directory_parent(item.workspace, context),
+                    field_path=(*base, "directory"),
+                )
+                if directory_diagnostic is not None:
+                    diagnostics.append(directory_diagnostic)
 
         elif isinstance(item, CreateAgent):
             issue = await agent_backend_diagnostic(item, context.backends, context.backend_models)

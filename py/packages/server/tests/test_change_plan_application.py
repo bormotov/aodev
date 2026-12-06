@@ -8,10 +8,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from aodev_core.change_plans import PlanItemState
+from aodev_core.change_plans import (
+    DirectoryIdentity,
+    PendingChangePlan,
+    PlanItemState,
+    RegisteredWorkspace,
+)
 from aodev_core.domain import Agent, AgentConfig, Capabilities, SkillContext, ToolMode
 from aodev_core.runtime import Uuid4IdGenerator
-from aodev_server.change_plan_application import ApplicationRequest
+from aodev_server.change_plan_application import (
+    ApplicationRequest,
+    _directory_naming_reason,
+)
 from aodev_server.change_plan_config import ChangePlanSettings
 from aodev_server.change_plan_files import (
     DirectoryConflict,
@@ -511,3 +519,116 @@ def test_publish_directory_conflicts_on_existing_leaf(tmp_path):
 
     with pytest.raises(DirectoryConflict):
         publish_directory(root, "child", expected_root=identity)
+
+
+# -- directory naming validation ---------------------------------------------
+
+
+def test_directory_naming_reason_rejects_overlong_component(tmp_path):
+    parent = tmp_path / "host"
+    parent.mkdir()
+    assert _directory_naming_reason(parent, "a" * 300) == "directory_name_invalid"
+
+
+def test_directory_naming_reason_accepts_at_limit(tmp_path):
+    parent = tmp_path / "host"
+    parent.mkdir()
+    assert _directory_naming_reason(parent, "a" * 255) is None
+
+
+def test_directory_naming_reason_accepts_valid_multilevel(tmp_path):
+    parent = tmp_path / "host"
+    parent.mkdir()
+    assert _directory_naming_reason(parent, "teams/team") is None
+
+
+def test_directory_naming_reason_skips_when_parent_unavailable(tmp_path):
+    parent = tmp_path / "host"
+    assert _directory_naming_reason(parent, "anything") is None
+
+
+@pytest.mark.asyncio
+async def test_application_rejects_overlong_workspace_directory(tmp_path):
+    store, session_id, parent = await _setup(tmp_path, parent=True)
+    service = _service(store, parent)
+
+    # Bypass submission validation by seeding the plan directly in the store.
+    plan = PendingChangePlan(
+        "plan-1",
+        session_id,
+        "turn",
+        "agent",
+        REVIEWER,
+        json.dumps(
+            {"items": [{"kind": "workspace", "key": "W", "name": "Team", "directory": "a" * 300}]}
+        ),
+        "2026-01-01T00:00:00Z",
+    )
+    assert await store.create_change_plan(plan)
+
+    report = await service.apply("plan-1", _apply_request(session_id, _global_agent()))
+
+    assert _states(report) == {"W": PlanItemState.FAILED}
+    assert report.items[0].details["reason"] == "directory_name_invalid"
+    assert "a" * 300 not in {entry.name for entry in parent.iterdir()}
+
+
+@pytest.mark.asyncio
+async def test_application_rejects_overlong_project_directory(tmp_path):
+    store, session_id, parent = await _setup(tmp_path, parent=True)
+    service = _service(store, parent)
+
+    # Register the workspace so the project's workspace reference resolves.
+    identity = DirectoryIdentity(1, 2)
+    await store.create_registered_workspace(
+        RegisteredWorkspace(
+            id="ws",
+            name="Team",
+            directory="team",
+            parent_path=str(parent),
+            parent_identity=identity,
+            directory_identity=identity,
+        )
+    )
+    ws_root = parent / "team"
+    ws_root.mkdir()
+
+    # Seed a project plan with an overlong directory (bypass submission).
+    plan = PendingChangePlan(
+        "plan-1",
+        session_id,
+        "turn",
+        "agent",
+        REVIEWER,
+        json.dumps(
+            {
+                "items": [
+                    {
+                        "kind": "project",
+                        "key": "P",
+                        "name": "Demo",
+                        "workspace": {"kind": "existing", "id": "ws"},
+                        "directory": "a" * 300,
+                    }
+                ]
+            }
+        ),
+        "2026-01-01T00:00:00Z",
+    )
+    assert await store.create_change_plan(plan)
+
+    request = ApplicationRequest(
+        session_id=session_id,
+        agent=_global_agent(),
+        reviewer_id=REVIEWER,
+        skill_context=SkillContext(workspace_id="ws", workspace_root=str(parent)),
+        workspace_roots={"ws": ws_root},
+        registered_workspaces=(),
+        visible_skills=(),
+    )
+
+    report = await service.apply("plan-1", request)
+
+    assert _states(report) == {"P": PlanItemState.FAILED}
+    assert report.items[0].details["reason"] == "directory_name_invalid"
+    assert "a" * 300 not in {entry.name for entry in ws_root.iterdir()}

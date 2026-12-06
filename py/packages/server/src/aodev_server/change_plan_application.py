@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,6 +72,7 @@ from aodev_server.change_plans import (
     PlanItemRef,
     QualifiedSkillRef,
 )
+from aodev_server.filesystem_names import FilesystemNameError, validate_name
 from aodev_server.projects import registered_workspace_roots
 
 CREATED = PlanItemState.CREATED
@@ -78,6 +80,27 @@ CONFLICT = PlanItemState.CONFLICT
 FAILED = PlanItemState.FAILED
 SKIPPED = PlanItemState.SKIPPED_DEPENDENCY
 IN_PROGRESS = PlanItemState.IN_PROGRESS
+
+
+def _directory_naming_reason(root: Path, directory: str) -> str | None:
+    """Return a naming failure reason for a directory value, or None when valid.
+
+    Validates each component of the directory against the destination filesystem
+    and reports the first naming violation without echoing the rejected value.
+    """
+    parts = [part for part in directory.split("/") if part not in ("", ".")]
+    try:
+        parent_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None
+    try:
+        for part in parts:
+            validate_name(part, parent_fd, field="directory", target="directory name")
+    except FilesystemNameError:
+        return "directory_name_invalid"
+    finally:
+        os.close(parent_fd)
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -589,6 +612,9 @@ class ChangePlanApplication:
             return await self._record(
                 item, FAILED, {"reason": "workspace_parent_missing"}, next_sequence
             )
+        naming_reason = _directory_naming_reason(parent, item.directory)
+        if naming_reason is not None:
+            return await self._record(item, FAILED, {"reason": naming_reason}, next_sequence)
         try:
             parent_identity = require_root_identity(parent)
             directory_identity_value = await self._publish_or_recover(
@@ -644,6 +670,9 @@ class ChangePlanApplication:
             )
         directory: str | None = None
         if item.directory is not None:
+            naming_reason = _directory_naming_reason(root, item.directory)
+            if naming_reason is not None:
+                return await self._record(item, FAILED, {"reason": naming_reason}, next_sequence)
             try:
                 root_value = identity or require_root_identity(root)
                 target = root / item.directory

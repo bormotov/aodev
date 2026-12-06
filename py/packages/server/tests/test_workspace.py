@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 
 import aodev_server.workspace as workspace_module
 import pytest
 from aodev_core.domain import ToolCall, ToolResult
+from aodev_server.filesystem_names import FilesystemNameError
 from aodev_server.tools import ToolArgumentError
 from aodev_server.workspace import (
     MAX_ENTRIES,
@@ -42,6 +44,67 @@ async def test_workspace_starts_at_the_root(tmp_path: Path) -> None:
     workspace, _, _, _, _ = build(tmp_path)
 
     assert workspace.cwd == "."
+
+
+@pytest.mark.parametrize("tool_type", [CdTool, LsTool, GrepTool, ReadTool, CatTool])
+async def test_inspection_tools_reject_overlong_intermediate_names(
+    tmp_path: Path, tool_type
+) -> None:
+    limit = os.pathconf(tmp_path, "PC_NAME_MAX")
+    if limit < 0:
+        pytest.skip("the test filesystem does not publish a name limit")
+    workspace = Workspace(tmp_path)
+    args = {"pattern": "needle"} if tool_type is GrepTool else {}
+    with pytest.raises(FilesystemNameError, match="Invalid directory name in path") as captured:
+        await invoke(tool_type(workspace), path="x" * (limit + 1) + "/child", **args)
+
+    assert captured.value.limit == limit
+    assert workspace.cwd == "."
+
+
+async def test_cat_keeps_native_name_error_when_limit_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_open = os.open
+
+    def open_file(path, *args, **kwargs):
+        if path == "private-source":
+            raise OSError(errno.ENAMETOOLONG, "native message", path)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fpathconf", lambda _fd, _setting: -1)
+    monkeypatch.setattr(os, "open", open_file)
+    _, _, cat = build_cat(tmp_path)
+    with pytest.raises(FilesystemNameError, match="Invalid filename in path") as captured:
+        await invoke(cat, path="private-source")
+
+    assert "private-source" not in str(captured.value)
+
+
+async def test_cat_can_read_a_deep_path_using_directory_descriptors(tmp_path: Path) -> None:
+    path_limit = os.pathconf(tmp_path, "PC_PATH_MAX")
+    name_limit = os.pathconf(tmp_path, "PC_NAME_MAX")
+    if path_limit < 0 or name_limit < 1:
+        pytest.skip("the test filesystem does not publish finite path and name limits")
+    component = "d" * min(name_limit, 100)
+    parts = [component] * (path_limit // (len(component) + 1) + 1)
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parts:
+            os.mkdir(part, dir_fd=fd)
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        leaf = os.open("leaf", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+        try:
+            os.write(leaf, b"deep")
+        finally:
+            os.close(leaf)
+    finally:
+        os.close(fd)
+
+    _, _, cat = build_cat(tmp_path)
+    assert (await invoke(cat, path="/".join([*parts, "leaf"]))).content == "deep"
 
 
 async def test_pwd_reports_absolute_directory_and_call_id(tmp_path: Path) -> None:

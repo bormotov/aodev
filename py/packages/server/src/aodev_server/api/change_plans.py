@@ -27,6 +27,7 @@ _REASONS = frozenset(
         "authority_revoked",
         "backend_unavailable",
         "directory_exists",
+        "directory_name_invalid",
         "directory_unavailable",
         "legacy_attachment_conflict",
         "model_unavailable",
