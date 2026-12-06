@@ -62,14 +62,17 @@ export const changePlanKeys = {
 };
 
 export function appliedChangePlansOptions(
-  api: Api,
-  connection: ConnectionInfo,
+  api: Api | null,
+  connection: ConnectionInfo | null,
 ) {
   return infiniteQueryOptions({
-    queryKey: changePlanKeys.applied(changePlanScope(connection)),
-    enabled: supportsChangePlanReview(connection),
+    queryKey: connection
+      ? changePlanKeys.applied(changePlanScope(connection))
+      : ["change-plans", "disconnected", "applied"],
+    enabled: Boolean(api && connection && supportsChangePlanReview(connection)),
     initialPageParam: "",
     queryFn: async ({ pageParam, signal }) => {
+      if (!api) throw new Error(ui.loadChangePlansError);
       const result = await api.GET("/change-plans", {
         params: {
           query: { status: "applied", cursor: pageParam || undefined },

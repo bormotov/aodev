@@ -22,18 +22,27 @@ The page header SHALL contain the page title, breadcrumbs for nested pages and a
 - **AND** the app-name header remains compact
 
 ### Requirement: Responsive navigation
-The authenticated shell SHALL place capability-dependent Agents, Skills, and Projects links in that order in the top navigation bar alongside the System link. When the server advertises `change-plan-review`, the shell SHALL offer an Applied change plans link after the available Agents, Skills, and Projects links. Integrations SHALL be accessible through System. System and Sign out SHALL be aligned at the right side of that bar. The sidebar SHALL be dedicated to conversation navigation, offering New chat first, followed by the Sessions heading, the session text filter, and then the existing session links and list. When available, the project filter SHALL remain in the sidebar after the session text filter. The sidebar collapsed state SHALL persist on wide screens. On narrow screens the sidebar SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
+The authenticated shell SHALL place capability-dependent Agents, Skills, and Projects links in that order in the top navigation bar alongside the System link. When the server advertises `change-plan-review`, the shell SHALL offer a `Planned config changes` link in the top navigation only when the applied-plan list is known to contain at least one record; the link SHALL appear immediately before System. Until that list loads successfully, including when it fails to load, the top link SHALL remain available. Integrations SHALL be accessible through System. System and Sign out SHALL be aligned at the right side of that bar. The sidebar SHALL be dedicated to conversation navigation, offering New chat first, followed by the Sessions heading, the session text filter, and then the existing session links and list. When available, the project filter SHALL remain in the sidebar after the session text filter. The sidebar collapsed state SHALL persist on wide screens. On narrow screens the sidebar SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
 
 #### Scenario: Desktop navigation placement
-- **WHEN** an authenticated user views the application on a wide screen
-- **THEN** the available primary links appear in the order Agents, Skills, Projects, and the top navigation bar offers System as the entry point for Integrations
-- **AND** the bar omits a standalone Integrations link
-- **AND** System and Sign out are aligned at its right side
+- **WHEN** an authenticated user views the application on a wide screen with at least one applied plan
+- **THEN** the available primary links appear in the order Agents, Skills, Projects, and Planned config changes appears immediately before System
+- **AND** the top navigation omits a standalone Integrations link
+- **AND** System and Sign out are aligned at the right side of that bar
 - **AND** the sidebar begins with New chat, Sessions, and the session filter before session links
+
+#### Scenario: Hide an empty applied-plan destination
+- **WHEN** the applied-plan list loads successfully and contains no records
+- **THEN** the top navigation omits Planned config changes
+- **AND** the drawer history link and direct route behavior remain unchanged
+
+#### Scenario: Keep the destination while history is unresolved
+- **WHEN** the applied-plan list has not loaded successfully or its read fails
+- **THEN** the top navigation keeps Planned config changes available when `change-plan-review` is advertised
 
 #### Scenario: Capability-dependent top links
 - **WHEN** a server does not advertise a capability or active workspace required by a top navigation destination
-- **THEN** the corresponding Skills, Agents, or Projects link is hidden
+- **THEN** the corresponding Skills, Agents, Projects, or plan-review link is hidden
 - **AND** direct route behavior remains unchanged
 
 #### Scenario: Drawer keyboard dismissal
@@ -62,9 +71,9 @@ The authenticated shell SHALL place capability-dependent Agents, Skills, and Pro
 - **THEN** the drawer closes and focus moves to the Projects page title
 
 #### Scenario: Navigate to applied plan history
-- **WHEN** a reviewer selects Applied change plans in the top navigation or drawer
+- **WHEN** a reviewer selects Planned config changes in the top navigation or Applied change plans in the drawer
 - **THEN** the history opens and focus moves to its title
-- **AND** when the server omits `change-plan-review` the link is hidden
+- **AND** when the server omits `change-plan-review` the links are hidden
 
 ### Requirement: Compact sidebar layout
 The expanded desktop sidebar SHALL default to 260 CSS pixels. It SHALL show a compact primary New chat link, a Sessions heading, an accessible session filter with a visible placeholder, and then the existing session links and grouped sessions. When projects are available, the project filter SHALL appear after the session text filter. Sticky date headings and distinguishable active, hovered, and focused session states SHALL remain available.

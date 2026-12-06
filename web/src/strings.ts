@@ -70,6 +70,7 @@ export const text = {
   changePlanResourceId: "Created resource ID",
   changePlanResidualDirectory: "Directory left on disk",
   appliedChangePlans: "Applied change plans",
+  plannedConfigChanges: "Planned config changes",
   appliedChangePlan: "Applied change plan",
   appliedChangePlansUnavailable:
     "Applied change plan history is unavailable on this server.",

@@ -56,6 +56,7 @@ export function Shell({
   skillsAvailable = true,
   projectsAvailable = true,
   changePlanReviewAvailable = false,
+  appliedPlansTopLinkAvailable = true,
   connectionState = "unknown",
   children,
 }: {
@@ -66,6 +67,7 @@ export function Shell({
   skillsAvailable?: boolean;
   projectsAvailable?: boolean;
   changePlanReviewAvailable?: boolean;
+  appliedPlansTopLinkAvailable?: boolean;
   connectionState?: Status;
   children: ReactNode;
 }) {
@@ -162,17 +164,17 @@ export function Shell({
               {ui.projects}
             </a>
           )}
-          {changePlanReviewAvailable && (
+        </nav>
+        <div className="header-account">
+          {changePlanReviewAvailable && appliedPlansTopLinkAvailable && (
             <a
               className="plan-history-top-link"
               href={routeHref({ name: "change-plans" })}
               aria-current={route?.name === "change-plans" ? "page" : undefined}
             >
-              {ui.appliedChangePlans}
+              {ui.plannedConfigChanges}
             </a>
           )}
-        </nav>
-        <div className="header-account">
           <a
             className="system-link"
             href={routeHref({ name: "system" })}

@@ -614,6 +614,7 @@ a {
   min-width: 0;
 }
 .top-navigation a,
+.plan-history-top-link,
 .system-link {
   display: inline-flex;
   align-items: center;
@@ -625,8 +626,10 @@ a {
   white-space: nowrap;
 }
 .top-navigation a:hover,
+.plan-history-top-link:hover,
 .system-link:hover,
 .top-navigation a[aria-current="page"],
+.plan-history-top-link[aria-current="page"],
 .system-link[aria-current="page"] {
   background: var(--panel-muted);
 }
@@ -2113,7 +2116,7 @@ details[open] > .transcript-disclosure .transcript-chevron {
   font-size: var(--text-secondary);
 }
 @media (max-width: 700px) {
-  .top-navigation .plan-history-top-link {
+  .header-account .plan-history-top-link {
     display: none;
   }
   .plan-history-drawer-link {

@@ -258,7 +258,7 @@ test("reviews a live proposal, decides both plans and reopens the applied plan f
   expect(appliedPlan).toBeTruthy();
   expect(declinedPlan).toBeTruthy();
 
-  await page.getByRole("link", { name: "Applied change plans" }).click();
+  await page.getByRole("link", { name: "Planned config changes" }).click();
   await expect(
     page.getByRole("heading", { name: "Applied change plans", exact: true }),
   ).toBeVisible();

@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useInfiniteQuery,
+} from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApi } from "./api/client";
@@ -15,7 +19,10 @@ import {
   AppliedChangePlan,
   AppliedChangePlans,
 } from "./features/changePlans/AppliedChangePlans";
-import { supportsChangePlanReview } from "./features/changePlans/queries";
+import {
+  appliedChangePlansOptions,
+  supportsChangePlanReview,
+} from "./features/changePlans/queries";
 import { Chat } from "./features/chat/Chat";
 import {
   Connection,
@@ -62,6 +69,9 @@ export function App() {
         ? createApi(connection.baseUrl, connection.token, unauthorized)
         : null,
     [connection, unauthorized],
+  );
+  const appliedPlansQuery = useInfiniteQuery(
+    appliedChangePlansOptions(api, connection),
   );
   useEffect(() => {
     const handler = () => setRoute(resolveRoute(window.location.hash));
@@ -322,6 +332,11 @@ export function App() {
       skillsAvailable={connection.capabilities.includes("skills")}
       projectsAvailable={projectWorkspaceId(connection) !== null}
       changePlanReviewAvailable={changePlanReviewAvailable}
+      appliedPlansTopLinkAvailable={
+        appliedPlansQuery.isError ||
+        !appliedPlansQuery.data ||
+        appliedPlansQuery.data.pages.some((page) => page.items.length > 0)
+      }
       sidebar={(closeNavigation) => (
         <Sessions
           connection={connection}

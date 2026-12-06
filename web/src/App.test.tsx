@@ -548,8 +548,12 @@ it("opens applied-plan history from the drawer by keyboard and pages applied res
     "Agents",
     "Skills",
     "Projects",
-    "Applied change plans",
   ]);
+  const account = document.querySelector(".header-account");
+  expect(account?.querySelectorAll("a")[0]?.textContent).toContain(
+    "Planned config changes",
+  );
+  expect(account?.querySelectorAll("a")[1]?.textContent).toContain("System");
   const menu = screen.getByRole("button", { name: "Sessions" });
   await user.click(menu);
   expect(menu.getAttribute("aria-expanded")).toBe("true");
@@ -598,10 +602,13 @@ it("reopens an applied audit URL without loading the deleted source chat", async
   expect(
     await screen.findByRole("heading", { name: "Skill · Guide" }),
   ).toBeTruthy();
-  expect(mocks.get.mock.calls.map(([path]) => path)).toEqual([
-    "/change-plans/{plan_id}",
-    "/change-plans/{plan_id}",
-  ]);
+  expect(
+    mocks.get.mock.calls.filter(([path]) => path === "/change-plans/{plan_id}"),
+  ).toHaveLength(2);
+  expect(
+    mocks.get.mock.calls.filter(([path]) => path === "/change-plans"),
+  ).toHaveLength(2);
+  expect(mocks.get).not.toHaveBeenCalledWith("/sessions", expect.anything());
 });
 
 it("shows an unavailable audit route without making plan requests when the capability is absent", async () => {
@@ -617,6 +624,76 @@ it("shows an unavailable audit route without making plan requests when the capab
     screen.queryByRole("link", { name: "Applied change plans" }),
   ).toBeNull();
   expect(mocks.get).not.toHaveBeenCalled();
+});
+
+it("hides the top applied-plan link after an empty history response", async () => {
+  mocks.capabilities = ["change-plan-review"];
+  mocks.get.mockImplementation(async (path) => {
+    if (path === "/change-plans")
+      return { data: { items: [], next_cursor: null } };
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  window.history.replaceState(null, "", "/#/agents");
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("link", { name: "Planned config changes" }),
+    ).toBeNull(),
+  );
+  expect(
+    screen.queryByRole("link", { name: "Planned config changes" }),
+  ).toBeNull();
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Sessions" }));
+  expect(
+    screen.getByRole("link", { name: "Applied change plans" }),
+  ).toBeTruthy();
+});
+
+it("keeps the top applied-plan link while history is loading or fails", async () => {
+  mocks.capabilities = ["change-plan-review"];
+  let rejectRead: ((error: Error) => void) | undefined;
+  mocks.get.mockImplementation((path) => {
+    if (path === "/change-plans")
+      return new Promise((_resolve, reject) => {
+        rejectRead = reject;
+      });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  window.history.replaceState(null, "", "/#/agents");
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  const link = await screen.findByRole("link", {
+    name: "Planned config changes",
+  });
+  expect(link).toBeTruthy();
+  await waitFor(() => expect(rejectRead).toBeDefined());
+  rejectRead?.(new Error("offline"));
+  await waitFor(() =>
+    expect(mocks.get).toHaveBeenCalledWith("/change-plans", expect.anything()),
+  );
+  expect(
+    screen.getByRole("link", { name: "Planned config changes" }),
+  ).toBeTruthy();
+});
+
+it("does not request applied plans without enhanced review capability", async () => {
+  mocks.capabilities = ["agents"];
+  window.history.replaceState(null, "", "/#/agents");
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await waitFor(() =>
+    expect(screen.getByRole("heading", { name: "Agents page" })).toBeTruthy(),
+  );
+  expect(mocks.get).not.toHaveBeenCalledWith(
+    "/change-plans",
+    expect.anything(),
+  );
+  expect(
+    screen.queryByRole("link", { name: "Planned config changes" }),
+  ).toBeNull();
 });
 
 it.each([
