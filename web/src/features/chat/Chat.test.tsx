@@ -345,6 +345,32 @@ it.each([
   expect(mocks.stream).not.toHaveBeenCalled();
 });
 
+it("keeps a rejected multiline command draft at its expanded height", async () => {
+  mocks.post.mockResolvedValueOnce({
+    response: { status: 404 },
+    error: {
+      status: 404,
+      code: "command_not_found",
+      detail: "Unknown command",
+      title: "Command rejected",
+    },
+  });
+  renderChat(commandConnection);
+  const input = screen.getByLabelText("Message") as HTMLTextAreaElement;
+  Object.defineProperty(input, "scrollHeight", {
+    configurable: true,
+    get: () => (input.value.match(/\n/g)?.length ?? 0) * 24 + 40,
+  });
+  fireEvent.change(input, {
+    target: { value: "/unknown\npasted continuation" },
+  });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await screen.findByText("Unknown command");
+  expect(input.value).toBe("/unknown\npasted continuation");
+  expect(input.disabled).toBe(false);
+  expect(input.style.height).toBe("64px");
+});
+
 it("uses literal v1 turn submission on servers without command support", async () => {
   mocks.post.mockResolvedValueOnce({
     data: { id: "legacy", user_message_id: "legacy-input" },
@@ -912,6 +938,56 @@ it("renders the composer in the page footer and keeps its draft", async () => {
   expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe(
     "unfinished draft",
   );
+});
+
+it("shrinks a pasted multiline composer after an accepted turn", async () => {
+  mocks.post.mockResolvedValueOnce({
+    data: { id: "t1", user_message_id: "new" },
+  });
+  const { container } = renderChat();
+  await screen.findByText("Second page");
+  const input = screen.getByLabelText("Message") as HTMLTextAreaElement;
+  Object.defineProperty(input, "scrollHeight", {
+    configurable: true,
+    get: () => (input.value.match(/\n/g)?.length ?? 0) * 24 + 40,
+  });
+  fireEvent.change(input, { target: { value: "first\nsecond\nthird" } });
+  expect(input.style.height).toBe("88px");
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
+  await waitFor(() => {
+    expect(input.value).toBe("");
+    expect(input.disabled).toBe(true);
+    expect(input.style.height).toBe("var(--composer-line)");
+  });
+  expect(container.querySelector(".composer textarea")).toBe(input);
+});
+
+it("shrinks a pasted multiline composer after an accepted chat command", async () => {
+  mocks.post.mockResolvedValueOnce({
+    data: {
+      kind: "system",
+      invocation_id: "action",
+      name: "help",
+      source: "system",
+    },
+  });
+  const user = userEvent.setup();
+  renderChat(commandConnection);
+  const input = screen.getByLabelText("Message") as HTMLTextAreaElement;
+  Object.defineProperty(input, "scrollHeight", {
+    configurable: true,
+    get: () => (input.value.match(/\n/g)?.length ?? 0) * 24 + 40,
+  });
+  fireEvent.change(input, {
+    target: { value: "/help\nadditional pasted text" },
+  });
+  expect(input.style.height).toBe("64px");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => {
+    expect(input.value).toBe("");
+    expect(input.style.height).toBe("var(--composer-line)");
+  });
 });
 
 it("scrolls the page content when the transcript grows", async () => {

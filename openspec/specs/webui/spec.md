@@ -381,7 +381,7 @@ Assistant Markdown SHALL reject raw HTML and remote images. Links SHALL open in 
 - **THEN** it cannot execute markup or unsafe link schemes and does not load the image
 
 ### Requirement: Send and cancel turns
-Enter SHALL submit nonempty composer text, Shift+Enter SHALL insert a newline, and sending SHALL be disabled during an active turn. A per-turn backend override SHALL be optional. Stop SHALL request cancellation and reflect the actual returned or streamed outcome.
+Enter SHALL submit nonempty composer text, Shift+Enter SHALL insert a newline, and sending SHALL be disabled during an active turn. A per-turn backend override SHALL be optional. Stop SHALL request cancellation and reflect the actual returned or streamed outcome. When a submitted message or chat command is accepted and the input is cleared, the textarea SHALL return to its one-line resting height, including when it was expanded by pasted multi-line text.
 
 #### Scenario: Submit a turn
 - **WHEN** a turn is accepted
@@ -396,6 +396,10 @@ Enter SHALL submit nonempty composer text, Shift+Enter SHALL insert a newline, a
 - **THEN** the textarea occupies one line plus padding and has an accessible name
 - **AND** it grows to about eight lines as the user types, then scrolls internally
 - **AND** an accessible Send icon sits inside the control and is replaced by Stop during an active turn
+
+#### Scenario: Reset height after sending pasted text
+- **WHEN** a user pastes and submits multi-line text and the server accepts the message or command
+- **THEN** the input is cleared and the textarea returns to its one-line resting height
 
 ### Requirement: Show streamed turn progress
 The UI SHALL build a draft from ordered text and reasoning deltas, tool calls and results. The draft

@@ -1368,10 +1368,13 @@ export function Chat({
   );
   // Auto-grow the composer from one line up to the shared maximum, then let
   // the textarea scroll internally so the footer never pushes the page.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Re-measure whenever the composer text changes.
   useEffect(() => {
     const element = composerRef.current;
-    if (!element || element.disabled) return;
+    if (!element) return;
+    if (!input) {
+      element.style.height = "var(--composer-line)";
+      return;
+    }
     element.style.height = "auto";
     element.style.height = `${element.scrollHeight}px`;
   }, [input]);

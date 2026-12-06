@@ -28,8 +28,16 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(page.getByText("hello", { exact: true })).toHaveCount(2);
 
+  const restingHeight = (await composer.boundingBox())?.height ?? 0;
   await composer.fill("//think private\nsecond line");
+  await expect
+    .poll(async () => (await composer.boundingBox())?.height ?? 0)
+    .toBeGreaterThan(restingHeight);
   await page.keyboard.press("Enter");
+  await expect(composer).toHaveValue("");
+  await expect
+    .poll(async () => (await composer.boundingBox())?.height ?? 0)
+    .toBeLessThanOrEqual(restingHeight + 2);
   const thinking = page
     .locator("details")
     .filter({ has: page.getByTitle("Thinking", { exact: true }) })
