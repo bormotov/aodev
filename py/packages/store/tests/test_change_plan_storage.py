@@ -33,7 +33,7 @@ async def test_change_plan_migration_and_agent_metadata(tmp_path, monkeypatch):
         session = await store.create_for_agent(agent.id)
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 23
+    assert await store.schema_version() == 24
     assert await store.get_agent(agent.id) == agent
     await store.update_agent(replace(agent, change_plans_enabled=True))
     await store.create_agent(Agent("limited", "Limited", capability_ceiling=()))

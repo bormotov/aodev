@@ -62,9 +62,8 @@ def test_conformance_echo_deltas_bypass_repetition_detection() -> None:
 
 def test_conformance_thinking_precedes_reply() -> None:
     chunks = asyncio.run(_chunks(ConformanceBackend(), "/think private"))
-    assert type(chunks[0]).__name__ == "ReasoningDelta"
-    assert chunks[0].text == "private"
-    assert any(type(chunk).__name__ == "TextDelta" for chunk in chunks[1:])
+    assert chunks[:2] == [ReasoningDelta(""), ReasoningDelta("private")]
+    assert any(type(chunk).__name__ == "TextDelta" and chunk.text for chunk in chunks[2:])
 
 
 def test_conformance_fail_raises_backend_error() -> None:

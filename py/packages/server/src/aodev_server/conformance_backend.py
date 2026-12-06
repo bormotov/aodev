@@ -178,7 +178,9 @@ class ConformanceBackend:
             return
 
         if text.startswith("/think "):
+            yield ReasoningDelta("")
             yield ReasoningDelta(text[len("/think ") :])
+            yield TextDelta("")
 
         if text.startswith(TOOL_PREFIX):
             parts = text.split(maxsplit=2)

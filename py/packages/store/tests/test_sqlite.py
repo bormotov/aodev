@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 from dataclasses import replace
 
 import pytest
@@ -20,6 +21,7 @@ from aodev_core.domain import (
     Session,
     TextPart,
     Turn,
+    Usage,
     UserMessage,
 )
 from aodev_core.errors import (
@@ -53,6 +55,33 @@ async def test_data_survives_close_and_reopen(db_path: str) -> None:
     assert [m.text for m in got.messages] == ["hello"]
     assert got.title == "T"
     await reopened.aclose()
+
+
+async def test_completion_diagnostics_survive_upgrade_and_reopen(db_path: str) -> None:
+    store = SqliteSessionStore(db_path)
+    session = await store.create(AGENT)
+    await store.aclose()
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("DROP TABLE completion_diagnostics")
+        db.execute("PRAGMA user_version = 23")
+        db.commit()
+
+    store = SqliteSessionStore(db_path)
+    await store.record_completion_diagnostic(
+        session.id, "turn", 1, empty_text=2**70, empty_reasoning=4, usage=Usage(12, 0)
+    )
+    await store.aclose()
+    with closing(sqlite3.connect(db_path)) as db:
+        assert db.execute("SELECT * FROM completion_diagnostics").fetchall() == [
+            (session.id, "turn", 1, 2**63 - 1, 4, 12, 0)
+        ]
+    with closing(sqlite3.connect(f"{db_path}.bak-23")) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (23,)
+    reopened = SqliteSessionStore(db_path)
+    assert (await reopened.get(session.id)).messages == ()
+    await reopened.delete(session.id)
+    with closing(sqlite3.connect(db_path)) as db:
+        assert db.execute("SELECT * FROM completion_diagnostics").fetchall() == []
 
 
 async def test_ordinary_generation_json_keeps_the_legacy_shape(db_path: str) -> None:
@@ -260,7 +289,7 @@ async def test_fresh_database_gets_current_version(db_path: str) -> None:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert version == 23
+    assert version == 24
 
 
 async def test_newer_schema_is_refused(db_path: str) -> None:

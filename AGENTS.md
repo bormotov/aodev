@@ -330,6 +330,10 @@ Rules for changing the API contract:
   its user message. Authorized message history includes the original command line and display
   annotations when available. To roll back, stop the service and restore the verified
   `<database>.bak-22` with matching version 22 code. The restore discards later session writes.
+- Session schema version 24 adds internal completion diagnostics. The session database records
+  counts of empty text and reasoning chunks and available token counts per affected completion.
+  Session deletion removes its diagnostics. To roll back, stop the service and restore the verified
+  `<database>.bak-23` with matching version 23 code. The restore discards later session writes.
 - Workspace tools: with a valid `[workspace] root`, tool-capable regular turns receive `pwd` plus
   `cd`, `ls`, `grep`, `read`, and `cat`. Each turn starts in its stored project's available directory
   when it resolves inside the configured tool root, otherwise at the root. Relative paths resolve

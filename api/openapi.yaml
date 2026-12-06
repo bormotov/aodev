@@ -2471,6 +2471,7 @@ paths:
         15 seconds and closes the stream after the terminal event. A client
         may reconnect with Last-Event-ID; events no longer retained fail with
         410 events_expired. Closing this connection does not cancel the turn.
+        The live stream and replay omit model.delta events with empty text.
         Implementations advertising user-input stream user_input.requested and
         user_input.resolved here and keep the stream open with heartbeats while
         waiting.

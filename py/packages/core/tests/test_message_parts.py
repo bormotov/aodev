@@ -13,12 +13,59 @@ from aodev_core.domain import (
     ToolMessage,
     ToolMode,
     UnknownPart,
+    Usage,
     UserMessage,
 )
 from aodev_core.events import ModelDelta, ModelResponded
 from aodev_core.inference import CompletionAccumulator
 from aodev_core.loop import AgentLoop
 from helpers import FakeClock, FakeMemory, FakeStore, FakeToolRegistry, SequentialIds
+
+
+@pytest.mark.parametrize("mode", [ToolMode.client, ToolMode.native])
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_empty_deltas_stay_in_diagnostics_only(mode, mixed):
+    usage = Usage(prompt_tokens=11, completion_tokens=0)
+    parts = (ReasoningPart("reason"), TextPart("answer")) if mixed else ()
+
+    class Backend:
+        capabilities = Capabilities(tool_mode=mode, stateful=False, reports_usage=True)
+
+        async def stream(self, request):
+            yield ReasoningDelta("", incremental=True)
+            if mixed:
+                yield ReasoningDelta("reason")
+            yield TextDelta("")
+            if mixed:
+                yield TextDelta("answer")
+            yield ReasoningDelta("")
+            yield Done(model="actual", usage=usage)
+
+    class Store(FakeStore):
+        diagnostics = []
+
+        async def record_completion_diagnostic(self, session_id, turn_id, step, **counts):
+            self.diagnostics.append((session_id, turn_id, step, counts))
+
+    store = Store()
+    agent = AgentConfig(id="agent", name="test", backend_id="override")
+    session = await store.create(agent)
+    loop = AgentLoop(Backend(), store, FakeMemory(), FakeToolRegistry())
+    events = [
+        event
+        async for event in loop.run(
+            agent, session.id, UserMessage("u1", (TextPart("prompt"),)), turn_id="turn"
+        )
+    ]
+    assert [event.text for event in events if isinstance(event, ModelDelta)] == [
+        part.text for part in parts
+    ]
+    response = next(event.message for event in events if isinstance(event, ModelResponded))
+    assert response.content == parts
+    assert response.generation.usage == usage
+    assert store.diagnostics == [
+        (session.id, "turn", 1, {"empty_text": 1, "empty_reasoning": 2, "usage": usage})
+    ]
 
 
 def test_assistant_preserves_parts_and_exposes_text_only():

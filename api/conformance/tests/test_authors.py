@@ -134,11 +134,13 @@ def test_reasoning_replay_has_its_own_author(base_url: str) -> None:
     request_id, request = events[index]
     replay = _stream(stream_url, after=request_id)
     assert replay == events[index + 1 :]
+    assert all(event["text"] for _, event in events if event["type"] == "model.delta")
     _, reasoning = replay[0]
     assert (reasoning["type"], reasoning["part"]) == ("model.delta", "reasoning")
     response = next(event for _, event in replay if event["type"] == "model.responded")
     history = _request("GET", f"{session_url}/messages").json()["items"]
     stored = next(message for message in history if message["id"] == response["message"]["id"])
+    assert stored["generation"]["usage"] == {"prompt_tokens": 12, "completion_tokens": 24}
     assert response["author"] == response["message"]["author"] == stored["author"]
     assert request["author"] == reasoning["author"] == stored["author"]
     assert all(

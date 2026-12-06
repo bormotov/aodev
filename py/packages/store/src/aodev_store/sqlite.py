@@ -61,6 +61,7 @@ from aodev_core.domain import (
     ToolCall,
     ToolMessage,
     Turn,
+    Usage,
     UserMessage,
 )
 from aodev_core.error_reporting import report_server_error
@@ -117,7 +118,9 @@ COMMAND_HISTORY_SCHEMA_VERSION = 20
 COMPACTION_SCHEMA_VERSION = 21
 COMMAND_INVOCATION_SCHEMA_VERSION = 22
 COMMAND_DISPLAY_SCHEMA_VERSION = 23
-SCHEMA_VERSION = COMMAND_DISPLAY_SCHEMA_VERSION
+COMPLETION_DIAGNOSTIC_SCHEMA_VERSION = 24
+SCHEMA_VERSION = COMPLETION_DIAGNOSTIC_SCHEMA_VERSION
+_SQLITE_MAX_INTEGER = (1 << 63) - 1
 _COMMAND_PROVENANCE = """
     (SELECT json_object('invocation_id', invocation.id, 'name', invocation.name,
                         'source', invocation.source, 'display', json(invocation.display_json))
@@ -580,6 +583,21 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (
         COMMAND_DISPLAY_SCHEMA_VERSION,
         "ALTER TABLE command_invocations ADD COLUMN display_json TEXT;",
+    ),
+    (
+        COMPLETION_DIAGNOSTIC_SCHEMA_VERSION,
+        """
+        CREATE TABLE completion_diagnostics (
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            turn_id TEXT NOT NULL,
+            step INTEGER NOT NULL,
+            empty_text INTEGER NOT NULL,
+            empty_reasoning INTEGER NOT NULL,
+            prompt_tokens INTEGER,
+            completion_tokens INTEGER,
+            PRIMARY KEY (session_id, turn_id, step)
+        );
+        """,
     ),
 )
 
@@ -2353,6 +2371,40 @@ class SqliteSessionStore:
         )
         skills = tuple(SqliteSessionStore._skill_from_row(row) for row in await cursor.fetchall())
         return agent.snapshot(skills=skills)
+
+    async def record_completion_diagnostic(
+        self,
+        session_id: str,
+        turn_id: str,
+        step: int,
+        *,
+        empty_text: int,
+        empty_reasoning: int,
+        usage: Usage | None,
+    ) -> None:
+        # The transcript keeps original usage. Diagnostic counts fit SQLite integers.
+        counts = (
+            empty_text,
+            empty_reasoning,
+            usage.prompt_tokens if usage else None,
+            usage.completion_tokens if usage else None,
+        )
+        bounded = tuple(min(n, _SQLITE_MAX_INTEGER) if n is not None else None for n in counts)
+        try:
+            async with self._agent_transaction() as conn:
+                await conn.execute(
+                    """
+                    INSERT INTO completion_diagnostics VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (session_id, turn_id, step) DO UPDATE SET
+                        empty_text = excluded.empty_text,
+                        empty_reasoning = excluded.empty_reasoning,
+                        prompt_tokens = excluded.prompt_tokens,
+                        completion_tokens = excluded.completion_tokens
+                    """,
+                    (session_id, turn_id, step, *bounded),
+                )
+        except (OSError, sqlite3.Error) as exc:
+            raise StorageError("could not save completion diagnostics") from exc
 
     async def append(
         self,

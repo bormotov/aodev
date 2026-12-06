@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing
 from dataclasses import replace
 from datetime import datetime
@@ -24,6 +24,7 @@ from aodev_core.domain import (
     AssistantMessage,
     Author,
     Completion,
+    CompletionChunk,
     CompletionRequest,
     Done,
     GenerationInfo,
@@ -66,7 +67,7 @@ from aodev_core.events import (
     TurnStarted,
     TurnSuspended,
 )
-from aodev_core.inference import CompletionAccumulator
+from aodev_core.inference import CompletionAccumulator, CompletionDiagnosticStore
 from aodev_core.memory import (
     DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
     MemoryPromptMessage,
@@ -126,6 +127,38 @@ def _failure_detail(exc: BaseException) -> str:
 
 class AgentLoop:
     """Drives a session through one turn at a time."""
+
+    async def _stream_completion(
+        self, request: CompletionRequest, session_id: str, turn_id: str, step: int
+    ) -> AsyncGenerator[CompletionChunk, None]:
+        empty_text = empty_reasoning = 0
+        has_text = False
+        done: Done | None = None
+        try:
+            async with aclosing(self._backend.stream(request)) as stream:
+                async for chunk in stream:
+                    if isinstance(chunk, TextDelta):
+                        has_text |= bool(chunk.text)
+                        empty_text += not chunk.text
+                    elif isinstance(chunk, ReasoningDelta):
+                        has_text |= bool(chunk.text)
+                        empty_reasoning += not chunk.text
+                    elif isinstance(chunk, Done) and done is None:
+                        done = chunk
+                    yield chunk
+        finally:
+            usage = done.usage if done is not None else None
+            if isinstance(self._sessions, CompletionDiagnosticStore) and (
+                empty_text or empty_reasoning or (not has_text and usage is not None)
+            ):
+                await self._sessions.record_completion_diagnostic(
+                    session_id,
+                    turn_id,
+                    step,
+                    empty_text=empty_text,
+                    empty_reasoning=empty_reasoning,
+                    usage=usage,
+                )
 
     def __init__(
         self,
@@ -462,17 +495,23 @@ class AgentLoop:
             detector = self._new_detector()
             try:
                 async with aclosing(
-                    self._backend.stream(
+                    self._stream_completion(
                         CompletionRequest(
                             messages=prompt,
                             tools=tool_specs,
                             conversation_id=session_id,
                             model=agent.model,
-                        )
+                        ),
+                        session_id,
+                        resolved_turn_id,
+                        steps,
                     )
                 ) as chunks:
                     async for chunk in chunks:
                         if isinstance(chunk, (TextDelta, ReasoningDelta)):
+                            if not chunk.text:
+                                accumulator.add(chunk)
+                                continue
                             part = "reasoning" if isinstance(chunk, ReasoningDelta) else "text"
                             detection = (
                                 detector.feed(part, chunk.text) if chunk.incremental else None
@@ -505,6 +544,7 @@ class AgentLoop:
                                     detection=detection,
                                     content=partial_parts,
                                 )
+                                await chunks.aclose()
                                 yield interrupted
                                 yield failed
                                 return
@@ -530,6 +570,15 @@ class AgentLoop:
                     _failure_detail(exc),
                     error_kind=exc.kind,
                     source=author,
+                )
+                return
+            except StorageError as exc:
+                _report(exc)
+                yield self._failure(
+                    log,
+                    TurnFailureReason.STORAGE_ERROR,
+                    _failure_detail(exc),
+                    source=runtime_author("session-store"),
                 )
                 return
             except Exception as exc:
@@ -761,14 +810,17 @@ class AgentLoop:
         detector = self._new_detector()
         try:
             async with aclosing(
-                self._backend.stream(
+                self._stream_completion(
                     CompletionRequest(
                         messages=prompt,
                         tools=tool_specs,
                         conversation_id=session_id,
                         tool_executor=executor,
                         model=agent.model,
-                    )
+                    ),
+                    session_id,
+                    turn_id,
+                    steps,
                 )
             ) as chunks:
                 try:
@@ -782,6 +834,8 @@ class AgentLoop:
                             done = chunk
                             continue
                         if isinstance(chunk, (TextDelta, ReasoningDelta)):
+                            if not chunk.text:
+                                continue
                             is_reasoning = isinstance(chunk, ReasoningDelta)
                             part = "reasoning" if is_reasoning else "text"
                             detection = (
@@ -808,8 +862,8 @@ class AgentLoop:
                                     detection=detection,
                                     content=segment,
                                 )
-                                # Returning runs the finally below: blocked SDK
-                                # callbacks are released before the stream closes.
+                                executor.abort("turn ended")
+                                await chunks.aclose()
                                 yield interrupted
                                 yield failed
                                 return
@@ -853,6 +907,8 @@ class AgentLoop:
                         )
                         if steps >= agent.max_steps:
                             executor.reject(call, f"reached max_steps={agent.max_steps}")
+                            executor.abort("turn ended")
+                            await chunks.aclose()
                             yield self._failure(
                                 log,
                                 TurnFailureReason.MAX_STEPS_EXCEEDED,
