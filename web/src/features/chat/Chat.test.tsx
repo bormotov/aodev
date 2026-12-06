@@ -933,7 +933,7 @@ it("scrolls the page content when the transcript grows", async () => {
   await waitFor(() => expect(content.scrollTop).toBe(640));
 });
 
-it("keeps the transcript pinned to the bottom as a reply grows within a step", async () => {
+it("follows streaming growth until the reader scrolls away and returns", async () => {
   let streamOptions: {
     onFrame: (frame: object) => boolean;
   } | null = null;
@@ -947,42 +947,192 @@ it("keeps the transcript pinned to the bottom as a reply grows within a step", a
   mocks.stream.mockImplementation(async (options: object) => {
     streamOptions = options as { onFrame: (frame: object) => boolean };
   });
-  const { container } = renderChat();
+  const { container, rerenderChat } = renderChat();
   await waitFor(() => expect(streamOptions).not.toBeNull());
   await screen.findByText("Second page");
   const content = container.querySelector(".page-content") as HTMLElement;
-  Object.defineProperty(content, "scrollHeight", {
-    configurable: true,
-    value: 800,
-  });
-  // A first delta for the step scrolls the region.
-  content.scrollTop = 0;
-  await act(async () => {
-    streamOptions?.onFrame({
-      id: "1",
-      data: JSON.stringify({
-        type: "model.delta",
-        step: 1,
-        part: "text",
-        text: "Hello",
-      }),
+  let height = 800;
+  Object.defineProperty(content, "scrollHeight", { get: () => height });
+  async function delta(id: string, text: string) {
+    await act(async () => {
+      streamOptions?.onFrame({
+        id,
+        data: JSON.stringify({
+          type: "model.delta",
+          step: 1,
+          part: "text",
+          text,
+        }),
+      });
     });
+  }
+  await delta("1", "Hello");
+  expect(content.scrollTop).toBe(800);
+  height = 900;
+  await delta("2", " world");
+  expect(content.scrollTop).toBe(900);
+
+  content.scrollTop = 200;
+  fireEvent.scroll(content);
+  height = 1000;
+  await delta("3", " from the stream");
+  expect(content.scrollTop).toBe(200);
+  expect(screen.getByText("Hello world from the stream")).toBeTruthy();
+  expect(
+    Array.from(
+      content.querySelectorAll(".transcript p, .chat-new-messages"),
+      (node) => node.textContent,
+    ).slice(-3),
+  ).toEqual(["Second page", "New messages", "Hello world from the stream"]);
+
+  content.scrollTop = height;
+  fireEvent.scroll(content);
+  height = 1100;
+  await delta("4", " again");
+  expect(content.scrollTop).toBe(1100);
+  expect(screen.queryByText("New messages")).toBeNull();
+
+  // The scroll event can arrive after a render triggered by the stream.
+  content.scrollTop = 150;
+  await delta("5", " now");
+  expect(content.scrollTop).toBe(150);
+  expect(content.closest(".page")?.classList.contains("chat-following")).toBe(
+    false,
+  );
+  rerenderChat("s2");
+  await screen.findByText("Second page");
+  expect(
+    container.querySelector(".page")?.classList.contains("chat-following"),
+  ).toBe(true);
+});
+
+it("marks the settled transcript tail before any more messages arrive", async () => {
+  const { container } = renderChat();
+  const last = await screen.findByText("Second page");
+  const content = container.querySelector(".page-content") as HTMLElement;
+  Object.defineProperty(content, "scrollHeight", { get: () => 800 });
+  fireEvent.change(screen.getByLabelText("Message"), {
+    target: { value: "draft" },
   });
   expect(content.scrollTop).toBe(800);
-  // Further text growth within the same step keeps it pinned to the bottom.
-  content.scrollTop = 0;
-  await act(async () => {
-    streamOptions?.onFrame({
-      id: "2",
-      data: JSON.stringify({
-        type: "model.delta",
-        step: 1,
-        part: "text",
-        text: " world",
-      }),
-    });
+  content.scrollTop = 50;
+  fireEvent.scroll(content);
+  expect(last.closest("article")?.nextElementSibling?.textContent).toBe(
+    "New messages",
+  );
+});
+
+it("keeps the divider after a tool call as the reasoning draft settles", async () => {
+  const get = mocks.get.getMockImplementation();
+  const author = { kind: "agent", id: "writer" };
+  const user = {
+    ...example,
+    id: "user-1",
+    role: "user",
+    content: [{ type: "text", text: "Question" }],
+  };
+  const toolCall = { id: "call-1", name: "search" };
+  const toolMessage = {
+    id: "call-message",
+    role: "assistant",
+    author,
+    content: [],
+    tool_calls: [toolCall],
+  };
+  const reply = {
+    id: "reply",
+    role: "assistant",
+    author,
+    content: [
+      { type: "reasoning", text: "Thinking in progress" },
+      { type: "text", text: "**One paragraph**" },
+    ],
+  };
+  let items: (typeof user | typeof toolMessage | typeof reply)[] = [user];
+  let finished = false;
+  mocks.get.mockImplementation(async (path, options) => {
+    if (path === "/sessions/{session_id}")
+      return { data: { id: "s1", active_turn_id: finished ? null : "active" } };
+    if (path.endsWith("/messages")) return { data: { items } };
+    return get?.(path, options);
   });
-  expect(content.scrollTop).toBe(800);
+  let onFrame: ((frame: { id: string; data: string }) => boolean) | undefined;
+  mocks.stream.mockImplementation(
+    async (options: { onFrame: NonNullable<typeof onFrame> }) => {
+      onFrame = options.onFrame;
+    },
+  );
+  let eventId = 0;
+  async function emit(event: object) {
+    await act(async () => {
+      if (!onFrame) throw new Error("Stream has not attached");
+      onFrame({ id: String(++eventId), data: JSON.stringify(event) });
+    });
+  }
+  const { container } = renderChat();
+  await screen.findByText("Question");
+  const content = container.querySelector(".page-content") as HTMLElement;
+  Object.defineProperty(content, "scrollHeight", { get: () => 800 });
+  await waitFor(() => expect(onFrame).toBeDefined());
+  await emit({ type: "tool.called", author, tool_call: toolCall });
+  await emit({
+    type: "model.delta",
+    step: 2,
+    author,
+    part: "reasoning",
+    text: "Thinking",
+  });
+
+  content.scrollTop = 40;
+  fireEvent.scroll(content);
+  function expectBoundary() {
+    expect(
+      Array.from(
+        container.querySelectorAll(".chat-new-messages, .transcript summary"),
+        (node) => node.getAttribute("title") ?? node.textContent,
+      ),
+    ).toEqual(["Tool", "New messages", "Thinking"]);
+    expect(content.scrollTop).toBe(40);
+  }
+  expectBoundary();
+  await emit({
+    type: "model.delta",
+    step: 2,
+    author,
+    part: "reasoning",
+    text: " in progress",
+  });
+  await emit({
+    type: "model.delta",
+    step: 2,
+    author,
+    part: "text",
+    text: "**One",
+  });
+  await emit({
+    type: "model.delta",
+    step: 2,
+    author,
+    part: "text",
+    text: " paragraph**",
+  });
+  expect(screen.getByText("One paragraph").tagName).toBe("STRONG");
+  expectBoundary();
+
+  finished = true;
+  items = [user, toolMessage, reply];
+  await emit({
+    type: "turn.finished",
+    turn: {
+      id: "active",
+      session_id: "s1",
+      status: "finished",
+      started_at: "2026-01-01T00:00:00Z",
+    },
+  });
+  await screen.findByText("Assistant reply completed.");
+  expectBoundary();
+  expect(screen.getByText("One paragraph").tagName).toBe("STRONG");
 });
 
 it("loads all transcript pages and sends on Enter but not Shift+Enter", async () => {

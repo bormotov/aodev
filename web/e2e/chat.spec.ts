@@ -352,6 +352,196 @@ test("composer is focused by default", async ({ page, request }) => {
   await expect(page.getByLabel("Message", { exact: true })).toBeFocused();
 });
 
+test("pauses a live chat and returns through the new messages divider", async ({
+  page,
+  request,
+}) => {
+  const { id } = await seedSession(request);
+  const sessionPath = `/v1/sessions/${id}`;
+  const streamPath = `${sessionPath}/turns/scroll-test/events`;
+  await page.route(`**${sessionPath}`, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), active_turn_id: "scroll-test" },
+    });
+  });
+  await page.route(`**${sessionPath}/messages`, async (route) => {
+    await route.fulfill({
+      json: {
+        items: Array.from({ length: 36 }, (_, index) => ({
+          id: `history-${index}`,
+          role: "user",
+          author: { kind: "human", id: "reader" },
+          content: [{ type: "text", text: `History message ${index}` }],
+        })),
+        next_cursor: null,
+      },
+    });
+  });
+  await page.addInitScript((eventsPath) => {
+    const original = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname !== eventsPath) return original(input, init);
+      let sequence = 0;
+      const encoder = new TextEncoder();
+      const body = new ReadableStream({
+        start(controller) {
+          window.addEventListener("test-chat-delta", (event) => {
+            if (!(event instanceof CustomEvent)) return;
+            const data = JSON.stringify({
+              type: "model.delta",
+              step: 1,
+              part: "text",
+              text: event.detail,
+            });
+            controller.enqueue(
+              encoder.encode(`id: ${++sequence}\ndata: ${data}\n\n`),
+            );
+          });
+          document.documentElement.dataset.chatScrollStream = "ready";
+        },
+      });
+      return Promise.resolve(
+        new Response(body, {
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+      );
+    };
+  }, streamPath);
+  await page.goto("/#token=e2e-secret");
+  const pane = page.getByRole("region", { name: "Chat transcript" });
+  const divider = pane.getByText("New messages", { exact: true });
+  const enabled = page.getByText("Auto-scroll on", { exact: true });
+  const paused = page.getByText("Auto-scroll paused", { exact: true });
+  const jumpToNew = page.getByRole("button", { name: "Jump to new messages" });
+  const jumpToEnd = page.getByRole("button", { name: "Jump to end of chat" });
+  const position = () => pane.evaluate((node) => node.scrollTop);
+  const remaining = () =>
+    pane.evaluate((node) =>
+      Math.round(node.scrollHeight - node.clientHeight - node.scrollTop),
+    );
+  const sendDelta = (text: string) =>
+    page.evaluate(
+      (detail) =>
+        window.dispatchEvent(new CustomEvent("test-chat-delta", { detail })),
+      text,
+    );
+
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-chat-scroll-stream",
+    "ready",
+  );
+  await expect(pane.getByText("History message 35")).toBeInViewport();
+  await expect.poll(remaining).toBe(0);
+  await expect(enabled).toHaveCount(1);
+
+  await sendDelta("Start of reply");
+  await expect(pane.getByText("Start of reply")).toBeInViewport();
+  await pane.hover();
+  await page.mouse.wheel(0, -480);
+  await expect(jumpToNew).toBeVisible();
+  await expect(paused).toHaveCount(1);
+  const readingPosition = await position();
+  expect(await remaining()).toBeGreaterThan(0);
+  await sendDelta(
+    `\n\n${"A new paragraph in the live reply.\n\n".repeat(45)}A streamed checkpoint`,
+  );
+  await expect(pane.getByText("A streamed checkpoint")).toHaveCount(1);
+  expect(await position()).toBe(readingPosition);
+
+  for (const [width, colorScheme] of [
+    [1280, "light"],
+    [390, "dark"],
+  ] as const) {
+    await page.setViewportSize({ width, height: 720 });
+    await page.emulateMedia({ colorScheme });
+    const region = await pane.boundingBox();
+    const arrow = await jumpToNew.boundingBox();
+    if (!region || !arrow)
+      throw new Error("Missing chat viewport or down arrow");
+    expect(arrow.x).toBeGreaterThanOrEqual(region.x);
+    expect(arrow.x - region.x).toBeLessThan(24);
+    expect(
+      region.y + region.height - arrow.y - arrow.height,
+    ).toBeGreaterThanOrEqual(0);
+    expect(region.y + region.height - arrow.y - arrow.height).toBeLessThan(24);
+    await expect(paused).toBeAttached();
+  }
+
+  await pane.focus();
+  await page.keyboard.press("Tab");
+  await expect(jumpToNew).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(divider).toBeInViewport();
+  await expect(jumpToEnd).toBeFocused();
+  expect(await remaining()).toBeGreaterThan(0);
+  const dividerPosition = await position();
+  await sendDelta("\n\nOutput continues while paused");
+  await expect(pane.getByText("Output continues while paused")).toBeAttached();
+  expect(await position()).toBe(dividerPosition);
+
+  await page.keyboard.press("Enter");
+  await expect(jumpToEnd).toHaveCount(0);
+  await expect(divider).toHaveCount(0);
+  await expect(enabled).toHaveCount(1);
+  await expect(pane).toBeFocused();
+  await sendDelta("\n\nOutput after resuming");
+  await expect(pane.getByText("Output after resuming")).toBeInViewport();
+  await expect.poll(remaining).toBe(0);
+
+  await page.keyboard.press("PageUp");
+  await expect(jumpToNew).toBeVisible();
+  await page.keyboard.press("End");
+  await expect(enabled).toHaveCount(1);
+  await expect(divider).toHaveCount(0);
+});
+
+test("resumes on the first arrow press when the newest content fits", async ({
+  page,
+  request,
+}) => {
+  const { id } = await seedSession(request);
+  await page.route(`**/v1/sessions/${id}/messages`, async (route) => {
+    await route.fulfill({
+      json: {
+        items: Array.from({ length: 36 }, (_, index) => ({
+          id: `history-${index}`,
+          role: "user",
+          author: { kind: "human", id: "reader" },
+          content: [{ type: "text", text: `Settled message ${index}` }],
+        })),
+        next_cursor: null,
+      },
+    });
+  });
+  await page.goto("/#token=e2e-secret");
+  const pane = page.getByRole("region", { name: "Chat transcript" });
+  await expect(pane.getByText("Settled message 35")).toBeInViewport();
+  await pane.focus();
+  await page.keyboard.press("PageUp");
+  const jump = page.getByRole("button", { name: "Jump to new messages" });
+  await expect(jump).toBeVisible();
+  await jump.click();
+  await expect(jump).toHaveCount(0);
+  await expect(pane.getByText("New messages", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Auto-scroll on", { exact: true })).toHaveCount(
+    1,
+  );
+  await expect
+    .poll(() =>
+      pane.evaluate((node) =>
+        Math.round(node.scrollHeight - node.clientHeight - node.scrollTop),
+      ),
+    )
+    .toBe(0);
+  await expect(pane.getByText("Settled message 35")).toBeInViewport();
+});
+
 test("navigating to a session from the list", async ({ page, request }) => {
   await seedSession(request);
   await page.goto("/#token=e2e-secret");

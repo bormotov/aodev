@@ -920,11 +920,36 @@ a {
   overflow-y: auto;
   padding: 1rem 1.5rem;
 }
+.chat-following .page-content {
+  overflow-anchor: none;
+}
 .page-footer {
   flex: none;
   padding: 0.75rem 1.5rem;
   border-top: 1px solid var(--border);
   background: var(--panel);
+}
+.chat-page .page-footer {
+  position: relative;
+}
+.chat-page .chat-jump-down {
+  position: absolute;
+  inset-inline-start: var(--space-2);
+  bottom: calc(100% + var(--space-2));
+  z-index: 1;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 1px solid var(--chat-muted);
+  border-radius: 50%;
+  background: var(--chat-surface);
+  color: var(--chat-ink);
+}
+.chat-page .chat-jump-down:hover {
+  background: var(--chat-user-bg);
+}
+.chat-follow-status {
+  margin-inline-start: var(--space-2);
+  vertical-align: middle;
 }
 /* One palette-derived document surface shared by every transcript fragment,
    with a distinct full-width band for user messages. */
@@ -933,6 +958,20 @@ a {
   color: var(--chat-ink);
   padding: var(--space-4) var(--space-5);
   border-radius: var(--radius-md);
+}
+.chat-new-messages {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+  color: var(--chat-muted);
+  font-size: var(--text-secondary);
+}
+.chat-new-messages::before,
+.chat-new-messages::after {
+  content: "";
+  flex: 1;
+  border-block-start: 1px solid currentColor;
 }
 /* The user band spans the transcript content width without card borders and
    keeps the text on the shared left edge. */

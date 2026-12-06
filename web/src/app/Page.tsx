@@ -24,6 +24,7 @@ export function Page({
   actions,
   footer,
   contentRef,
+  contentLabel,
   focusKey,
   className,
   children,
@@ -33,6 +34,7 @@ export function Page({
   actions?: ReactNode;
   footer?: ReactNode;
   contentRef?: Ref<HTMLDivElement>;
+  contentLabel?: string;
   focusKey?: string;
   className?: string;
   children?: ReactNode;
@@ -69,7 +71,14 @@ export function Page({
           {actions && <div className="page-actions">{actions}</div>}
         </div>
       </header>
-      <div className="page-content" ref={contentRef}>
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: The label and region role are supplied together. */}
+      <div
+        className="page-content"
+        ref={contentRef}
+        role={contentLabel ? "region" : undefined}
+        aria-label={contentLabel}
+        tabIndex={contentLabel ? 0 : undefined}
+      >
         {children}
       </div>
       {footer && <footer className="page-footer">{footer}</footer>}

@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowDown,
   ArrowDownToLine,
   ArrowUp,
   Bot,
@@ -15,6 +16,7 @@ import {
   type ReactNode,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -26,7 +28,7 @@ import { Page } from "../../app/Page";
 import { MarkdownText } from "../../components/MarkdownText";
 import { ConfirmDialog, Menu } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
-import { IconButton } from "../../components/ui";
+import { IconButton, StatusDot } from "../../components/ui";
 import { text as ui } from "../../strings";
 import {
   changePlanScope,
@@ -58,6 +60,7 @@ import {
   type TurnState,
 } from "./turnReducer";
 import { useSessionCommands } from "./useSessionCommands";
+import { useTranscriptScroll } from "./useTranscriptScroll";
 import { useUserInput } from "./useUserInput";
 
 type Message = components["schemas"]["Message"];
@@ -90,6 +93,7 @@ type TranscriptEntry = {
   message: Message;
   standaloneCall?: boolean;
   thinkingActive?: boolean;
+  streaming?: boolean;
 };
 
 /**
@@ -149,6 +153,56 @@ function buildTranscriptTimeline(
   return timeline;
 }
 
+type DividerLocation = { row: number; afterCall?: string };
+
+function transcriptBoundaries(
+  timeline: ReturnType<typeof buildTranscriptTimeline>,
+  questions: Map<string, MessageQuestions>,
+) {
+  const locations = new Map<string, DividerLocation>();
+  const complete: string[] = [];
+  let exchange = "";
+  let beforeDraft = true;
+  function add(key: string, location: DividerLocation, completed: boolean) {
+    locations.set(key, location);
+    if (beforeDraft && completed) complete.push(key);
+  }
+  for (const [index, entry] of timeline.entries()) {
+    const afterRow = { row: index };
+    if (entry.kind === "command") {
+      add(
+        JSON.stringify(["command", entry.command.invocation_id]),
+        afterRow,
+        entry.command.status !== "running",
+      );
+      continue;
+    }
+    const { message, streaming, standaloneCall } = entry;
+    if (streaming) beforeDraft = false;
+    if (message.role === "user") exchange = message.id;
+    if (message.role === "assistant") {
+      for (const call of message.tool_calls ?? []) {
+        add(
+          JSON.stringify(["call", exchange, call.id]),
+          standaloneCall ? afterRow : { row: index, afterCall: call.id },
+          !streaming,
+        );
+      }
+    }
+    if (message.role === "tool") {
+      if (questions.get(message.id)?.hideResult) continue;
+      add(
+        JSON.stringify(["result", exchange, message.tool_call_id]),
+        afterRow,
+        true,
+      );
+    }
+    if (!standaloneCall && !streaming)
+      add(JSON.stringify(["message", message.id]), afterRow, true);
+  }
+  return { locations, complete };
+}
+
 function buildTranscriptEntries(
   stored: Message[],
   pending: Message | null,
@@ -194,6 +248,7 @@ function buildTranscriptEntries(
           author: step.author ?? { kind: "agent", id: "" },
           content: step.content,
         },
+        streaming: !step.message,
         thinkingActive:
           item === lastEvent &&
           !step.message &&
@@ -247,6 +302,7 @@ export function TranscriptMessage({
   callName,
   templateCommand,
   thinkingActive = false,
+  dividerAfterCall,
 }: {
   message: Message;
   /** Question classification for this message, when it carries any. */
@@ -268,6 +324,7 @@ export function TranscriptMessage({
   callName?: string;
   templateCommand?: TemplateProvenance;
   thinkingActive?: boolean;
+  dividerAfterCall?: { id: string; divider: ReactNode };
 }) {
   if (questions?.hideResult) return null;
   const author = message.author;
@@ -347,26 +404,24 @@ export function TranscriptMessage({
       {message.role === "assistant" &&
         message.tool_calls?.map((call) => {
           const card = questions?.cards.get(call.id);
-          if (card)
-            return (
-              <Fragment key={call.id}>
+          return (
+            <Fragment key={call.id}>
+              {card ? (
                 <QuestionHistoryCard
                   questions={card.questions}
                   outcome={card.outcome}
                   sourceLabel={sourceLabel}
                 />
-              </Fragment>
-            );
-          if (questionNodes?.has(call.id))
-            return (
-              <Fragment key={call.id}>{questionNodes.get(call.id)}</Fragment>
-            );
-          return (
-            <TranscriptToolCall
-              key={call.id}
-              name={call.name}
-              arguments={call.arguments}
-            />
+              ) : questionNodes?.has(call.id) ? (
+                questionNodes.get(call.id)
+              ) : (
+                <TranscriptToolCall
+                  name={call.name}
+                  arguments={call.arguments}
+                />
+              )}
+              {dividerAfterCall?.id === call.id && dividerAfterCall.divider}
+            </Fragment>
           );
         })}
       {generation && <TranscriptGenerationDetails generation={generation} />}
@@ -832,6 +887,11 @@ export function Chat({
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
+  const dividerRef = useRef<HTMLDivElement>(null);
+  const jumpButtonRef = useRef<HTMLButtonElement>(null);
+  const completedBoundaries = useRef<string[]>([]);
+  const [pausedBoundaries, setPausedBoundaries] = useState<string[]>([]);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const commandsEnabled = connection.capabilities.includes("session-commands");
   const sessionCommands = useSessionCommands({
@@ -1258,26 +1318,36 @@ export function Chat({
     }
     return nodes;
   }
-  // Track rendered transcript growth so auto-scroll follows a live reply as its
-  // text accumulates within a step, not only when new blocks appear.
-  const transcriptSize =
-    entries.length +
-    systemCommands.reduce(
-      (size, command) => size + (command.status === "running" ? 1 : 2),
-      0,
-    ) +
-    draft.steps.reduce((size, step) => {
-      for (const part of step.message?.content ?? step.content) {
-        if (typeof part.text === "string") size += part.text.length;
-      }
-      return size;
-    }, 0) +
-    (interactiveRequest ? 1 : 0);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Scrolling depends on rendered transcript content, not on the ref.
-  useEffect(() => {
-    const element = contentRef.current;
-    if (element) element.scrollTop = element.scrollHeight;
-  }, [transcriptSize, turnId]);
+  const sessionNotFound =
+    session.error instanceof ApiError &&
+    session.error.problem?.code === "session_not_found";
+  const timeline = buildTranscriptTimeline(entries, systemCommands);
+  const boundaries = transcriptBoundaries(timeline, questionPlan.byMessage);
+  const scroll = useTranscriptScroll(
+    contentRef,
+    transcriptRef,
+    !sessionNotFound,
+    () => setPausedBoundaries([...completedBoundaries.current].reverse()),
+    (pane) => {
+      setPausedBoundaries([]);
+      if (document.activeElement === jumpButtonRef.current)
+        pane.focus({ preventScroll: true });
+    },
+  );
+  useLayoutEffect(() => {
+    completedBoundaries.current = boundaries.complete;
+  });
+  const anchor = scroll.following
+    ? undefined
+    : pausedBoundaries.find((key) => boundaries.locations.has(key));
+  const dividerLocation = anchor
+    ? boundaries.locations.get(anchor)
+    : { row: -1 };
+  const divider = scroll.following ? null : (
+    <div className="chat-new-messages" ref={dividerRef}>
+      <span>{ui.newMessages}</span>
+    </div>
+  );
   // Auto-grow the composer from one line up to the shared maximum, then let
   // the textarea scroll internally so the footer never pushes the page.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Re-measure whenever the composer text changes.
@@ -1287,10 +1357,7 @@ export function Chat({
     element.style.height = "auto";
     element.style.height = `${element.scrollHeight}px`;
   }, [input]);
-  if (
-    session.error instanceof ApiError &&
-    session.error.problem?.code === "session_not_found"
-  ) {
+  if (sessionNotFound) {
     return (
       <Page title={ui.sessionNotFound} focusKey={sessionId}>
         <p>
@@ -1429,8 +1496,22 @@ export function Chat({
       actions={headerActions}
       focusKey={sessionId}
       contentRef={contentRef}
+      contentLabel={ui.chatTranscript}
+      className={scroll.following ? "chat-page chat-following" : "chat-page"}
       footer={
         <div className="composer">
+          {!scroll.following && (
+            <IconButton
+              ref={jumpButtonRef}
+              className="chat-jump-down"
+              label={
+                scroll.dividerVisited ? ui.jumpToChatEnd : ui.jumpToNewMessages
+              }
+              onClick={() => scroll.jumpToLatest(dividerRef.current)}
+            >
+              <ArrowDown size={18} aria-hidden="true" />
+            </IconButton>
+          )}
           <div className="composer-input">
             {commandPicker.menu}
             <textarea
@@ -1502,6 +1583,13 @@ export function Chat({
                 ))}
               </Menu.Content>
             </Menu.Root>
+            <StatusDot
+              className="chat-follow-status"
+              status={scroll.following ? "ok" : "unknown"}
+              label={
+                scroll.following ? ui.chatAutoScrollOn : ui.chatAutoScrollPaused
+              }
+            />
           </div>
         </div>
       }
@@ -1567,7 +1655,7 @@ export function Chat({
           </button>
         </p>
       )}
-      <div className="transcript">
+      <div className="transcript" ref={transcriptRef}>
         {sessionCommands.historyError && (
           <p role="alert">
             {ui.loadCommandHistoryError}
@@ -1589,32 +1677,44 @@ export function Chat({
         ) : entries.length === 0 && systemCommands.length === 0 ? (
           <p>{ui.noMessages}</p>
         ) : null}
-        {buildTranscriptTimeline(entries, systemCommands).map((entry) => {
+        {dividerLocation?.row === -1 && divider}
+        {timeline.map((entry, row) => {
+          const location =
+            dividerLocation?.row === row ? dividerLocation : undefined;
+          const dividerAfterRow =
+            location && !location.afterCall ? divider : null;
           if (entry.kind === "command")
             return (
-              <SystemCommandRow
-                key={`command-${entry.command.invocation_id}`}
-                command={entry.command}
-              />
+              <Fragment key={`command-${entry.command.invocation_id}`}>
+                <SystemCommandRow command={entry.command} />
+                {dividerAfterRow}
+              </Fragment>
             );
           const { message, showHeading, thinkingActive } = entry;
           return (
-            <TranscriptMessage
-              key={message.id}
-              message={message}
-              questions={questionPlan.byMessage.get(message.id)}
-              questionNodes={questionNodes(message)}
-              sourceLabel={agentLabel || undefined}
-              showAuthorHeading={showHeading}
-              authorLabel={
-                message.author
-                  ? participantLabelsMap.get(message.author.id)
-                  : undefined
-              }
-              callName={resultCallNames.get(message.id)}
-              templateCommand={templateCommands.get(message.id)}
-              thinkingActive={thinkingActive}
-            />
+            <Fragment key={message.id}>
+              <TranscriptMessage
+                message={message}
+                questions={questionPlan.byMessage.get(message.id)}
+                questionNodes={questionNodes(message)}
+                sourceLabel={agentLabel || undefined}
+                showAuthorHeading={showHeading}
+                authorLabel={
+                  message.author
+                    ? participantLabelsMap.get(message.author.id)
+                    : undefined
+                }
+                callName={resultCallNames.get(message.id)}
+                templateCommand={templateCommands.get(message.id)}
+                thinkingActive={thinkingActive}
+                dividerAfterCall={
+                  location?.afterCall
+                    ? { id: location.afterCall, divider }
+                    : undefined
+                }
+              />
+              {dividerAfterRow}
+            </Fragment>
           );
         })}
         {!placement && interactiveNode}
