@@ -31,6 +31,27 @@ def stored_message(message: Message, timestamp: str) -> Message:
     return replace(message, created_at=message.created_at or timestamp, allow_unknown=True)
 
 
+def message_is_visible(message: Message) -> bool:
+    """Return whether a message belongs in the user-facing session history."""
+    if not isinstance(message, AssistantMessage):
+        return True
+    if message.tool_calls or any(
+        not isinstance(part, (TextPart, ReasoningPart)) or part.text.strip()
+        for part in message.content
+    ):
+        return True
+    generation = message.generation
+    if generation is None:
+        return False
+    usage = generation.usage
+    if usage is not None and any(
+        count is not None and count > 0 for count in (usage.prompt_tokens, usage.completion_tokens)
+    ):
+        return True
+    reason = generation.finish_reason
+    return bool(reason and reason.strip() and reason.strip() != "stop")
+
+
 def author_to_json(author: Author | None) -> str | None:
     """Serialize an author identity, or ``None`` when the message has none."""
     if author is None:

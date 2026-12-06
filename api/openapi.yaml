@@ -2106,10 +2106,15 @@ paths:
       operationId: listMessages
       summary: List messages in a session
       description: |
-        Returns messages in ascending order, cursor-paginated. This is also the
-        transcript-recovery path for an interrupted generation: after SSE
-        retention expires, the interrupted assistant message is read here with
-        generation.finish_reason `interrupted` and its interruption object.
+        Returns visible messages in ascending order, cursor-paginated. An
+        assistant message is visible when it has nonempty content, a tool call, positive
+        input or output token usage, or a nonblank explanatory finish reason
+        other than `stop`. Internal generation metadata alone does not make an
+        assistant message visible. Visibility is applied before the page limit
+        and next-cursor calculation. This is also the transcript-recovery path
+        for an interrupted generation: after SSE retention expires, the
+        interrupted assistant message is read here with generation.finish_reason
+        `interrupted` and its interruption object.
       security:
         - bearerAuth: []
       parameters:

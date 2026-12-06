@@ -20,6 +20,7 @@ import pytest
 from aodev_core.authors import builtin_tool_author, tool_author_id
 from aodev_core.domain import (
     Agent,
+    AssistantMessage,
     Author,
     BackendConfig,
     BackendStatus,
@@ -28,6 +29,7 @@ from aodev_core.domain import (
     CompletionChunk,
     CompletionRequest,
     Done,
+    GenerationInfo,
     Project,
     Skill,
     SkillContext,
@@ -38,6 +40,7 @@ from aodev_core.domain import (
     ToolMessage,
     ToolMode,
     ToolSpec,
+    Usage,
     UserMessage,
 )
 from aodev_core.errors import BackendError, BackendErrorKind, StorageError
@@ -1473,6 +1476,42 @@ def test_list_messages(client_and_store):
     assert items[0]["role"] == "user"
     assert items[0]["content"] == [{"type": "text", "text": "hello"}]
     assert items[0]["created_at"]
+
+
+def test_list_messages_filters_before_limit_and_preserves_ids(client_and_store):
+    client, store = client_and_store
+    session_id = _create_session(client)
+    messages = [
+        UserMessage(id="visible-user", content=(TextPart("hello"),)),
+        AssistantMessage(
+            id="hidden-internal",
+            content=(),
+            generation=GenerationInfo(backend_id="stub", model="stub", finish_reason="stop"),
+        ),
+        AssistantMessage(
+            id="visible-usage",
+            content=(),
+            generation=GenerationInfo(
+                backend_id="stub", model="stub", finish_reason="stop", usage=Usage(3, 2)
+            ),
+        ),
+        AssistantMessage(id="hidden-tail", content=()),
+    ]
+    asyncio.run(store.append(session_id, messages, expected_count=0))
+
+    first = client.get(f"/v1/sessions/{session_id}/messages", params={"limit": 1}).json()
+    assert [item["id"] for item in first["items"]] == ["visible-user"]
+    assert first["next_cursor"] is not None
+    last = client.get(
+        f"/v1/sessions/{session_id}/messages",
+        params={"limit": 1, "cursor": first["next_cursor"]},
+    ).json()
+    assert [item["id"] for item in last["items"]] == ["visible-usage"]
+    assert last["items"][0]["generation"]["usage"] == {
+        "prompt_tokens": 3,
+        "completion_tokens": 2,
+    }
+    assert last["next_cursor"] is None
 
     response = client.get("/v1/sessions/no-such-session/messages")
     assert response.status_code == 404

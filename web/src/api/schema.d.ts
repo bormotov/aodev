@@ -859,10 +859,15 @@ export interface paths {
         };
         /**
          * List messages in a session
-         * @description Returns messages in ascending order, cursor-paginated. This is also the
-         *     transcript-recovery path for an interrupted generation: after SSE
-         *     retention expires, the interrupted assistant message is read here with
-         *     generation.finish_reason `interrupted` and its interruption object.
+         * @description Returns visible messages in ascending order, cursor-paginated. An
+         *     assistant message is visible when it has nonempty content, a tool call, positive
+         *     input or output token usage, or a nonblank explanatory finish reason
+         *     other than `stop`. Internal generation metadata alone does not make an
+         *     assistant message visible. Visibility is applied before the page limit
+         *     and next-cursor calculation. This is also the transcript-recovery path
+         *     for an interrupted generation: after SSE retention expires, the
+         *     interrupted assistant message is read here with generation.finish_reason
+         *     `interrupted` and its interruption object.
          */
         get: operations["listMessages"];
         put?: never;
@@ -997,6 +1002,7 @@ export interface paths {
          *     15 seconds and closes the stream after the terminal event. A client
          *     may reconnect with Last-Event-ID; events no longer retained fail with
          *     410 events_expired. Closing this connection does not cancel the turn.
+         *     The live stream and replay omit model.delta events with empty text.
          *     Implementations advertising user-input stream user_input.requested and
          *     user_input.resolved here and keep the stream open with heartbeats while
          *     waiting.

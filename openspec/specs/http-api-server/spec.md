@@ -81,7 +81,7 @@ Errors SHALL use `application/problem+json` and carry the contract `code`, excep
 - **AND** it is null when no turn is active
 
 ### Requirement: Message listing is ascending and cursor-paginated
-`listMessages` SHALL return a session's messages in ascending sequence order, paginated with the contract limit and opaque cursor, and each message MUST carry a stable id, its role, its content and a creation timestamp.
+`listMessages` SHALL return the session's visible messages in ascending sequence order, applying the contract's visibility rule before the page limit and next-cursor calculation. Each returned message MUST carry a stable id, its role, its content and a creation timestamp.
 
 #### Scenario: Ascending page
 - **WHEN** a session has several messages and `listMessages` is invoked
@@ -90,7 +90,16 @@ Errors SHALL use `application/problem+json` and carry the contract `code`, excep
 
 #### Scenario: Messages remain readable after the turn ends
 - **WHEN** a turn has finished and its event stream is gone
-- **THEN** its messages are still returned by `listMessages`
+- **THEN** its visible messages are still returned by `listMessages`
+
+#### Scenario: Hidden records occur between visible messages
+- **WHEN** a session has two visible messages separated by hidden assistant records and the client requests pages with a limit of one
+- **THEN** following the first page's cursor returns the second visible message with its original ID
+- **AND** hidden records consume no page slots
+
+#### Scenario: Only hidden records follow the last visible message
+- **WHEN** the page reaches the last visible message and only hidden assistant records follow it
+- **THEN** the server returns a null `next_cursor`
 
 ### Requirement: createTurn returns before the turn completes
 `createTurn` SHALL validate that the body carries exactly one of `text` or `content`, resolve per-turn overrides, append the user message, create the turn record and return `202` with the `Turn` (status `running`), a `Location` header and the appended user message id, without waiting for the turn to finish.

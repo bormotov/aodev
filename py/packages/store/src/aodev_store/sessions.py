@@ -65,7 +65,7 @@ from aodev_core.user_input import (
     render_user_input_declined,
 )
 
-from aodev_store.message_codec import stored_message
+from aodev_store.message_codec import message_is_visible, stored_message
 
 
 @dataclass(frozen=True, slots=True)
@@ -647,6 +647,8 @@ class InMemorySessionStore:
         session_id: str,
         limit: int,
         cursor: str | None = None,
+        *,
+        visible_only: bool = False,
     ) -> Page[Message]:
         record = self._sessions.get(session_id)
         if record is None:
@@ -658,11 +660,21 @@ class InMemorySessionStore:
                 start = int(cursor) + 1
             except ValueError as exc:
                 raise StorageError(f"invalid cursor: {cursor}") from exc
-        page = messages[start : start + limit]
-        next_cursor: str | None = None
-        if start + limit < len(messages):
-            next_cursor = str(start + len(page) - 1)
-        return Page(items=tuple(page), cursor=next_cursor)
+        if not visible_only:
+            page = messages[start : start + limit]
+            next_cursor = str(start + len(page) - 1) if start + limit < len(messages) else None
+            return Page(items=tuple(page), cursor=next_cursor)
+        selected: list[tuple[int, Message]] = []
+        for index in range(start, len(messages)):
+            message = messages[index]
+            if message_is_visible(message):
+                selected.append((index, message))
+                if len(selected) > limit:
+                    break
+        has_more = len(selected) > limit
+        page = selected[:limit]
+        next_cursor = str(page[-1][0]) if has_more and page else None
+        return Page(items=tuple(message for _, message in page), cursor=next_cursor)
 
     async def append_command_event(self, event: CommandEvent) -> None:
         self._ensure_open()

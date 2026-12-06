@@ -102,9 +102,24 @@ type TranscriptEntry = {
  * Join fragments of each contiguous typed run. Keep authored whitespace for
  * Markdown and literal reasoning, and keep unknown parts as boundaries.
  */
-function contentBlocks(content: Message["content"]): ContentBlock[] {
+function contentBlocks(
+  content: Message["content"],
+  suppressReflectionDelimiters = false,
+): ContentBlock[] {
   const blocks: ContentBlock[] = [];
   for (const part of content) {
+    const reasoningText =
+      part.type === "reasoning" && typeof part.text === "string"
+        ? part.text.trim()
+        : undefined;
+    if (
+      reasoningText !== undefined &&
+      (!reasoningText ||
+        (suppressReflectionDelimiters &&
+          ["|", ">", "-"].includes(reasoningText)))
+    ) {
+      continue;
+    }
     const last = blocks.at(-1);
     const key = `${part.type}-${blocks.length}`;
     if (
@@ -355,7 +370,10 @@ export function TranscriptMessage({
       {template ? (
         <TemplateCommandContent command={template} text={text} />
       ) : message.role === "assistant" ? (
-        contentBlocks(message.content).map((block) =>
+        contentBlocks(
+          message.content,
+          generation?.backend_id === "reflection",
+        ).map((block) =>
           block.kind === "reasoning" ? (
             <TranscriptThinking
               key={block.key}

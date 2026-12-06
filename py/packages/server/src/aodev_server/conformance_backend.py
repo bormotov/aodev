@@ -131,11 +131,37 @@ class ConformanceBackend:
             yield TextDelta(TRANSCRIPT_FIXTURE_FOLLOW_UP)
             yield _done()
             return
+        if last is not None and last.role == "tool" and last.tool_call_id == "history-empty-args":
+            yield Done(model=_STUB_MODEL, finish_reason="stop")
+            return
         if last is None or last.role != "user":
             yield _done()
             return
 
         text = last.text
+
+        if text == "/history-metadata":
+            # Empty completion with only ordinary/internal generation metadata.
+            yield Done(model=_STUB_MODEL, finish_reason="stop")
+            return
+
+        if text == "/history-empty-reasoning":
+            yield ReasoningDelta("")
+            yield Done(model=_STUB_MODEL, finish_reason="stop")
+            return
+
+        if text == "/history-tool-empty":
+            yield ToolCallChunk(ToolCall(id="history-empty-args", name="echo", arguments={}))
+            yield Done(model=_STUB_MODEL, finish_reason="stop")
+            return
+
+        if text == "/history-usage":
+            yield Done(model=_STUB_MODEL, finish_reason="stop", usage=_STUB_USAGE)
+            return
+
+        if text == "/history-length":
+            yield Done(model=_STUB_MODEL, finish_reason="length")
+            return
 
         if text == FAIL_MESSAGE:
             raise BackendError(

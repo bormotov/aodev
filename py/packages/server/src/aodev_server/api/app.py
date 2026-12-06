@@ -3802,7 +3802,7 @@ def create_app(
         try:
             # Resolve current agent labels; message authors remain stored metadata.
             session = await store.get(session_id)
-            page = await store.list_messages(session_id, limit, cursor)
+            page = await store.list_messages(session_id, limit, cursor, visible_only=True)
         except SessionNotFound:
             return _problem_response(
                 request,

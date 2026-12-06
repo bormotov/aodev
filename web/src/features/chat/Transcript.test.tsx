@@ -9,6 +9,58 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+
+it("does not render empty reasoning parts", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "empty-reasoning",
+        role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
+        content: [
+          { type: "reasoning", text: "" },
+          { type: "reasoning", text: " \n\t " },
+          { type: "reasoning", text: "|" },
+          { type: "reasoning", text: ">" },
+          { type: "reasoning", text: "-" },
+        ],
+        generation: {
+          backend_id: "reflection",
+          model: "Beam-1.0-501B-A23B",
+          finish_reason: "tool_calls",
+        },
+        tool_calls: [{ id: "call-1", name: "shell", arguments: {} }],
+      }}
+    />,
+  );
+
+  expect(container.querySelector(".transcript-reasoning")).toBeNull();
+  expect(screen.queryByTitle("Thinking")).toBeNull();
+  expect(screen.getByText("shell")).toBeTruthy();
+});
+
+it("preserves punctuation-only reasoning from other backends", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "punctuation-reasoning",
+        role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
+        content: [{ type: "reasoning", text: "|" }],
+        generation: {
+          backend_id: "other",
+          model: "model-x",
+          finish_reason: "stop",
+        },
+      }}
+    />,
+  );
+
+  expect(container.querySelector(".transcript-reasoning")?.textContent).toBe(
+    "|",
+  );
+});
+
 it("renders Markdown without HTML, unsafe links or remote images, and copies code", () => {
   const writeText = vi.fn();
   Object.defineProperty(navigator, "clipboard", {

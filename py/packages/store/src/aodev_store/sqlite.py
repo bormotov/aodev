@@ -2549,6 +2549,8 @@ class SqliteSessionStore:
         session_id: str,
         limit: int,
         cursor: str | None = None,
+        *,
+        visible_only: bool = False,
     ) -> Page[Message]:
         async with self._connect() as conn:
             # Verify the session exists.
@@ -2562,6 +2564,39 @@ class SqliteSessionStore:
                 f"tool_call_id, created_at, author_json, {command} "
                 "FROM messages WHERE session_id = ?"
             )
+            if visible_only:
+                sql += """
+                    AND (
+                        role != 'assistant'
+                        OR EXISTS (
+                            SELECT 1 FROM json_each(content_json) AS part
+                            WHERE COALESCE(json_extract(part.value, '$.type'), '')
+                                NOT IN ('text', 'reasoning')
+                                OR length(trim(
+                                    COALESCE(json_extract(part.value, '$.text'), ''),
+                                    char(9) || char(10) || char(11) || char(12) || char(13) || ' '
+                                )) > 0
+                        )
+                        OR json_array_length(COALESCE(tool_calls, '[]')) > 0
+                        OR COALESCE(json_extract(generation_json, '$.usage.prompt_tokens'), 0) > 0
+                        OR COALESCE(
+                            json_extract(generation_json, '$.usage.completion_tokens'), 0
+                        ) > 0
+                        OR (
+                            NULLIF(
+                                trim(
+                                    json_extract(generation_json, '$.finish_reason'),
+                                    char(9) || char(10) || char(11) || char(12) || char(13) || ' '
+                                ),
+                                ''
+                            ) IS NOT NULL
+                            AND trim(
+                                json_extract(generation_json, '$.finish_reason'),
+                                char(9) || char(10) || char(11) || char(12) || char(13) || ' '
+                            ) != 'stop'
+                        )
+                    )
+                """
             if cursor is not None:
                 sql += " AND seq > ?"
                 params.append(int(cursor))

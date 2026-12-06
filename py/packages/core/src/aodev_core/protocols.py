@@ -374,9 +374,12 @@ class SessionStore(Protocol):
         session_id: str,
         limit: int,
         cursor: str | None = None,
+        *,
+        visible_only: bool = False,
     ) -> Page[Message]:
         """List one session's messages in ascending append order, paginated by
-        an opaque cursor. Raises SessionNotFound for an unknown session."""
+        an opaque cursor. When requested, visibility is applied before
+        pagination. Raises SessionNotFound for an unknown session."""
         ...
 
     async def list(

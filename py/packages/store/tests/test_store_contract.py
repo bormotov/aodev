@@ -27,6 +27,7 @@ from aodev_core.domain import (
     ToolCall,
     ToolMessage,
     Turn,
+    Usage,
     UserMessage,
 )
 from aodev_core.errors import (
@@ -584,6 +585,63 @@ async def test_list_messages_cursor_resumes_after_last_page_item(
     second = await session_store.list_messages(session.id, limit=2, cursor=first.cursor)
     assert [m.id for m in second.items] == ["m-2", "m-3"]
     assert second.cursor is None
+
+
+async def test_list_messages_visible_filter_precedes_pagination(
+    session_store: SessionStore,
+) -> None:
+    session = await _create(session_store)
+    messages = [
+        UserMessage(id="visible-1", content=(TextPart("one"),)),
+        AssistantMessage(id="hidden-missing", content=()),
+        AssistantMessage(
+            id="hidden-empty-reasoning",
+            content=(ReasoningPart(" \n\t "),),
+            generation=GenerationInfo(backend_id="stub", finish_reason="stop"),
+        ),
+        AssistantMessage(
+            id="hidden-stop",
+            content=(),
+            generation=GenerationInfo(backend_id="stub", finish_reason=" stop "),
+        ),
+        AssistantMessage(
+            id="visible-tool",
+            content=(),
+            tool_calls=(ToolCall(id="call-empty", name="echo"),),
+        ),
+        AssistantMessage(
+            id="visible-usage",
+            content=(),
+            generation=GenerationInfo(backend_id="stub", usage=Usage(prompt_tokens=1)),
+        ),
+        AssistantMessage(
+            id="visible-reason",
+            content=(),
+            generation=GenerationInfo(backend_id="stub", finish_reason="length"),
+        ),
+        AssistantMessage(
+            id="hidden-zero",
+            content=(),
+            generation=GenerationInfo(
+                backend_id="stub", finish_reason="", usage=Usage(prompt_tokens=0)
+            ),
+        ),
+    ]
+    await session_store.append(session.id, messages, expected_count=0)
+
+    page = await session_store.list_messages(session.id, 1, visible_only=True)
+    assert [message.id for message in page.items] == ["visible-1"]
+    assert page.cursor is not None
+    page = await session_store.list_messages(session.id, 1, page.cursor, visible_only=True)
+    assert [message.id for message in page.items] == ["visible-tool"]
+    assert page.cursor is not None
+    page = await session_store.list_messages(session.id, 10, page.cursor, visible_only=True)
+    assert [message.id for message in page.items] == ["visible-usage", "visible-reason"]
+    assert page.cursor is None
+
+    # Filtering is opt-in: runtime and diagnostic reads retain every stored row.
+    ordinary = await session_store.list_messages(session.id, 20)
+    assert [message.id for message in ordinary.items] == [message.id for message in messages]
 
 
 async def test_list_messages_unknown_session_raises(session_store: SessionStore) -> None:
