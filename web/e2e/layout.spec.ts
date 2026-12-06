@@ -313,13 +313,30 @@ const captureTranscriptHierarchy = (page: import("@playwright/test").Page) =>
     );
     const activity = transcript.querySelector(".transcript-block-auxiliary");
     const proseRect = prose?.getBoundingClientRect();
+    const transcriptRect = transcript.getBoundingClientRect();
+    let previousBottom = transcriptRect.top;
+    const blockSpacing = Array.from(
+      transcript.querySelectorAll(
+        ".transcript-message > :is(.transcript-author-heading, .transcript-block)",
+      ),
+      (block) => {
+        const rect = block.getBoundingClientRect();
+        const spacing = {
+          gap: Math.round((rect.top - previousBottom) * 100) / 100,
+          indent: Math.round((rect.left - transcriptRect.left) * 100) / 100,
+        };
+        previousBottom = rect.bottom;
+        return spacing;
+      },
+    );
     return {
       headings,
       toolLabels,
-      labels: [...labels].sort(),
+      labels,
       proseTexts,
       surface,
       userBg,
+      blockSpacing,
       proseLeft: proseRect ? Math.round(proseRect.left) : null,
       indented:
         proseRect && activity
@@ -338,41 +355,49 @@ for (const [label, width] of [
   }) => {
     await seedSessions(request, 1);
     await page.setViewportSize({ width, height: 800 });
-    // Hold the messages refetch that follows the turn so the live draft stays
-    // rendered long enough to capture its hierarchy.
-    let holdMessages = false;
+    const { promise: historyRequested, resolve: markHistoryRequested } =
+      Promise.withResolvers<void>();
+    const { promise: historyGate, resolve: releaseHistory } =
+      Promise.withResolvers<void>();
+    let holdHistory = false;
     await page.route("**/messages*", async (route) => {
-      if (holdMessages) {
-        await new Promise((resolve) => setTimeout(resolve, 2500));
+      if (holdHistory) {
+        markHistoryRequested();
+        await historyGate;
       }
       await route.continue();
     });
     await page.goto("/#token=e2e-secret");
+    await expect(page.getByText("No messages yet.")).toBeVisible();
     const composer = page.getByLabel("Message", { exact: true });
-    holdMessages = true;
-    await composer.fill("//tool echo hello");
-    await composer.press("Enter");
-
-    // The live draft renders the tool call and result directly under the
-    // transcript (persisted ones always sit inside an article). The final
-    // reply step is empty but carries generation details, so those appearing
-    // twice (first step + final step) signal the whole turn has streamed.
-    await expect(page.locator(".transcript > details")).toHaveCount(2);
-    await expect(
-      page.getByTitle("Generation details", { exact: true }),
-    ).toHaveCount(2);
-    const live = await captureTranscriptHierarchy(page);
+    let live: Awaited<ReturnType<typeof captureTranscriptHierarchy>>;
+    try {
+      holdHistory = true;
+      await composer.fill("//tool echo hello");
+      await composer.press("Enter");
+      // The terminal event has requested history, and the pending fetch
+      // keeps the complete streamed turn available for this capture.
+      await expect(
+        page.getByTitle("Generation details", { exact: true }),
+      ).toHaveCount(2);
+      await expect(page.getByTitle("Tool", { exact: true })).toHaveCount(1);
+      await expect(page.getByTitle("Tool result", { exact: true })).toHaveCount(
+        1,
+      );
+      await historyRequested;
+      live = await captureTranscriptHierarchy(page);
+    } finally {
+      holdHistory = false;
+      releaseHistory();
+    }
     // The optimistic user message already carries the user band.
     expect(live.userBg).toBeTruthy();
     expect(live.userBg).not.toBe("rgba(0, 0, 0, 0)");
     expect(live.userBg).not.toBe(live.surface);
 
-    // The delayed refetch lets the turn settle into persisted messages: the
-    // optimistic user message reconciles with the stored one in place.
-    await expect(page.locator(".transcript > details")).toHaveCount(0);
+    await expect(page.getByText("Assistant reply completed.")).toBeAttached();
     const reconciled = await captureTranscriptHierarchy(page);
-    expect(reconciled.userBg).toBe(live.userBg);
-    holdMessages = false;
+    expect(reconciled).toEqual(live);
 
     await page.reload();
     await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
@@ -383,7 +408,6 @@ for (const [label, width] of [
     await expect(
       page.getByTitle("Generation details", { exact: true }),
     ).toHaveCount(2);
-    await expect(page.locator(".transcript > details")).toHaveCount(0);
     const persisted = await captureTranscriptHierarchy(page);
 
     expect(persisted).toEqual(live);
@@ -399,6 +423,224 @@ for (const [label, width] of [
     await expect(
       page.locator(".transcript-disclosure .transcript-chevron").first(),
     ).toBeVisible();
+  });
+}
+
+/**
+ * Capture one turn's ordered blocks and relative geometry.
+ *
+ * Every measured position is relative to the transcript surface so captures at
+ * different scroll offsets remain comparable while the page auto-scrolls.
+ */
+const captureTurnGeometry = (page: import("@playwright/test").Page) =>
+  page.evaluate(() => {
+    const round = (value: number) => Math.round(value * 10) / 10;
+    const transcript = document.querySelector(".transcript");
+    if (!transcript) throw new Error("missing transcript");
+    const transcriptRect = transcript.getBoundingClientRect();
+    const blocks: {
+      kind: string;
+      text: string;
+      paragraphs?: string[];
+      left: number;
+      top: number;
+      bottom: number;
+      gap: number;
+    }[] = [];
+    let previousBottom: number | null = null;
+    for (const article of Array.from(
+      transcript.querySelectorAll(".transcript-message"),
+    )) {
+      for (const node of Array.from(article.children)) {
+        const heading = node.classList.contains("transcript-author-heading");
+        const block = node.classList.contains("transcript-block");
+        if (!heading && !block) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.height === 0) continue;
+        const gap =
+          previousBottom === null ? 0 : round(rect.top - previousBottom);
+        previousBottom = rect.bottom;
+        const geometry = {
+          left: round(rect.left - transcriptRect.left),
+          top: round(rect.top - transcriptRect.top),
+          bottom: round(rect.bottom - transcriptRect.top),
+          gap,
+          text: node.textContent?.trim() ?? "",
+        };
+        if (heading) {
+          blocks.push({ kind: "heading", ...geometry });
+        } else if (node.classList.contains("transcript-block-user")) {
+          blocks.push({ kind: "user", ...geometry });
+        } else if (node.classList.contains("transcript-block-assistant")) {
+          const paragraphs = Array.from(node.querySelectorAll("p"), (p) =>
+            (p.textContent ?? "").trim(),
+          );
+          blocks.push({ kind: "prose", paragraphs, ...geometry });
+        } else if (node.tagName === "DETAILS") {
+          const title =
+            node.querySelector(":scope > summary")?.getAttribute("title") ?? "";
+          const kind =
+            title === "Thinking"
+              ? "thinking"
+              : title === "Tool"
+                ? "tool"
+                : title === "Tool result"
+                  ? "result"
+                  : title === "Generation details"
+                    ? "generation"
+                    : "activity";
+          blocks.push({ kind, ...geometry });
+        } else {
+          blocks.push({ kind: "activity", ...geometry });
+        }
+      }
+    }
+    return {
+      blocks,
+      paragraphTexts: Array.from(
+        transcript.querySelectorAll(".transcript-block-assistant p"),
+        (p) => (p.textContent ?? "").trim(),
+      ),
+      openDetails: transcript.querySelectorAll("details[open]").length,
+    };
+  });
+
+const TRANSCRIPT_PARAGRAPHS = [
+  "First paragraph assembled from two fragments and completed by the next delta.",
+  "Second paragraph stays in the same text run.",
+  "Prose after the Thinking row.",
+  "Follow-up paragraph after the linked tool result.",
+];
+
+for (const [label, width] of [
+  ["desktop", 1280],
+  ["narrow", 600],
+] as const) {
+  test(`multi-paragraph live turn keeps its geometry when reconciled at ${label} width`, async ({
+    page,
+    request,
+  }) => {
+    await seedSessions(request, 1);
+    await page.setViewportSize({ width, height: 800 });
+    const { promise: historyRequested, resolve: markHistoryRequested } =
+      Promise.withResolvers<void>();
+    const { promise: historyGate, resolve: releaseHistory } =
+      Promise.withResolvers<void>();
+    let holdHistory = false;
+    await page.route("**/messages*", async (route) => {
+      if (holdHistory) {
+        markHistoryRequested();
+        await historyGate;
+      }
+      await route.continue();
+    });
+    await page.goto("/#token=e2e-secret");
+    await expect(page.getByText("No messages yet.")).toBeVisible();
+    const composer = page.getByLabel("Message", { exact: true });
+    let live: Awaited<ReturnType<typeof captureTurnGeometry>>;
+    let liveOpen: Awaited<ReturnType<typeof captureTurnGeometry>>;
+    try {
+      holdHistory = true;
+      await composer.fill("//transcript-fixture");
+      await composer.press("Enter");
+      await expect(page.getByTitle("Thinking", { exact: true })).toHaveCount(1);
+      await expect(page.getByTitle("Tool", { exact: true })).toHaveCount(1);
+      await expect(page.getByTitle("Tool result", { exact: true })).toHaveCount(
+        1,
+      );
+      await expect(
+        page.getByTitle("Generation details", { exact: true }),
+      ).toHaveCount(2);
+      await expect(
+        page.getByText(TRANSCRIPT_PARAGRAPHS[3], { exact: true }),
+      ).toBeVisible();
+      // The terminal event has requested history; holding that fetch keeps the
+      // complete streamed turn available for the live capture.
+      await historyRequested;
+      await expect(page.locator(".transcript details[open]")).toHaveCount(0);
+      live = await captureTurnGeometry(page);
+
+      await page.locator(".transcript details").evaluateAll((nodes) => {
+        for (const node of nodes) {
+          if (node instanceof HTMLDetailsElement) node.open = true;
+        }
+      });
+      liveOpen = await captureTurnGeometry(page);
+    } finally {
+      holdHistory = false;
+      releaseHistory();
+    }
+
+    await expect(page.getByText("Assistant reply completed.")).toBeAttached();
+    // React may reuse the same message nodes across reconciliation, so reset
+    // disclosures explicitly before capturing the collapsed structure.
+    await page.locator(".transcript details").evaluateAll((nodes) => {
+      for (const node of nodes) {
+        if (node instanceof HTMLDetailsElement) node.open = false;
+      }
+    });
+    await expect(page.locator(".transcript details[open]")).toHaveCount(0);
+    const reconciled = await captureTurnGeometry(page);
+    expect(reconciled).toEqual(live);
+
+    await page.locator(".transcript details").evaluateAll((nodes) => {
+      for (const node of nodes) {
+        if (node instanceof HTMLDetailsElement) node.open = true;
+      }
+    });
+    const reconciledOpen = await captureTurnGeometry(page);
+    expect(reconciledOpen).toEqual(liveOpen);
+
+    // Paragraph count and text survive the in-place replacement.
+    expect(live.paragraphTexts).toEqual(TRANSCRIPT_PARAGRAPHS);
+    expect(reconciled.paragraphTexts).toEqual(TRANSCRIPT_PARAGRAPHS);
+    const kinds = live.blocks.map((block) => block.kind);
+    expect(kinds).toEqual([
+      "user",
+      "heading",
+      "prose",
+      "thinking",
+      "prose",
+      "tool",
+      "generation",
+      "result",
+      "prose",
+      "generation",
+    ]);
+    // Reasoning sits between prose runs, the call precedes its result, and the
+    // follow-up prose comes after that result.
+    const thinkingIndex = kinds.indexOf("thinking");
+    expect(kinds.indexOf("prose")).toBeLessThan(thinkingIndex);
+    expect(kinds.indexOf("prose", thinkingIndex + 1)).toBeGreaterThan(
+      thinkingIndex,
+    );
+    expect(kinds.indexOf("tool")).toBeLessThan(kinds.indexOf("result"));
+    expect(kinds.indexOf("result")).toBeLessThan(kinds.lastIndexOf("prose"));
+
+    // Activity rows indent under the shared prose edge, and every block after
+    // the first keeps a positive vertical gap.
+    const proseLeft = live.blocks.find((block) => block.kind === "prose")?.left;
+    expect(proseLeft).toBeDefined();
+    for (const block of live.blocks.filter((block) =>
+      ["thinking", "tool", "generation", "result"].includes(block.kind),
+    )) {
+      expect(block.left).toBeGreaterThan(proseLeft ?? 0);
+    }
+    for (const block of live.blocks.slice(1)) {
+      expect(block.gap).toBeGreaterThan(0);
+    }
+
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+    await expect(
+      page.getByText(TRANSCRIPT_PARAGRAPHS[3], { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByTitle("Generation details", { exact: true }),
+    ).toHaveCount(2);
+    const persisted = await captureTurnGeometry(page);
+    expect(persisted).toEqual(live);
+    expect(persisted.openDetails).toBe(0);
   });
 }
 

@@ -17,7 +17,16 @@ from aodev_core.domain import (
     UserMessage,
 )
 from aodev_core.errors import BackendError, BackendErrorKind
-from aodev_server.conformance_backend import ConformanceBackend, PermissiveToolRegistry
+from aodev_server.conformance_backend import (
+    TRANSCRIPT_FIXTURE_AFTER_REASONING,
+    TRANSCRIPT_FIXTURE_CALL_ID,
+    TRANSCRIPT_FIXTURE_FIRST_FRAGMENT,
+    TRANSCRIPT_FIXTURE_FOLLOW_UP,
+    TRANSCRIPT_FIXTURE_REASONING,
+    TRANSCRIPT_FIXTURE_SECOND_FRAGMENT,
+    ConformanceBackend,
+    PermissiveToolRegistry,
+)
 
 
 async def _chunks(backend, text: str):
@@ -137,6 +146,47 @@ def test_conformance_reports_deterministic_generation_metadata() -> None:
         assert (first.model, first.finish_reason, first.usage) == expected
         second = terminal(text)
         assert (second.model, second.finish_reason, second.usage) == expected
+
+
+def test_conformance_transcript_fixture_orders_prose_reasoning_and_links_result() -> None:
+    """The browser geometry fixture keeps prose runs around reasoning and a call."""
+    chunks = asyncio.run(_chunks(ConformanceBackend(), "/transcript-fixture"))
+
+    prose = [chunk for chunk in chunks if isinstance(chunk, TextDelta)]
+    assert [chunk.text for chunk in prose] == [
+        TRANSCRIPT_FIXTURE_FIRST_FRAGMENT,
+        TRANSCRIPT_FIXTURE_SECOND_FRAGMENT,
+        TRANSCRIPT_FIXTURE_AFTER_REASONING,
+    ]
+    reasoning = [chunk for chunk in chunks if isinstance(chunk, ReasoningDelta)]
+    assert [chunk.text for chunk in reasoning] == [TRANSCRIPT_FIXTURE_REASONING]
+    calls = [chunk for chunk in chunks if type(chunk).__name__ == "ToolCallChunk"]
+    assert len(calls) == 1
+    assert calls[0].call.id == TRANSCRIPT_FIXTURE_CALL_ID
+    assert calls[0].call.name == "echo"
+    # Reasoning sits between the first prose run and the prose that follows it.
+    kinds = [type(chunk).__name__ for chunk in chunks]
+    assert kinds.index("ReasoningDelta") == 2
+    assert kinds.index("TextDelta", 3) == 3
+    assert kinds.index("ToolCallChunk") == 4
+    assert isinstance(chunks[-1], Done)
+
+    # After the linked result the loop re-enters and receives the follow-up.
+    async def resume_chunks():
+        result = ToolMessage(
+            id="m-2",
+            content=(TextPart("[tool result]echo={'raw': 'transcript fixture'}"),),
+            tool_call_id=TRANSCRIPT_FIXTURE_CALL_ID,
+        )
+        return [
+            chunk
+            async for chunk in ConformanceBackend().stream(CompletionRequest(messages=(result,)))
+        ]
+
+    resumed = asyncio.run(resume_chunks())
+    assert isinstance(resumed[0], TextDelta)
+    assert resumed[0].text == TRANSCRIPT_FIXTURE_FOLLOW_UP
+    assert isinstance(resumed[-1], Done)
 
 
 def test_conformance_ask_user_emits_deterministic_questions() -> None:

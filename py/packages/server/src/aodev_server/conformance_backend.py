@@ -13,6 +13,10 @@ real model, matching the profile documented in ``api/CONVENTIONS.md``:
 - ``/ask-user`` suspends the turn on a deterministic structured input request
   with single- and multiple-choice questions; the turn finishes after the
   request is answered or dismissed.
+- ``/transcript-fixture`` streams fragmented prose with two paragraphs, a
+  Thinking row between prose runs, a tool call and its linked result, then a
+  follow-up reply. Browser layout checks use it to compare streamed and
+  persisted transcript geometry.
 """
 
 from __future__ import annotations
@@ -53,6 +57,15 @@ FAIL_MESSAGE = "/fail"
 SLOW_MESSAGE = "/slow"
 ASK_USER_MESSAGE = "/ask-user"
 REPEAT_MESSAGE = "/repeat"
+TRANSCRIPT_FIXTURE_MESSAGE = "/transcript-fixture"
+TRANSCRIPT_FIXTURE_CALL_ID = "conformance-transcript-1"
+TRANSCRIPT_FIXTURE_FIRST_FRAGMENT = "First paragraph assembled from two fragments"
+TRANSCRIPT_FIXTURE_SECOND_FRAGMENT = (
+    " and completed by the next delta.\n\nSecond paragraph stays in the same text run."
+)
+TRANSCRIPT_FIXTURE_REASONING = "Checking the lookup before the next prose run."
+TRANSCRIPT_FIXTURE_AFTER_REASONING = "Prose after the Thinking row."
+TRANSCRIPT_FIXTURE_FOLLOW_UP = "Follow-up paragraph after the linked tool result."
 TOOL_RESULT_PREFIX = "[tool result]"
 _INTEGRATION_TOOL_NAME = "conformance_integration"
 
@@ -110,6 +123,14 @@ class ConformanceBackend:
 
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
         last = request.messages[-1] if request.messages else None
+        if (
+            last is not None
+            and last.role == "tool"
+            and last.tool_call_id == TRANSCRIPT_FIXTURE_CALL_ID
+        ):
+            yield TextDelta(TRANSCRIPT_FIXTURE_FOLLOW_UP)
+            yield _done()
+            return
         if last is None or last.role != "user":
             yield _done()
             return
@@ -134,6 +155,25 @@ class ConformanceBackend:
             for index in range(0, len(loop_text), REPEAT_CHUNK):
                 yield ReasoningDelta(loop_text[index : index + REPEAT_CHUNK], incremental=True)
             yield ReasoningDelta(REPEAT_TAIL, incremental=True)
+            yield _done()
+            return
+
+        if text == TRANSCRIPT_FIXTURE_MESSAGE:
+            # Fragmented prose keeps the same block structure in the live draft
+            # and in saved history: two authored paragraphs, a Thinking row, a
+            # second prose run, then one linked call whose result arrives before
+            # the follow-up completion below.
+            yield TextDelta(TRANSCRIPT_FIXTURE_FIRST_FRAGMENT)
+            yield TextDelta(TRANSCRIPT_FIXTURE_SECOND_FRAGMENT)
+            yield ReasoningDelta(TRANSCRIPT_FIXTURE_REASONING)
+            yield TextDelta(TRANSCRIPT_FIXTURE_AFTER_REASONING)
+            yield ToolCallChunk(
+                ToolCall(
+                    id=TRANSCRIPT_FIXTURE_CALL_ID,
+                    name="echo",
+                    arguments={"raw": "transcript fixture"},
+                )
+            )
             yield _done()
             return
 

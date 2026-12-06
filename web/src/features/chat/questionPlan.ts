@@ -38,8 +38,6 @@ export interface QuestionPlan {
   byMessage: Map<string, MessageQuestions>;
   /** Unresolved recognized calls in transcript order. */
   boundaries: QuestionBoundary[];
-  /** Recognized `ask_user` call ids already present in the transcript. */
-  knownCallIds: Set<string>;
   /** Tool message ids whose result renders inside a card. */
   hiddenResultIds: Set<string>;
 }
@@ -48,7 +46,6 @@ export function emptyQuestionPlan(): QuestionPlan {
   return {
     byMessage: new Map(),
     boundaries: [],
-    knownCallIds: new Set(),
     hiddenResultIds: new Set(),
   };
 }
@@ -115,7 +112,6 @@ export function buildQuestionPlan(messages: Message[]): QuestionPlan {
       if (call.name !== ASK_USER_TOOL_NAME) continue;
       const questions = parseAskUserArguments(call.arguments);
       if (!questions) continue;
-      plan.knownCallIds.add(call.id);
       const resultMessage = takeResult(call.id, callIndex);
       if (!resultMessage) {
         entry(message.id).boundaries.push({ callId: call.id, questions });

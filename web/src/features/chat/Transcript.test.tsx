@@ -388,15 +388,21 @@ it("does not join text across a reasoning boundary", () => {
         content: [
           { type: "text", text: "Before" },
           { type: "reasoning", text: "private" },
+          { type: "reasoning", text: "\nthought" },
           { type: "text", text: "After" },
         ],
       }}
     />,
   );
-  const paras = container.querySelectorAll("article p");
-  expect(paras).toHaveLength(2);
-  expect(paras[0].textContent).toBe("Before");
-  expect(paras[1].textContent).toBe("After");
+  expect(
+    Array.from(
+      container.querySelectorAll("article p, article summary"),
+      (node) => node.getAttribute("title") ?? node.textContent,
+    ),
+  ).toEqual(["Before", "Thinking", "After"]);
+  expect(container.querySelector(".transcript-reasoning")?.textContent).toBe(
+    "private\nthought",
+  );
   expect(container.querySelector("details")?.open).toBe(false);
 });
 

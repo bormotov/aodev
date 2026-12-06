@@ -49,16 +49,21 @@ describe("turn reducer", () => {
       text: "final",
     });
     expect(state.steps[0]).toMatchObject({
-      text: "complete",
-      reasoning: "think",
       author: { kind: "agent", id: "agent-1" },
+      content: [],
+      message: {
+        content: [
+          { type: "reasoning", text: "think" },
+          { type: "text", text: "complete" },
+        ],
+      },
     });
     // The result is stored independently of its call.
     expect(state.results.map((r) => ({ id: r.id, result: r.result }))).toEqual([
       { id: "c1", result: "ok" },
     ]);
     expect(state.tools).toMatchObject([{ id: "c1" }]);
-    expect(state.steps[1].text).toBe("final");
+    expect(state.steps[1].content).toEqual([{ type: "text", text: "final" }]);
     // The call keeps its call position and the result keeps its return
     // position, even though the result arrived between the two steps.
     expect(state.order).toEqual([
@@ -113,8 +118,16 @@ describe("turn reducer", () => {
       },
     });
     expect(state.steps).toMatchObject([
-      { step: 1, author: caller, text: "caller response" },
-      { step: 1, author: other, reasoning: "other draft" },
+      {
+        step: 1,
+        author: caller,
+        message: { content: [{ type: "text", text: "caller response" }] },
+      },
+      {
+        step: 1,
+        author: other,
+        content: [{ type: "reasoning", text: "other draft" }],
+      },
     ]);
     expect(state.tools).toMatchObject([
       {
@@ -151,7 +164,7 @@ describe("turn reducer", () => {
       }).terminal?.reason,
     ).toBe("backend_error");
   });
-  it("assembles multiple text deltas into one text part", () => {
+  it("joins adjacent deltas without crossing reasoning boundaries", () => {
     let state = reduceTurn(emptyTurn, 1, {
       type: "model.delta",
       step: 1,
@@ -162,11 +175,26 @@ describe("turn reducer", () => {
       type: "model.delta",
       step: 1,
       part: "text",
-      text: " world",
+      text: " world\n\n",
     });
-    expect(state.steps[0].text).toBe("Hello world");
-    // The authoritative message replaces the draft with one joined text part.
     state = reduceTurn(state, 3, {
+      type: "model.delta",
+      step: 1,
+      part: "reasoning",
+      text: "thinking",
+    });
+    state = reduceTurn(state, 4, {
+      type: "model.delta",
+      step: 1,
+      part: "text",
+      text: " next ",
+    });
+    expect(state.steps[0].content).toEqual([
+      { type: "text", text: "Hello world\n\n" },
+      { type: "reasoning", text: "thinking" },
+      { type: "text", text: " next " },
+    ]);
+    state = reduceTurn(state, 5, {
       type: "model.responded",
       step: 1,
       message: {
@@ -179,8 +207,12 @@ describe("turn reducer", () => {
         ],
       },
     });
-    expect(state.steps[0].text).toBe("Hello world!");
-    expect(state.steps[0].message?.content).toHaveLength(2);
+    expect(state.steps).toHaveLength(1);
+    expect(state.steps[0].content).toEqual([]);
+    expect(state.steps[0].message?.content).toEqual([
+      { type: "text", text: "Hello " },
+      { type: "text", text: "world!" },
+    ]);
   });
   it("keeps a result without a matching call as a standalone row", () => {
     const state = reduceTurn(emptyTurn, 1, {
@@ -208,10 +240,21 @@ describe("turn reducer", () => {
     state = reduceTurn(state, 3, {
       type: "tool.returned",
       tool_call_id: "c1",
-      tool_result: "done",
+      tool_result: "legacy fallback",
+      message: {
+        id: "result-1",
+        role: "tool",
+        author: { kind: "tool", id: "exec" },
+        tool_call_id: "c1",
+        content: [{ type: "text", text: "done" }, { type: "future" }],
+      },
     });
-    expect(state.results.map((r) => ({ id: r.id, result: r.result }))).toEqual([
-      { id: "c1", result: "done" },
+    expect(state.results).toMatchObject([
+      {
+        id: "c1",
+        result: "done",
+        message: { id: "result-1", tool_call_id: "c1" },
+      },
     ]);
     expect(state.order).toEqual([
       { kind: "tool", id: "c1" },

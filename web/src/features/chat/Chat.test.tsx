@@ -64,6 +64,7 @@ function renderChat(chatConnection = connection) {
   const view = render(tree("s1"));
   return {
     ...view,
+    client,
     rerenderChat: (sessionId = "s1") => view.rerender(tree(sessionId)),
   };
 }
@@ -1125,6 +1126,134 @@ it("renders interleaved producers in order and replaces drafts with persisted me
   expect(screen.queryByText("Second draft")).toBeNull();
 });
 
+it("keeps authoritative transcript rows in order across live and stored data", async () => {
+  const original = mocks.get.getMockImplementation();
+  const author = { kind: "agent", id: "writer" };
+  const toolCall = { id: "c1", name: "exec" };
+  const assistant = {
+    id: "m1",
+    role: "assistant" as const,
+    author,
+    content: [{ type: "text" as const, text: "Authoritative response" }],
+    tool_calls: [toolCall],
+    generation: { backend_id: "stub" },
+  };
+  const result = {
+    id: "r1",
+    role: "tool" as const,
+    author: { kind: "tool", id: "tool-registry-id" },
+    tool_call_id: toolCall.id,
+    content: [{ type: "text" as const, text: "done" }],
+  };
+  const followup = {
+    id: "m2",
+    role: "assistant" as const,
+    author,
+    content: [{ type: "text" as const, text: "Follow-up" }],
+  };
+  let stored: (typeof assistant | typeof result | typeof followup)[] = [];
+  let finished = false;
+  mocks.get.mockImplementation(async (path: string, options: unknown) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "",
+          active_turn_id: finished ? null : "active",
+        },
+      };
+    if (path.endsWith("/messages")) return { data: { items: stored } };
+    return original?.(path, options);
+  });
+  let onFrame: ((frame: { id: string; data: string }) => boolean) | undefined;
+  mocks.stream.mockImplementation(
+    async (options: { onFrame: NonNullable<typeof onFrame> }) => {
+      onFrame = options.onFrame;
+    },
+  );
+  async function emit(id: number, event: Event) {
+    await act(async () => {
+      if (!onFrame) throw new Error("Stream has not attached");
+      onFrame({ id: String(id), data: JSON.stringify(event) });
+    });
+  }
+
+  const { client, container } = renderChat();
+  await waitFor(() => expect(onFrame).toBeDefined());
+  await emit(1, {
+    type: "model.delta",
+    step: 1,
+    author,
+    part: "text",
+    text: "Draft",
+  });
+  await emit(2, {
+    type: "model.responded",
+    step: 1,
+    author,
+    message: assistant,
+  });
+  expect(screen.queryByText("Draft")).toBeNull();
+  const call = screen.getByTitle("Tool", { exact: true });
+  await emit(3, { type: "tool.called", author, tool_call: toolCall });
+  await emit(4, {
+    type: "tool.returned",
+    tool_call_id: toolCall.id,
+    message: result,
+  });
+  await emit(5, {
+    type: "model.responded",
+    step: 2,
+    author,
+    message: followup,
+  });
+
+  const renderedOrder = () =>
+    Array.from(
+      container.querySelectorAll(
+        ".transcript-block-assistant p, .transcript summary",
+      ),
+      (node) => node.getAttribute("title") ?? node.textContent,
+    );
+  const expected = [
+    "Authoritative response",
+    "Tool",
+    "Generation details",
+    "Tool result",
+    "Follow-up",
+  ];
+  const resultRow = screen.getByTitle("Tool result");
+  expect(resultRow.textContent).toContain("exec");
+  expect(renderedOrder()).toEqual(expected);
+
+  // A mid-turn fetch sees the first step and result while the last reply is
+  // still supplied by the stream.
+  stored = [assistant, result];
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["messages", "s1"] });
+  });
+  expect(renderedOrder()).toEqual(expected);
+  expect(container.querySelectorAll(".transcript-author-heading")).toHaveLength(
+    1,
+  );
+
+  stored = [assistant, result, followup];
+  finished = true;
+  await emit(6, {
+    type: "turn.finished",
+    turn: {
+      id: "active",
+      session_id: "s1",
+      status: "finished",
+      started_at: "2026-01-01T00:00:00Z",
+    },
+  });
+  await screen.findByText("Assistant reply completed.");
+  expect(renderedOrder()).toEqual(expected);
+  expect(screen.getByTitle("Tool", { exact: true })).toBe(call);
+  expect(screen.getByTitle("Tool result")).toBe(resultRow);
+});
+
 it("shows one author heading across consecutive steps by the same agent", async () => {
   const original = mocks.get.getMockImplementation();
   if (!original) throw new Error("Missing mock implementation");
@@ -1176,6 +1305,41 @@ it("shows one author heading across consecutive steps by the same agent", async 
   expect(screen.getByText("First draft")).toBeTruthy();
   await emit(3, {
     type: "model.delta",
+    step: 1,
+    part: "text",
+    author,
+    text: " paragraph\n\nSecond paragraph",
+  });
+  await emit(4, {
+    type: "model.delta",
+    step: 1,
+    part: "reasoning",
+    author,
+    text: "Checking the next point",
+  });
+  await emit(5, {
+    type: "model.delta",
+    step: 1,
+    part: "text",
+    author,
+    text: "After thinking",
+  });
+  const step = screen.getByText("After thinking").closest("article");
+  expect(
+    Array.from(
+      step?.querySelectorAll("p, summary") ?? [],
+      (element) => element.getAttribute("title") ?? element.textContent,
+    ),
+  ).toEqual([
+    "Thinking",
+    "First draft paragraph",
+    "Second paragraph",
+    "Thinking",
+    "After thinking",
+  ]);
+  expect(step?.querySelectorAll(".transcript-block-assistant")).toHaveLength(2);
+  await emit(6, {
+    type: "model.delta",
     step: 2,
     part: "text",
     author,
@@ -1184,7 +1348,7 @@ it("shows one author heading across consecutive steps by the same agent", async 
   const headings = document.querySelectorAll(".transcript-author-heading");
   expect(headings).toHaveLength(1);
   expect(headings[0].textContent).toContain("Writer");
-  expect(screen.getByText("Second draft")).toBeTruthy();
+  expect(screen.getByText("Second draft").closest("article")).not.toBe(step);
 });
 
 it("starts a new author heading when the agent author changes", async () => {

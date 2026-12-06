@@ -2,13 +2,13 @@ import type { components } from "../../api/schema";
 
 export type Event = components["schemas"]["Event"];
 type Author = components["schemas"]["Author"];
+type Message = components["schemas"]["Message"];
 
 export interface DraftStep {
   step: number;
   author?: Author;
-  text: string;
-  reasoning: string;
-  message?: components["schemas"]["Message"];
+  content: { type: "text" | "reasoning"; text: string }[];
+  message?: Message;
 }
 export interface DraftTool {
   id: string;
@@ -22,6 +22,7 @@ export interface DraftToolResult {
   id: string; // tool_call_id the result belongs to
   result: string;
   author?: Author;
+  message?: Message;
 }
 export interface TurnState {
   lastId: number;
@@ -79,24 +80,28 @@ export function reduceTurn(
       if (step) step.author = author;
     }
     if (!step) {
-      step = { step: event.step, author, text: "", reasoning: "" };
+      step = { step: event.step, author, content: [] };
       next.order.push({ kind: "step", index: next.steps.length });
       next.steps.push(step);
     }
-    if (event.type === "model.delta" && event.text) {
-      if (event.part === "reasoning") step.reasoning += event.text;
-      else if (event.part === "text") step.text += event.text;
+    if (
+      event.type === "model.delta" &&
+      !step.message &&
+      event.text &&
+      (event.part === "reasoning" || event.part === "text")
+    ) {
+      const last = step.content.at(-1);
+      step.content =
+        last?.type === event.part
+          ? [
+              ...step.content.slice(0, -1),
+              { ...last, text: last.text + event.text },
+            ]
+          : [...step.content, { type: event.part, text: event.text }];
     }
     if (event.type === "model.responded" && event.message) {
       step.message = event.message;
-      step.text = event.message.content
-        .filter((p) => p.type === "text" && typeof p.text === "string")
-        .map((p) => p.text as string)
-        .join("");
-      step.reasoning = event.message.content
-        .filter((p) => p.type === "reasoning" && typeof p.text === "string")
-        .map((p) => p.text as string)
-        .join("");
+      step.content = [];
     }
   }
   if (
@@ -112,20 +117,22 @@ export function reduceTurn(
     next.order.push({ kind: "tool", id: event.tool_call.id });
   }
   if (event.type === "tool.returned" && event.tool_call_id) {
+    const message = event.message?.role === "tool" ? event.message : undefined;
     const resultText =
-      (event.message?.role === "tool"
-        ? event.message.content
-            .filter((p) => p.type === "text" && typeof p.text === "string")
-            .map((p) => p.text as string)
-            .join("")
-        : event.tool_result) ?? "";
+      message?.content
+        .filter((p) => p.type === "text" && typeof p.text === "string")
+        .map((p) => p.text)
+        .join("") ??
+      event.tool_result ??
+      "";
     // A result occupies its own arrival position in the draft, associated with
     // its call by tool_call_id. Results without a matching call stay visible as
     // standalone result rows.
     next.results.push({
       id: event.tool_call_id,
       result: resultText,
-      author: event.author ?? event.message?.author,
+      author: event.author ?? message?.author,
+      message,
     });
     next.order.push({ kind: "tool-result", toolId: event.tool_call_id });
   }

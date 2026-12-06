@@ -52,18 +52,11 @@ import {
 import { QuestionFormCard, QuestionHistoryCard } from "./QuestionCard";
 import { buildQuestionPlan, type MessageQuestions } from "./questionPlan";
 import {
-  type DraftStep,
-  type DraftTool,
   type Event,
   emptyTurn,
   reduceTurn,
   type TurnState,
 } from "./turnReducer";
-import {
-  ASK_USER_TOOL_NAME,
-  parseAskUserArguments,
-  parseAskUserResult,
-} from "./userInput";
 import { useSessionCommands } from "./useSessionCommands";
 import { useUserInput } from "./useUserInput";
 
@@ -93,121 +86,155 @@ type ContentBlock =
   | { key: string; kind: "reasoning"; text: string }
   | { key: string; kind: "unknown"; type: string };
 
-/** Where the one actionable question card renders in the transcript. */
-type Placement =
-  | { kind: "message"; messageId: string; callId: string }
-  | { kind: "draft"; id: string }
-  | { kind: "tail" }
-  | null;
+type TranscriptEntry = {
+  message: Message;
+  standaloneCall?: boolean;
+  thinkingActive?: boolean;
+};
 
 /**
  * Group message content into renderable blocks.
  *
- * Consecutive text parts are joined into one block without inserting
- * whitespace, so a reply that arrived in fragments renders as a single
- * paragraph rather than a run of separate ones. Explicit Markdown paragraph
- * breaks inside the joined text are preserved. Reasoning and any non-text
- * typed part are boundaries: text runs never join across them, keeping
- * reasoning disclosures and typed structure intact.
+ * Join fragments of each contiguous typed run. Keep authored whitespace for
+ * Markdown and literal reasoning, and keep unknown parts as boundaries.
  */
 function contentBlocks(content: Message["content"]): ContentBlock[] {
   const blocks: ContentBlock[] = [];
-  let textRun = "";
-  let textStart = 0;
-  const flush = () => {
-    if (textRun) {
-      blocks.push({ key: `text-${textStart}`, kind: "text", text: textRun });
-      textRun = "";
-    }
-  };
-  for (const [partIndex, part] of content.entries()) {
-    if (part.type === "text" && typeof part.text === "string") {
-      if (!textRun) textStart = partIndex;
-      textRun += part.text;
-    } else if (part.type === "reasoning" && typeof part.text === "string") {
-      flush();
-      blocks.push({
-        key: `reasoning-${partIndex}`,
-        kind: "reasoning",
-        text: part.text,
-      });
+  for (const part of content) {
+    const last = blocks.at(-1);
+    const key = `${part.type}-${blocks.length}`;
+    if (
+      (part.type === "text" || part.type === "reasoning") &&
+      typeof part.text === "string"
+    ) {
+      if (last?.kind === part.type) last.text += part.text;
+      else blocks.push({ key, kind: part.type, text: part.text });
     } else {
-      flush();
-      blocks.push({
-        key: `unknown-${partIndex}`,
-        kind: "unknown",
-        type: part.type,
-      });
+      blocks.push({ key, kind: "unknown", type: part.type });
     }
   }
-  flush();
   return blocks;
 }
 
-/**
- * Group persisted messages into transcript contributions.
- *
- * Consecutive assistant messages by the same author form one contribution
- * with a single author heading. Tool results belong to the current agent
- * contribution and do not start a new heading. A user message or any other
- * role starts a fresh contribution.
- */
-function buildTranscriptGroups(messages: Message[]) {
-  const groups: Array<{ author?: Author; messages: Message[] }> = [];
-  let current: { author?: Author; messages: Message[] } | null = null;
-  for (const message of messages) {
-    if (message.role === "assistant") {
-      if (current?.author && authorsEqual(current.author, message.author)) {
-        current.messages.push(message);
-      } else {
-        if (current) groups.push(current);
-        current = { author: message.author, messages: [message] };
-      }
-    } else if (message.role === "tool") {
-      if (current) {
-        current.messages.push(message);
-      } else {
-        groups.push({ author: undefined, messages: [message] });
-      }
-    } else {
-      if (current) groups.push(current);
-      current = null;
-      groups.push({ author: undefined, messages: [message] });
-    }
-  }
-  if (current) groups.push(current);
-  return groups;
-}
-
 function buildTranscriptTimeline(
-  messages: Message[],
+  entries: TranscriptEntry[],
   commands: SystemInvocation[],
 ) {
   const timeline: (
     | { kind: "command"; command: SystemInvocation }
-    | { kind: "message"; message: Message; heading?: Author; grouped: boolean }
+    | ({ kind: "message"; showHeading: boolean } & TranscriptEntry)
   )[] = [];
   let next = 0;
-  for (const group of buildTranscriptGroups(messages)) {
-    for (const [index, message] of group.messages.entries()) {
-      while (
-        message.created_at &&
-        commands[next] &&
-        compareAdmissionTime(commands[next].created_at, message.created_at) < 0
-      ) {
-        timeline.push({ kind: "command", command: commands[next++] });
-      }
-      timeline.push({
-        kind: "message",
-        message,
-        heading: index === 0 ? group.author : undefined,
-        grouped: Boolean(group.author),
-      });
+  let lastAuthor: Author | undefined;
+  for (const entry of entries) {
+    const { message, standaloneCall } = entry;
+    while (
+      message.created_at &&
+      commands[next] &&
+      compareAdmissionTime(commands[next].created_at, message.created_at) < 0
+    ) {
+      timeline.push({ kind: "command", command: commands[next++] });
     }
+    const showHeading =
+      message.role === "assistant" &&
+      !standaloneCall &&
+      (!message.author?.id || !authorsEqual(lastAuthor, message.author));
+    if (message.role === "assistant" && !standaloneCall)
+      lastAuthor = message.author;
+    else if (message.role === "user") lastAuthor = undefined;
+    timeline.push({ kind: "message", ...entry, showHeading });
   }
   for (const command of commands.slice(next))
     timeline.push({ kind: "command", command });
   return timeline;
+}
+
+function buildTranscriptEntries(
+  stored: Message[],
+  pending: Message | null,
+  draft: TurnState | undefined,
+  turnId: string,
+  waitingForUser: boolean,
+): TranscriptEntry[] {
+  const entries: TranscriptEntry[] = stored.map((message) => ({ message }));
+  const storedIds = new Set(stored.map((message) => message.id));
+  if (pending && !storedIds.has(pending.id)) entries.push({ message: pending });
+  if (!draft) return entries;
+
+  // A legacy tool event may lack a message ID. Limit call-ID fallback to the
+  // current exchange, since a call ID can recur in another turn.
+  const knownCalls = new Set<string>();
+  const storedResults = new Set<string>();
+  for (const { message } of entries) {
+    if (message.role === "user") {
+      knownCalls.clear();
+      storedResults.clear();
+    }
+    if (message.role === "tool") storedResults.add(message.tool_call_id);
+    if (message.role === "assistant") {
+      for (const call of message.tool_calls ?? []) knownCalls.add(call.id);
+    }
+  }
+  for (const step of draft.steps) {
+    if (step.message?.role === "assistant") {
+      for (const call of step.message.tool_calls ?? []) knownCalls.add(call.id);
+    }
+  }
+  const tools = new Map(draft.tools.map((call) => [call.id, call]));
+  const results = new Map(draft.results.map((result) => [result.id, result]));
+  const lastEvent = draft.order.at(-1);
+  for (const item of draft.order) {
+    if (item.kind === "step") {
+      const step = draft.steps[item.index];
+      if (step.message && storedIds.has(step.message.id)) continue;
+      entries.push({
+        message: step.message ?? {
+          id: `draft:${turnId}:step:${item.index}`,
+          role: "assistant",
+          author: step.author ?? { kind: "agent", id: "" },
+          content: step.content,
+        },
+        thinkingActive:
+          item === lastEvent &&
+          !step.message &&
+          !draft.terminal &&
+          !waitingForUser &&
+          !step.content.some((part) => part.type === "text"),
+      });
+    } else if (item.kind === "tool") {
+      const call = tools.get(item.id);
+      if (!call || knownCalls.has(item.id)) continue;
+      entries.push({
+        message: {
+          id: `draft:${turnId}:call:${call.id}`,
+          role: "assistant",
+          author: call.caller ?? { kind: "agent", id: "" },
+          content: [],
+          tool_calls: [call],
+        },
+        standaloneCall: true,
+      });
+    } else {
+      const result = results.get(item.toolId);
+      if (!result) continue;
+      if (
+        result.message
+          ? storedIds.has(result.message.id)
+          : storedResults.has(result.id)
+      )
+        continue;
+      entries.push({
+        message: result.message ?? {
+          id: `draft:${turnId}:result:${result.id}`,
+          role: "tool",
+          author: { kind: "tool", id: "" },
+          content: [{ type: "text", text: result.result }],
+          tool_call_id: result.id,
+        },
+      });
+    }
+  }
+  return entries;
 }
 
 export function TranscriptMessage({
@@ -217,8 +244,9 @@ export function TranscriptMessage({
   sourceLabel,
   showAuthorHeading = true,
   authorLabel,
-  callNames,
+  callName,
   templateCommand,
+  thinkingActive = false,
 }: {
   message: Message;
   /** Question classification for this message, when it carries any. */
@@ -236,9 +264,10 @@ export function TranscriptMessage({
   showAuthorHeading?: boolean;
   /** Resolved display label for the message author, used in author headings. */
   authorLabel?: string;
-  /** Call id -> call name, so tool results identify their matching call. */
-  callNames?: Map<string, string>;
+  /** Matching call name for a tool result. */
+  callName?: string;
   templateCommand?: TemplateProvenance;
+  thinkingActive?: boolean;
 }) {
   if (questions?.hideResult) return null;
   const author = message.author;
@@ -272,27 +301,22 @@ export function TranscriptMessage({
         contentBlocks(message.content).map((block) =>
           block.kind === "reasoning" ? (
             <TranscriptThinking
-              key={`${message.id}-${block.key}`}
+              key={block.key}
               text={block.text}
+              pulsing={thinkingActive}
             />
           ) : block.kind === "unknown" ? (
-            <TranscriptUnknownPart
-              key={`${message.id}-${block.key}`}
-              type={block.type}
-            />
-          ) : (
-            <TranscriptProse
-              key={`${message.id}-${block.key}`}
-              text={block.text}
-            />
-          ),
+            <TranscriptUnknownPart key={block.key} type={block.type} />
+          ) : block.text ? (
+            <TranscriptProse key={block.key} text={block.text} />
+          ) : null,
         )
       ) : message.role === "tool" ? (
         <>
           <TranscriptToolResult
             key={`${message.id}-text`}
             result={text}
-            callName={callNames?.get(message.tool_call_id ?? "") ?? author?.id}
+            callName={callName ?? author?.id}
           />
           {contentBlocks(message.content)
             .filter((block) => block.kind === "unknown")
@@ -310,14 +334,14 @@ export function TranscriptMessage({
               key={`${message.id}-${block.key}`}
               type={block.type}
             />
-          ) : (
+          ) : block.text ? (
             <div
               key={`${message.id}-${block.key}`}
               className="transcript-block transcript-block-user"
             >
               <p>{block.text}</p>
             </div>
-          ),
+          ) : null,
         )
       )}
       {message.role === "assistant" &&
@@ -1130,7 +1154,6 @@ export function Chat({
       }
     }
   }
-  const shown = messages.data || [];
   const systemCommands = sessionCommands.invocations
     .filter((entry) => entry.kind === "system")
     .sort((a, b) => compareAdmissionTime(a.created_at, b.created_at));
@@ -1139,7 +1162,6 @@ export function Chat({
       .filter((entry) => entry.kind === "template")
       .map((entry) => [entry.user_message_id, entry]),
   );
-  const persistedIds = new Set(shown.map((message) => message.id));
   const sessionData = session.data;
   const hasPendingChangePlan =
     supportsChangePlanReview(connection) &&
@@ -1158,30 +1180,41 @@ export function Chat({
       participant.label || participant.id,
     ]),
   );
-  const storedMessages = messages.data;
-  const questionPlan = useMemo(
-    () => buildQuestionPlan(storedMessages ?? []),
-    [storedMessages],
-  );
-  // Result labels identify their matching call by name, so persisted tool
-  // messages resolve the call name from tool_call_id instead of the tool's
-  // registry author identity (which differs for builtin tools).
-  const callNames = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const message of storedMessages ?? []) {
-      if (message.role !== "assistant") continue;
-      for (const call of message.tool_calls ?? []) {
-        map.set(call.id, call.name);
-      }
-    }
-    return map;
-  }, [storedMessages]);
   const interactiveRequest = userInput.pendingRequest;
   const waitingForUser =
     userInputEnabled &&
     Boolean(interactiveRequest || sessionData?.waiting_for_user);
   const closureKnown =
     Boolean(sessionData) && !sessionData?.active_turn_id && !turnId;
+  const entries = useMemo(
+    () =>
+      buildTranscriptEntries(
+        messages.data ?? [],
+        pending,
+        turnId ? draft : undefined,
+        turnId,
+        waitingForUser,
+      ),
+    [messages.data, pending, draft, turnId, waitingForUser],
+  );
+  const { questionPlan, resultCallNames } = useMemo(() => {
+    const callNames = new Map<string, string>();
+    const resultCallNames = new Map<string, string>();
+    for (const { message } of entries) {
+      if (message.role === "user") callNames.clear();
+      if (message.role === "assistant") {
+        for (const call of message.tool_calls ?? [])
+          callNames.set(call.id, call.name);
+      } else if (message.role === "tool") {
+        const name = callNames.get(message.tool_call_id);
+        if (name) resultCallNames.set(message.id, name);
+      }
+    }
+    return {
+      questionPlan: buildQuestionPlan(entries.map(({ message }) => message)),
+      resultCallNames,
+    };
+  }, [entries]);
   const interactiveNode = interactiveRequest ? (
     <QuestionFormCard
       request={interactiveRequest}
@@ -1196,26 +1229,8 @@ export function Chat({
   ) : null;
   // One actionable card per request, placed at the original call position
   // when it is identifiable and inline during recovery when it is not.
-  const placement = ((): Placement => {
-    if (!interactiveRequest) return null;
-    const boundary = questionPlan.boundaries[0];
-    if (boundary)
-      return {
-        kind: "message",
-        messageId: boundary.messageId,
-        callId: boundary.callId,
-      };
-    const draftBoundary = draft.tools.find(
-      (tool) =>
-        !draft.results.some((result) => result.id === tool.id) &&
-        tool.name === ASK_USER_TOOL_NAME &&
-        !questionPlan.knownCallIds.has(tool.id) &&
-        parseAskUserArguments(tool.arguments) !== null,
-    );
-    if (draftBoundary) return { kind: "draft", id: draftBoundary.id };
-    return { kind: "tail" };
-  })();
-  /** Card slots for one stored message's unresolved calls. */
+  const placement = interactiveRequest ? questionPlan.boundaries[0] : undefined;
+  /** Card slots for one message's unresolved calls. */
   function questionNodes(
     message: Message,
   ): Map<string, ReactNode | null> | undefined {
@@ -1224,7 +1239,8 @@ export function Chat({
     const nodes = new Map<string, ReactNode | null>();
     for (const boundary of info.boundaries) {
       const chosen =
-        placement?.kind === "message" && placement.callId === boundary.callId;
+        placement?.messageId === message.id &&
+        placement.callId === boundary.callId;
       if (chosen) nodes.set(boundary.callId, interactiveNode);
       else if (interactiveRequest) nodes.set(boundary.callId, null);
       else if (closureKnown)
@@ -1245,49 +1261,18 @@ export function Chat({
   // Track rendered transcript growth so auto-scroll follows a live reply as its
   // text accumulates within a step, not only when new blocks appear.
   const transcriptSize =
-    shown.length +
+    entries.length +
     systemCommands.reduce(
       (size, command) => size + (command.status === "running" ? 1 : 2),
       0,
     ) +
-    (pending ? 1 : 0) +
-    (interactiveRequest ? 1 : 0) +
-    draft.order.length +
-    draft.steps.reduce((n, s) => n + s.text.length + s.reasoning.length, 0);
-  // One author heading per consecutive run of live steps by the same author.
-  const liveBlocks: Array<{
-    kind: "step" | "tool" | "tool-result";
-    step?: DraftStep;
-    stepIndex?: number;
-    tool?: DraftTool;
-    toolId?: string;
-    showHeading?: boolean;
-  }> = [];
-  let lastStepAuthor: Author | undefined;
-  for (const block of draft.order) {
-    if (block.kind === "step") {
-      const step = draft.steps[block.index];
-      if (!step) continue;
-      // A persisted message already shows this completed step.
-      if (step.message?.id && persistedIds.has(step.message.id)) continue;
-      liveBlocks.push({
-        kind: "step",
-        step,
-        stepIndex: block.index,
-        showHeading:
-          !lastStepAuthor || !authorsEqual(lastStepAuthor, step.author),
-      });
-      lastStepAuthor = step.author;
-    } else if (block.kind === "tool") {
-      const tool = draft.tools.find((item) => item.id === block.id);
-      if (!tool) continue;
-      // The stored transcript already shows this call.
-      if (questionPlan.knownCallIds.has(tool.id)) continue;
-      liveBlocks.push({ kind: "tool", tool });
-    } else {
-      liveBlocks.push({ kind: "tool-result", toolId: block.toolId });
-    }
-  }
+    draft.steps.reduce((size, step) => {
+      for (const part of step.message?.content ?? step.content) {
+        if (typeof part.text === "string") size += part.text.length;
+      }
+      return size;
+    }, 0) +
+    (interactiveRequest ? 1 : 0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Scrolling depends on rendered transcript content, not on the ref.
   useEffect(() => {
     const element = contentRef.current;
@@ -1601,10 +1586,10 @@ export function Chat({
         )}
         {messages.isPending ? (
           <p>{ui.loadingMessages}</p>
-        ) : shown.length === 0 && systemCommands.length === 0 && !pending ? (
+        ) : entries.length === 0 && systemCommands.length === 0 ? (
           <p>{ui.noMessages}</p>
         ) : null}
-        {buildTranscriptTimeline(shown, systemCommands).map((entry) => {
+        {buildTranscriptTimeline(entries, systemCommands).map((entry) => {
           if (entry.kind === "command")
             return (
               <SystemCommandRow
@@ -1612,139 +1597,27 @@ export function Chat({
                 command={entry.command}
               />
             );
-          const { message: m, heading, grouped } = entry;
+          const { message, showHeading, thinkingActive } = entry;
           return (
-            <Fragment key={m.id}>
-              {heading && (
-                <TranscriptAuthorHeading
-                  author={heading}
-                  label={participantLabelsMap.get(heading.id)}
-                />
-              )}
-              <TranscriptMessage
-                message={m}
-                questions={questionPlan.byMessage.get(m.id)}
-                questionNodes={questionNodes(m)}
-                sourceLabel={agentLabel || undefined}
-                showAuthorHeading={!grouped}
-                authorLabel={
-                  m.author ? participantLabelsMap.get(m.author.id) : undefined
-                }
-                callNames={callNames}
-                templateCommand={templateCommands.get(m.id)}
-              />
-            </Fragment>
+            <TranscriptMessage
+              key={message.id}
+              message={message}
+              questions={questionPlan.byMessage.get(message.id)}
+              questionNodes={questionNodes(message)}
+              sourceLabel={agentLabel || undefined}
+              showAuthorHeading={showHeading}
+              authorLabel={
+                message.author
+                  ? participantLabelsMap.get(message.author.id)
+                  : undefined
+              }
+              callName={resultCallNames.get(message.id)}
+              templateCommand={templateCommands.get(message.id)}
+              thinkingActive={thinkingActive}
+            />
           );
         })}
-        {pending && !shown.some((m) => m.id === pending.id) && (
-          <TranscriptMessage message={pending} />
-        )}
-        {turnId &&
-          liveBlocks.map((block) => {
-            if (block.kind === "step") {
-              const step = block.step;
-              if (!step) return null;
-              return (
-                <article
-                  className="transcript-message transcript-message-assistant"
-                  data-message-role="assistant"
-                  key={`step-${block.stepIndex}`}
-                >
-                  {block.showHeading && (
-                    <TranscriptAuthorHeading
-                      author={step.author}
-                      label={
-                        step.author
-                          ? participantLabelsMap.get(step.author.id)
-                          : undefined
-                      }
-                    />
-                  )}
-                  {step.reasoning && (
-                    <TranscriptThinking
-                      text={step.reasoning}
-                      pulsing={
-                        block === liveBlocks.at(-1) &&
-                        !step.message &&
-                        !step.text &&
-                        !draft.terminal &&
-                        !waitingForUser
-                      }
-                    />
-                  )}
-                  {step.text && <TranscriptProse text={step.text} />}
-                  {step.message?.role === "assistant" &&
-                    step.message.generation && (
-                      <TranscriptGenerationDetails
-                        generation={step.message.generation}
-                      />
-                    )}
-                </article>
-              );
-            }
-            if (block.kind === "tool-result") {
-              // A result at its own arrival position, associated with its call
-              // by tool_call_id. Results without a matching call render as
-              // standalone result rows.
-              const tool = draft.tools.find((item) => item.id === block.toolId);
-              const result = draft.results.find(
-                (entry) => entry.id === block.toolId,
-              );
-              // Question results are rendered by their question cards.
-              if (tool?.name === ASK_USER_TOOL_NAME) return null;
-              return (
-                <TranscriptToolResult
-                  key={`tool-result-${block.toolId}`}
-                  result={result?.result ?? ""}
-                  callName={tool?.name}
-                />
-              );
-            }
-            const tool = block.tool;
-            if (!tool) return null;
-            // The stored transcript already shows this call.
-            if (questionPlan.knownCallIds.has(tool.id)) return null;
-            if (tool.name === ASK_USER_TOOL_NAME) {
-              const questions = parseAskUserArguments(tool.arguments);
-              if (questions) {
-                const result = draft.results.find(
-                  (entry) => entry.id === tool.id,
-                );
-                if (result) {
-                  const outcome = parseAskUserResult(result.result);
-                  if (outcome)
-                    return (
-                      <QuestionHistoryCard
-                        key={`tool-${tool.id}`}
-                        questions={questions}
-                        outcome={outcome}
-                        sourceLabel={agentLabel || undefined}
-                      />
-                    );
-                } else if (
-                  placement?.kind === "draft" &&
-                  placement.id === tool.id
-                ) {
-                  return (
-                    <Fragment key={`tool-${tool.id}`}>
-                      {interactiveNode}
-                    </Fragment>
-                  );
-                } else {
-                  // Pending without its form: keep raw arguments hidden.
-                  return null;
-                }
-              }
-            }
-            return (
-              <TranscriptToolCall
-                key={`tool-call-${tool.id}`}
-                name={tool.name}
-                arguments={tool.arguments}
-              />
-            );
-          })}
-        {placement?.kind === "tail" && interactiveNode}
+        {!placement && interactiveNode}
         {draft.terminal?.status === "failed" && (
           <p role="alert">
             {draft.terminal.reason}: {draft.terminal.detail}

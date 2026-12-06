@@ -169,9 +169,6 @@ a {
   color: var(--accent);
   vertical-align: middle;
 }
-.transcript article {
-  color: var(--chat-ink);
-}
 .transcript-command {
   font-size: var(--text-ui);
 }
@@ -939,16 +936,26 @@ a {
 }
 /* The user band spans the transcript content width without card borders and
    keeps the text on the shared left edge. */
-.transcript article.transcript-message-user,
+.transcript .transcript-message-user,
 .transcript .transcript-block-user {
   background: var(--chat-user-bg);
 }
-/* Spacing distinguishes contributions without card borders or role bands. */
-.transcript article + article {
-  margin-top: var(--space-3);
+/* Message boundaries and content blocks keep the same spacing in every turn phase. */
+.transcript-message {
+  display: flow-root;
+  color: var(--chat-ink);
+}
+.transcript-message + .transcript-message {
+  margin-block-start: var(--space-3);
+}
+.transcript-message:has(> .transcript-author-heading) {
+  margin-block-start: var(--space-4);
 }
 .transcript .transcript-block {
   margin: 0;
+}
+.transcript-message > .transcript-block + .transcript-block {
+  margin-block-start: var(--space-1);
 }
 /* Keep Markdown margins inside the block and let prose share one left edge. */
 .transcript div.transcript-block {
@@ -963,7 +970,7 @@ a {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin: var(--space-4) 0 var(--space-2);
+  margin: 0 0 var(--space-2);
   font-size: var(--text-ui);
   font-weight: var(--weight-title);
   color: var(--chat-muted);
@@ -1054,9 +1061,6 @@ details[open] > .transcript-disclosure .transcript-chevron {
 }
 .transcript .transcript-block > :last-child {
   margin-block-end: 0;
-}
-.transcript article {
-  color: var(--chat-ink);
 }
 /* Auxiliary activity rows indent one level under their contribution and share
    the document background; a shared icon column keeps call and result labels
