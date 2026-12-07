@@ -1,20 +1,12 @@
 /**
- * Loaded-session grouping and filtering.
+ * Loaded-session filtering and local date classification.
  *
- * Grouping uses local calendar dates, not UTC or elapsed milliseconds, so a
- * session updated just before local midnight on the preceding day is
- * Yesterday regardless of the server's timezone. Filtering only ever sees the
- * sessions already loaded by paging; it is not a server-side search.
+ * The sidebar groups sessions by project; local calendar dates remain the basis
+ * for compact last-activity labels. Filtering only ever sees the sessions
+ * already loaded by paging; it is not a server-side search.
  */
 
 export type SessionGroupKey = "today" | "yesterday" | "previous7" | "older";
-
-export const SESSION_GROUP_ORDER: readonly SessionGroupKey[] = [
-  "today",
-  "yesterday",
-  "previous7",
-  "older",
-];
 
 export interface DatableSession {
   id: string;
@@ -42,23 +34,6 @@ export function sessionGroup(updatedAt: string, now: Date): SessionGroupKey {
   // The seven calendar dates preceding Yesterday: days 2 through 8.
   if (days <= 8) return "previous7";
   return "older";
-}
-
-export function groupSessions<T extends DatableSession>(
-  items: readonly T[],
-  now: Date,
-): { key: SessionGroupKey; items: T[] }[] {
-  const groups = new Map<SessionGroupKey, T[]>();
-  for (const item of items) {
-    const key = sessionGroup(item.updated_at, now);
-    const group = groups.get(key);
-    if (group) group.push(item);
-    else groups.set(key, [item]);
-  }
-  return SESSION_GROUP_ORDER.flatMap((key) => {
-    const group = groups.get(key);
-    return group ? [{ key, items: group }] : [];
-  });
 }
 
 export function filterSessions<T extends DatableSession>(

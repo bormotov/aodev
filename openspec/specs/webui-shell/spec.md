@@ -22,14 +22,14 @@ The page header SHALL contain the page title, breadcrumbs for nested pages and a
 - **AND** the app-name header remains compact
 
 ### Requirement: Responsive navigation
-The authenticated shell SHALL place capability-dependent Agents, Skills, and Projects links in that order in the top navigation bar alongside the System link. When the server advertises `change-plan-review`, the shell SHALL offer a `Planned config changes` link in the top navigation only when the applied-plan list is known to contain at least one record; the link SHALL appear immediately before System. Until that list loads successfully, including when it fails to load, the top link SHALL remain available. Integrations SHALL be accessible through System. System and Sign out SHALL be aligned at the right side of that bar. The sidebar SHALL be dedicated to conversation navigation, offering New chat first, followed by the Sessions heading, the session text filter, and then the existing session links and list. When available, the project filter SHALL remain in the sidebar after the session text filter. The sidebar collapsed state SHALL persist on wide screens. On narrow screens the sidebar SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
+The authenticated shell SHALL place capability-dependent Agents, Skills, and Projects links in that order in the top navigation bar alongside the System link. When the server advertises `change-plan-review`, the shell SHALL offer a `Planned config changes` link in the top navigation only when the applied-plan list is known to contain at least one record; the link SHALL appear immediately before System. Until that list loads successfully, including when it fails to load, the top link SHALL remain available. Integrations SHALL be accessible through System. System and Sign out SHALL be aligned at the right side of that bar. The sidebar SHALL be dedicated to conversation navigation, offering New chat first, followed by the Sessions heading, the session text filter, and then project-grouped session navigation. When projects are available, a final No project section SHALL list projectless sessions. The sidebar collapsed state SHALL persist on wide screens. On narrow screens the sidebar SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
 
 #### Scenario: Desktop navigation placement
 - **WHEN** an authenticated user views the application on a wide screen with at least one applied plan
 - **THEN** the available primary links appear in the order Agents, Skills, Projects, and Planned config changes appears immediately before System
 - **AND** the top navigation omits a standalone Integrations link
 - **AND** System and Sign out are aligned at the right side of that bar
-- **AND** the sidebar begins with New chat, Sessions, and the session filter before session links
+- **AND** the sidebar begins with New chat, Sessions, the session filter, and project-grouped sessions before the No project section
 
 #### Scenario: Hide an empty applied-plan destination
 - **WHEN** the applied-plan list loads successfully and contains no records
@@ -76,15 +76,51 @@ The authenticated shell SHALL place capability-dependent Agents, Skills, and Pro
 - **AND** when the server omits `change-plan-review` the links are hidden
 
 ### Requirement: Compact sidebar layout
-The expanded desktop sidebar SHALL default to 260 CSS pixels. It SHALL show a compact primary New chat link, a Sessions heading, an accessible session filter with a visible placeholder, and then the existing session links and grouped sessions. When projects are available, the project filter SHALL appear after the session text filter. Sticky date headings and distinguishable active, hovered, and focused session states SHALL remain available.
+The expanded desktop sidebar SHALL default to 260 CSS pixels. It SHALL show a compact primary New chat link, a Sessions heading, an accessible session filter with a visible placeholder, and then project-grouped sessions ending with a No project section. Each project heading SHALL identify its project. Distinguishable active, hovered, and focused session states SHALL remain available.
 
 #### Scenario: Session sidebar order
 - **WHEN** the expanded sidebar is rendered
-- **THEN** New chat appears first, followed by Sessions, the session filter, and the session links and grouped list
+- **THEN** New chat appears first, followed by Sessions, the session filter, and the project-grouped session list
+- **AND** the No project section appears after every project group
 
 #### Scenario: Session list density
-- **WHEN** the expanded sidebar is unfiltered at 1280 × 800 CSS pixels with default browser text settings and at least 14 loaded sessions in Today
+- **WHEN** the expanded sidebar is unfiltered at 1280 × 800 CSS pixels with default browser text settings and at least 14 loaded sessions in one project group
 - **THEN** at least 14 complete rows are visible without scrolling and each row is at most 44 CSS pixels tall
+
+### Requirement: Resize the expanded desktop sidebar
+The expanded desktop sidebar SHALL provide a vertical separator that resizes it by pointer dragging or keyboard adjustment. Its width SHALL remain within a bounded minimum and maximum and SHALL persist per browser across reloads. The default width SHALL be 260 CSS pixels, and Home or a double-click SHALL restore it. The separator SHALL not be exposed in the narrow-screen overlay drawer or while the sidebar is collapsed.
+
+#### Scenario: Drag the sidebar wider
+- **WHEN** a user drags the separator to the right
+- **THEN** the sidebar widens within its maximum bound
+- **AND** the chosen width applies to the current layout immediately
+- **AND** reloading the page restores that width
+
+#### Scenario: Adjust with the keyboard
+- **WHEN** the separator has focus and the user presses ArrowLeft or ArrowRight
+- **THEN** the sidebar width decreases or increases by a small step
+- **WHEN** the user holds Shift while pressing either arrow
+- **THEN** the step is larger
+
+#### Scenario: Restore the default width
+- **WHEN** the user presses Home or double-clicks the separator
+- **THEN** the sidebar returns to 260 CSS pixels
+- **AND** the stored width preference is removed
+
+#### Scenario: Respect the width bounds
+- **WHEN** a drag or keyboard adjustment would move the width beyond its minimum or maximum
+- **THEN** the sidebar stops at the bound
+- **AND** the separator reports the applied width
+
+#### Scenario: Narrow-screen drawer
+- **WHEN** the viewport uses the narrow-screen overlay drawer
+- **THEN** the resize separator is not shown or operable
+- **AND** the drawer keeps its existing overlay width behavior
+
+#### Scenario: Collapsed sidebar
+- **WHEN** the desktop sidebar is collapsed
+- **THEN** the resize separator is hidden
+- **AND** expanding the sidebar restores the remembered width
 
 ### Requirement: Accessible page navigation
 The shell SHALL provide navigation, banner and main landmarks, a skip link, keyboard-operable navigation and visible focus styles. Route changes SHALL move focus to the page title, except that landing on a session SHALL focus its composer. Route-change focus SHALL be applied before the destination is painted, so a keystroke typed as the destination appears is delivered to the focused control.
@@ -98,16 +134,62 @@ The shell SHALL provide navigation, banner and main landmarks, a skip link, keyb
 - **THEN** the session composer already holds focus
 - **AND** the first typed character appears in the composer
 
-### Requirement: Group and filter loaded sessions
-The sidebar SHALL group loaded sessions by local calendar date derived from `updated_at`: Today, Yesterday, Previous 7 days (the seven calendar dates preceding Yesterday), and Older. The text filter SHALL apply only to loaded sessions and communicate that limitation.
+### Requirement: Group loaded sessions by project
+The sidebar SHALL group loaded sessions by stored project. Every project in the active workspace SHALL appear as a group in server order, including projects with no loaded sessions. Sessions with no project SHALL appear in a final No project section below all project groups. Sessions within each group SHALL retain newest-updated-first order.
 
-#### Scenario: Date boundary
-- **WHEN** a session was updated before local midnight on the preceding calendar day
-- **THEN** it appears under Yesterday regardless of UTC date
+#### Scenario: Group sessions by project
+- **WHEN** the sidebar shows loaded sessions from two projects and one projectless session
+- **THEN** each project's sessions appear under that project's heading
+- **AND** the projectless session appears in the No project section below both project groups
+
+#### Scenario: Show an empty project
+- **WHEN** a project in the active workspace has no loaded sessions
+- **THEN** its project group heading still appears
+- **AND** its New chat action remains available
+
+#### Scenario: Project names are unavailable
+- **WHEN** the project list request fails
+- **THEN** already-loaded sessions remain navigable
+- **AND** the sidebar offers a retry for the project choices
+
+### Requirement: Filter loaded sessions
+The session text filter SHALL apply only to sessions already loaded from the server, and the sidebar SHALL communicate that limitation. A filter SHALL show matching rows within their project groups and hide project groups without matches.
 
 #### Scenario: Filter loaded sessions
 - **WHEN** a user enters a filter
-- **THEN** matching loaded sessions are shown within their date groups and unloaded sessions are not searched
+- **THEN** matching loaded sessions are shown within their project groups
+- **AND** project groups without matches are hidden while the filter is active
+- **AND** unloaded sessions are not searched
+
+#### Scenario: Clear the filter
+- **WHEN** a user clears the filter
+- **THEN** every loaded project group and the No project section appear again
+
+### Requirement: Create a session in a project from the sidebar
+When projects and agents are available, each project group heading SHALL offer a plus-icon New chat action. The action SHALL name the project in its accessible name and SHALL open New chat with that project preselected. The action SHALL remain available for a project with no loaded sessions, and SHALL be hidden when the connection does not support agent-based session creation.
+
+#### Scenario: Open New chat from a project heading
+- **WHEN** a user activates the plus action beside a project name
+- **THEN** New chat opens with that project selected in the project picker
+- **AND** the address identifies the project so a reload retains the selection
+
+#### Scenario: Create the first session in a project
+- **WHEN** a project has no loaded sessions and its plus action is activated
+- **THEN** New chat opens with that project selected
+
+#### Scenario: Agents are unavailable
+- **WHEN** the connection does not advertise the agents capability
+- **THEN** project group headings render without a New chat action
+- **AND** existing session links remain operable
+
+### Requirement: Paginate grouped sessions
+The sidebar SHALL group only sessions loaded from the server. It SHALL retain one cursor-based Load more action after the grouped sections while another session page exists, and SHALL preserve each group's newest-updated-first order as later pages arrive.
+
+#### Scenario: Load an older page
+- **WHEN** loaded sessions span one page and another page exists
+- **THEN** the sidebar shows one Load more action after the No project section
+- **AND** activating it appends the next page's sessions to their project groups
+- **AND** the current conversation remains open
 
 ### Requirement: Resolve startup landing
 After authentication, `#/` SHALL request the newest updated session from the server with limit 1. If one exists, the UI SHALL replace the history entry with its session route and focus the composer. If none exists, it SHALL replace the entry with `#/new`. New chat SHALL preselect the last successfully used agent for that API base URL if it is still active.
@@ -132,7 +214,7 @@ A non-authentication failure of the landing lookup SHALL open the new-chat page 
 - **THEN** New chat remains usable when the server supports agents and retry repeats the lookup
 
 ### Requirement: Hash routes
-The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `#/projects`, `#/system`, `#/system#<tab>`, `#/system/backends/<id>` and `#/system/integrations/<id>` through a shared route table as well as `#/change-plans` and `#/change-plans/<id>`, and render unknown routes inside the authenticated shell. Reloading a route SHALL retain that destination. The legacy `#/integrations` route SHALL replace its history entry with `#/system#integrations`. A System route with an unknown or unavailable tab SHALL display the default System tab.
+The UI SHALL resolve `#/`, `#/new`, `#/new/<project-id>`, `#/sessions/<id>`, `#/agents`, `#/skills`, `#/projects`, `#/system`, `#/system#<tab>`, `#/system/backends/<id>` and `#/system/integrations/<id>` through a shared route table as well as `#/change-plans` and `#/change-plans/<id>`, and render unknown routes inside the authenticated shell. Reloading a route SHALL retain that destination. The legacy `#/integrations` route SHALL replace its history entry with `#/system#integrations`. A System route with an unknown or unavailable tab SHALL display the default System tab.
 
 #### Scenario: Unknown route
 - **WHEN** an authenticated user opens an unrecognized hash route
@@ -141,6 +223,11 @@ The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `
 #### Scenario: Open or reload Agents
 - **WHEN** an authenticated user opens or reloads `#/agents`
 - **THEN** the Agents page opens inside the authenticated shell
+
+#### Scenario: Open or reload New chat for a project
+- **WHEN** an authenticated user opens or reloads `#/new/<project-id>`
+- **THEN** New chat opens inside the authenticated shell
+- **AND** the project picker selects that project when it is eligible in the active workspace
 
 #### Scenario: Open or reload a tab link
 - **WHEN** a user opens or reloads `#/system#backends`
@@ -178,27 +265,6 @@ The UI SHALL resolve `#/`, `#/new`, `#/sessions/<id>`, `#/agents`, `#/skills`, `
 - **WHEN** an authenticated operator on a supporting server selects Exa from the Integrations list and then selects Tavily
 - **THEN** the address follows each selection as `#/system/integrations/<id>`
 - **AND** Back restores Exa, Forward restores Tavily, and reloading either detail URL opens System → Integrations with the addressed entry selected
-
-### Requirement: Filter the session sidebar by project
-
-When projects are available, the sidebar SHALL offer a project filter with All projects as its default, including projectless sessions. A selected project SHALL scope session results before pagination, and the sidebar SHALL retain date groups and the text filter within that result. Clearing the selection SHALL restore all sessions.
-
-#### Scenario: Select a project when other session pages are loaded
-
-- **WHEN** the user selects a project
-- **THEN** the list starts at the first page for that project
-- **AND** loading more continues within that project
-- **AND** the current conversation remains open
-
-#### Scenario: Clear an unavailable project filter
-
-- **WHEN** the active workspace changes or the selected project is reported missing
-- **THEN** the sidebar clears the selection and lists sessions across projects again
-
-#### Scenario: Loading project choices fails
-
-- **WHEN** the projects request fails
-- **THEN** the sidebar offers a retry for the project choices and the unfiltered session list remains usable
 
 ### Requirement: Session sidebar marks failed reads
 The session sidebar SHALL show a small dot matching the System error indicator before each visible error notice for loading project choices, loading sessions, and checking for plans awaiting review. Each notice SHALL retain its readable error text and operable Retry button. Each dot SHALL appear only with its corresponding error notice.

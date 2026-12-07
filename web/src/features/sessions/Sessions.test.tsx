@@ -35,7 +35,11 @@ const connection = {
   version: "1.0.0",
   capabilities: ["sessions"],
 };
-function renderSessions() {
+function renderSessions(
+  activeConnection: typeof connection = connection,
+  selected = "",
+  agentsAvailable = true,
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -43,10 +47,11 @@ function renderSessions() {
   render(
     <QueryClientProvider client={client}>
       <Sessions
-        connection={connection}
-        selected=""
+        connection={activeConnection}
+        selected={selected}
         onSelect={onSelect}
         onUnauthorized={() => {}}
+        agentsAvailable={agentsAvailable}
       />
     </QueryClientProvider>,
   );
@@ -86,7 +91,7 @@ it("loads subsequent pages and links to new chat", async () => {
   ).toBe("#/new");
 });
 
-it("orders New chat, Sessions, search, project filter, and session rows", async () => {
+it("orders New chat, Sessions, search, and project-grouped session rows", async () => {
   const projectConnection = {
     ...connection,
     capabilities: ["sessions", "projects"],
@@ -117,78 +122,110 @@ it("orders New chat, Sessions, search, project filter, and session rows", async 
   expect(children[0]).toHaveTextContent("New chat");
   expect(children[1]).toHaveTextContent("Sessions");
   expect(children[2]).toHaveTextContent("Filter sessions");
-  expect(children[3]).toHaveTextContent("Filter by project");
+  expect(children[3]).toHaveClass("session-groups");
   expect(children[children.length - 1]).toHaveClass("session-groups");
   expect(screen.queryByRole("link", { name: "Projects" })).toBeNull();
   expect(screen.queryByRole("link", { name: "Agents" })).toBeNull();
   expect(screen.queryByRole("link", { name: "Skills" })).toBeNull();
 });
 
-it("scopes first and later session pages by project and can restore all sessions", async () => {
-  const scopedConnection = {
+it("loads all sessions and every project page without a project filter", async () => {
+  const projectConnection = {
     ...connection,
     capabilities: ["sessions", "projects"],
     active_workspace_id: "workspace-a",
   };
-  mocks.get.mockImplementation(async (path: string, options) => {
-    if (path === "/workspaces/{workspace_id}/projects")
-      return {
-        data: { items: [{ id: "p1", name: "Research" }], next_cursor: null },
-      };
-    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
-    if (options?.params?.query?.project_id)
-      return {
-        data: options.params.query.cursor
+  mocks.get.mockImplementation(
+    async (
+      path: string,
+      options?: { params?: { query?: { cursor?: string } } },
+    ) => {
+      if (path === "/workspaces/{workspace_id}/projects")
+        return options?.params?.query?.cursor === "next-projects"
           ? {
-              items: [
-                { ...session, id: "project-later", title: "Project later" },
-              ],
-              next_cursor: null,
+              data: {
+                items: [{ id: "p2", name: "Second project" }],
+                next_cursor: null,
+              },
             }
           : {
-              items: [
-                { ...session, id: "project-first", title: "Project first" },
-              ],
-              next_cursor: "project-cursor",
+              data: {
+                items: [{ id: "p1", name: "First project" }],
+                next_cursor: "next-projects",
+              },
+            };
+      return {
+        data: {
+          items: [
+            {
+              ...session,
+              id: "project-session",
+              title: "Project chat",
+              project_id: "p1",
             },
+          ],
+          next_cursor: null,
+        },
       };
+    },
+  );
+  renderSessions(projectConnection);
+  expect(await screen.findByText("Project chat")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "First project" })).toBeTruthy();
+  expect(
+    await screen.findByRole("heading", { name: "Second project" }),
+  ).toBeTruthy();
+  expect(mocks.get).toHaveBeenCalledWith("/sessions", {
+    params: { query: {} },
+  });
+  expect(mocks.get).toHaveBeenCalledWith(
+    "/workspaces/{workspace_id}/projects",
+    expect.objectContaining({
+      params: expect.objectContaining({ query: { cursor: "next-projects" } }),
+    }),
+  );
+});
+
+it("keeps loaded sessions navigable when project choices fail and retries", async () => {
+  const projectConnection = {
+    ...connection,
+    capabilities: ["sessions", "projects"],
+    active_workspace_id: "workspace-a",
+  };
+  let projectsFail = true;
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/workspaces/{workspace_id}/projects")
+      return projectsFail
+        ? { response: { ok: false, status: 500 } }
+        : {
+            data: {
+              items: [{ id: "p1", name: "Research" }],
+              next_cursor: null,
+            },
+          };
     return {
       data: {
-        items: [{ ...session, id: "all", title: "All projects" }],
+        items: [
+          {
+            ...session,
+            id: "project-session",
+            title: "Project chat",
+            project_id: "p1",
+          },
+        ],
         next_cursor: null,
       },
     };
   });
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
-  render(
-    <QueryClientProvider client={client}>
-      <Sessions
-        connection={scopedConnection}
-        selected=""
-        onSelect={() => {}}
-        onUnauthorized={() => {}}
-      />
-    </QueryClientProvider>,
-  );
-  await screen.findByRole("option", { name: "Research" });
-  fireEvent.change(screen.getByLabelText("Filter by project"), {
-    target: { value: "p1" },
-  });
-  expect(await screen.findByText("Project first")).toBeTruthy();
-  expect(mocks.get).toHaveBeenCalledWith("/sessions", {
-    params: { query: { project_id: "p1" } },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-  expect(await screen.findByText("Project later")).toBeTruthy();
-  expect(mocks.get).toHaveBeenCalledWith("/sessions", {
-    params: { query: { cursor: "project-cursor", project_id: "p1" } },
-  });
-  fireEvent.change(screen.getByLabelText("Filter by project"), {
-    target: { value: "" },
-  });
-  expect(await screen.findByText("All projects")).toBeTruthy();
+  renderSessions(projectConnection);
+  expect(await screen.findByText("Project chat")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "p1" })).toBeTruthy();
+  await screen.findByText(ui.projectsLoadError);
+  projectsFail = false;
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: /^Retry$/ }));
+  expect(await screen.findByRole("heading", { name: "Research" })).toBeTruthy();
 });
 
 it("gates New chat on agent capability", async () => {
@@ -249,37 +286,179 @@ it("shows an empty state", async () => {
   expect(await screen.findByText("No sessions yet.")).toBeTruthy();
 });
 
-it("groups loaded sessions by local date and filters with a limitation notice", async () => {
-  const now = new Date();
-  const today = {
-    ...session,
-    id: "today",
-    title: "Today chat",
-    updated_at: now.toISOString(),
+it("groups loaded sessions by project, shows empty projects and filters rows", async () => {
+  const projectConnection = {
+    ...connection,
+    capabilities: ["sessions", "projects"],
+    active_workspace_id: "workspace-a",
   };
-  const earlier = {
+  const alpha = {
     ...session,
-    id: "earlier",
-    title: "Earlier chat",
-    updated_at: new Date(now.getTime() - 3 * 86_400_000).toISOString(),
+    id: "alpha",
+    title: "Alpha chat",
+    project_id: "p1",
   };
-  mocks.get.mockImplementation(async () => ({
-    data: { items: [today, earlier], next_cursor: null },
-  }));
-  renderSessions();
-  expect(await screen.findByText("Today chat")).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "Today" })).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "Previous 7 days" })).toBeTruthy();
+  const beta = {
+    ...session,
+    id: "beta",
+    title: "Beta chat",
+    project_id: "p1",
+  };
+  const gamma = {
+    ...session,
+    id: "gamma",
+    title: "Gamma chat",
+    project_id: null,
+  };
+  mocks.get.mockImplementation(async (path: string) =>
+    path === "/workspaces/{workspace_id}/projects"
+      ? {
+          data: {
+            items: [
+              { id: "p1", name: "Research" },
+              { id: "p2", name: "Empty project" },
+            ],
+            next_cursor: null,
+          },
+        }
+      : { data: { items: [alpha, beta, gamma], next_cursor: null } },
+  );
+  renderSessions(projectConnection);
+  expect(await screen.findByText("Alpha chat")).toBeTruthy();
+  expect(
+    screen
+      .getAllByRole("heading", { level: 3 })
+      .map((heading) => heading.textContent),
+  ).toEqual(["Research", "Empty project", "No project"]);
+  expect(
+    screen
+      .getByRole("link", { name: "New session in Research" })
+      .getAttribute("href"),
+  ).toBe("#/new/p1");
+  expect(
+    screen
+      .getByRole("link", { name: "New session in Empty project" })
+      .getAttribute("href"),
+  ).toBe("#/new/p2");
+  const projectless = screen
+    .getByRole("heading", { name: "No project" })
+    .closest("section");
+  expect(projectless).toHaveTextContent("Gamma chat");
+  expect(projectless?.querySelector("a.project-new-chat")).toBeNull();
+
   fireEvent.change(screen.getByLabelText("Filter sessions"), {
-    target: { value: "earlier" },
+    target: { value: "Beta" },
   });
-  expect(screen.getByText("Earlier chat")).toBeTruthy();
-  expect(screen.queryByText("Today chat")).toBeNull();
+  expect(screen.getByText("Beta chat")).toBeTruthy();
+  expect(screen.queryByText("Alpha chat")).toBeNull();
+  expect(screen.getByRole("heading", { name: "Research" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Empty project" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "No project" })).toBeNull();
   expect(screen.getByText(/Only loaded sessions are searched/)).toBeTruthy();
+
+  fireEvent.change(screen.getByLabelText("Filter sessions"), {
+    target: { value: "" },
+  });
+  expect(screen.getByRole("heading", { name: "Empty project" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "No project" })).toBeTruthy();
+
   fireEvent.change(screen.getByLabelText("Filter sessions"), {
     target: { value: "no such session" },
   });
   expect(screen.getByText("No loaded sessions match.")).toBeTruthy();
+});
+
+it("renders a flat list when projects are unsupported", async () => {
+  renderSessions();
+  expect(await screen.findByText(session.title)).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "No project" })).toBeNull();
+  expect(screen.getByRole("link", { name: /My conversation/ })).toBeTruthy();
+});
+
+it("hides project new chat actions when agents are unavailable", async () => {
+  const projectConnection = {
+    ...connection,
+    capabilities: ["sessions", "projects"],
+    active_workspace_id: "workspace-a",
+  };
+  mocks.get.mockImplementation(async (path: string) =>
+    path === "/workspaces/{workspace_id}/projects"
+      ? {
+          data: { items: [{ id: "p1", name: "Research" }], next_cursor: null },
+        }
+      : {
+          data: {
+            items: [{ ...session, project_id: "p1" }],
+            next_cursor: null,
+          },
+        },
+  );
+  renderSessions(projectConnection, "", false);
+  expect(await screen.findByRole("heading", { name: "Research" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "New chat" })).toBeNull();
+  expect(
+    screen.queryByRole("link", { name: "New session in Research" }),
+  ).toBeNull();
+});
+
+it("appends later session pages to their groups and keeps the selection", async () => {
+  const projectConnection = {
+    ...connection,
+    capabilities: ["sessions", "projects"],
+    active_workspace_id: "workspace-a",
+  };
+  mocks.get.mockImplementation(
+    async (
+      path: string,
+      options?: { params?: { query?: { cursor?: string } } },
+    ) => {
+      if (path === "/workspaces/{workspace_id}/projects")
+        return {
+          data: {
+            items: [
+              { id: "p1", name: "First project" },
+              { id: "p2", name: "Second project" },
+            ],
+            next_cursor: null,
+          },
+        };
+      return options?.params?.query?.cursor === "page-2"
+        ? {
+            data: {
+              items: [
+                {
+                  ...session,
+                  id: "second",
+                  title: "Second chat",
+                  project_id: "p2",
+                },
+              ],
+              next_cursor: null,
+            },
+          }
+        : {
+            data: {
+              items: [
+                {
+                  ...session,
+                  id: "first",
+                  title: "First chat",
+                  project_id: "p1",
+                },
+              ],
+              next_cursor: "page-2",
+            },
+          };
+    },
+  );
+  renderSessions(projectConnection, "first");
+  const first = await screen.findByRole("link", { name: /First chat/ });
+  expect(first).toHaveAttribute("aria-current", "page");
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  expect(await screen.findByText("Second chat")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "First project" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Second project" })).toBeTruthy();
+  expect(first).toHaveAttribute("aria-current", "page");
 });
 
 it("shows a loading state while sessions are pending", () => {

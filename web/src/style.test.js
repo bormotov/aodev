@@ -36,6 +36,8 @@ it("defines design tokens with light and dark values", () => {
 it("defines responsive shell navigation rules", () => {
   const css = readFileSync("src/style.css", "utf8");
   expect(css).toContain(".shell.sidebar-collapsed .sidebar");
+  expect(css).toContain(".shell.sidebar-collapsed .sidebar-resizer");
+  expect(css).toContain(".sidebar-resizer");
   expect(css).toContain(".sidebar.open");
   expect(css).toContain(".drawer-overlay");
   expect(css).toContain(".collapse");

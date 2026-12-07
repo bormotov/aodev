@@ -1,4 +1,5 @@
 import {
+  type CSSProperties,
   type ReactNode,
   useCallback,
   useEffect,
@@ -10,6 +11,17 @@ import { text as ui } from "../strings";
 import { type Route, routeHref } from "./routes";
 
 export const SIDEBAR_KEY = "aodev.sidebar";
+export const SIDEBAR_WIDTH_KEY = "aodev.sidebarWidth";
+export const DEFAULT_SIDEBAR_WIDTH = 260;
+export const MIN_SIDEBAR_WIDTH = 220;
+export const MAX_SIDEBAR_WIDTH = 420;
+
+export function clampSidebarWidth(value: number): number {
+  return Math.min(
+    Math.max(Math.round(value), MIN_SIDEBAR_WIDTH),
+    MAX_SIDEBAR_WIDTH,
+  );
+}
 
 function readCollapsed(): boolean {
   try {
@@ -25,6 +37,31 @@ function saveCollapsed(collapsed: boolean): void {
       SIDEBAR_KEY,
       collapsed ? "collapsed" : "expanded",
     );
+  } catch {
+    // Preferences are optional; a blocked storage API must not break the shell.
+  }
+}
+
+function readSidebarWidth(): number {
+  try {
+    const raw = window.localStorage?.getItem(SIDEBAR_WIDTH_KEY);
+    const value = raw === null ? Number.NaN : Number(raw);
+    return Number.isFinite(value)
+      ? clampSidebarWidth(value)
+      : DEFAULT_SIDEBAR_WIDTH;
+  } catch {
+    return DEFAULT_SIDEBAR_WIDTH;
+  }
+}
+
+function saveSidebarWidth(width: number | null): void {
+  try {
+    if (width === null) window.localStorage?.removeItem(SIDEBAR_WIDTH_KEY);
+    else
+      window.localStorage?.setItem(
+        SIDEBAR_WIDTH_KEY,
+        String(Math.round(width)),
+      );
   } catch {
     // Preferences are optional; a blocked storage API must not break the shell.
   }
@@ -73,9 +110,18 @@ export function Shell({
 }) {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
+  const [resizing, setResizing] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const navigation = useRef<HTMLElement>(null);
+  const widthDrag = useRef<number | null>(null);
   const closeNavigation = useCallback(() => setDrawerOpen(false), []);
+  const commitSidebarWidth = (value: number | null) => {
+    const next =
+      value === null ? DEFAULT_SIDEBAR_WIDTH : clampSidebarWidth(value);
+    setSidebarWidth(next);
+    saveSidebarWidth(value === null ? null : next);
+  };
   useEffect(() => saveCollapsed(collapsed), [collapsed]);
   // Any route change is a navigation action, including destinations chosen
   // outside the drawer (the top bar), so the overlay never covers the page it
@@ -102,7 +148,12 @@ export function Shell({
     return () => window.removeEventListener("keydown", onKey);
   }, [drawerOpen]);
   return (
-    <div className={collapsed ? "shell sidebar-collapsed" : "shell"}>
+    <div
+      className={`shell${collapsed ? " sidebar-collapsed" : ""}${
+        resizing ? " sidebar-resizing" : ""
+      }`}
+      style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}
+    >
       <a className="skip-link" href="#main-content">
         {ui.skipToContent}
       </a>
@@ -214,6 +265,54 @@ export function Shell({
             )}
           </div>
         </nav>
+        <hr
+          className="sidebar-resizer"
+          aria-orientation="vertical"
+          aria-label={ui.resizeSidebar}
+          title={ui.resizeSidebar}
+          aria-valuemin={MIN_SIDEBAR_WIDTH}
+          aria-valuemax={MAX_SIDEBAR_WIDTH}
+          aria-valuenow={Math.round(sidebarWidth)}
+          tabIndex={0}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            widthDrag.current = event.pointerId;
+            setResizing(true);
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+          }}
+          onPointerMove={(event) => {
+            if (widthDrag.current !== event.pointerId) return;
+            const left = navigation.current?.getBoundingClientRect().left ?? 0;
+            setSidebarWidth(clampSidebarWidth(event.clientX - left));
+          }}
+          onPointerUp={(event) => {
+            if (widthDrag.current !== event.pointerId) return;
+            widthDrag.current = null;
+            setResizing(false);
+            event.currentTarget.releasePointerCapture?.(event.pointerId);
+            const left = navigation.current?.getBoundingClientRect().left ?? 0;
+            commitSidebarWidth(event.clientX - left);
+          }}
+          onPointerCancel={() => {
+            widthDrag.current = null;
+            setResizing(false);
+          }}
+          onDoubleClick={() => commitSidebarWidth(null)}
+          onKeyDown={(event) => {
+            const step = event.shiftKey ? 64 : 16;
+            if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              commitSidebarWidth(sidebarWidth - step);
+            } else if (event.key === "ArrowRight") {
+              event.preventDefault();
+              commitSidebarWidth(sidebarWidth + step);
+            } else if (event.key === "Home") {
+              event.preventDefault();
+              commitSidebarWidth(null);
+            }
+          }}
+        />
         {drawerOpen && (
           <button
             type="button"

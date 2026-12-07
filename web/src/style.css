@@ -662,8 +662,35 @@ a {
   flex: none;
   overflow-y: auto;
   background: var(--panel);
-  border-right: 1px solid var(--border);
   transition: width 0.15s ease;
+}
+.sidebar-resizer {
+  flex: none;
+  align-self: stretch;
+  width: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--border);
+  cursor: col-resize;
+  touch-action: none;
+  position: relative;
+}
+.sidebar-resizer::before {
+  content: "";
+  position: absolute;
+  inset: 0 -6px;
+}
+.sidebar-resizer:hover,
+.sidebar-resizer:focus-visible {
+  background: var(--accent);
+}
+.sidebar-resizer:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.shell.sidebar-resizing .sidebar {
+  transition: none;
 }
 .sidebar-inner {
   padding: 1rem;
@@ -706,6 +733,11 @@ a {
 .session-groups {
   display: grid;
   gap: 1rem;
+  min-width: 0;
+}
+.session-groups > section,
+.session-groups ul {
+  min-width: 0;
 }
 .session-groups ul {
   padding: 0;
@@ -718,6 +750,45 @@ a {
   font-size: 0.85rem;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+}
+.project-group-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+.project-group-heading h3 {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-new-chat {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 1rem;
+  line-height: 1;
+}
+.project-new-chat:hover {
+  background: var(--panel-muted);
+  color: var(--ink);
+}
+.project-new-chat:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.session-groups .projectless {
+  border-top: 1px solid var(--border);
+  padding-top: 0.75rem;
+}
+.session-groups-flat ul {
+  display: grid;
 }
 .session-groups li {
   display: flex;
@@ -1681,10 +1752,17 @@ details[open] > .transcript-disclosure .transcript-chevron {
   .shell.sidebar-collapsed .sidebar {
     width: 0;
     overflow: hidden;
-    border-right-width: 0;
   }
   .shell.sidebar-collapsed .sidebar-inner {
     visibility: hidden;
+  }
+  .shell.sidebar-collapsed .sidebar-resizer {
+    display: none;
+  }
+}
+@media (max-width: 700px) {
+  .sidebar-resizer {
+    display: none;
   }
 }
 @media (max-width: 700px) {

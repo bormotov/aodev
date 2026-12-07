@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Shell, SIDEBAR_KEY } from "./Shell";
+import {
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  Shell,
+  SIDEBAR_KEY,
+  SIDEBAR_WIDTH_KEY,
+} from "./Shell";
 
 beforeEach(() => {
   const data = new Map<string, string>();
@@ -125,6 +131,74 @@ it("highlights Agents for the list and detail routes", () => {
     </Shell>,
   );
   expect(agentsLink()?.getAttribute("aria-current")).toBe("page");
+});
+
+it("resizes the sidebar with the keyboard and remembers the width", () => {
+  renderShell();
+  const resizer = screen.getByRole("separator", {
+    name: "Resize session sidebar",
+  });
+  const shell = document.querySelector(".shell");
+  expect(resizer.getAttribute("tabindex")).toBe("0");
+  expect(resizer.getAttribute("aria-valuemin")).toBe(String(MIN_SIDEBAR_WIDTH));
+  expect(resizer.getAttribute("aria-valuemax")).toBe(String(MAX_SIDEBAR_WIDTH));
+  expect(resizer.getAttribute("aria-valuenow")).toBe("260");
+  expect(shell?.getAttribute("style")).toContain("--sidebar-width: 260px");
+
+  fireEvent.keyDown(resizer, { key: "ArrowRight" });
+  expect(resizer.getAttribute("aria-valuenow")).toBe("276");
+  expect(shell?.getAttribute("style")).toContain("--sidebar-width: 276px");
+  expect(window.localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBe("276");
+
+  fireEvent.keyDown(resizer, { key: "ArrowRight", shiftKey: true });
+  expect(resizer.getAttribute("aria-valuenow")).toBe("340");
+
+  fireEvent.keyDown(resizer, { key: "ArrowLeft" });
+  expect(resizer.getAttribute("aria-valuenow")).toBe("324");
+
+  fireEvent.keyDown(resizer, { key: "Home" });
+  expect(resizer.getAttribute("aria-valuenow")).toBe("260");
+  expect(window.localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBeNull();
+
+  fireEvent.keyDown(resizer, { key: "ArrowRight" });
+  fireEvent.doubleClick(resizer);
+  expect(resizer.getAttribute("aria-valuenow")).toBe("260");
+  expect(window.localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBeNull();
+});
+
+it("restores a remembered sidebar width and clamps stored bounds", () => {
+  window.localStorage.setItem(SIDEBAR_WIDTH_KEY, "320");
+  const first = renderShell();
+  const resizer = screen.getByRole("separator", {
+    name: "Resize session sidebar",
+  });
+  expect(resizer.getAttribute("aria-valuenow")).toBe("320");
+  expect(document.querySelector(".shell")?.getAttribute("style")).toContain(
+    "--sidebar-width: 320px",
+  );
+  first.unmount();
+
+  window.localStorage.setItem(SIDEBAR_WIDTH_KEY, "9999");
+  renderShell();
+  expect(
+    screen
+      .getByRole("separator", { name: "Resize session sidebar" })
+      .getAttribute("aria-valuenow"),
+  ).toBe(String(MAX_SIDEBAR_WIDTH));
+});
+
+it("drags the sidebar wider and persists the width on release", () => {
+  renderShell();
+  const resizer = screen.getByRole("separator", {
+    name: "Resize session sidebar",
+  });
+  const shell = document.querySelector(".shell");
+  fireEvent.pointerDown(resizer, { button: 0, pointerId: 1, clientX: 260 });
+  fireEvent.pointerMove(resizer, { pointerId: 1, clientX: 300 });
+  expect(shell?.getAttribute("style")).toContain("--sidebar-width: 300px");
+  expect(window.localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBeNull();
+  fireEvent.pointerUp(resizer, { pointerId: 1, clientX: 300 });
+  expect(window.localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBe("300");
 });
 
 it("persists a collapsed sidebar across remounts", () => {

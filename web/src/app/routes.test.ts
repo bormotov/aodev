@@ -8,6 +8,7 @@ it.each([
   ["#/sessions", { name: "landing" }],
   ["#/sessions/", { name: "landing" }],
   ["#/new", { name: "new" }],
+  ["#/new/release%2Dplan", { name: "new", projectId: "release-plan" }],
   ["#/agents", { name: "agents" }],
   ["#/agents/writer", { name: "agent", agentId: "writer" }],
   ["#/agents/writer-1", { name: "agent", agentId: "writer-1" }],
@@ -46,6 +47,8 @@ it.each([
 
 it.each([
   "#/unknown",
+  "#/new/a/b",
+  "#/new/not%20an%20id",
   "#/sessions/a/b",
   "#/sessions/%E0%A4%A",
   "#/sessions/not%20an%20id",
@@ -92,6 +95,7 @@ it("keeps the route table and href builder in sync", () => {
 it.each([
   [{ name: "landing" } as const, "#/"],
   [{ name: "new" } as const, "#/new"],
+  [{ name: "new", projectId: "release plan" } as const, "#/new/release%20plan"],
   [{ name: "agents" } as const, "#/agents"],
   [{ name: "agent", agentId: "writer" } as const, "#/agents/writer"],
   [{ name: "skills" } as const, "#/skills"],
@@ -144,6 +148,11 @@ it("round-trips every canonical href", () => {
                     : ({ name: definition.name } as const);
     expect(resolveRoute(routeHref(sample))).toEqual(sample);
   }
+});
+
+it("round-trips a project-preselected New chat href", () => {
+  const route = { name: "new", projectId: "release-plan" } as const;
+  expect(resolveRoute(routeHref(route))).toEqual(route);
 });
 
 it("retains a destination when the hash is read again on reload", () => {

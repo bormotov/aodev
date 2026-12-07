@@ -24,7 +24,7 @@ const connection = {
   capabilities: ["agents"],
   active_workspace_id: null as string | null,
 };
-function renderNewChat(onCreated = vi.fn()) {
+function renderNewChat(onCreated = vi.fn(), initialProjectId?: string) {
   render(
     <QueryClientProvider
       client={
@@ -35,6 +35,7 @@ function renderNewChat(onCreated = vi.fn()) {
     >
       <NewChat
         connection={connection}
+        initialProjectId={initialProjectId}
         onCreated={onCreated}
         onUnauthorized={() => {}}
       />
@@ -265,6 +266,171 @@ it("offers projects from later pages and submits the selected project", async ()
   expect(mocks.post).toHaveBeenCalledWith("/sessions", {
     body: { agent_id: "a1", project_id: "p2" },
   });
+});
+
+it("preselects a project supplied by the new chat route", async () => {
+  connection.capabilities = ["agents", "projects"];
+  connection.active_workspace_id = "workspace-a";
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve({
+      data:
+        path === "/agents"
+          ? {
+              items: [{ id: "a1", name: "Helper", archived: false }],
+              next_cursor: null,
+            }
+          : {
+              items: [{ id: "p1", name: "First project" }],
+              next_cursor: null,
+            },
+    }),
+  );
+  mocks.post.mockResolvedValue({ data: session, response: { ok: true } });
+  const onCreated = renderNewChat(vi.fn(), "p1");
+  await screen.findByRole("option", { name: "First project" });
+  await waitFor(() =>
+    expect((screen.getByLabelText("Project") as HTMLSelectElement).value).toBe(
+      "p1",
+    ),
+  );
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith(session.id));
+  expect(mocks.post).toHaveBeenCalledWith("/sessions", {
+    body: { agent_id: "a1", project_id: "p1" },
+  });
+});
+
+it("resolves a route-selected project from a later project page", async () => {
+  connection.capabilities = ["agents", "projects"];
+  connection.active_workspace_id = "workspace-a";
+  mocks.get.mockImplementation(
+    (path: string, options?: { params?: { query?: { cursor?: string } } }) => {
+      if (path === "/agents")
+        return Promise.resolve({
+          data: {
+            items: [{ id: "a1", name: "Helper", archived: false }],
+            next_cursor: null,
+          },
+        });
+      return Promise.resolve(
+        options?.params?.query?.cursor
+          ? {
+              data: {
+                items: [{ id: "p1", name: "Later project" }],
+                next_cursor: null,
+              },
+            }
+          : {
+              data: {
+                items: [{ id: "p2", name: "First project" }],
+                next_cursor: "opaque",
+              },
+            },
+      );
+    },
+  );
+  renderNewChat(vi.fn(), "p1");
+  const project = await screen.findByLabelText("Project");
+  await screen.findByRole("option", { name: "Later project" });
+  await waitFor(() => expect((project as HTMLSelectElement).value).toBe("p1"));
+  expect(mocks.get).toHaveBeenCalledWith(
+    "/workspaces/{workspace_id}/projects",
+    expect.objectContaining({
+      params: expect.objectContaining({ query: { cursor: "opaque" } }),
+    }),
+  );
+});
+
+it("falls back to no project when the route project is absent", async () => {
+  connection.capabilities = ["agents", "projects"];
+  connection.active_workspace_id = "workspace-a";
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve({
+      data:
+        path === "/agents"
+          ? {
+              items: [{ id: "a1", name: "Helper", archived: false }],
+              next_cursor: null,
+            }
+          : { items: [], next_cursor: null },
+    }),
+  );
+  mocks.post.mockResolvedValue({ data: session, response: { ok: true } });
+  renderNewChat(vi.fn(), "missing-project");
+  await screen.findByRole("option", { name: "No project" });
+  await waitFor(() =>
+    expect((screen.getByLabelText("Project") as HTMLSelectElement).value).toBe(
+      "",
+    ),
+  );
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(mocks.post).toHaveBeenCalled());
+  expect(mocks.post).toHaveBeenCalledWith("/sessions", {
+    body: { agent_id: "a1" },
+  });
+});
+
+it("does not carry a route-selected project into another workspace", async () => {
+  connection.capabilities = ["agents", "projects"];
+  connection.active_workspace_id = "workspace-a";
+  mocks.get.mockImplementation(
+    (
+      path: string,
+      options?: {
+        params?: { path?: { workspace_id?: string } };
+      },
+    ) =>
+      Promise.resolve({
+        data:
+          path === "/agents"
+            ? {
+                items: [{ id: "a1", name: "Helper", archived: false }],
+                next_cursor: null,
+              }
+            : {
+                items: [
+                  options?.params?.path?.workspace_id === "workspace-b"
+                    ? { id: "p2", name: "Workspace B project" }
+                    : { id: "p1", name: "Workspace A project" },
+                ],
+                next_cursor: null,
+              },
+      }),
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <NewChat
+        connection={connection}
+        initialProjectId="p1"
+        onCreated={() => {}}
+        onUnauthorized={() => {}}
+      />
+    </QueryClientProvider>,
+  );
+  const project = await screen.findByLabelText("Project");
+  await waitFor(() => expect((project as HTMLSelectElement).value).toBe("p1"));
+  connection.active_workspace_id = "workspace-b";
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <NewChat
+        connection={connection}
+        initialProjectId="p1"
+        onCreated={() => {}}
+        onUnauthorized={() => {}}
+      />
+    </QueryClientProvider>,
+  );
+  await screen.findByRole("option", { name: "Workspace B project" });
+  await waitFor(() =>
+    expect((screen.getByLabelText("Project") as HTMLSelectElement).value).toBe(
+      "",
+    ),
+  );
 });
 
 it("keeps projectless creation and makes no project request when unsupported", async () => {

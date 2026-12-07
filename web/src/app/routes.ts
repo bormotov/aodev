@@ -10,7 +10,7 @@ export const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 export type Route =
   | { name: "landing" }
-  | { name: "new" }
+  | { name: "new"; projectId?: string }
   | { name: "session"; sessionId: string }
   | { name: "agents" }
   | { name: "agent"; agentId: string }
@@ -49,6 +49,11 @@ function decodeId(raw: string): string | null {
     return null;
   }
   return ID_PATTERN.test(id) ? id : null;
+}
+
+function newChatProjectRoute(path: string): Route | null {
+  const projectId = idAfter(path, "/new/");
+  return projectId === null ? null : { name: "new", projectId };
 }
 
 function sessionRoute(path: string): Route | null {
@@ -96,6 +101,7 @@ export const ROUTE_TABLE: readonly RouteDefinition[] = [
     name: "new",
     match: (path) => (path === "/new" ? { name: "new" } : null),
   },
+  { name: "new", match: newChatProjectRoute },
   // `#/sessions` was the previous session navigation entry point. Keep it as
   // an alias for the landing route so old links and bookmarks still work.
   {
@@ -189,7 +195,9 @@ export function routeHref(route: Route): string {
     case "landing":
       return "#/";
     case "new":
-      return "#/new";
+      return route.projectId
+        ? `#/new/${encodeURIComponent(route.projectId)}`
+        : "#/new";
     case "session":
       return `#/sessions/${encodeURIComponent(route.sessionId)}`;
     case "agents":

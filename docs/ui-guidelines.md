@@ -28,13 +28,14 @@ Use backend IDs as labels where the API supplies those IDs. Leave participant na
 - Use the system font stack and shared type tokens. Interface text is 14px, message prose 15px, secondary text 13px and page titles 16px semibold at the default browser text size. Use monospace for code and identifiers. Apply the shared line heights.
 - Use the 4px spacing grid for gaps and padding. Use the base and raised surfaces with subdued one-pixel borders. Use spacing and alignment to group content. Keep list rows unboxed.
 - Use the system light or dark preference. Reserve the accent for primary actions, selection and visible focus. Use muted text for secondary information and check WCAG AA contrast in both themes.
+- Let users resize the expanded desktop session sidebar with its separator. Keep a 260px default, bounded minimum and maximum, a visible focus and drag state, and a remembered width. Do not show the resize control while the sidebar is collapsed or when it is the narrow-screen drawer.
 - Let message rows and rich blocks use the available content width. Apply the 120ch reading measure to running prose.
 
 ## Labels, counts and activity
 
 - Display an em dash for a missing session title and give links and edit controls a meaningful accessible name. Omit optional metadata that the API did not supply.
 - Format numbers and choose plural forms with `Intl`, for example “1 message” and “2 messages”. Keep interface strings in `web/src/strings.ts`.
-- Use the session’s `updated_at` for sorting, grouping and the compact last-activity label. Use local calendar dates. Show the local time for Today, “Yesterday” for the previous day, an abbreviated weekday for the seven dates preceding Yesterday and a date for Older. Put the full timestamp in a tooltip and in Details. Show `created_at` in Details.
+- Use the session’s `updated_at` for sorting and the compact last-activity label. Show the local time for Today, “Yesterday” for the previous day, an abbreviated weekday for the seven dates preceding Yesterday and a date for Older. Put the full timestamp in a tooltip and in Details. Show `created_at` in Details. Group the sidebar by stored project, not by date, with projectless sessions in a final section.
 
 ## Controls and disclosure
 

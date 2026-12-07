@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import { routeHref } from "../../app/routes";
 import { ConfirmDialog, Menu } from "../../components/overlays";
@@ -13,23 +13,16 @@ import {
 } from "../changePlans/queries";
 import type { ConnectionInfo } from "../connection/Connection";
 import { projectWorkspaceId, useProjects } from "../projects/useProjects";
+import { filterSessions } from "./groupSessions";
 import {
-  filterSessions,
-  groupSessions,
-  type SessionGroupKey,
-} from "./groupSessions";
+  groupSessionsByProject,
+  PROJECTLESS_GROUP_KEY,
+} from "./groupSessionsByProject";
 import {
   formatCompactMessageCount,
   formatLastActivity,
   formatMessageCount,
 } from "./sessionFormat";
-
-const groupLabel: Record<SessionGroupKey, string> = {
-  today: ui.groupToday,
-  yesterday: ui.groupYesterday,
-  previous7: ui.groupPrevious7,
-  older: ui.groupOlder,
-};
 
 function sessionAccessibleName(
   item: {
@@ -88,35 +81,24 @@ export function Sessions({
       : undefined,
   );
   const [filter, setFilter] = useState("");
-  const [projectSelection, setProjectSelection] = useState<{
-    workspaceId: string | null;
-    id: string;
-  } | null>(null);
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [deletingId, setDeletingId] = useState("");
   const workspaceId = projectWorkspaceId(connection);
-  const projectId =
-    projectSelection?.workspaceId === workspaceId ? projectSelection.id : "";
-  const previousWorkspaceId = useRef(workspaceId);
   const projectChoices = useProjects(api, connection);
   useEffect(() => {
-    if (previousWorkspaceId.current !== workspaceId) {
-      previousWorkspaceId.current = workspaceId;
-      setProjectSelection(null);
-    }
-  }, [workspaceId]);
+    const query = projectChoices.query;
+    if (query.hasNextPage && !query.isFetchingNextPage && !query.isError)
+      void query.fetchNextPage();
+  }, [projectChoices.query]);
   const sessions = useInfiniteQuery({
-    queryKey: ["sessions", connection.baseUrl, workspaceId, projectId || null],
+    queryKey: ["sessions", connection.baseUrl, workspaceId],
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
       const result = await api.GET("/sessions", {
         params: {
-          query: {
-            ...(pageParam ? { cursor: pageParam } : {}),
-            ...(projectId && workspaceId ? { project_id: projectId } : {}),
-          },
+          query: pageParam ? { cursor: pageParam } : {},
         },
       });
       if (!result.data) throw new ApiError(result.response.status);
@@ -124,16 +106,6 @@ export function Sessions({
     },
     getNextPageParam: (page) => page.next_cursor || undefined,
   });
-  useEffect(() => {
-    if (
-      projectId &&
-      sessions.error instanceof ApiError &&
-      sessions.error.problem?.code === "project_not_found"
-    ) {
-      setProjectSelection(null);
-      void projectChoices.query.refetch();
-    }
-  }, [projectId, sessions.error, projectChoices.query]);
   async function rename(id: string, oldTitle: string) {
     setError("");
     setProblem(undefined);
@@ -179,8 +151,80 @@ export function Sessions({
   }
   const loaded = sessions.data?.pages.flatMap((page) => page.items) ?? [];
   const filtered = filterSessions(loaded, filter);
-  const groups = groupSessions(filtered, new Date());
   const filtering = filter.trim() !== "";
+  const groups = groupSessionsByProject(filtered, projectChoices.projects, {
+    filtering,
+  });
+  const renderSessionRow = (item: (typeof loaded)[number]) => (
+    <li key={item.id} className="session-row">
+      <a
+        href={routeHref({ name: "session", sessionId: item.id })}
+        className="session-open"
+        aria-current={selected === item.id ? "page" : undefined}
+        aria-label={sessionAccessibleName(item, pendingSessionIds.has(item.id))}
+        onClick={(event) => {
+          event.preventDefault();
+          onSelect(item.id);
+        }}
+      >
+        <span className="session-row-heading">
+          <span className="session-title">{item.title || ui.dash}</span>
+          {pendingSessionIds.has(item.id) && (
+            <span className="session-plan-indicator" aria-hidden="true">
+              {ui.pendingChangePlanShort}
+            </span>
+          )}
+        </span>
+        <span className="session-meta">
+          {item.waiting_for_user ? (
+            <span className="waiting-label">{ui.waitingForUserLabel}</span>
+          ) : (
+            formatLastActivity(item.updated_at)
+          )}
+          {sessionAgentLabel(item) && (
+            <>
+              {" · "}
+              {sessionAgentLabel(item)}
+            </>
+          )}
+          {item.message_count > 0 && (
+            <>
+              {" · "}
+              {formatCompactMessageCount(item.message_count)}
+            </>
+          )}
+          {item.active_turn_id && !item.waiting_for_user && (
+            <>
+              {" · "}
+              <span className="running" aria-hidden="true" />
+              <span className="sr-only">{ui.running}</span>
+            </>
+          )}
+        </span>
+      </a>
+      <div className="session-overflow">
+        <Menu.Root>
+          <Menu.Trigger asChild>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`${ui.moreActions} ${item.title || item.id}`}
+            >
+              <span aria-hidden="true">···</span>
+            </button>
+          </Menu.Trigger>
+          <Menu.Content>
+            <Menu.Item onSelect={() => rename(item.id, item.title)}>
+              {ui.rename}
+            </Menu.Item>
+            <Menu.Item onSelect={() => requestDelete(item.id)}>
+              {ui.delete}
+            </Menu.Item>
+          </Menu.Content>
+        </Menu.Root>
+      </div>
+    </li>
+  );
   return (
     <div className="session-nav">
       {agentsAvailable && (
@@ -202,53 +246,14 @@ export function Sessions({
         />
       </label>
       {filtering && <p className="hint">{ui.filterLimited}</p>}
-      {workspaceId && (
-        <>
-          <label className="filter">
-            {ui.filterProjects}
-            <select
-              value={projectId}
-              onChange={(event) =>
-                setProjectSelection(
-                  event.target.value
-                    ? { workspaceId, id: event.target.value }
-                    : null,
-                )
-              }
-              disabled={
-                projectChoices.query.isPending || projectChoices.query.isError
-              }
-            >
-              <option value="">{ui.allProjects}</option>
-              {projectChoices.projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {projectChoices.query.isError && (
-            <p role="alert">
-              <StatusDot status="error" label={ui.projectsLoadErrorStatus} />
-              {ui.projectsLoadError}{" "}
-              <Button
-                size="sm"
-                onClick={() => void projectChoices.query.refetch()}
-              >
-                {ui.retry}
-              </Button>
-            </p>
-          )}
-          {projectChoices.query.hasNextPage && (
-            <Button
-              size="sm"
-              onClick={() => void projectChoices.query.fetchNextPage()}
-              disabled={projectChoices.query.isFetchingNextPage}
-            >
-              {ui.loadMoreProjects}
-            </Button>
-          )}
-        </>
+      {workspaceId && projectChoices.query.isError && (
+        <p role="alert">
+          <StatusDot status="error" label={ui.projectsLoadErrorStatus} />
+          {ui.projectsLoadError}{" "}
+          <Button size="sm" onClick={() => void projectChoices.query.refetch()}>
+            {ui.retry}
+          </Button>
+        </p>
       )}
       {error && <p role="alert">{error}</p>}
       {problem && <ProblemNotice problem={problem} />}
@@ -280,95 +285,49 @@ export function Sessions({
         filtered.length === 0 && (
           <EmptyState title={ui.noFilterMatches} headingLevel={3} />
         )}
-      <div className="session-groups">
-        {groups.map((group) => (
-          <section key={group.key} aria-labelledby={`group-${group.key}`}>
-            <h3 id={`group-${group.key}`}>{groupLabel[group.key]}</h3>
-            <ul>
-              {group.items.map((item) => (
-                <li key={item.id} className="session-row">
-                  <a
-                    href={routeHref({ name: "session", sessionId: item.id })}
-                    className="session-open"
-                    aria-current={selected === item.id ? "page" : undefined}
-                    aria-label={sessionAccessibleName(
-                      item,
-                      pendingSessionIds.has(item.id),
-                    )}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      onSelect(item.id);
-                    }}
-                  >
-                    <span className="session-row-heading">
-                      <span className="session-title">
-                        {item.title || ui.dash}
+      {workspaceId ? (
+        <div className="session-groups">
+          {groups.map((group) => {
+            const projectless = group.key === PROJECTLESS_GROUP_KEY;
+            const projectName = projectless
+              ? ui.noProject
+              : (group.project?.name ?? group.key);
+            return (
+              <section
+                key={group.key}
+                className={
+                  projectless ? "project-group projectless" : "project-group"
+                }
+                aria-labelledby={`project-group-${group.key}`}
+              >
+                <div className="project-group-heading">
+                  <h3 id={`project-group-${group.key}`}>{projectName}</h3>
+                  {!projectless && group.project && agentsAvailable && (
+                    <a
+                      className="icon-btn project-new-chat"
+                      href={routeHref({ name: "new", projectId: group.key })}
+                      title={ui.newSessionInProject(projectName)}
+                      onClick={closeNavigation}
+                    >
+                      <span aria-hidden="true">+</span>
+                      <span className="sr-only">
+                        {ui.newSessionInProject(projectName)}
                       </span>
-                      {pendingSessionIds.has(item.id) && (
-                        <span
-                          className="session-plan-indicator"
-                          aria-hidden="true"
-                        >
-                          {ui.pendingChangePlanShort}
-                        </span>
-                      )}
-                    </span>
-                    <span className="session-meta">
-                      {item.waiting_for_user ? (
-                        <span className="waiting-label">
-                          {ui.waitingForUserLabel}
-                        </span>
-                      ) : (
-                        formatLastActivity(item.updated_at)
-                      )}
-                      {sessionAgentLabel(item) && (
-                        <>
-                          {" · "}
-                          {sessionAgentLabel(item)}
-                        </>
-                      )}
-                      {item.message_count > 0 && (
-                        <>
-                          {" · "}
-                          {formatCompactMessageCount(item.message_count)}
-                        </>
-                      )}
-                      {item.active_turn_id && !item.waiting_for_user && (
-                        <>
-                          {" · "}
-                          <span className="running" aria-hidden="true" />
-                          <span className="sr-only">{ui.running}</span>
-                        </>
-                      )}
-                    </span>
-                  </a>
-                  <div className="session-overflow">
-                    <Menu.Root>
-                      <Menu.Trigger asChild>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          aria-label={`${ui.moreActions} ${item.title || item.id}`}
-                        >
-                          <span aria-hidden="true">···</span>
-                        </button>
-                      </Menu.Trigger>
-                      <Menu.Content>
-                        <Menu.Item onSelect={() => rename(item.id, item.title)}>
-                          {ui.rename}
-                        </Menu.Item>
-                        <Menu.Item onSelect={() => requestDelete(item.id)}>
-                          {ui.delete}
-                        </Menu.Item>
-                      </Menu.Content>
-                    </Menu.Root>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ))}
-      </div>
+                    </a>
+                  )}
+                </div>
+                {group.items.length > 0 && (
+                  <ul>{group.items.map(renderSessionRow)}</ul>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="session-groups session-groups-flat">
+          <ul>{filtered.map(renderSessionRow)}</ul>
+        </div>
+      )}
       {sessions.hasNextPage && (
         <Button
           onClick={() => sessions.fetchNextPage()}

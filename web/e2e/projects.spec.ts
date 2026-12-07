@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("manages a project, starts a project chat, and filters the sidebar", async ({
+test("manages a project, starts a project chat, and groups the sidebar", async ({
   page,
 }) => {
   let created = false;
@@ -79,27 +79,25 @@ test("manages a project, starts a project chat, and filters the sidebar", async 
         },
       });
     } else if (path === "/v1/sessions" && request.method() === "GET") {
-      const projectFilter = url.searchParams.get("project_id");
       await route.fulfill({
         json: {
-          items:
-            created && projectFilter === "project-1"
-              ? [
-                  {
-                    id: "session-1",
-                    title: "",
-                    created_at: "2026-01-01T00:00:00Z",
-                    updated_at: "2026-01-01T00:00:00Z",
-                    message_count: 0,
-                    participants: [
-                      { kind: "agent", id: "agent-1", label: "Helper" },
-                    ],
-                    agent_id: "agent-1",
-                    project_id: "project-1",
-                    active_turn_id: null,
-                  },
-                ]
-              : [],
+          items: created
+            ? [
+                {
+                  id: "session-1",
+                  title: "",
+                  created_at: "2026-01-01T00:00:00Z",
+                  updated_at: "2026-01-01T00:00:00Z",
+                  message_count: 0,
+                  participants: [
+                    { kind: "agent", id: "agent-1", label: "Helper" },
+                  ],
+                  agent_id: "agent-1",
+                  project_id: "project-1",
+                  active_turn_id: null,
+                },
+              ]
+            : [],
           next_cursor: null,
         },
       });
@@ -168,6 +166,17 @@ test("manages a project, starts a project chat, and filters the sidebar", async 
     "Research",
   );
 
-  await page.getByLabel("Filter by project").selectOption("project-1");
+  await page.getByRole("button", { name: "Sessions" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Research", exact: true }),
+  ).toBeVisible();
   await expect(page.getByRole("link", { name: /Untitled/ })).toBeVisible();
+  const projectChat = page.getByRole("link", {
+    name: "New session in Research",
+  });
+  await expect(projectChat).toHaveAttribute("href", "#/new/project-1");
+  await projectChat.click();
+  await expect(
+    page.getByRole("combobox", { name: "Project", exact: true }),
+  ).toHaveValue("project-1");
 });

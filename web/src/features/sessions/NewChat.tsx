@@ -29,12 +29,14 @@ export function rememberAgent(baseUrl: string, id: string): void {
 
 export function NewChat({
   connection,
+  initialProjectId,
   onCreated,
   onUnauthorized,
   notice = "",
   onRetry,
 }: {
   connection: ConnectionInfo;
+  initialProjectId?: string;
   onCreated: (id: string) => void;
   onUnauthorized: () => void;
   notice?: string;
@@ -48,24 +50,59 @@ export function NewChat({
   const [agentId, setAgentId] = useState(() =>
     readLastAgent(connection.baseUrl),
   );
+  const workspaceId = connection.active_workspace_id ?? null;
+  const projectsSupported = projectWorkspaceId(connection) !== null;
+  const nextInitialProject = initialProjectId ?? "";
   const [projectSelection, setProjectSelection] = useState<{
     workspaceId: string | null;
     id: string;
-  } | null>(null);
+  } | null>(() =>
+    projectsSupported && workspaceId && nextInitialProject
+      ? { workspaceId, id: nextInitialProject }
+      : null,
+  );
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
-  const workspaceId = connection.active_workspace_id ?? null;
   const projectId =
     projectSelection?.workspaceId === workspaceId ? projectSelection.id : "";
   const previousWorkspaceId = useRef(workspaceId);
-  const projectsSupported = projectWorkspaceId(connection) !== null;
+  const previousInitialProject = useRef(nextInitialProject);
   const projectList = useProjects(api, connection);
   useEffect(() => {
     if (previousWorkspaceId.current !== workspaceId) {
       previousWorkspaceId.current = workspaceId;
-      setProjectSelection(null);
+      previousInitialProject.current = nextInitialProject;
+      setProjectSelection(
+        projectsSupported && workspaceId && nextInitialProject
+          ? { workspaceId, id: nextInitialProject }
+          : null,
+      );
+      return;
     }
-  }, [workspaceId]);
+    if (previousInitialProject.current !== nextInitialProject) {
+      previousInitialProject.current = nextInitialProject;
+      setProjectSelection(
+        projectsSupported && workspaceId && nextInitialProject
+          ? { workspaceId, id: nextInitialProject }
+          : null,
+      );
+    }
+  }, [workspaceId, projectsSupported, nextInitialProject]);
+  useEffect(() => {
+    if (!projectId) return;
+    if (projectList.projects.some((project) => project.id === projectId))
+      return;
+    const query = projectList.query;
+    if (query.hasNextPage && !query.isFetchingNextPage && !query.isError)
+      void query.fetchNextPage();
+  }, [projectId, projectList.projects, projectList.query]);
+  useEffect(() => {
+    if (!projectId) return;
+    const query = projectList.query;
+    if (!query.isSuccess || query.hasNextPage) return;
+    if (!projectList.projects.some((project) => project.id === projectId))
+      setProjectSelection(null);
+  }, [projectId, projectList.projects, projectList.query]);
   const agents = useInfiniteQuery({
     queryKey: ["agents", connection.baseUrl, workspaceId],
     initialPageParam: "",

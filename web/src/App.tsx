@@ -211,6 +211,7 @@ export function App() {
       ) : (
         <NewChat
           connection={connection}
+          initialProjectId={route.projectId}
           onCreated={select}
           onUnauthorized={unauthorized}
         />

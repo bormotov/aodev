@@ -733,8 +733,9 @@ Product code never imports `devtools` or `xtask`.
 - Hash routes have one source of truth in `web/src/app/routes.ts`: a declarative `ROUTE_TABLE`
   (first match wins), `resolveRoute(hash)` into the typed `Route` union, `routeHref(route)`, and
   `pushRoute`/`replaceRoute`. Add or change a route there instead of parsing hashes in components;
-  `#/sessions` remains an alias for the landing route. Startup and landing redirects use
-  `replaceRoute` so Back does not revisit a redirecting entry.
+  `#/sessions` remains an alias for the landing route, and `#/new/<project-id>` preselects a project
+  on the New chat form. Startup and landing redirects use `replaceRoute` so Back does not revisit a
+  redirecting entry.
 - Everything authenticated renders inside `web/src/app/Shell.tsx`. The shell owns the skip link,
   banner header, navigation and main landmarks, the fixed header and the responsive sidebar.
   Wide-screen collapse persists in `localStorage` under `aodev.sidebar`; on narrow screens the
@@ -749,9 +750,16 @@ Product code never imports `devtools` or `xtask`.
   `StatusDot`, `Badge`, `KeyValueList`, `EmptyState`). Menus, popovers, tooltips and confirmation
   dialogs live in `web/src/components/overlays.tsx`. Style shared controls with the CSS custom
   properties in `web/src/style.css` and keep UI copy in `web/src/strings.ts`.
-- Sidebar sessions are grouped by local calendar date (Today, Yesterday, Previous 7 days, Older) via
-  `web/src/features/sessions/groupSessions.ts`, and filtering searches only already-loaded pages and
-  says so; it is not server-side search. Keep paging, rename and delete working alongside them.
+- Sidebar sessions are grouped by stored project via
+  `web/src/features/sessions/groupSessionsByProject.ts`: every project in the active workspace appears
+  in server order, projectless sessions follow in a final No project section, and each project
+  heading offers a plus action to create a session there through `#/new/<project-id>`. Filtering
+  searches only already-loaded pages and says so; it is not server-side search. Local calendar date
+  buckets remain only in compact last-activity labels. Keep paging, rename and delete working
+  alongside them. The expanded desktop sidebar is resizable through its separator, with a 260-pixel
+  default, 220–420 pixel bounds and a width remembered under `aodev.sidebarWidth`; Home or a
+  double-click restores the default, and the control is hidden while collapsed or in the narrow
+  drawer.
 - When the server advertises `agents`, the sidebar exposes Agents and New chat. New chat selects an
   active agent by ID and remembers the last successful choice per API base URL. Conversation identity
   and current settings come from the session response, not a fresh client-side agent lookup.

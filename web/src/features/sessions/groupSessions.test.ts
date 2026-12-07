@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import {
   filterSessions,
-  groupSessions,
   type SessionGroupKey,
   sessionGroup,
 } from "./groupSessions";
@@ -53,41 +52,6 @@ it("groups by calendar date across a daylight-saving transition", () => {
   expect(sessionGroup(iso(new Date(2026, 2, 7, 12, 0, 0)), afterDst)).toBe(
     "previous7",
   );
-});
-
-it("returns groups in fixed order and preserves item order", () => {
-  const items = [
-    { id: "old", title: "Old", updated_at: iso(new Date(2026, 0, 1)) },
-    { id: "today", title: "Today", updated_at: iso(new Date(2026, 0, 15)) },
-    {
-      id: "yesterday",
-      title: "Yesterday",
-      updated_at: iso(new Date(2026, 0, 14)),
-    },
-    {
-      id: "today2",
-      title: "Today 2",
-      updated_at: iso(new Date(2026, 0, 15, 9)),
-    },
-    { id: "week", title: "Week", updated_at: iso(new Date(2026, 0, 10)) },
-  ];
-  const groups = groupSessions(items, now);
-  expect(groups.map((group) => group.key)).toEqual([
-    "today",
-    "yesterday",
-    "previous7",
-    "older",
-  ]);
-  expect(groups[0].items.map((item) => item.id)).toEqual(["today", "today2"]);
-  expect(groups[3].items.map((item) => item.id)).toEqual(["old"]);
-});
-
-it("omits empty groups", () => {
-  const groups = groupSessions(
-    [{ id: "a", title: "A", updated_at: iso(new Date(2026, 0, 15)) }],
-    now,
-  );
-  expect(groups.map((group) => group.key)).toEqual(["today"]);
 });
 
 it("filters loaded sessions by title or id without mutating input", () => {

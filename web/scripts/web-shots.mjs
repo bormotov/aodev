@@ -399,6 +399,13 @@ const project = {
   directory: null,
   board_enabled: true,
 };
+const emptyProject = {
+  id: "design-system",
+  workspace_id: "workspace-main",
+  name: "Design system",
+  directory: null,
+  board_enabled: false,
+};
 const board = {
   project_id: project.id,
   columns: [
@@ -448,7 +455,8 @@ const projectApiPath = `/v1/workspaces/${project.workspace_id}/projects`;
 function fixtures(url) {
   const path = url.pathname;
   if (path === "/v1/info") return info;
-  if (path === projectApiPath) return { items: [project], next_cursor: null };
+  if (path === projectApiPath)
+    return { items: [emptyProject, project], next_cursor: null };
   if (path === `${projectApiPath}/${project.id}`) return project;
   if (path === `${projectApiPath}/${project.id}/board`) return board;
   if (path === "/v1/backends") return backends;
@@ -535,6 +543,7 @@ const SUBJECTS = [
     name: "conversation",
     hash: "#/sessions/sess-conv",
     projectBoard: true,
+    waitSelector: ".project-new-chat",
     viewport: { width: 1280, height: 800 },
   },
   {
