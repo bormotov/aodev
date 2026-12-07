@@ -30,6 +30,7 @@ import { routeHref } from "../../app/routes";
 import { MarkdownText } from "../../components/MarkdownText";
 import { ConfirmDialog, Menu } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
+import { ToolResultContent } from "../../components/ToolResultContent";
 import { IconButton, StatusDot } from "../../components/ui";
 import { text as ui } from "../../strings";
 import {
@@ -76,14 +77,6 @@ const VIEWER: Author = { kind: "human", id: "local-human" };
 
 function authorsEqual(a?: Author, b?: Author): boolean {
   return Boolean(a && b && a.kind === b.kind && a.id === b.id);
-}
-
-function formatToolResult(text: string): string {
-  try {
-    return JSON.stringify(JSON.parse(text), null, 2);
-  } catch {
-    return text;
-  }
 }
 
 type ContentBlock =
@@ -502,37 +495,96 @@ function previewToolResult(result: string): string | null {
   return firstLine || null;
 }
 
-/** Preview for the built-in exec result envelope produced by the server. */
-function previewExecEnvelope(result: string): string | null {
+/** Parsed built-in exec result envelope produced by the server. */
+export type ExecEnvelope = {
+  exitCode: string;
+  signal?: string;
+  timedOut: boolean;
+  timeout?: string;
+  stdout: string;
+  stderr: string;
+};
+
+function joinStream(lines: string[]): string {
+  const copy = [...lines];
+  if (copy.at(-1) === "") copy.pop();
+  return copy.join("\n");
+}
+
+function normalizeStream(text: string): string {
+  return text.trim() === "(empty)" ? "" : text;
+}
+
+/** Parse the built-in exec result envelope, or return null for other text. */
+export function parseExecEnvelope(result: string): ExecEnvelope | null {
   const lines = result.split("\n");
-  const exitCode = lines[0].slice("exit_code=".length);
+  if (!lines[0]?.startsWith("exit_code=")) return null;
+  const stdoutStart = lines.indexOf("stdout:");
+  if (stdoutStart < 0) return null;
+  const exitCode = lines[0].slice("exit_code=".length).trim();
   const signal = lines
     .find((line) => line.startsWith("signal="))
-    ?.slice("signal=".length);
+    ?.slice("signal=".length)
+    .trim();
   const timedOut = lines.some((line) => line.startsWith("timeout="));
-  const stdoutStart = lines.indexOf("stdout:");
-  const stderrStart = lines.indexOf("stderr:");
-  const stdoutLines =
-    stdoutStart >= 0
-      ? lines.slice(
-          stdoutStart + 1,
-          stderrStart > stdoutStart ? stderrStart : undefined,
-        )
-      : [];
-  const stdoutLine = stdoutLines.find(
-    (line) => line.trim() && line !== "(empty)",
+  const timeout = lines
+    .find((line) => line.startsWith("timeout="))
+    ?.slice("timeout=".length)
+    .trim();
+  const stderrStart = lines.findIndex(
+    (line, index) => index > stdoutStart && line === "stderr:",
   );
-  const failed =
-    timedOut || signal !== undefined || (exitCode !== "" && exitCode !== "0");
-  if (failed) {
-    const outcome = timedOut
-      ? "timeout"
-      : signal !== undefined
-        ? `signal ${signal}`
-        : `exit ${exitCode}`;
-    return stdoutLine ? `${outcome}: ${stdoutLine}` : outcome;
-  }
-  return stdoutLine ?? null;
+  const stdoutLines = lines.slice(
+    stdoutStart + 1,
+    stderrStart >= 0 ? stderrStart : undefined,
+  );
+  let stderrLines = stderrStart >= 0 ? lines.slice(stderrStart + 1) : [];
+  // A whole-envelope truncation marker is not part of the stderr stream.
+  if (stderrLines.at(-1) === "[truncated]")
+    stderrLines = stderrLines.slice(0, -1);
+  return {
+    exitCode,
+    signal: signal || undefined,
+    timedOut,
+    timeout: timeout || undefined,
+    stdout: normalizeStream(joinStream(stdoutLines)),
+    stderr: normalizeStream(joinStream(stderrLines)),
+  };
+}
+
+/** Count rendered lines, ignoring a final newline and blank-only streams. */
+export function countExecLines(text: string): number {
+  if (!text.trim()) return 0;
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines.length;
+}
+
+/** Outcome token for an exec result. */
+export function execOutcome(envelope: ExecEnvelope): string {
+  if (envelope.timedOut) return "TIMEOUT";
+  if (envelope.signal) return `SIGNAL(${envelope.signal})`;
+  if (envelope.exitCode === "0") return "OK";
+  return `EXIT(${envelope.exitCode || "?"})`;
+}
+
+/** One-line outcome and output counts for an exec result label. */
+export function summarizeExecEnvelope(envelope: ExecEnvelope): string {
+  const outcome = execOutcome(envelope);
+  const counts: string[] = [];
+  const stdoutLines = countExecLines(envelope.stdout);
+  const stderrLines = countExecLines(envelope.stderr);
+  if (stdoutLines > 0) counts.push(`stdout: ${stdoutLines}`);
+  if (stderrLines > 0) counts.push(`stderr: ${stderrLines}`);
+  return counts.length
+    ? `${outcome}, ${counts.join(", ")}`
+    : `${outcome}, (empty)`;
+}
+
+/** Preview for the built-in exec result envelope produced by the server. */
+function previewExecEnvelope(result: string): string | null {
+  const envelope = parseExecEnvelope(result);
+  return envelope ? summarizeExecEnvelope(envelope) : null;
 }
 
 function TranscriptDisclosure({
@@ -633,7 +685,10 @@ function TranscriptToolResult({
   result: string;
   callName?: string;
 }) {
-  const preview = previewToolResult(result);
+  const envelope = parseExecEnvelope(result.trim());
+  const preview = envelope
+    ? summarizeExecEnvelope(envelope)
+    : previewToolResult(result);
   const label =
     callName && preview
       ? `${callName}: ${truncatePreview(preview)}`
@@ -644,10 +699,44 @@ function TranscriptToolResult({
       title={ui.toolResult}
       label={label}
     >
-      <pre className="transcript-block transcript-block-tool">
-        {formatToolResult(result)}
-      </pre>
+      {envelope ? (
+        <ExecResultDetails envelope={envelope} />
+      ) : (
+        <div className="transcript-block transcript-block-tool tool-result">
+          <ToolResultContent text={result} />
+        </div>
+      )}
     </TranscriptDisclosure>
+  );
+}
+
+function ExecResultDetails({ envelope }: { envelope: ExecEnvelope }) {
+  const fields: Array<[string, string]> = [];
+  if (envelope.exitCode !== "") fields.push(["exit_code", envelope.exitCode]);
+  if (envelope.signal) fields.push(["signal", envelope.signal]);
+  if (envelope.timedOut) fields.push(["timeout", envelope.timeout || "yes"]);
+  return (
+    <div className="transcript-block transcript-block-tool exec-result">
+      {fields.map(([name, value]) => (
+        <section className="exec-field" key={name}>
+          <h4>{name}</h4>
+          <div className="exec-value">{value}</div>
+        </section>
+      ))}
+      {[
+        ["stdout", envelope.stdout],
+        ["stderr", envelope.stderr],
+      ].map(([name, text]) => (
+        <section className="exec-stream" key={name}>
+          <h4>{name}</h4>
+          {text.trim() ? (
+            <ToolResultContent text={text} />
+          ) : (
+            <p className="exec-empty">(empty)</p>
+          )}
+        </section>
+      ))}
+    </div>
   );
 }
 

@@ -88,7 +88,7 @@ const convSession = {
   participants: [{ kind: "agent", id: agent.id, label: agent.name }],
   created_at: T("2026-01-15T09:00:00Z"),
   updated_at: T("2026-01-15T11:45:00Z"),
-  message_count: 5,
+  message_count: 7,
 };
 const emptySession = {
   id: "sess-empty",
@@ -282,6 +282,54 @@ const convMessages = {
       created_at: T("2026-01-15T09:00:15Z"),
       tool_calls: null,
       generation,
+    },
+    {
+      id: "m6",
+      role: "assistant",
+      content: [{ type: "text", text: "Checking the change status." }],
+      created_at: T("2026-01-15T09:00:20Z"),
+      tool_calls: [
+        {
+          id: "call-2",
+          name: "exec",
+          arguments: {
+            command: "openspec status --change unify-progress-notation --json",
+          },
+        },
+      ],
+      generation,
+    },
+    {
+      id: "m7",
+      role: "tool",
+      content: [
+        {
+          type: "text",
+          text: `exit_code=0
+stdout:
+{
+  "changeName": "unify-progress-notation",
+  "schemaName": "spec-driven",
+  "contextFiles": {
+    "proposal": [
+      "openspec/changes/unify-progress-notation/proposal.md"
+    ],
+    "specs": [
+      "openspec/changes/unify-progress-notation/specs/webui/spec.md"
+    ]
+  },
+  "progress": {
+    "total": 7,
+    "complete": 6,
+    "remaining": 1
+  }
+}
+stderr:
+(empty)`,
+        },
+      ],
+      created_at: T("2026-01-15T09:00:21Z"),
+      tool_call_id: "call-2",
     },
   ],
   next_cursor: null,
@@ -547,6 +595,14 @@ const SUBJECTS = [
     viewport: { width: 1280, height: 800 },
   },
   {
+    name: "conversation-exec",
+    hash: "#/sessions/sess-conv",
+    projectBoard: true,
+    action: "expand-exec",
+    waitSelector: ".exec-result",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
     name: "empty-chat",
     hash: "#/sessions/sess-empty",
     viewport: { width: 1280, height: 800 },
@@ -729,6 +785,9 @@ async function main() {
             await page
               .getByRole("listbox", { name: "Session commands" })
               .waitFor();
+          } else if (subject.action === "expand-exec") {
+            await page.locator("summary", { hasText: "exec: OK" }).click();
+            await page.locator(".exec-result .structured-tree").waitFor();
           } else if (subject.action === "open-session-skills") {
             await page
               .getByRole("heading", { name: convSession.title })

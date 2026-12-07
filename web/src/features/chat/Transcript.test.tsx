@@ -2,7 +2,12 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
-import { TranscriptMessage } from "./Chat";
+import {
+  countExecLines,
+  parseExecEnvelope,
+  summarizeExecEnvelope,
+  TranscriptMessage,
+} from "./Chat";
 import { buildQuestionPlan } from "./questionPlan";
 
 afterEach(() => {
@@ -313,7 +318,7 @@ it("renders a label-only row for an empty or ambiguous result", () => {
   expect(container.querySelectorAll("details")).toHaveLength(1);
 });
 
-it("shows the first meaningful stdout line of a builtin exec result", () => {
+it("shows the exec outcome and output counts", () => {
   const { container } = render(
     <TranscriptMessage
       message={{
@@ -333,21 +338,25 @@ it("shows the first meaningful stdout line of a builtin exec result", () => {
   expect(
     screen.getByText(
       (content, element) =>
-        element?.tagName === "SPAN" && content === "exec: Archive succeeded.",
+        element?.tagName === "SPAN" && content === "exec: OK, stdout: 2",
     ),
   ).toBeTruthy();
-  // Full output retained on disclosure.
+  // Expanded streams retain their output with explicit labels.
+  expect(container.querySelector(".exec-field h4")?.textContent).toBe(
+    "exit_code",
+  );
+  expect(container.querySelector(".exec-value")?.textContent).toBe("0");
   expect(container.textContent).toContain("second line");
-  expect(container.textContent).toContain("exit_code=0");
+  expect(container.textContent).toContain("stderr(empty)");
 });
 
 it("exposes a nonzero exec exit, signal and timeout as visible outcomes", () => {
   const cases: Array<[string, string]> = [
-    ["exit_code=1\nstdout:\n(empty)\nstderr:\ncommand not found", "exit 1"],
-    ["exit_code=-9\nsignal=9\nstdout:\n(empty)\nstderr:\n(empty)", "signal 9"],
+    ["exit_code=1\nstdout:\n(empty)\nstderr:\ncommand not found", "EXIT(1)"],
+    ["exit_code=-9\nsignal=9\nstdout:\n(empty)\nstderr:\n(empty)", "SIGNAL(9)"],
     [
       "exit_code=\ntimeout=30s\n[timeout] process group stopped\nstdout:\n",
-      "timeout",
+      "TIMEOUT",
     ],
   ];
   for (const [text, outcome] of cases) {
@@ -372,7 +381,107 @@ it("exposes a nonzero exec exit, signal and timeout as visible outcomes", () => 
   }
 });
 
-it("keeps a structural-only preview label-only while retaining full output", () => {
+it("renders exec stdout JSON as a collapsible tree", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "exec" },
+        tool_call_id: "call-1",
+        content: [
+          {
+            type: "text",
+            text: `exit_code=0\nstdout:\n${JSON.stringify({ changeName: "x", schemaName: "spec-driven" })}\nstderr:\n(empty)`,
+          },
+        ],
+      }}
+    />,
+  );
+  expect(container.querySelector(".exec-value")?.textContent).toBe("0");
+  expect(screen.getByText("stdout")).toBeTruthy();
+  expect(screen.getByText("stderr")).toBeTruthy();
+  expect(
+    container.querySelector('.exec-stream [data-format="json"]'),
+  ).not.toBeNull();
+  expect(screen.getByText("changeName")).toBeTruthy();
+});
+
+it("shows a nonzero exit_code as a number in the expanded result", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "exec" },
+        tool_call_id: "call-1",
+        content: [
+          {
+            type: "text",
+            text: "exit_code=2\nstdout:\none\nstderr:\n(empty)",
+          },
+        ],
+      }}
+    />,
+  );
+  expect(container.querySelector(".exec-field h4")?.textContent).toBe(
+    "exit_code",
+  );
+  expect(container.querySelector(".exec-value")?.textContent).toBe("2");
+});
+
+it("keeps signal and timeout details in the expanded result", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "exec" },
+        tool_call_id: "call-1",
+        content: [
+          {
+            type: "text",
+            text: "exit_code=\nsignal=9\nstdout:\n(empty)\nstderr:\n(empty)",
+          },
+        ],
+      }}
+    />,
+  );
+  expect(
+    Array.from(container.querySelectorAll(".exec-field h4")).map(
+      (node) => node.textContent,
+    ),
+  ).toEqual(["signal"]);
+  expect(container.querySelector(".exec-value")?.textContent).toBe("9");
+
+  cleanup();
+  const timeout = render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "exec" },
+        tool_call_id: "call-1",
+        content: [
+          {
+            type: "text",
+            text: "exit_code=\ntimeout=30s\nstdout:\n(empty)\nstderr:\n(empty)",
+          },
+        ],
+      }}
+    />,
+  );
+  expect(
+    Array.from(timeout.container.querySelectorAll(".exec-field h4")).map(
+      (node) => node.textContent,
+    ),
+  ).toEqual(["timeout"]);
+  expect(timeout.container.querySelector(".exec-value")?.textContent).toBe(
+    "30s",
+  );
+});
+
+it("keeps a structural-only preview label-only while rendering the tree", () => {
   const { container } = render(
     <TranscriptMessage
       message={{
@@ -391,8 +500,49 @@ it("keeps a structural-only preview label-only while retaining full output", () 
       (content, element) => element?.tagName === "SPAN" && content === "exec",
     ),
   ).toBeTruthy();
-  // Full structured output retained on disclosure.
-  expect(container.textContent).toContain('"detail": "done"');
+  // Full structured output renders on disclosure.
+  expect(container.querySelector('[data-format="json"]')).not.toBeNull();
+  expect(screen.getByText("detail")).toBeTruthy();
+  expect(screen.getByText('"done"')).toBeTruthy();
+});
+
+it("renders a non-exec JSON tool result as a tree", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "lookup_schema" },
+        tool_call_id: "call-1",
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ ok: true, detail: "done" }),
+          },
+        ],
+      }}
+    />,
+  );
+  expect(container.querySelector('[data-format="json"]')).not.toBeNull();
+  expect(screen.getByText("detail")).toBeTruthy();
+  expect(screen.getByText('"done"')).toBeTruthy();
+});
+
+it("keeps non-exec plain text line breaks", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "lookup_schema" },
+        tool_call_id: "call-1",
+        content: [{ type: "text", text: "Archive succeeded.\n  second line" }],
+      }}
+    />,
+  );
+  expect(container.querySelector("pre.tool-result-text")?.textContent).toBe(
+    "Archive succeeded.\n  second line",
+  );
 });
 
 it("renders an unmatched result as its own standalone row", () => {
@@ -702,4 +852,49 @@ it("falls back to generic rendering for unrelated or malformed tool output", () 
   // unresolved call all keep their generic rendering.
   expect(screen.getAllByText("ask_user")).toHaveLength(3);
   expect(screen.queryByText("Answered")).toBeNull();
+});
+
+it("summarizes exec outcomes with stdout and stderr line counts", () => {
+  const cases: Array<[string, string]> = [
+    [
+      "exit_code=0\nstdout:\none\ntwo\nstderr:\nwarn",
+      "OK, stdout: 2, stderr: 1",
+    ],
+    ["exit_code=0\nstdout:\n(empty)\nstderr:\n(empty)", "OK, (empty)"],
+    ["exit_code=2\nstdout:\none\nstderr:\n(empty)", "EXIT(2), stdout: 1"],
+    [
+      "exit_code=-9\nsignal=9\nstdout:\n(empty)\nstderr:\n(empty)",
+      "SIGNAL(9), (empty)",
+    ],
+    [
+      "exit_code=\ntimeout=30s\n[timeout] process group stopped\nstdout:\n(empty)\nstderr:\n(empty)",
+      "TIMEOUT, (empty)",
+    ],
+  ];
+  for (const [text, expected] of cases) {
+    const envelope = parseExecEnvelope(text);
+    expect(envelope).not.toBeNull();
+    if (!envelope) continue;
+    expect(summarizeExecEnvelope(envelope)).toBe(expected);
+  }
+});
+
+it("parses exec stream bodies and removes the empty sentinel", () => {
+  expect(
+    parseExecEnvelope("exit_code=0\nstdout:\n(empty)\nstderr:\nboom"),
+  ).toEqual({
+    exitCode: "0",
+    signal: undefined,
+    timedOut: false,
+    stdout: "",
+    stderr: "boom",
+  });
+  expect(parseExecEnvelope("plain output")).toBeNull();
+});
+
+it("counts lines ignoring a trailing newline and blank-only streams", () => {
+  expect(countExecLines("one\ntwo\n")).toBe(2);
+  expect(countExecLines("one\ntwo")).toBe(2);
+  expect(countExecLines("")).toBe(0);
+  expect(countExecLines("  \n\t")).toBe(0);
 });

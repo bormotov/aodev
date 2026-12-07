@@ -111,6 +111,22 @@ it("uses the blue palette by default in light and dark system themes", () => {
   expect(css).toContain("--chat-user-bg: #23365b");
 });
 
+it("styles structured tool results with local overflow", () => {
+  const css = readFileSync("src/style.css", "utf8");
+  for (const selector of [
+    ".tool-result-structured",
+    ".tool-result-markdown",
+    ".tool-result-text",
+    ".structured-tree",
+    ".tree-node > summary",
+    ".tree-children",
+    ".markdown-section",
+    ".markdown-section-heading",
+  ])
+    expect(css).toContain(selector);
+  expect(css).toMatch(/\.tool-result-structured,[\s\S]*?overflow-x: auto/);
+});
+
 it("defines brown and sand palettes through semantic theme variables", () => {
   const css = readFileSync("src/style.css", "utf8");
   for (const palette of ['[data-palette="brown"]', '[data-palette="sand"]'])
