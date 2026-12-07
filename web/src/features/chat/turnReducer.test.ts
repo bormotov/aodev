@@ -2,6 +2,37 @@ import { describe, expect, it } from "vitest";
 import { emptyTurn, reduceTurn } from "./turnReducer";
 
 describe("turn reducer", () => {
+  it("keeps a server tool label and links its result", () => {
+    let state = reduceTurn(emptyTurn, 1, {
+      type: "tool.called",
+      tool_call: {
+        id: "c1",
+        name: "load_skill",
+        arguments: {},
+        label: "python",
+      },
+    });
+    state = reduceTurn(state, 2, {
+      type: "tool.returned",
+      tool_call_id: "c1",
+      tool_result: "Skill instructions",
+    });
+
+    expect(state.tools[0]).toMatchObject({
+      id: "c1",
+      name: "load_skill",
+      label: "python",
+    });
+    expect(state.results[0]).toMatchObject({
+      id: "c1",
+      result: "Skill instructions",
+    });
+    expect(state.order).toEqual([
+      { kind: "tool", id: "c1" },
+      { kind: "tool-result", toolId: "c1" },
+    ]);
+  });
+
   it("replays reasoning, text, authoritative messages and tools without duplicates", () => {
     let state = reduceTurn(emptyTurn, 1, {
       type: "model.delta",

@@ -449,6 +449,18 @@ class Tool(Protocol):
 
 
 @runtime_checkable
+class LabeledTool(Protocol):
+    """A tool that can name its call target for display.
+
+    The lookup is synchronous and must not perform I/O or raise for a normal
+    call. The loop treats ``None`` as unlabeled and never fails a turn because
+    a label is unavailable.
+    """
+
+    def call_label(self, call: ToolCall) -> str | None: ...
+
+
+@runtime_checkable
 class ToolRegistry(Protocol):
     """Resolves tools by name and lists their specs.
 

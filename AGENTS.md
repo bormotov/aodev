@@ -488,6 +488,12 @@ Rules for changing the API contract:
   The coordinated `refine-message-model` change revises the existing v1 message shape once, on the
   stated assumption that there are no external v1 clients.
 
+- Tool calls may carry a harness-resolved `label` for display, such as the winning Skill name for
+  `load_skill`. The label is persisted with assistant messages, included in `tool.called` and
+  `model.responded`, and never changes the call arguments or reaches model input. Older unlabeled
+  `load_skill` calls are resolved from the session's current Skill context when history is read,
+  without rewriting stored rows. Regular servers advertise `tool-call-labels`.
+
 - Session storage conventions: the `SessionStore` protocol in `aodev-core` is store-agnostic — ids
   and cursors are opaque strings and nothing SQLite-specific may leak through it, because a cluster
   will use a different store. The SQLite schema (in `aodev-store`) is private to the Python

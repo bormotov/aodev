@@ -442,6 +442,7 @@
         "openrouter-backend",
         "change-plans",
         "change-plan-review",
+        "tool-call-labels",
         "session-commands"
       ]
     }

@@ -279,6 +279,128 @@ it("shows the first line of a short result as the result preview", () => {
   expect(container.textContent).toContain("second line");
 });
 
+it("prefers a server label on a load_skill call", () => {
+  render(
+    <TranscriptMessage
+      message={{
+        id: "assistant-message",
+        role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
+        content: [],
+        tool_calls: [
+          {
+            id: "call-1",
+            name: "load_skill",
+            arguments: { skill_id: "disk-abc" },
+            label: "using-memory",
+          },
+        ],
+      }}
+    />,
+  );
+
+  expect(screen.getByText("load_skill: using-memory")).toBeTruthy();
+});
+
+it("combines a call label with the result preview", () => {
+  render(
+    <TranscriptMessage
+      message={{
+        id: "tool-message",
+        role: "tool",
+        author: { kind: "tool", id: "load_skill" },
+        tool_call_id: "call-1",
+        content: [{ type: "text", text: "Skill instructions\nbody" }],
+      }}
+      callLabel="load_skill: using-memory"
+    />,
+  );
+
+  expect(
+    screen.getByText("load_skill: using-memory: Skill instructions"),
+  ).toBeTruthy();
+});
+
+it("previews readable arguments for other tools", () => {
+  render(
+    <>
+      <TranscriptMessage
+        message={{
+          id: "search",
+          role: "assistant",
+          author: { kind: "agent", id: "agent-1" },
+          content: [],
+          tool_calls: [
+            {
+              id: "call-1",
+              name: "exa_search",
+              arguments: { query: "current research" },
+            },
+          ],
+        }}
+      />
+      <TranscriptMessage
+        message={{
+          id: "contents",
+          role: "assistant",
+          author: { kind: "agent", id: "agent-1" },
+          content: [],
+          tool_calls: [
+            {
+              id: "call-2",
+              name: "exa_contents",
+              arguments: {
+                urls: ["https://example.test/a", "https://example.test/b"],
+              },
+            },
+          ],
+        }}
+      />
+      <TranscriptMessage
+        message={{
+          id: "board",
+          role: "assistant",
+          author: { kind: "agent", id: "agent-1" },
+          content: [],
+          tool_calls: [
+            {
+              id: "call-3",
+              name: "project_board_add",
+              arguments: { title: "Release" },
+            },
+          ],
+        }}
+      />
+    </>,
+  );
+
+  expect(screen.getByText("exa_search: current research")).toBeTruthy();
+  expect(screen.getByText("exa_contents: https://example.test/a")).toBeTruthy();
+  expect(screen.getByText("project_board_add: Release")).toBeTruthy();
+});
+
+it("falls back to the skill ID for an unlabeled historical call", () => {
+  render(
+    <TranscriptMessage
+      message={{
+        id: "assistant-message",
+        role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
+        content: [],
+        tool_calls: [
+          {
+            id: "call-1",
+            name: "load_skill",
+            arguments: { skill_id: "disk-abc" },
+          },
+        ],
+      }}
+    />,
+  );
+
+  expect(screen.getByText("load_skill: disk-abc")).toBeTruthy();
+});
+
 it("truncates long previews with an ellipsis but keeps full content expanded", () => {
   const long = "a".repeat(60);
   const { container } = render(

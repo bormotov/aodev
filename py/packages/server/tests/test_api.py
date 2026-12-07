@@ -63,7 +63,11 @@ from aodev_server.integrations import (
 from aodev_server.managed_config import resolve_and_save_configuration
 from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.projects import register_project
-from aodev_server.skill_discovery import build_disk_skill_catalog, resolve_skill_context
+from aodev_server.skill_discovery import (
+    build_disk_skill_catalog,
+    discover_context_skills,
+    resolve_skill_context,
+)
 from aodev_server.system_config import build_system_config, build_system_config_sources
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from loguru import logger
@@ -1069,6 +1073,7 @@ def test_get_info(client_and_store):
         "turn-events-resume",
         "backends",
         "system-inventory",
+        "tool-call-labels",
         "agents",
         "agent-scope",
         "agent-memory-tools",
@@ -1516,6 +1521,63 @@ def test_list_messages_filters_before_limit_and_preserves_ids(client_and_store):
     response = client.get("/v1/sessions/no-such-session/messages")
     assert response.status_code == 404
     assert response.json()["code"] == "session_not_found"
+
+
+def test_list_messages_resolves_old_load_skill_labels_without_rewriting(tmp_path):
+    workspace = tmp_path / "workspace"
+    skill_path = workspace / ".agents/skills/openspec-propose.md"
+    skill_path.parent.mkdir(parents=True)
+    skill_path.write_text(
+        "---\nname: openspec-propose\ndescription: Propose a change.\n---\n\nStart a new change.\n",
+        encoding="utf-8",
+    )
+    disk_id = next(
+        item.skill.id
+        for item in discover_context_skills(resolve_skill_context(workspace))
+        if item.skill.name == "openspec-propose"
+    )
+    store = InMemorySessionStore()
+    app = create_app(
+        settings=_settings(),
+        backends={"stub": FakeBackend()},
+        store=store,
+        turn_store=store,
+        tools=FakeTools(),
+        workspace_root=workspace,
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+    with TestClient(app) as client:
+        agent = client.post("/v1/agents", json={"name": "Reader", "backend_id": "stub"}).json()
+        session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()
+        old_call = ToolCall(id="call-old", name="load_skill", arguments={"skill_id": disk_id})
+        stored_label_call = ToolCall(
+            id="call-stored",
+            name="load_skill",
+            arguments={"skill_id": "ignored"},
+            label="stored-name",
+        )
+        asyncio.run(
+            store.append(
+                session["id"],
+                [
+                    UserMessage(id="u1", content=(TextPart("go"),)),
+                    AssistantMessage(id="a1", content=(), tool_calls=(old_call,)),
+                    AssistantMessage(id="a2", content=(), tool_calls=(stored_label_call,)),
+                ],
+                expected_count=0,
+            )
+        )
+
+        items = client.get(f"/v1/sessions/{session['id']}/messages").json()["items"]
+        resolved = next(item for item in items if item["id"] == "a1")
+        assert resolved["tool_calls"][0]["label"] == "openspec-propose"
+        assert resolved["tool_calls"][0]["arguments"] == {"skill_id": disk_id}
+        stored = next(item for item in items if item["id"] == "a2")
+        assert stored["tool_calls"][0]["label"] == "stored-name"
+
+        history = asyncio.run(store.get(session["id"]))
+        assert history.messages[1].tool_calls[0].label is None
 
 
 def test_create_turn(client_and_store):
@@ -2715,7 +2777,25 @@ def test_existing_sessions_resolve_integration_tools_and_skills_per_turn(mode, t
             assert any("Use the provider" in message.text for message in first.messages)
             assert all(secret not in message.text for message in first.messages)
             assert secret not in json.dumps(events)
+            called = {
+                event["tool_call"]["id"]: event
+                for event in events
+                if event["type"] == "tool.called"
+            }
+            assert called["skill-call"]["tool_call"]["label"] == "Research"
             messages = _read_all_messages(client, session["id"])
+            skill_message = next(
+                message
+                for message in messages
+                if message["role"] == "assistant"
+                and any(call["id"] == "skill-call" for call in message.get("tool_calls") or ())
+            )
+            assert (
+                next(call for call in skill_message["tool_calls"] if call["id"] == "skill-call")[
+                    "label"
+                ]
+                == "Research"
+            )
             returns = [message for message in messages if message["role"] == "tool"]
             assert len(returns) == 2
             assert returns[0]["author"]["id"] == tool_author_id("integration", "fake", "stable")

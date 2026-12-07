@@ -103,6 +103,15 @@ def test_conformance_tool_yields_call_and_done() -> None:
     assert any(type(c).__name__ == "Done" for c in chunks)
 
 
+def test_permissive_tool_registry_labels_a_raw_argument() -> None:
+    from aodev_core.protocols import LabeledTool
+
+    tool = PermissiveToolRegistry().get("echo")
+    assert isinstance(tool, LabeledTool)
+    assert tool.call_label(ToolCall(id="c-1", name="echo", arguments={"raw": " hello "})) == "hello"
+    assert tool.call_label(ToolCall(id="c-2", name="echo", arguments={})) is None
+
+
 def test_permissive_tool_registry_resolves_any_name() -> None:
     registry = PermissiveToolRegistry()
     tool = registry.get("any-name")

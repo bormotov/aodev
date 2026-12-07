@@ -52,6 +52,12 @@ class LoadSkillTool:
     def __init__(self, skills: tuple[Skill, ...]) -> None:
         self._skills = {skill.id: skill for skill in skills}
 
+    def call_label(self, call: ToolCall) -> str | None:
+        """Name the requested Skill for display, or ``None`` when unattached."""
+        skill_id = call.arguments.get("skill_id")
+        skill = self._skills.get(skill_id) if isinstance(skill_id, str) else None
+        return skill.name if skill is not None else None
+
     async def invoke(self, call: ToolCall) -> ToolResult:
         skill_id = call.arguments.get("skill_id")
         skill = self._skills.get(skill_id) if isinstance(skill_id, str) else None

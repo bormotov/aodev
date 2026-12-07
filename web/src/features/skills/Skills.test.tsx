@@ -249,7 +249,9 @@ it("shows duplicate names in separate managed and read-only sections", async () 
     expect(within(diskSection).getByText("Read-only")).toBeTruthy();
     expect(within(diskSection).getByText("Project · Project A")).toBeTruthy();
     expect(
-      within(diskSection).getByText("Package · nested/SKILL.md"),
+      within(diskSection).getByText(
+        "Package · nested/SKILL.md (skill_id: disk-1)",
+      ),
     ).toBeTruthy();
     expect(
       within(diskSection).queryByRole("button", { name: "Edit" }),

@@ -65,6 +65,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "user-input",
         "change-plans",
         "change-plan-review",
+        "tool-call-labels",
         "session-commands",
     }
     for cap in body["capabilities"]:

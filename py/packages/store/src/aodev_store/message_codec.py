@@ -123,7 +123,12 @@ def row_to_message(row) -> Message:
         return UserMessage(**kwargs, command=provenance)
     if row["role"] == "assistant":
         calls = tuple(
-            ToolCall(id=call["id"], name=call["name"], arguments=call.get("arguments", {}))
+            ToolCall(
+                id=call["id"],
+                name=call["name"],
+                arguments=call.get("arguments", {}),
+                label=call.get("label"),
+            )
             for call in json.loads(row["tool_calls"] or "[]")
         )
         data = json.loads(row["generation_json"]) if row["generation_json"] else None

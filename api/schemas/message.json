@@ -81,6 +81,11 @@
         "arguments": {
           "type": "object",
           "additionalProperties": true
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional harness-resolved display label for the call target, such as a Skill name. Display metadata only; not model input."
         }
       },
       "additionalProperties": false

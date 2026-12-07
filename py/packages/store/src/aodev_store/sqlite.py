@@ -750,13 +750,13 @@ def _stored_agent_id(text: str | None) -> str | None:
 
 
 def _tool_calls_to_json(tool_calls: tuple[ToolCall, ...]) -> str:
-    return json.dumps(
-        [
-            {"id": call.id, "name": call.name, "arguments": dict(call.arguments)}
-            for call in tool_calls
-        ],
-        ensure_ascii=False,
-    )
+    calls = []
+    for call in tool_calls:
+        data = {"id": call.id, "name": call.name, "arguments": dict(call.arguments)}
+        if call.label is not None:
+            data["label"] = call.label
+        calls.append(data)
+    return json.dumps(calls, ensure_ascii=False)
 
 
 def _tool_calls_from_json(text: str | None) -> tuple[ToolCall, ...]:
@@ -764,7 +764,12 @@ def _tool_calls_from_json(text: str | None) -> tuple[ToolCall, ...]:
         return ()
     data = json.loads(text)
     return tuple(
-        ToolCall(id=item["id"], name=item["name"], arguments=item.get("arguments", {}))
+        ToolCall(
+            id=item["id"],
+            name=item["name"],
+            arguments=item.get("arguments", {}),
+            label=item.get("label"),
+        )
         for item in data
     )
 

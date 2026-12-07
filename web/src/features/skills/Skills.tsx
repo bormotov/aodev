@@ -397,7 +397,8 @@ export function Skills({
                         ? ui.flatSkillSource
                         : ui.packageSkillSource,
                       skill.file_path,
-                    )}
+                    )}{" "}
+                    (skill_id: {skill.id})
                   </p>
                 </div>
                 <span className="skill-readonly-tag">{ui.readOnly}</span>

@@ -309,7 +309,7 @@ export function TranscriptMessage({
   sourceLabel,
   showAuthorHeading = true,
   authorLabel,
-  callName,
+  callLabel,
   templateCommand,
   thinkingActive = false,
   dividerAfterCall,
@@ -330,8 +330,8 @@ export function TranscriptMessage({
   showAuthorHeading?: boolean;
   /** Resolved display label for the message author, used in author headings. */
   authorLabel?: string;
-  /** Matching call name for a tool result. */
-  callName?: string;
+  /** Display prefix for a tool result, resolved from its matching call. */
+  callLabel?: string;
   templateCommand?: TemplateProvenance;
   thinkingActive?: boolean;
   dividerAfterCall?: { id: string; divider: ReactNode };
@@ -386,7 +386,7 @@ export function TranscriptMessage({
           <TranscriptToolResult
             key={`${message.id}-text`}
             result={text}
-            callName={callName ?? author?.id}
+            callLabel={callLabel ?? author?.id}
           />
           {contentBlocks(message.content)
             .filter((block) => block.kind === "unknown")
@@ -430,6 +430,7 @@ export function TranscriptMessage({
               ) : (
                 <TranscriptToolCall
                   name={call.name}
+                  label={call.label}
                   arguments={call.arguments}
                 />
               )}
@@ -474,10 +475,27 @@ function previewToolCall(
     const command = args.command;
     if (typeof command === "string" && command.trim()) return command.trim();
   }
-  for (const key of ["path", "file", "target", "directory"]) {
+  for (const key of [
+    "path",
+    "file",
+    "target",
+    "directory",
+    "query",
+    "url",
+    "title",
+  ]) {
     const value = args[key];
     if (typeof value === "string" && value.trim()) return value.trim();
   }
+  const urls = args.urls;
+  if (Array.isArray(urls)) {
+    const first = urls.find(
+      (value) => typeof value === "string" && value.trim(),
+    );
+    if (typeof first === "string") return first.trim();
+  }
+  const skillId = args.skill_id;
+  if (typeof skillId === "string" && skillId.trim()) return skillId.trim();
   return null;
 }
 
@@ -661,12 +679,14 @@ function TranscriptProse({ text }: { text: string }) {
 
 function TranscriptToolCall({
   name,
+  label,
   arguments: args,
 }: {
   name: string;
+  label?: string | null;
   arguments?: Record<string, unknown>;
 }) {
-  const preview = previewToolCall(name, args);
+  const preview = label ?? previewToolCall(name, args);
   return (
     <TranscriptDisclosure
       icon={Wrench}
@@ -680,19 +700,19 @@ function TranscriptToolCall({
 
 function TranscriptToolResult({
   result,
-  callName,
+  callLabel,
 }: {
   result: string;
-  callName?: string;
+  callLabel?: string;
 }) {
   const envelope = parseExecEnvelope(result.trim());
   const preview = envelope
     ? summarizeExecEnvelope(envelope)
     : previewToolResult(result);
   const label =
-    callName && preview
-      ? `${callName}: ${truncatePreview(preview)}`
-      : callName || (preview ? truncatePreview(preview) : undefined);
+    callLabel && preview
+      ? `${callLabel}: ${truncatePreview(preview)}`
+      : callLabel || (preview ? truncatePreview(preview) : undefined);
   return (
     <TranscriptDisclosure
       icon={ArrowDownToLine}
@@ -1366,22 +1386,25 @@ export function Chat({
       ),
     [messages.data, pending, draft, turnId, waitingForUser],
   );
-  const { questionPlan, resultCallNames } = useMemo(() => {
-    const callNames = new Map<string, string>();
-    const resultCallNames = new Map<string, string>();
+  const { questionPlan, resultCallLabels } = useMemo(() => {
+    const callPrefixes = new Map<string, string>();
+    const resultCallLabels = new Map<string, string>();
     for (const { message } of entries) {
-      if (message.role === "user") callNames.clear();
+      if (message.role === "user") callPrefixes.clear();
       if (message.role === "assistant") {
         for (const call of message.tool_calls ?? [])
-          callNames.set(call.id, call.name);
+          callPrefixes.set(
+            call.id,
+            call.label ? `${call.name}: ${call.label}` : call.name,
+          );
       } else if (message.role === "tool") {
-        const name = callNames.get(message.tool_call_id);
-        if (name) resultCallNames.set(message.id, name);
+        const prefix = callPrefixes.get(message.tool_call_id);
+        if (prefix) resultCallLabels.set(message.id, prefix);
       }
     }
     return {
       questionPlan: buildQuestionPlan(entries.map(({ message }) => message)),
-      resultCallNames,
+      resultCallLabels,
     };
   }, [entries]);
   const interactiveNode = interactiveRequest ? (
@@ -1839,7 +1862,7 @@ export function Chat({
                     ? participantLabelsMap.get(message.author.id)
                     : undefined
                 }
-                callName={resultCallNames.get(message.id)}
+                callLabel={resultCallLabels.get(message.id)}
                 templateCommand={templateCommands.get(message.id)}
                 thinkingActive={thinkingActive}
                 dividerAfterCall={

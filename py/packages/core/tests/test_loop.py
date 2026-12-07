@@ -15,6 +15,7 @@ from aodev_core.authors import (
 )
 from aodev_core.domain import (
     AgentConfig,
+    AssistantMessage,
     Author,
     Capabilities,
     Completion,
@@ -1622,10 +1623,80 @@ async def test_skill_loader_returns_resolved_body_on_demand(native: bool) -> Non
     result = next(event for event in events if isinstance(event, ToolReturned))
     assert result.result.content == "changed instructions"
     assert result.author == builtin_tool_author("load_skill")
+    called = next(event for event in events if isinstance(event, ToolCalled))
+    assert called.call.label == "python"
+    assert called.call.arguments == {"skill_id": skill.id}
+    stored = await store.get(session.id)
+    assistant = next(
+        message
+        for message in stored.messages
+        if isinstance(message, AssistantMessage) and message.tool_calls
+    )
+    assert assistant.tool_calls[0].label == "python"
+    assert assistant.tool_calls[0].arguments == {"skill_id": skill.id}
     if isinstance(backend, SubmittingNativeBackend):
         assert backend.results[0].content == "changed instructions"
     else:
         assert backend.requests[1].messages[-1].text == "changed instructions"
+
+
+async def test_tool_without_a_label_keeps_the_call_unlabeled() -> None:
+    call = ToolCall(id="call-1", name="echo")
+    backend = ScriptedBackend(
+        Completion(tool_calls=(call,)), Completion(content=(TextPart("done"),))
+    )
+    store = FakeStore()
+    tool = RecordingTool("echo")
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(tool))
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFinished)
+    called = next(event for event in events if isinstance(event, ToolCalled))
+    assert called.call.label is None
+    stored = await store.get(session_id)
+    assistant = next(
+        message
+        for message in stored.messages
+        if isinstance(message, AssistantMessage) and message.tool_calls
+    )
+    assert assistant.tool_calls[0].label is None
+    assert assistant.tool_calls[0].arguments == {}
+
+
+async def test_tool_label_failure_leaves_the_call_unlabeled() -> None:
+    class ExplodingLabelTool(RecordingTool):
+        def __init__(self) -> None:
+            super().__init__("explode-label")
+
+        def call_label(self, call: ToolCall) -> str | None:
+            raise RuntimeError("secret=label failure")
+
+    call = ToolCall(id="call-1", name="explode-label", arguments={"raw": "x"})
+    backend = ScriptedBackend(
+        Completion(tool_calls=(call,)), Completion(content=(TextPart("done"),))
+    )
+    store = FakeStore()
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(ExplodingLabelTool()))
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session_id = (await store.create(agent)).id
+
+    events = [event async for event in loop.run(agent, session_id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFinished)
+    called = next(event for event in events if isinstance(event, ToolCalled))
+    assert called.call.label is None
+    assert called.call.arguments == {"raw": "x"}
+    stored = await store.get(session_id)
+    assistant = next(
+        message
+        for message in stored.messages
+        if isinstance(message, AssistantMessage) and message.tool_calls
+    )
+    assert assistant.tool_calls[0].label is None
+    assert assistant.tool_calls[0].arguments == {"raw": "x"}
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -1645,6 +1716,8 @@ async def test_skill_loader_rejects_ids_outside_the_session(native: bool) -> Non
 
     result = next(event for event in events if isinstance(event, ToolReturned))
     assert "outside instructions" not in result.result.content
+    called = next(event for event in events if isinstance(event, ToolCalled))
+    assert called.call.label is None
     if isinstance(backend, SubmittingNativeBackend):
         assert isinstance(events[-1], TurnFinished)
         assert "not attached" in backend.results[0].content

@@ -39,6 +39,7 @@ class Capability(Enum):
     openrouter_backend = "openrouter-backend"
     change_plans = "change-plans"
     change_plan_review = "change-plan-review"
+    tool_call_labels = "tool-call-labels"
     session_commands = "session-commands"
 
 
@@ -92,7 +93,11 @@ class Info(BaseModel):
             ". Change-plan-review adds struct"
             "ured proposals, advisory conflic"
             "t previews, and full session pla"
-            "n history."
+            "n history. Tool-call-labels atta"
+            "ches a short harness-resolved di"
+            "splay label to tool calls and pe"
+            "rsists it with assistant message"
+            "s."
         ),
     )
     active_workspace_id: str | None = Field(

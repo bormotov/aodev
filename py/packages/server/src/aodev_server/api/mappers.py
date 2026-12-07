@@ -506,6 +506,7 @@ def event_from_core(
                 id=core_event.call.id,
                 name=core_event.call.name,
                 arguments=dict(core_event.call.arguments),
+                label=core_event.call.label,
             ),
         )
     if isinstance(core_event, TurnFinished):

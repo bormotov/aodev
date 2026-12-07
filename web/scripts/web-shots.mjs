@@ -284,6 +284,33 @@ const convMessages = {
       generation,
     },
     {
+      id: "m6-skill",
+      role: "assistant",
+      content: [{ type: "text", text: "Loading the Skill guide." }],
+      created_at: T("2026-01-15T09:00:16Z"),
+      tool_calls: [
+        {
+          id: "call-3",
+          name: "load_skill",
+          arguments: { skill_id: "/!/openspec-new-change" },
+          label: "openspec-new-change",
+        },
+      ],
+      generation,
+    },
+    {
+      id: "m7-skill",
+      role: "tool",
+      content: [
+        {
+          type: "text",
+          text: "Start a new change using the experimental artifact workflow.\n\nRead the proposal first.",
+        },
+      ],
+      created_at: T("2026-01-15T09:00:17Z"),
+      tool_call_id: "call-3",
+    },
+    {
       id: "m6",
       role: "assistant",
       content: [{ type: "text", text: "Checking the change status." }],

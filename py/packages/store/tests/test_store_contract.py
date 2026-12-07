@@ -719,7 +719,7 @@ async def test_author_survives_alongside_typed_content_and_linkage(
     session_store: SessionStore,
 ) -> None:
     session = await _create(session_store)
-    call = ToolCall(id="call-1", name="echo", arguments={"text": "hi"})
+    call = ToolCall(id="call-1", name="echo", arguments={"text": "hi"}, label="echo target")
     messages = [
         UserMessage(id="m-1", content=(TextPart("one"),), author=HUMAN_AUTHOR),
         AssistantMessage(

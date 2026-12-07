@@ -1,9 +1,26 @@
 import pytest
 from aodev_core.authors import builtin_tool_author, tool_author_id
-from aodev_core.domain import ToolCall
+from aodev_core.domain import Skill, ToolCall
 from aodev_core.errors import ToolNotFound
 from aodev_core.protocols import ToolRegistry as ToolRegistryProtocol
-from aodev_core.tools import StubTool, ToolRegistry
+from aodev_core.tools import LoadSkillTool, StubTool, ToolRegistry
+
+
+def test_load_skill_labels_an_attached_skill_by_name() -> None:
+    skill = Skill("skill-1", "python", "When editing Python", "instructions")
+    tool = LoadSkillTool((skill,))
+
+    assert (
+        tool.call_label(ToolCall(id="call-1", name="load_skill", arguments={"skill_id": "skill-1"}))
+        == "python"
+    )
+    assert (
+        tool.call_label(ToolCall(id="call-2", name="load_skill", arguments={"skill_id": "missing"}))
+        is None
+    )
+    assert (
+        tool.call_label(ToolCall(id="call-3", name="load_skill", arguments={"skill_id": 1})) is None
+    )
 
 
 async def test_stub_tool_reports_its_name_and_arguments() -> None:

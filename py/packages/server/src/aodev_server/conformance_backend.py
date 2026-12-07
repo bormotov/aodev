@@ -260,6 +260,10 @@ class _PermissiveTool:
             parameters={},
         )
 
+    def call_label(self, call: ToolCall) -> str | None:
+        raw = call.arguments.get("raw")
+        return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
     async def invoke(self, call: ToolCall) -> ToolResult:
         if self._name == "fail":
             raise ToolExecutionError(

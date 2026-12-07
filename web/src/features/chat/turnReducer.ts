@@ -14,6 +14,7 @@ export interface DraftTool {
   id: string;
   name: string;
   arguments?: Record<string, unknown>;
+  label?: string;
   caller?: Author;
   executor?: Author;
 }

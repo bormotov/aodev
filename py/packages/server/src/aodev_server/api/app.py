@@ -31,6 +31,7 @@ from aodev_core.command_history import (
 )
 from aodev_core.domain import (
     Agent,
+    AssistantMessage,
     Author,
     BackendConfig,
     MemoryContext,
@@ -38,6 +39,7 @@ from aodev_core.domain import (
     MemoryQuery,
     MemoryRecord,
     MemoryScopeKind,
+    Message,
     Project,
     Session,
     SessionSummary,
@@ -46,6 +48,7 @@ from aodev_core.domain import (
     SkillFile,
     SkillProvenance,
     TextPart,
+    ToolCall,
     Turn,
     UserMessage,
 )
@@ -201,7 +204,11 @@ from aodev_server.kanban_tools import board_payload
 from aodev_server.local_token import TokenError, read_token
 from aodev_server.managed_config import ManagedRevisionConflict
 from aodev_server.managed_store import ManagedConfigurationStore
-from aodev_server.projects import project_workspace_roots, resolve_project_directory
+from aodev_server.projects import (
+    project_workspace_roots,
+    resolve_project_directory,
+    session_skill_context,
+)
 from aodev_server.runtime.session_commands import (
     CommandInput,
     SessionCommands,
@@ -211,6 +218,8 @@ from aodev_server.runtime.session_commands import (
 from aodev_server.runtime.turn_runner import TurnRunner
 from aodev_server.skill_discovery import (
     DiskSkillMetadata,
+    discover_built_in_skills,
+    discover_context_skills,
     publish_workspace_catalog_entry,
     resolve_skill_context,
 )
@@ -926,6 +935,7 @@ def create_app(
             "turn-events-resume",
             "backends",
             "system-inventory",
+            "tool-call-labels",
         ]
         if agents_supported:
             capabilities.extend(("agents", "agent-scope"))
@@ -3904,6 +3914,48 @@ def create_app(
             status=202,
         )
 
+    async def _session_skill_names(session: Session) -> dict[str, str]:
+        """Resolve the current display names for a session's Skill IDs.
+
+        Older assistant messages may carry a ``load_skill`` call without a
+        persisted label. The read path uses the same workspace and built-in
+        discovery as a live turn so those rows still name their Skill without
+        rewriting stored history.
+        """
+        names = (
+            {skill.id: skill.name for skill in session.agent.skills}
+            if session.agent is not None
+            else {}
+        )
+        try:
+            workspace_roots = project_workspace_roots(resolved_skill_context, skill_workspace_roots)
+            context = await session_skill_context(
+                store, session, resolved_skill_context, workspace_roots
+            )
+            disk = discover_context_skills(context)
+            built_in = discover_built_in_skills(built_in_skill_roots)
+        except Exception:
+            logger.debug("skill label resolution failed session={}", session.id)
+            return names
+        names.update({item.skill.id: item.skill.name for item in (*disk, *built_in)})
+        return names
+
+    def _with_resolved_skill_labels(message: Message, names: Mapping[str, str]) -> Message:
+        if not names or not isinstance(message, AssistantMessage):
+            return message
+        calls: list[ToolCall] = []
+        changed = False
+        for call in message.tool_calls:
+            if call.label is None and call.name == "load_skill":
+                skill_id = call.arguments.get("skill_id")
+                label = names.get(skill_id) if isinstance(skill_id, str) else None
+                if label:
+                    calls.append(replace(call, label=label))
+                    changed = True
+                    continue
+            calls.append(call)
+        return replace(message, tool_calls=tuple(calls)) if changed else message
+
     async def list_messages(request: Request) -> Response:
         session_id = request.path_params["session_id"]
         limit = int(request.query_params.get("limit", 50))
@@ -3932,10 +3984,18 @@ def create_app(
                 code="session_not_found",
                 detail=f"No session exists with id {session_id!r}.",
             )
+        needs_skill_names = any(
+            isinstance(message, AssistantMessage)
+            and any(call.name == "load_skill" and call.label is None for call in message.tool_calls)
+            for message in page.items
+        )
+        skill_names = await _session_skill_names(session) if needs_skill_names else {}
         items = [
-            message_to_dto(message, agent=session.agent, include_command=True).model_dump(
-                mode="json", exclude_none=True
-            )
+            message_to_dto(
+                _with_resolved_skill_labels(message, skill_names),
+                agent=session.agent,
+                include_command=True,
+            ).model_dump(mode="json", exclude_none=True)
             for message in page.items
         ]
         return _json_response(request, {"items": items, "next_cursor": page.cursor})

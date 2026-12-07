@@ -20,6 +20,7 @@ from aodev_core.domain import (
     Interruption,
     Session,
     TextPart,
+    ToolCall,
     Turn,
     Usage,
     UserMessage,
@@ -41,6 +42,47 @@ AGENT = AgentConfig(id="agent-1", name="aodev")
 @pytest.fixture
 def db_path(tmp_path) -> str:
     return os.path.join(str(tmp_path), "sessions.db")
+
+
+async def test_labeled_tool_calls_round_trip_and_unlabeled_ones_omit_the_key(
+    db_path: str,
+) -> None:
+    store = SqliteSessionStore(db_path)
+    session = await store.create(AGENT)
+    labeled = ToolCall(id="call-1", name="echo", arguments={"text": "hi"}, label="Echo target")
+    unlabeled = ToolCall(id="call-2", name="echo", arguments={"text": "bye"})
+    await store.append(
+        session.id,
+        [AssistantMessage(id="m1", content=(), tool_calls=(labeled, unlabeled))],
+        expected_count=0,
+    )
+
+    stored = await store.get(session.id)
+    assert stored.messages[0].tool_calls == (labeled, unlabeled)
+    with closing(sqlite3.connect(db_path)) as db:
+        raw = db.execute("SELECT tool_calls FROM messages WHERE id = 'm1'").fetchone()[0]
+    data = json.loads(raw)
+    assert data[0]["label"] == "Echo target"
+    assert "label" not in data[1]
+
+
+async def test_legacy_tool_call_json_without_label_reads_as_unlabeled(db_path: str) -> None:
+    store = SqliteSessionStore(db_path)
+    session = await store.create(AGENT)
+    call = ToolCall(id="call-1", name="echo", arguments={"text": "hi"})
+    await store.append(
+        session.id,
+        [AssistantMessage(id="m1", content=(), tool_calls=(call,))],
+        expected_count=0,
+    )
+    legacy = json.dumps([{"id": "call-1", "name": "echo", "arguments": {"text": "hi"}}])
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("UPDATE messages SET tool_calls = ? WHERE id = 'm1'", (legacy,))
+        db.commit()
+
+    stored = await store.get(session.id)
+    assert stored.messages[0].tool_calls[0].label is None
+    assert stored.messages[0].tool_calls[0].arguments == {"text": "hi"}
 
 
 async def test_data_survives_close_and_reopen(db_path: str) -> None:

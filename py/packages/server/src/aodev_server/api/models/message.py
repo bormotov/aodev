@@ -39,6 +39,16 @@ class ToolCall(BaseModel):
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     name: str
     arguments: dict[str, Any] | None = None
+    label: str | None = Field(
+        None,
+        description=(
+            "Optional harness-resolved displa"
+            "y label for the call target, suc"
+            "h as a Skill name. Display metad"
+            "ata only; not model input."
+        ),
+        min_length=1,
+    )
 
 
 class Usage(BaseModel):

@@ -80,6 +80,7 @@ from aodev_core.protocols import (
     Clock,
     IdGenerator,
     InferenceBackend,
+    LabeledTool,
     MemoryList,
     SessionStore,
     Tool,
@@ -200,6 +201,50 @@ class AgentLoop:
 
     def _scrub_calls(self, calls: Sequence[ToolCall]) -> tuple[ToolCall, ...]:
         return tuple(self._scrub_call(call) for call in calls)
+
+    def _labeled_call(self, call: ToolCall, tool: object) -> ToolCall:
+        """Return the scrubbed call with a resolved display label when available.
+
+        Labels are display metadata: a missing hook, a non-string result, or a
+        lookup error leaves the call unchanged and never fails the turn.
+        """
+        scrubbed = self._scrub_call(call)
+        if not isinstance(tool, LabeledTool):
+            return scrubbed
+        try:
+            label = tool.call_label(call)
+        except Exception:
+            logger.debug("tool label failed name={}", call.name)
+            return scrubbed
+        if not isinstance(label, str):
+            return scrubbed
+        label = label.strip()
+        return replace(scrubbed, label=label) if label else scrubbed
+
+    def _labeled_resolved_call(
+        self, call: ToolCall, resolved: tuple[Tool, Author] | Exception
+    ) -> ToolCall:
+        tool = resolved if isinstance(resolved, Exception) else resolved[0]
+        return self._labeled_call(call, tool)
+
+    def _labeled_calls(
+        self,
+        calls: Sequence[ToolCall],
+        skill_loader: LoadSkillTool | None,
+        memory_tools: ToolRegistry,
+        ask_user_tool: AskUserTool | None,
+        allowed: frozenset[str] | None,
+    ) -> tuple[ToolCall, ...]:
+        labeled: list[ToolCall] = []
+        for call in calls:
+            try:
+                resolved = self._resolve_tool(
+                    call, skill_loader, memory_tools, ask_user_tool, allowed
+                )
+            except Exception as exc:
+                resolved = exc
+            labeled.append(self._labeled_resolved_call(call, resolved))
+        return tuple(labeled)
 
     @staticmethod
     def _allowed_tools(agent: AgentConfig) -> frozenset[str] | None:
@@ -589,10 +634,13 @@ class AgentLoop:
 
             duration_ms = self._elapsed_ms(started)
 
+            labeled_calls = self._labeled_calls(
+                completion.tool_calls, skill_loader, memory_tools, ask_user_tool, allowed
+            )
             assistant_message = AssistantMessage(
                 id=self._ids.new_id(),
                 content=completion.content,
-                tool_calls=self._scrub_calls(completion.tool_calls),
+                tool_calls=labeled_calls,
                 author=author,
                 generation=GenerationInfo(
                     backend_id=agent.backend_id,
@@ -629,7 +677,7 @@ class AgentLoop:
 
             yield ModelResponded(
                 step=steps,
-                completion=replace(completion, tool_calls=self._scrub_calls(completion.tool_calls)),
+                completion=replace(completion, tool_calls=labeled_calls),
                 duration_ms=duration_ms,
                 message=stored_assistant,
             )
@@ -650,6 +698,7 @@ class AgentLoop:
                 log.info("turn finished steps={}", steps)
                 return
 
+            labeled_by_id = {call.id: call for call in labeled_calls}
             for index, call in enumerate(completion.tool_calls):
                 if steps >= agent.max_steps:
                     yield self._failure(
@@ -668,9 +717,8 @@ class AgentLoop:
                 except Exception as exc:
                     resolved = exc
                 tool_author = None if isinstance(resolved, Exception) else resolved[1]
-                yield ToolCalled(
-                    call=self._scrub_call(call), author=author, tool_author=tool_author
-                )
+                labeled_call = labeled_by_id.get(call.id) or self._scrub_call(call)
+                yield ToolCalled(call=labeled_call, author=author, tool_author=tool_author)
                 log.info("tool called name={} call_id={}", call.name, call.id)
 
                 # Eligible ``ask_user``: suspend at the committed tool boundary
@@ -693,7 +741,10 @@ class AgentLoop:
                             history_position=expected_count,
                             steps_consumed=steps,
                             max_steps=agent.max_steps,
-                            remaining_calls=completion.tool_calls[index + 1 :],
+                            remaining_calls=tuple(
+                                labeled_by_id.get(remaining.id, self._scrub_call(remaining))
+                                for remaining in completion.tool_calls[index + 1 :]
+                            ),
                         )
                         log.info("turn suspended call={}", call.id)
                         return
@@ -884,10 +935,17 @@ class AgentLoop:
                             )
                         detector.reset()
                         call = chunk.call
+                        try:
+                            label_resolved = self._resolve_tool(
+                                call, skill_loader, memory_tools, ask_user_tool, allowed
+                            )
+                        except Exception as exc:
+                            label_resolved = exc
+                        labeled_call = self._labeled_resolved_call(call, label_resolved)
                         assistant = AssistantMessage(
                             id=self._ids.new_id(),
                             content=tuple(segment),
-                            tool_calls=(self._scrub_call(call),),
+                            tool_calls=(labeled_call,),
                             author=author,
                             generation=GenerationInfo(backend_id=agent.backend_id),
                         )
@@ -900,7 +958,7 @@ class AgentLoop:
                             step=steps,
                             completion=Completion(
                                 content=assistant.content,
-                                tool_calls=(self._scrub_call(call),),
+                                tool_calls=(labeled_call,),
                             ),
                             duration_ms=self._elapsed_ms(started),
                             message=stored[0],
@@ -924,9 +982,7 @@ class AgentLoop:
                         except Exception as exc:
                             resolved = exc
                         tool_author = None if isinstance(resolved, Exception) else resolved[1]
-                        yield ToolCalled(
-                            call=self._scrub_call(call), author=author, tool_author=tool_author
-                        )
+                        yield ToolCalled(call=labeled_call, author=author, tool_author=tool_author)
                         log.info("tool called name={} call_id={}", call.name, call.id)
                         result = await executor.execute(call, resolved)
                         tool_message = ToolMessage(
