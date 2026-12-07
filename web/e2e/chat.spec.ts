@@ -9,6 +9,66 @@ test.beforeEach(async ({ request }) => {
   activeAgent = await seedAgent(request);
 });
 
+test("session entry focuses the composer before the first keystroke", async ({
+  page,
+  request,
+}) => {
+  const session = await seedSession(request);
+  // Mutation observers run before React's passive effects. Recording the active
+  // element when the composer first appears proves route focus is applied during
+  // the commit rather than after the destination has painted.
+  await page.addInitScript(() => {
+    (
+      window as unknown as { composerFocusedAtInsertion: boolean | null }
+    ).composerFocusedAtInsertion = null;
+    const observer = new MutationObserver(() => {
+      const composer = document.querySelector<HTMLElement>(
+        'textarea[aria-label="Message"]',
+      );
+      if (!composer || document.activeElement !== composer) return;
+      (
+        window as unknown as { composerFocusedAtInsertion: boolean | null }
+      ).composerFocusedAtInsertion = true;
+      observer.disconnect();
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+
+  await page.goto("/#token=e2e-secret");
+  const composer = page.getByLabel("Message", { exact: true });
+  await expect(composer).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { composerFocusedAtInsertion: boolean | null })
+            .composerFocusedAtInsertion,
+      ),
+    )
+    .toBe(true);
+  expect(new URL(page.url()).hash).toBe(`#/sessions/${session.id}`);
+
+  await page.keyboard.press("k");
+  await expect(composer).toHaveValue("k");
+});
+
+test("the composer regains focus after a turn so typing continues", async ({
+  page,
+  request,
+}) => {
+  await seedSession(request);
+  await page.goto("/#token=e2e-secret");
+  const composer = page.getByLabel("Message", { exact: true });
+  await expect(composer).toBeVisible();
+  await page.keyboard.type("hello");
+  await page.keyboard.press("Enter");
+  await expect(composer).toBeDisabled();
+  await expect(composer).toBeEnabled({ timeout: 15_000 });
+
+  await page.keyboard.press("w");
+  await expect(composer).toHaveValue("w");
+});
+
 test("session lifecycle and streaming recovery", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("alert")).toContainText("Unauthorized");

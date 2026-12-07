@@ -164,9 +164,9 @@ test("manages a project, starts a project chat, and filters the sidebar", async 
     .selectOption("project-1");
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
-  await expect(
-    page.getByText("Project Research", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByTitle("Project", { exact: true })).toHaveText(
+    "Research",
+  );
 
   await page.getByLabel("Filter by project").selectOption("project-1");
   await expect(page.getByRole("link", { name: /Untitled/ })).toBeVisible();

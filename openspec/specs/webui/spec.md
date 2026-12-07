@@ -403,6 +403,19 @@ Enter SHALL submit nonempty composer text, Shift+Enter SHALL insert a newline, a
 - **WHEN** a user pastes and submits multi-line text and the server accepts the message or command
 - **THEN** the input is cleared and the textarea returns to its one-line resting height
 
+### Requirement: Keep the chat composer ready for typing
+While an active turn disables the composer, the composer SHALL regain keyboard focus when it becomes editable again, unless another control already holds focus, so the next typed character is accepted.
+
+#### Scenario: Resume typing after a turn
+- **WHEN** an active turn ends and the composer becomes editable with no other control holding focus
+- **THEN** focus moves to the composer
+- **AND** the first typed character appears in the composer
+
+#### Scenario: Keep focus on another control
+- **WHEN** a turn ends while the user has focused another control
+- **THEN** focus stays on that control
+- **AND** the composer does not take focus from it
+
 ### Requirement: Show streamed turn progress
 The UI SHALL build a draft from ordered text and reasoning deltas, tool calls and results. The draft
 SHALL distinguish model output by the author's `kind` and `id` together with the step. Each

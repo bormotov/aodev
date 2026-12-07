@@ -1,4 +1,4 @@
-import { type ReactNode, type Ref, useEffect, useRef } from "react";
+import { type ReactNode, type Ref, useLayoutEffect, useRef } from "react";
 import { text as ui } from "../strings";
 
 export interface Breadcrumb {
@@ -14,9 +14,11 @@ export interface Breadcrumb {
  * (for example the chat composer). The footer is omitted entirely when absent,
  * so non-chat pages collapse it.
  *
- * Focus moves to the first `[data-autofocus]` element, or the page title. Set
- * `focusKey` when the same page component stays mounted while its destination
- * changes.
+ * Focus moves to the first `[data-autofocus]` element, or the page title. It is
+ * applied in a layout effect during the commit, before the destination is
+ * painted, so a keystroke typed as the page appears reaches the focused control.
+ * Set `focusKey` when the same page component stays mounted while its
+ * destination changes.
  */
 export function Page({
   title,
@@ -42,7 +44,7 @@ export function Page({
   const root = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Moving focus is the purpose of a focusKey change.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const target = root.current?.querySelector<HTMLElement>("[data-autofocus]");
     (target ?? titleRef.current)?.focus();
   }, [focusKey]);

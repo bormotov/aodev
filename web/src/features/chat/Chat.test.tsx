@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -103,6 +104,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  document.body.removeAttribute("tabindex");
   vi.restoreAllMocks();
 });
 
@@ -1761,6 +1763,92 @@ it("deletes the session through the header overflow confirmation", async () => {
   expect(
     mocks.del.mock.calls.some(([path]) => path === "/sessions/{session_id}"),
   ).toBe(true);
+});
+
+it("restores composer focus when a turn re-enables it", async () => {
+  let onFrame: ((frame: { id: string; data: string }) => boolean) | undefined;
+  mocks.post.mockResolvedValue({
+    data: { id: "t1", user_message_id: "u1" },
+    response: { ok: true },
+  });
+  mocks.stream.mockImplementation(
+    async (options: {
+      onFrame: (frame: { id: string; data: string }) => boolean;
+    }) => {
+      onFrame = options.onFrame;
+    },
+  );
+  renderChat();
+  await screen.findByText("Second page");
+  const composer = screen.getByLabelText("Message") as HTMLTextAreaElement;
+  expect(document.activeElement).toBe(composer);
+  fireEvent.change(composer, { target: { value: "hello" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+  await waitFor(() => expect(composer).toBeDisabled());
+  await waitFor(() => expect(onFrame).toBeDefined());
+  // A disabled control drops keyboard focus to the document body in browsers;
+  // jsdom keeps it, so move focus there explicitly.
+  document.body.tabIndex = -1;
+  document.body.focus();
+  expect(document.activeElement).toBe(document.body);
+  await act(async () => {
+    onFrame?.({
+      id: "1",
+      data: JSON.stringify({
+        type: "turn.finished",
+        turn: {
+          id: "t1",
+          session_id: "s1",
+          status: "finished",
+          started_at: "2026-01-01T00:00:00Z",
+        },
+      }),
+    });
+  });
+  await waitFor(() => expect(composer).toBeEnabled());
+  expect(document.activeElement).toBe(composer);
+});
+
+it("does not steal focus when a turn ends with another control focused", async () => {
+  let onFrame: ((frame: { id: string; data: string }) => boolean) | undefined;
+  mocks.post.mockResolvedValue({
+    data: { id: "t1", user_message_id: "u1" },
+    response: { ok: true },
+  });
+  mocks.stream.mockImplementation(
+    async (options: {
+      onFrame: (frame: { id: string; data: string }) => boolean;
+    }) => {
+      onFrame = options.onFrame;
+    },
+  );
+  renderChat();
+  await screen.findByText("Second page");
+  const composer = screen.getByLabelText("Message") as HTMLTextAreaElement;
+  fireEvent.change(composer, { target: { value: "hello" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+  await waitFor(() => expect(composer).toBeDisabled());
+  await waitFor(() => expect(onFrame).toBeDefined());
+  document.body.tabIndex = -1;
+  document.body.focus();
+  const other = screen.getByRole("button", { name: /More actions/ });
+  other.focus();
+  await act(async () => {
+    onFrame?.({
+      id: "1",
+      data: JSON.stringify({
+        type: "turn.finished",
+        turn: {
+          id: "t1",
+          session_id: "s1",
+          status: "finished",
+          started_at: "2026-01-01T00:00:00Z",
+        },
+      }),
+    });
+  });
+  await waitFor(() => expect(composer).toBeEnabled());
+  expect(document.activeElement).toBe(other);
 });
 
 it("applies the backend override once and clears it after acceptance", async () => {

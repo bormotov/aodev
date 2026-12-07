@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Page } from "./Page";
 
@@ -56,6 +57,27 @@ it("prefers a marked autofocus target such as a composer", () => {
     </Page>,
   );
   expect(document.activeElement).toBe(screen.getByLabelText("Message"));
+});
+
+it("focuses the marked target during the commit, before passive effects", () => {
+  let focusedDuringCommit: Element | null = null;
+  // A parent's layout effect runs after its child's, so this probe observes the
+  // active element after Page has applied focus but before passive effects run.
+  function CommitProbe() {
+    useLayoutEffect(() => {
+      focusedDuringCommit = document.activeElement;
+    });
+    return (
+      <Page
+        title="Conversation"
+        footer={<textarea aria-label="Commit composer" data-autofocus />}
+      >
+        Transcript
+      </Page>
+    );
+  }
+  render(<CommitProbe />);
+  expect(focusedDuringCommit).toBe(screen.getByLabelText("Commit composer"));
 });
 
 it("moves focus to the new title on a page transition", () => {

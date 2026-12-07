@@ -906,6 +906,7 @@ export function Chat({
   const [problem, setProblem] = useState<Problem>();
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
+  const composerEnabled = !turnId && !sending;
   const contentRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const dividerRef = useRef<HTMLDivElement>(null);
@@ -1379,6 +1380,18 @@ export function Chat({
     element.style.height = "auto";
     element.style.height = `${element.scrollHeight}px`;
   }, [input]);
+  // A disabled textarea drops keyboard focus, so a typed next prompt would be
+  // lost. Return focus when a turn re-enables the composer, unless the user has
+  // moved to another control in the meantime.
+  const wasComposerEnabled = useRef(composerEnabled);
+  useEffect(() => {
+    const wasEnabled = wasComposerEnabled.current;
+    wasComposerEnabled.current = composerEnabled;
+    if (!composerEnabled || wasEnabled) return;
+    const active = document.activeElement;
+    if (active === document.body || active === composerRef.current)
+      composerRef.current?.focus();
+  }, [composerEnabled]);
   if (sessionNotFound) {
     return (
       <Page title={ui.sessionNotFound} focusKey={sessionId}>
@@ -1554,7 +1567,7 @@ export function Chat({
               data-autofocus
               aria-label={ui.message}
               value={input}
-              disabled={!!turnId || sending}
+              disabled={!composerEnabled}
               onChange={(e) => {
                 commandPicker.onEdit();
                 setInput(e.target.value);
