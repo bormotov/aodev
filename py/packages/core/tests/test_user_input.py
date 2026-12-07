@@ -261,6 +261,19 @@ def test_display_content_stays_literal() -> None:
 
 def test_ask_user_tool_schema_advertises_structured_questions() -> None:
     assert ASK_USER_TOOL_SPEC.name == ASK_USER_TOOL_NAME == "ask_user"
+    description = ASK_USER_TOOL_SPEC.description
+    assert "materially affect scope" in description
+    assert "externally observable behavior" in description
+    assert "compatibility, or acceptance criteria" in description
+    assert "you must ask through this tool before continuing" in description
+    assert "waiting for the user's response is a normal and expected part of the workflow" in (
+        description
+    )
+    assert "not an error" in description
+    assert "Do not make material decisions on the user's behalf and do not guess." in description
+    assert "For minor details you may make reasonable assumptions (record them)" in description
+    assert "single- or multiple-choice" in description
+    assert "free text" in description
     parameters = ASK_USER_TOOL_SPEC.parameters
     assert parameters["required"] == ["questions"]
     assert parameters["additionalProperties"] is False

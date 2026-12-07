@@ -269,10 +269,16 @@ class UserInputCheckpoint:
 ASK_USER_TOOL_SPEC = ToolSpec(
     name=ASK_USER_TOOL_NAME,
     description=(
-        "Ask the user one or more structured questions and wait for the answers "
-        "before continuing. Use when you need a decision or missing information "
-        "to proceed. Each question is single- or multiple-choice with short "
-        "option labels; the user may also answer any question in free text."
+        "Use this tool whenever you need a decision from the user or missing "
+        "information to proceed. If uncertainty could materially affect scope, "
+        "externally observable behavior, compatibility, or acceptance criteria, "
+        "you must ask through this tool before continuing. Pausing execution "
+        "and waiting for the user's response is a normal and expected part of "
+        "the workflow, not an error. Do not make material decisions on the "
+        "user's behalf and do not guess. For minor details you may make "
+        "reasonable assumptions (record them); for anything material — ask. "
+        "Each question is single- or multiple-choice with short option labels, "
+        "and the user may also answer any question in free text."
     ),
     parameters={
         "type": "object",
