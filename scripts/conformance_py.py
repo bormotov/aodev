@@ -451,6 +451,10 @@ def _serve_authenticated() -> None:
         data_dir = temporary_data.name
     else:
         Path(data_dir).mkdir(parents=True, exist_ok=True)
+    workspace_root = None
+    if os.environ.get("AODEV_E2E_PROJECTS") == "1":
+        workspace_root = Path(data_dir) / "workspace"
+        workspace_root.mkdir(exist_ok=True)
     commands_data_dir = None
     if os.environ.get("AODEV_E2E_COMMANDS") == "1":
         commands_data_dir = Path(data_dir)
@@ -562,6 +566,7 @@ def _serve_authenticated() -> None:
             store, IntegrationCredentials(Path(data_dir) / "conformance.db.integration-key")
         ),
         change_plan_settings=change_plan_settings,
+        workspace_root=workspace_root,
         memory_obj=memory,
         memory_tools_enabled=False,
         system_information_enabled=False,

@@ -14,6 +14,19 @@ Cross-origin API use requires the server to permit the UI origin through CORS.
 Assistant reasoning is collapsed by default; available backend, model and token usage are shown
 with the response. Unknown future content parts are ignored by the renderer.
 
+## Project boards
+
+On a server with project board support, open **Projects**, edit a project,
+select **Enable Kanban board** and save. **Open board** shows Backlog,
+In progress and Done. Use **New card** to add work, **Take** to move it into
+progress and **Finish** to mark it done. The original taker stays visible.
+Use **Rename** in a column to change its label.
+
+Select a card title to open it directly, or use **Copy link** to share its
+address with someone who can access the project. To pause access, clear
+**Enable Kanban board** in project settings and save. Re-enabling restores
+the same columns, cards and links.
+
 # Local launcher
 
 Install the pinned Node version and pnpm, then run `uv sync` from the repository root.

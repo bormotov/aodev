@@ -34,6 +34,10 @@
       "minLength": 1,
       "pattern": "\\S",
       "description": "Relative to the owning workspace. Null means the project has no directory."
+    },
+    "board_enabled": {
+      "type": "boolean",
+      "description": "Present when project-kanban-board is advertised. New projects start disabled."
     }
   },
   "additionalProperties": false

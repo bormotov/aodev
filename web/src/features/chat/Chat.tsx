@@ -8,6 +8,7 @@ import {
   Copy,
   FileText,
   Lightbulb,
+  SquareKanban,
   Wrench,
 } from "lucide-react";
 import {
@@ -25,6 +26,7 @@ import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { streamTurn } from "../../api/stream";
 import { Page } from "../../app/Page";
+import { routeHref } from "../../app/routes";
 import { MarkdownText } from "../../components/MarkdownText";
 import { ConfirmDialog, Menu } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
@@ -38,7 +40,7 @@ import {
 } from "../changePlans/queries";
 import { SessionChangePlans } from "../changePlans/SessionChangePlans";
 import type { ConnectionInfo } from "../connection/Connection";
-import { useProject } from "../projects/useProjects";
+import { supportsProjectBoard, useProject } from "../projects/useProjects";
 import {
   formatLastActivity,
   formatMessageCount,
@@ -1244,7 +1246,6 @@ export function Chat({
   const hasPendingChangePlan =
     supportsChangePlanReview(connection) &&
     pendingChangePlans.data?.some((plan) => plan.session_id === sessionId);
-  const backendId = sessionData?.agent?.backend_id;
   const agentParticipant = sessionData?.participants?.find(
     (participant) =>
       participant.kind === "agent" && participant.id === sessionData.agent_id,
@@ -1389,21 +1390,32 @@ export function Chat({
   }
   const headerActions = (
     <div className="page-actions">
-      {backendId && (
-        <span className="chip" title={`${ui.backend}: ${backendId}`}>
-          {ui.backend} {backendId}
-        </span>
-      )}
       {agentLabel && (
         <span className="chip agent-chip" title={`${ui.agent}: ${agentLabel}`}>
-          {ui.agent} {agentLabel}
+          {agentLabel}
         </span>
       )}
       {sessionData?.project_id &&
         (project.data ? (
-          <span className="chip" title={`${ui.project}: ${project.data.name}`}>
-            {ui.project} {project.data.name}
-          </span>
+          <>
+            <span className="chip" title={ui.project}>
+              {project.data.name}
+            </span>
+            {supportsProjectBoard(connection) && project.data.board_enabled && (
+              <a
+                className="chip project-board-link"
+                href={routeHref({
+                  name: "project-board",
+                  workspaceId: project.data.workspace_id,
+                  projectId: project.data.id,
+                })}
+                title={ui.openNamedProjectBoard(project.data.name)}
+                aria-label={ui.openNamedProjectBoard(project.data.name)}
+              >
+                <SquareKanban size={14} aria-hidden="true" />
+              </a>
+            )}
+          </>
         ) : project.isError ? (
           <output className="chip">{ui.projectUnavailable}</output>
         ) : null)}

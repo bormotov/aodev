@@ -17,6 +17,10 @@ The launcher builds the UI, starts the API and opens a login link. Create a
 session and send a message. Use `just up --no-open` to open the printed link
 manually. See the [WebUI guide](web/README.md) for launcher and login options.
 
+Regular servers with a configured workspace support durable, opt-in project
+boards. The HTTP workflow and project-bound agent tools are documented in
+the [API conventions](api/CONVENTIONS.md#project-boards).
+
 ## Understand an existing behavior
 
 Start with a concrete example, such as the server information endpoint:

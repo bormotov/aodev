@@ -37,6 +37,7 @@ export default defineConfig({
       // The authorized deterministic proposer the change-plan review spec needs.
       AODEV_E2E_CHANGE_PLANS: "1",
       AODEV_E2E_COMMANDS: "1",
+      AODEV_E2E_PROJECTS: "1",
     },
   },
 });

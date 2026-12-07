@@ -917,6 +917,14 @@ a {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.project-board-link {
+  padding: 0.05rem 0.3rem;
+  text-decoration: none;
+}
+.project-board-link:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+}
 .page-content {
   flex: 1;
   min-height: 0;
@@ -1922,10 +1930,118 @@ details[open] > .transcript-disclosure .transcript-chevron {
   display: grid;
   gap: 0.25rem;
 }
+.project-form .project-board-switch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
 .project-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+.board-columns {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+.board-column {
+  min-width: 0;
+  padding: var(--space-3);
+  background: var(--panel-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+}
+.board-column-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+.board-column h2,
+.board-card h3,
+.board-form h2 {
+  margin: 0;
+  font-size: var(--text-ui);
+  font-weight: var(--weight-title);
+}
+.board-cards {
+  display: grid;
+  gap: var(--space-2);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.board-card,
+.board-create-form {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+}
+.board-card {
+  display: grid;
+  gap: var(--space-2);
+}
+.board-card-detail {
+  max-width: 40rem;
+  overflow-wrap: anywhere;
+}
+.board-card p,
+.board-column-empty {
+  margin: 0;
+}
+.board-card-description {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.board-card-taker,
+.board-card-column,
+.board-link-copied,
+.board-column-empty {
+  color: var(--muted);
+  font-size: var(--text-secondary);
+}
+.board-form,
+.board-form label {
+  display: grid;
+  gap: var(--space-2);
+}
+.board-form {
+  margin-bottom: var(--space-3);
+}
+.board-form input,
+.board-form textarea {
+  min-width: 0;
+  width: 100%;
+}
+.board-form textarea {
+  resize: vertical;
+}
+.board-create-form {
+  max-width: 32rem;
+}
+.board-link-copied {
+  align-self: center;
+}
+.board-manual-link {
+  display: grid;
+  flex: 1 0 100%;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.board-manual-link input {
+  min-width: 0;
+  width: 100%;
+}
+@media (max-width: 64rem) {
+  .board-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .skill-list {
   list-style: none;

@@ -72,6 +72,11 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `user_input_not_pending` | 409 | Structured input request was already answered, dismissed or cancelled |
 | `change_plan_not_found` | 404 | Change plan is unknown or unavailable to the reviewer |
 | `change_plan_not_pending` | 409 | A plan decision is incompatible with its current state |
+| `project_board_unavailable` | 404 | The selected project's board is disabled |
+| `project_board_column_not_found` | 404 | The column is absent from the selected board |
+| `project_board_card_not_found` | 404 | The card is absent from the selected board |
+| `project_board_creation_conflict` | 409 | The creation identifier was used with different input |
+| `project_board_move_conflict` | 409 | The action is unavailable in the card's current column |
 | `events_expired` | 410 | Requested event stream events are no longer retained |
 | `invalid_host` | 400 | `Host` header not accepted on this bind |
 | `internal_error` | 500 | Unexpected server failure |
@@ -84,6 +89,39 @@ of the turn (carried by `turn.failed`).
 The contract declares an HTTP bearer scheme. Whether a deployment requires a
 token is a deployment matter; the contract does not describe cross-origin rules
 or bind addresses.
+
+## Project boards
+
+Check `GET /v1/info` for `project-kanban-board` and use the returned
+`active_workspace_id`. Project boards start disabled, including on projects
+with no directory. Send `{"board_enabled":true}` with
+`Content-Type: application/merge-patch+json` to
+`PATCH /v1/workspaces/{workspace_id}/projects/{project_id}` to enable a board.
+Set the switch to false to suspend board access while keeping its contents.
+Use the deployment's normal project authentication for all requests.
+
+| Method | Suffix under the project URL | Use |
+|--------|------------------------------|-----|
+| GET | `/board` | Read the ordered columns, cards and allowed transitions |
+| PATCH | `/board/columns/{column_id}` | Rename a column with a merge patch such as `{"label":"Building"}` |
+| POST | `/board/cards` | Add a card with `creation_id`, `title` and optional `description` |
+| GET | `/board/cards/{card_id}` | Read a card by its stable ID |
+| POST | `/board/cards/{card_id}/take` | Move a backlog card into progress and record the caller |
+| POST | `/board/cards/{card_id}/finish` | Move an in-progress card to Done and retain the taker |
+
+A matching creation retry returns `201`, the same `Location` and the card's
+current state. Use a new creation identifier for each intended card, including
+cards with the same title. Column IDs, transitions and card references survive
+renames. Any participant with access to the project can finish a card.
+
+Tool-capable agent turns on an enabled board use the stored session project.
+This also applies when `aodev run` or `aodev chat` continues a project session.
+Use `project_board_inspect` to get the current column labels, card IDs and
+transitions. Use `project_board_add` with a creation identifier and title,
+then `project_board_take` or `project_board_finish` with a card ID as the
+workflow allows. The taker on an agent tool call is the active agent. Eligible
+turns with the bundled Skills can load `working-with-project-board` and the
+individual add, take and finish guides through `load_skill`.
 
 ## Session and Turn Lifecycle
 

@@ -11,22 +11,32 @@ export function ProjectForm({
   api,
   workspaceId,
   project,
+  boardSupported,
   onCancel,
   onSaved,
 }: {
   api: ReturnType<typeof createApi>;
   workspaceId: string;
   project: Project | null;
+  boardSupported: boolean;
   onCancel: () => void;
   onSaved: (project: Project) => Promise<void>;
 }) {
   const [name, setName] = useState(project?.name ?? "");
   const [directory, setDirectory] = useState(project?.directory ?? "");
+  const [boardEnabled, setBoardEnabled] = useState(
+    project?.board_enabled === true,
+  );
   const nameInput = useRef<HTMLInputElement>(null);
   useEffect(() => nameInput.current?.focus(), []);
   const submittedName = name.trim();
   const submittedDirectory = directory.trim() ? directory : null;
+  const boardChanged =
+    !!project &&
+    boardSupported &&
+    boardEnabled !== (project.board_enabled === true);
   const changed =
+    boardChanged ||
     !project ||
     submittedName !== project.name ||
     submittedDirectory !== project.directory;
@@ -37,6 +47,7 @@ export function ProjectForm({
       if (project && submittedName !== project.name) patch.name = submittedName;
       if (project && submittedDirectory !== project.directory)
         patch.directory = submittedDirectory;
+      if (boardChanged) patch.board_enabled = boardEnabled;
       const result = project
         ? await api.PATCH("/workspaces/{workspace_id}/projects/{project_id}", {
             params: { path: { ...path, project_id: project.id } },
@@ -93,6 +104,17 @@ export function ProjectForm({
             disabled={save.isPending}
           />
         </label>
+        {project && boardSupported && (
+          <label className="project-board-switch">
+            <input
+              type="checkbox"
+              checked={boardEnabled}
+              onChange={(event) => setBoardEnabled(event.target.checked)}
+              disabled={save.isPending}
+            />
+            {ui.projectBoardEnabled}
+          </label>
+        )}
         <div className="project-actions">
           <Button
             type="submit"

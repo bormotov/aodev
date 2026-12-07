@@ -713,3 +713,82 @@ it.each([
   ).toBeTruthy();
   expect(screen.queryByText("reviewer-42")).toBeNull();
 });
+
+it.each([
+  false,
+  true,
+])("loads a bookmarked project card by decoded IDs (missing: %s)", async (missing) => {
+  const workspaceId = "board-workspace";
+  const projectId = missing ? "missing-card-project" : "card-project";
+  const cardId = "card-1";
+  const card = {
+    id: cardId,
+    column_id: "doing",
+    title: "Release notes",
+    description: "For Friday",
+    taker: null,
+  };
+  const response = { status: 200 };
+  mocks.workspaceId = workspaceId;
+  mocks.capabilities = ["projects", "project-kanban-board"];
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path.endsWith("/board/cards/{card_id}")) {
+      return missing ? { response: { status: 404 } } : { response, data: card };
+    }
+    if (path.endsWith("/board")) {
+      return {
+        response,
+        data: {
+          project_id: projectId,
+          cards: missing ? [] : [card],
+          columns: [{ id: "doing", label: "Review" }],
+          transitions: [
+            {
+              source_column_id: "doing",
+              action: "finish",
+              destination_column_id: "done",
+            },
+          ],
+        },
+      };
+    }
+    return {
+      response,
+      data: { id: projectId, name: "Release", board_enabled: true },
+    };
+  });
+  window.history.replaceState(
+    null,
+    "",
+    `/#/projects/board%2Dworkspace/${projectId}/board/cards/card%2D1`,
+  );
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  if (missing) {
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Project card unavailable.",
+    );
+    expect(screen.queryByText("Release notes")).toBeNull();
+  } else {
+    expect(
+      await screen.findByRole("heading", { name: "Release notes" }),
+    ).toBeTruthy();
+    expect(screen.getByText("Review")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Finish" })).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "Release board" }).getAttribute("href"),
+    ).toBe("#/projects/board-workspace/card-project/board");
+  }
+  expect(mocks.get).toHaveBeenCalledWith(
+    "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}",
+    expect.objectContaining({
+      params: {
+        path: {
+          workspace_id: workspaceId,
+          project_id: projectId,
+          card_id: cardId,
+        },
+      },
+    }),
+  );
+});

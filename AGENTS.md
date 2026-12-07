@@ -334,6 +334,11 @@ Rules for changing the API contract:
   counts of empty text and reasoning chunks and available token counts per affected completion.
   Session deletion removes its diagnostics. To roll back, stop the service and restore the verified
   `<database>.bak-23` with matching version 23 code. The restore discards later session writes.
+- Session schema version 25 adds project-owned Kanban boards, including for directoryless projects.
+  New and upgraded projects start disabled. Disabling preserves columns and cards, and successful
+  project deletion removes the board. To roll back, stop the service and restore the verified
+  `<database>.bak-24` with version 24 code, or the backup and code for the original version when
+  upgrading from an older schema. The restore discards later session, project and board writes.
 - Workspace tools: with a valid `[workspace] root`, tool-capable regular turns receive `pwd` plus
   `cd`, `ls`, `grep`, `read`, and `cat`. Each turn starts in its stored project's available directory
   when it resolves inside the configured tool root, otherwise at the root. Relative paths resolve
@@ -625,6 +630,10 @@ Rules for changing the API contract:
   `/v1/workspaces/{workspace_id}/projects` manage records in the active workspace. Project
   directories are nullable and workspace-relative on the wire. Names are trimmed and compared
   case-sensitively within the workspace. Projects with sessions cannot be deleted.
+- Project boards: servers with active workspace project routes and durable board storage advertise
+  `project-kanban-board`. The project PATCH updates `board_enabled` atomically with project edits.
+  Tool-capable project turns use the stored session project and recheck board access on every board
+  tool call. The bundled board Skills are offered on demand when their tools are available.
 
 - Project Skill compatibility: SQLite schema version 13 adds one optional unique legacy catalog
   scope alias to each project. Existing projects have no alias until a matching configured project
@@ -712,7 +721,7 @@ Product code never imports `devtools` or `xtask`.
   `web-lint`, `web-e2e` and `web-shots` are the web workflow entry points.
 - `just web-shots` writes deterministic review screenshots (conversation, chat commands, empty chat, System with
   its configuration snapshot, the Backends list, a selected backend, the Integrations catalog and a
-  selected integration, narrow viewport, Skills management, Agent selection and current attached
+  selected integration, narrow viewport, project boards, Skills management, Agent selection and current attached
   Skill bodies across blue, brown and sand palettes in both themes) to the
   git-ignored `web/screenshots/`. It serves
   the built UI over fixed API fixtures with a fixed browser clock, locale and time zone so the

@@ -12,6 +12,7 @@ import {
   type Route,
   replaceRoute,
   resolveRoute,
+  routeHref,
 } from "./app/routes";
 import { Shell } from "./app/Shell";
 import { Agents } from "./features/agents/Agents";
@@ -31,6 +32,7 @@ import {
   consumeLoginFragment,
   useRequestStatus,
 } from "./features/connection/Connection";
+import { ProjectBoard } from "./features/projects/ProjectBoard";
 import { Projects } from "./features/projects/Projects";
 import { projectWorkspaceId } from "./features/projects/useProjects";
 import { NewChat } from "./features/sessions/NewChat";
@@ -255,6 +257,19 @@ export function App() {
       );
       break;
     }
+    case "project-board":
+    case "project-card":
+      content = (
+        <ProjectBoard
+          key={JSON.stringify([connection.baseUrl, routeHref(route)])}
+          connection={connection}
+          onUnauthorized={unauthorized}
+          workspaceId={route.workspaceId}
+          projectId={route.projectId}
+          cardId={route.name === "project-card" ? route.cardId : undefined}
+        />
+      );
+      break;
     case "change-plans":
     case "change-plan":
       content = !changePlanReviewAvailable ? (

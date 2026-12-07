@@ -38,8 +38,9 @@ from aodev_core.tools import ToolRegistry as CoreToolRegistry
 
 from aodev_server.config import LoadedBackends
 from aodev_server.integrations import IntegrationService
+from aodev_server.kanban_tools import BOARD_GUIDES
 from aodev_server.skill_discovery import discover_built_in_skills, resolve_effective_agent
-from aodev_server.tools import EchoTool
+from aodev_server.tools import CombinedToolRegistry, EchoTool
 from aodev_server.workspace import (
     CatTool,
     CdTool,
@@ -223,6 +224,7 @@ async def resolve_turn_capabilities(
     memory_tools_service: MemoryService | None = None,
     ask_user_eligible: bool = False,
     system_information_eligible: bool = False,
+    board_tools: tuple[Tool, ...] = (),
 ) -> tuple[AgentConfig, ToolRegistry]:
     built_in_skills = discover_built_in_skills(built_in_roots)
     agent = resolve_effective_agent(agent, context, built_in_skills=built_in_skills)
@@ -237,6 +239,14 @@ async def resolve_turn_capabilities(
     )
     if system_information_eligible and mode is not ToolMode.none:
         automatic_guides += tuple((name, True) for name in SYSTEM_GUIDE_SKILL_NAMES)
+    if board_tools and mode is not ToolMode.none:
+        tools = CombinedToolRegistry(tools, board_tools)
+        board_tool_names = {tool.spec.name for tool in board_tools}
+        ceiling = agent.capability_ceiling
+        automatic_guides += tuple(
+            (name, tool_name in board_tool_names and (ceiling is None or tool_name in ceiling))
+            for name, tool_name in BOARD_GUIDES.items()
+        )
     for name, eligible in automatic_guides:
         if not eligible or any(skill.name.strip() == name for skill in agent.skills):
             continue

@@ -1,0 +1,44 @@
+{
+  "project_id": "project-1",
+  "columns": [
+    {
+      "id": "col-backlog",
+      "role": "backlog",
+      "label": "Backlog"
+    },
+    {
+      "id": "col-in-progress",
+      "role": "in_progress",
+      "label": "Building"
+    },
+    {
+      "id": "col-done",
+      "role": "done",
+      "label": "Done"
+    }
+  ],
+  "transitions": [
+    {
+      "source_column_id": "col-backlog",
+      "action": "take",
+      "destination_column_id": "col-in-progress"
+    },
+    {
+      "source_column_id": "col-in-progress",
+      "action": "finish",
+      "destination_column_id": "col-done"
+    }
+  ],
+  "cards": [
+    {
+      "id": "card-1",
+      "column_id": "col-in-progress",
+      "title": "Draft notes",
+      "description": null,
+      "taker": {
+        "kind": "agent",
+        "id": "agent-1"
+      }
+    }
+  ]
+}

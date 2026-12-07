@@ -206,7 +206,7 @@ async def test_v12_preserves_existing_sessions_and_backs_up_v11(
         await old.aclose()
 
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == 24
+    assert await upgraded.schema_version() == 25
     session = await upgraded.get(session_id)
     assert (session.project_id, session.agent_id, session.title) == (None, agent.id, "Original")
     assert session.agent == agent.snapshot()

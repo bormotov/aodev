@@ -715,6 +715,7 @@ class Project:
     name: str
     directory: str | None = None
     legacy_scope_id: str | None = None
+    board_enabled: bool = False
 
     def __post_init__(self) -> None:
         for field_name in ("id", "workspace_id", "name"):
@@ -727,6 +728,8 @@ class Project:
             raise ValueError("project directory must be nonblank text")
         if self.legacy_scope_id is not None and not self.legacy_scope_id.strip():
             raise ValueError("legacy project scope must be nonblank text")
+        if not isinstance(self.board_enabled, bool):
+            raise ValueError("project board switch must be boolean")
 
     def require_workspace(self, workspace_id: str | None) -> None:
         if self.workspace_id != workspace_id:

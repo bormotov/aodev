@@ -21,6 +21,7 @@ from aodev_server.composition import (
     resolve_turn_capabilities,
 )
 from aodev_server.integrations import configured_integrations
+from aodev_server.kanban_tools import board_tools_for_turn
 from aodev_server.projects import (
     project_workspace_roots,
     resolve_project_workspace_roots,
@@ -124,6 +125,9 @@ async def build_graph(
         integrations,
         built_in_roots,
         memory_tools_service=services.memory,
+        board_tools=await board_tools_for_turn(
+            store, session, backend.capabilities.tool_mode, agent.id
+        ),
     )
     loop = build_loop(
         services,

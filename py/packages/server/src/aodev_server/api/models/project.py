@@ -33,3 +33,9 @@ class Project(BaseModel):
         min_length=1,
         pattern="\\S",
     )
+    board_enabled: bool | None = Field(
+        None,
+        description=(
+            "Present when project-kanban-board is advertised. New projects start disabled."
+        ),
+    )

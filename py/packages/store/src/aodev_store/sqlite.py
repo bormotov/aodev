@@ -84,6 +84,20 @@ from aodev_core.errors import (
     StorageError,
 )
 from aodev_core.integrations import IntegrationSettings
+from aodev_core.kanban import (
+    DEFAULT_COLUMNS,
+    BoardAction,
+    BoardCard,
+    BoardCardNotFound,
+    BoardColumn,
+    BoardColumnNotFound,
+    BoardCreationConflict,
+    BoardTaker,
+    BoardUnavailable,
+    ColumnRole,
+    ProjectBoard,
+    board_destination,
+)
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.skill_refs import SkillAttachment, SkillRef
@@ -119,8 +133,14 @@ COMPACTION_SCHEMA_VERSION = 21
 COMMAND_INVOCATION_SCHEMA_VERSION = 22
 COMMAND_DISPLAY_SCHEMA_VERSION = 23
 COMPLETION_DIAGNOSTIC_SCHEMA_VERSION = 24
-SCHEMA_VERSION = COMPLETION_DIAGNOSTIC_SCHEMA_VERSION
+KANBAN_SCHEMA_VERSION = 25
+SCHEMA_VERSION = KANBAN_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
+_BOARD_CARD_SELECT = """
+    SELECT id, column_id, title, description, taker_kind, taker_id
+    FROM project_board_cards
+    WHERE project_id = ?
+"""
 _COMMAND_PROVENANCE = """
     (SELECT json_object('invocation_id', invocation.id, 'name', invocation.name,
                         'source', invocation.source, 'display', json(invocation.display_json))
@@ -136,7 +156,13 @@ _SESSION_FEED = """
     SELECT sequence, recorded_at, NULL, NULL, invocation_id, type
     FROM command_session_events WHERE session_id = ?
 """
-_PROJECT_SELECT = "SELECT id, workspace_id, name, directory, legacy_scope_id FROM projects "
+_PROJECT_FIELDS = "id, workspace_id, name, directory, legacy_scope_id"
+_PROJECT_SELECT = f"SELECT {_PROJECT_FIELDS} FROM projects "
+_PROJECT_BOARD_SELECT = f"""
+    SELECT {_PROJECT_FIELDS}, COALESCE(
+        (SELECT enabled FROM project_boards WHERE project_id = projects.id), 0
+    ) AS board_enabled FROM projects
+"""
 _CHANGE_PLAN_COMPLETE = """
     json_type(change_plans.payload_json, '$.items') = 'array'
     AND json_array_length(change_plans.payload_json, '$.items') > 0
@@ -597,6 +623,39 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             completion_tokens INTEGER,
             PRIMARY KEY (session_id, turn_id, step)
         );
+        """,
+    ),
+    (
+        KANBAN_SCHEMA_VERSION,
+        """
+        CREATE TABLE project_boards (
+            project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+        );
+        CREATE TABLE project_board_columns (
+            project_id TEXT NOT NULL REFERENCES project_boards(project_id) ON DELETE CASCADE,
+            id TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('backlog', 'in_progress', 'done')),
+            label TEXT NOT NULL,
+            PRIMARY KEY (project_id, id),
+            UNIQUE (project_id, role)
+        );
+        CREATE TABLE project_board_cards (
+            project_id TEXT NOT NULL,
+            id TEXT NOT NULL,
+            column_id TEXT NOT NULL,
+            creation_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT,
+            taker_kind TEXT,
+            taker_id TEXT,
+            PRIMARY KEY (project_id, id),
+            UNIQUE (project_id, creation_id),
+            FOREIGN KEY (project_id, column_id)
+                REFERENCES project_board_columns(project_id, id) ON DELETE CASCADE,
+            CHECK ((taker_kind IS NULL) = (taker_id IS NULL))
+        );
+        CREATE INDEX project_board_cards_column ON project_board_cards(project_id, column_id);
         """,
     ),
 )
@@ -2082,6 +2141,8 @@ class SqliteSessionStore:
             )
 
     async def create_project(self, project: Project) -> Project:
+        if project.board_enabled:
+            raise ValueError("new projects start with the board disabled")
         project = replace(project, name=project.name.strip())
         async with self._agent_transaction() as conn:
             await self._require_available_project_name(conn, project)
@@ -2113,22 +2174,214 @@ class SqliteSessionStore:
                     raise ProjectNameConflict(project.id)
 
     async def _require_project(
-        self, conn: aiosqlite.Connection, project_id: str, workspace_id: str | None = None
+        self,
+        conn: aiosqlite.Connection,
+        project_id: str,
+        workspace_id: str | None = None,
+        *,
+        include_board: bool = False,
     ) -> Project:
-        cursor = await conn.execute(_PROJECT_SELECT + "WHERE id = ?", (project_id,))
+        select = _PROJECT_BOARD_SELECT if include_board else _PROJECT_SELECT
+        cursor = await conn.execute(select + "WHERE id = ?", (project_id,))
         row = await cursor.fetchone()
         if row is None or (workspace_id is not None and row["workspace_id"] != workspace_id):
             raise ProjectNotFound(project_id)
-        return Project(**dict(row))
+        return self._row_to_project(row)
+
+    @staticmethod
+    def _row_to_project(row: aiosqlite.Row) -> Project:
+        fields = dict(row)
+        fields["board_enabled"] = bool(fields.get("board_enabled", False))
+        return Project(**fields)
 
     async def get_project(self, project_id: str, *, workspace_id: str | None = None) -> Project:
         async with self._connect() as conn:
-            return await self._require_project(conn, project_id, workspace_id)
+            return await self._require_project(conn, project_id, workspace_id, include_board=True)
+
+    async def is_board_enabled(self, workspace_id: str, project_id: str) -> bool:
+        return (await self.get_project(project_id, workspace_id=workspace_id)).board_enabled
+
+    async def set_board_enabled(self, workspace_id: str, project_id: str, enabled: bool) -> None:
+        async with self._agent_transaction() as conn:
+            await self._require_project(conn, project_id, workspace_id)
+            await self._set_board_enabled(conn, project_id, enabled)
+
+    async def _set_board_enabled(
+        self, conn: aiosqlite.Connection, project_id: str, enabled: bool
+    ) -> None:
+        if not enabled:
+            await conn.execute(
+                "UPDATE project_boards SET enabled = 0 WHERE project_id = ?", (project_id,)
+            )
+            return
+        cursor = await conn.execute(
+            "INSERT INTO project_boards (project_id, enabled) VALUES (?, 1) "
+            "ON CONFLICT(project_id) DO NOTHING",
+            (project_id,),
+        )
+        if cursor.rowcount:
+            await conn.executemany(
+                "INSERT INTO project_board_columns (project_id, id, role, label) "
+                "VALUES (?, ?, ?, ?)",
+                [(project_id, self._ids.new_id(), role, label) for role, label in DEFAULT_COLUMNS],
+            )
+        else:
+            await conn.execute(
+                "UPDATE project_boards SET enabled = 1 WHERE project_id = ?", (project_id,)
+            )
+
+    async def _require_enabled_board(
+        self, conn: aiosqlite.Connection, workspace_id: str, project_id: str
+    ) -> None:
+        project = await self._require_project(conn, project_id, workspace_id, include_board=True)
+        if not project.board_enabled:
+            raise BoardUnavailable("project board is disabled")
+
+    @staticmethod
+    def _row_to_board_card(row: aiosqlite.Row) -> BoardCard:
+        taker = None
+        if row["taker_kind"] is not None:
+            taker = Author(row["taker_kind"], row["taker_id"])
+        return BoardCard(row["id"], row["column_id"], row["title"], row["description"], taker)
+
+    @staticmethod
+    async def _board_columns(
+        conn: aiosqlite.Connection, project_id: str
+    ) -> dict[ColumnRole, BoardColumn]:
+        async with conn.execute(
+            "SELECT id, role, label FROM project_board_columns WHERE project_id = ?",
+            (project_id,),
+        ) as rows:
+            columns = {}
+            for row in await rows.fetchall():
+                role = ColumnRole(row["role"])
+                columns[role] = BoardColumn(row["id"], role, row["label"])
+            return columns
+
+    async def get_board(self, workspace_id: str, project_id: str) -> ProjectBoard:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            columns = await self._board_columns(conn, project_id)
+            async with conn.execute(_BOARD_CARD_SELECT + " ORDER BY id", (project_id,)) as rows:
+                cards = tuple(self._row_to_board_card(row) for row in await rows.fetchall())
+            return ProjectBoard(
+                project_id, tuple(columns[role] for role, _ in DEFAULT_COLUMNS), cards
+            )
+
+    async def rename_board_column(
+        self, workspace_id: str, project_id: str, column_id: str, label: str
+    ) -> BoardColumn:
+        async with self._agent_transaction() as conn:
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            columns = await self._board_columns(conn, project_id)
+            column = next((column for column in columns.values() if column.id == column_id), None)
+            if column is None:
+                raise BoardColumnNotFound("column does not belong to the project board")
+            renamed = replace(column, label=label)
+            await conn.execute(
+                "UPDATE project_board_columns SET label = ? WHERE project_id = ? AND id = ?",
+                (renamed.label, project_id, column_id),
+            )
+            return renamed
+
+    async def _require_board_card(
+        self, conn: aiosqlite.Connection, project_id: str, card_id: str
+    ) -> BoardCard:
+        async with conn.execute(_BOARD_CARD_SELECT + " AND id = ?", (project_id, card_id)) as rows:
+            row = await rows.fetchone()
+        if row is None:
+            raise BoardCardNotFound("card does not belong to the project board")
+        return self._row_to_board_card(row)
+
+    async def get_board_card(self, workspace_id: str, project_id: str, card_id: str) -> BoardCard:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            return await self._require_board_card(conn, project_id, card_id)
+
+    async def create_board_card(
+        self,
+        workspace_id: str,
+        project_id: str,
+        *,
+        creation_id: str,
+        title: str,
+        description: str | None = None,
+    ) -> BoardCard:
+        async with self._agent_transaction() as conn:
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            if not creation_id.strip():
+                raise ValueError("creation identifier must be nonblank")
+            async with conn.execute(
+                _BOARD_CARD_SELECT + " AND creation_id = ?", (project_id, creation_id)
+            ) as rows:
+                existing = await rows.fetchone()
+            if existing is not None:
+                card = self._row_to_board_card(existing)
+                if (card.title, card.description) != (title, description):
+                    raise BoardCreationConflict(
+                        "creation identifier already used with different input"
+                    )
+                return card
+            columns = await self._board_columns(conn, project_id)
+            card = BoardCard(self._ids.new_id(), columns[ColumnRole.BACKLOG].id, title, description)
+            await conn.execute(
+                """
+                INSERT INTO project_board_cards
+                    (project_id, id, column_id, creation_id, title, description)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (project_id, card.id, card.column_id, creation_id, card.title, card.description),
+            )
+            return card
+
+    async def take_board_card(
+        self, workspace_id: str, project_id: str, card_id: str, taker: BoardTaker
+    ) -> BoardCard:
+        return await self._move_board_card(
+            workspace_id, project_id, card_id, BoardAction.TAKE, taker
+        )
+
+    async def finish_board_card(
+        self, workspace_id: str, project_id: str, card_id: str
+    ) -> BoardCard:
+        return await self._move_board_card(workspace_id, project_id, card_id, BoardAction.FINISH)
+
+    async def _move_board_card(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        action: BoardAction,
+        taker: BoardTaker | None = None,
+    ) -> BoardCard:
+        async with self._agent_transaction() as conn:
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            card = await self._require_board_card(conn, project_id, card_id)
+            columns = await self._board_columns(conn, project_id)
+            source = next(column for column in columns.values() if column.id == card.column_id)
+            destination = columns[board_destination(source.role, action)]
+            updated = replace(card, column_id=destination.id, taker=taker or card.taker)
+            await conn.execute(
+                """
+                UPDATE project_board_cards SET column_id = ?, taker_kind = ?, taker_id = ?
+                WHERE project_id = ? AND id = ?
+                """,
+                (
+                    updated.column_id,
+                    updated.taker.kind if updated.taker else None,
+                    updated.taker.id if updated.taker else None,
+                    project_id,
+                    card_id,
+                ),
+            )
+            return updated
 
     async def list_projects(self) -> tuple[Project, ...]:
         async with self._connect() as conn:
-            cursor = await conn.execute(_PROJECT_SELECT + "ORDER BY id")
-            return tuple(Project(**dict(row)) for row in await cursor.fetchall())
+            cursor = await conn.execute(_PROJECT_BOARD_SELECT + "ORDER BY id")
+            return tuple(self._row_to_project(row) for row in await cursor.fetchall())
 
     async def list_projects_page(
         self, workspace_id: str, limit: int = 50, cursor: str | None = None
@@ -2138,12 +2391,12 @@ class SqliteSessionStore:
         after = cursor if cursor is not None else ""
         async with self._connect() as conn:
             result = await conn.execute(
-                _PROJECT_SELECT + "WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?",
+                _PROJECT_BOARD_SELECT + "WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?",
                 (workspace_id, after, limit + 1),
             )
             rows = await result.fetchall()
         return Page(
-            items=tuple(Project(**dict(row)) for row in rows[:limit]),
+            items=tuple(self._row_to_project(row) for row in rows[:limit]),
             cursor=rows[limit - 1]["id"] if len(rows) > limit else None,
         )
 
@@ -2151,10 +2404,19 @@ class SqliteSessionStore:
         self, workspace_id: str, project_id: str, update: Callable[[Project], Project]
     ) -> Project:
         async with self._agent_transaction() as conn:
-            current = await self._require_project(conn, project_id, workspace_id)
+            current = await self._require_project(
+                conn, project_id, workspace_id, include_board=True
+            )
             updated = update(current)
-            if updated != replace(current, name=updated.name, directory=updated.directory):
-                raise ValueError("a project edit can change only its name and directory")
+            if updated != replace(
+                current,
+                name=updated.name,
+                directory=updated.directory,
+                board_enabled=updated.board_enabled,
+            ):
+                raise ValueError(
+                    "a project edit can change only its name, directory and board switch"
+                )
             if updated.name != current.name:
                 updated = replace(updated, name=updated.name.strip())
                 if updated.name != current.name.strip():
@@ -2163,6 +2425,8 @@ class SqliteSessionStore:
                 "UPDATE projects SET name = ?, directory = ? WHERE id = ?",
                 (updated.name, updated.directory, project_id),
             )
+            if updated.board_enabled != current.board_enabled:
+                await self._set_board_enabled(conn, project_id, updated.board_enabled)
             return updated
 
     async def delete_project(self, workspace_id: str, project_id: str) -> None:
@@ -2177,7 +2441,7 @@ class SqliteSessionStore:
 
     async def bind_project_legacy_scope(self, project_id: str, scope_id: str) -> Project:
         async with self._agent_transaction() as conn:
-            project = await self._require_project(conn, project_id)
+            project = await self._require_project(conn, project_id, include_board=True)
             if project.legacy_scope_id not in (None, scope_id):
                 raise ProjectConflict(project.legacy_scope_id)
             try:

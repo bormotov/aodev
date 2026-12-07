@@ -36,14 +36,20 @@ function problem(status: number, code: string, title: string) {
   );
 }
 
-function setup(fetch: (request: Request) => Promise<Response>) {
+function setup(
+  fetch: (request: Request) => Promise<Response>,
+  capabilities = connection.capabilities,
+) {
   vi.stubGlobal("fetch", fetch);
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   render(
     <QueryClientProvider client={cache}>
-      <Projects connection={connection} onUnauthorized={vi.fn()} />
+      <Projects
+        connection={{ ...connection, capabilities }}
+        onUnauthorized={vi.fn()}
+      />
     </QueryClientProvider>,
   );
   return cache;
@@ -276,4 +282,69 @@ it("keeps a project with sessions and explains why deletion failed", async () =>
     "GET",
     "DELETE",
   ]);
+});
+
+it("keeps settings available and hides board options on older servers", async () => {
+  const fetch = vi.fn(async (_request: Request) =>
+    Response.json({
+      items: [{ ...research, board_enabled: true }],
+      next_cursor: null,
+    }),
+  );
+  setup(fetch);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Edit project “Research”" }),
+  );
+  expect(screen.getByRole("textbox", { name: "Project name" })).toBeEnabled();
+  expect(
+    screen.queryByRole("checkbox", { name: "Enable Kanban board" }),
+  ).toBeNull();
+  expect(screen.queryByRole("link", { name: /open board/i })).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("enables and disables a directoryless board through project settings", async () => {
+  let project = { ...design, board_enabled: false };
+  const patches: unknown[] = [];
+  const fetch = vi.fn(async (request: Request) => {
+    if (request.method === "GET") {
+      return Response.json({ items: [project], next_cursor: null });
+    }
+    expect(request.method).toBe("PATCH");
+    const patch = await request.json();
+    patches.push(patch);
+    project = { ...project, ...patch };
+    return Response.json(project);
+  });
+  setup(fetch, ["projects", "project-kanban-board"]);
+  const edit = await screen.findByRole("button", {
+    name: "Edit project “Design”",
+  });
+  expect(screen.queryByRole("link", { name: /open board/i })).toBeNull();
+  fireEvent.click(edit);
+  const enabled = screen.getByRole("checkbox", { name: "Enable Kanban board" });
+  expect(enabled).not.toBeChecked();
+  expect(screen.getByRole("textbox", { name: "Project name" })).toBeEnabled();
+  fireEvent.click(enabled);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  const link = await screen.findByRole("link", {
+    name: "Open board for “Design”",
+  });
+  expect(link).toHaveAttribute("href", "#/projects/workspace-a/p2/board");
+  await waitFor(() => expect(edit).toBeEnabled());
+  fireEvent.click(edit);
+  expect(
+    screen.getByRole("checkbox", { name: "Enable Kanban board" }),
+  ).toBeChecked();
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "Enable Kanban board" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(link).not.toBeInTheDocument());
+  expect(patches).toEqual([{ board_enabled: true }, { board_enabled: false }]);
+  expect(
+    fetch.mock.calls.every(
+      ([request]) => !new URL(request.url).pathname.endsWith("/board"),
+    ),
+  ).toBe(true);
 });

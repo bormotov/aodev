@@ -681,13 +681,68 @@ it("resolves a deep-linked session's current project name by stored project ID",
     return { data: { items: [], next_cursor: null } };
   });
   renderChat();
-  expect(await screen.findByText("Project Renamed project")).toBeTruthy();
+  const projectChip = await screen.findByText("Renamed project");
+  expect(projectChip.getAttribute("title")).toBe("Project");
+  expect(screen.queryByRole("link", { name: /Open board/ })).toBeNull();
   expect(mocks.get).toHaveBeenCalledWith(
     "/workspaces/{workspace_id}/projects/{project_id}",
     expect.objectContaining({
       params: { path: { workspace_id: "workspace-a", project_id: "p1" } },
     }),
   );
+  connection.capabilities = ["sessions"];
+  connection.active_workspace_id = null;
+});
+
+it("links to the project board from the header when the board is enabled", async () => {
+  connection.capabilities = ["sessions", "projects", "project-kanban-board"];
+  connection.active_workspace_id = "workspace-a";
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return { data: { id: "s1", title: "Chat", project_id: "p1" } };
+    if (path === "/workspaces/{workspace_id}/projects/{project_id}")
+      return {
+        data: {
+          id: "p1",
+          workspace_id: "workspace-a",
+          name: "Alpha",
+          directory: null,
+          board_enabled: true,
+        },
+      };
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    return { data: { items: [], next_cursor: null } };
+  });
+  renderChat();
+  const link = await screen.findByRole("link", { name: /Open board/ });
+  expect(link.getAttribute("href")).toBe("#/projects/workspace-a/p1/board");
+  expect(link.getAttribute("aria-label")).toContain("Alpha");
+  connection.capabilities = ["sessions"];
+  connection.active_workspace_id = null;
+});
+
+it("omits the project board link when the board is disabled", async () => {
+  connection.capabilities = ["sessions", "projects", "project-kanban-board"];
+  connection.active_workspace_id = "workspace-a";
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return { data: { id: "s1", title: "Chat", project_id: "p1" } };
+    if (path === "/workspaces/{workspace_id}/projects/{project_id}")
+      return {
+        data: {
+          id: "p1",
+          workspace_id: "workspace-a",
+          name: "Alpha",
+          directory: null,
+          board_enabled: false,
+        },
+      };
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    return { data: { items: [], next_cursor: null } };
+  });
+  renderChat();
+  expect(await screen.findByText("Alpha")).toBeTruthy();
+  expect(screen.queryByRole("link", { name: /Open board/ })).toBeNull();
   connection.capabilities = ["sessions"];
   connection.active_workspace_id = null;
 });
@@ -752,7 +807,9 @@ it("shows the current agent identity and model in Details", async () => {
     return { data: { items: [], next_cursor: null } };
   });
   renderChat();
-  expect(await screen.findByText("Agent Writer")).toBeTruthy();
+  const agentChip = await screen.findByText("Writer");
+  expect(agentChip.getAttribute("title")).toBe("Agent: Writer");
+  expect(screen.queryByText("Backend stub")).toBeNull();
   render(
     <ConversationDetails
       session={
@@ -803,7 +860,7 @@ it("refreshes Details from the current agent while a turn is active", async () =
     return { data: { items: [], next_cursor: null } };
   });
   renderChat();
-  await screen.findByText("Agent Writer");
+  await screen.findByText("Writer");
   await user.click(screen.getByRole("button", { name: "More actions" }));
   await user.click(await screen.findByRole("menuitem", { name: "Details" }));
   expect(await screen.findByText("after edit")).toBeTruthy();
@@ -847,7 +904,7 @@ it("uses the agent ID as the header fallback and keeps legacy sessions valid", a
     return { data: { items: [], next_cursor: null } };
   });
   renderChat();
-  expect(await screen.findByText("Agent agent-fallback")).toBeTruthy();
+  expect(await screen.findByText("agent-fallback")).toBeTruthy();
 });
 
 it("shows the current attached Skill values with the safe Markdown renderer", () => {

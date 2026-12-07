@@ -11,7 +11,8 @@ Give each datum a home. Show primary information where users act on it. Use quie
 | Configured agent identity | Conversation header, matched to the session's agent participant label, with the agent ID as fallback |
 | Participants | Second line in the sidebar and chips in the conversation header, when the API supplies names |
 | Message count and last activity | Secondary text in the sidebar and conversation header |
-| Backend | Configured backend in the header, backend for the next message on the composer chip, and configuration in Details |
+| Backend | Backend for the next message on the composer chip, and configuration in Details |
+| Project board | A board icon link in the conversation header when the session's project board is enabled and the server supports boards |
 | Backend settings | System Backends tab: the list selects the backend and the detail shows its settings |
 | Session ID | Conversation Details with a copy action, plus Copy session ID in the header menu |
 | Reusable Skill names, descriptions and Markdown instructions | Skills management page; Agent attachment selector; current agent values in conversation Details |
@@ -20,7 +21,7 @@ Give each datum a home. Show primary information where users act on it. Use quie
 | Runtime inventory (storage, memory, tools and sanitized startup configuration) | System, shown as compact rows and escaped text when the server advertises `system-inventory` |
 | Connection state | Sidebar footer by System |
 
-Use backend IDs as labels where the API supplies those IDs. Leave participant names out when the API only supplies a configuration reference, and use a generic composer placeholder such as “Message”. Use “Session default” on the backend chip if the session backend is unavailable.
+Use backend IDs as labels where the API supplies those IDs. Leave participant names out when the API only supplies a configuration reference, and use a generic composer placeholder such as “Message”. Use “Session default” on the composer backend chip if the session backend is unavailable.
 
 ## Typography, spacing and color
 
@@ -51,5 +52,5 @@ Use backend IDs as labels where the API supplies those IDs. Leave participant na
 
 ## Visual review
 
-- Run `just web-shots` to capture deterministic review screenshots into the git-ignored `web/screenshots/`. The fixtures include conversation, empty chat, System, Skills management at standard and narrow widths, Agent selection and editing, and current attached Skills across blue, brown and sand palettes in both themes. The script fixes the browser clock, locale and time zone so the images are reproducible.
+- Run `just web-shots` to capture deterministic review screenshots into the git-ignored `web/screenshots/`. The fixtures include conversation, empty chat, System, project boards and Skills management at standard and narrow widths, Agent selection and editing, and current attached Skills across blue, brown and sand palettes in both themes. The script fixes the browser clock, locale and time zone so the images are reproducible.
 - Inspect the relevant light and dark screenshots after visual changes to check information placement, spacing, density and contrast at a glance.

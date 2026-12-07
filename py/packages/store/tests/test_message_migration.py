@@ -96,7 +96,7 @@ async def test_migration_preserves_wal_data_and_restorable_backup(tmp_path):
     path = tmp_path / "old.db"
     original = old_database(path)
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 24
+    assert await store.schema_version() == 25
     with sqlite3.connect(path) as db:
         rows = db.execute("SELECT id, role, content_json FROM messages ORDER BY seq").fetchall()
         assert [row[1] for row in rows] == ["user", "user", "user", "user"]
@@ -152,7 +152,7 @@ async def test_concurrent_open_creates_one_backup(tmp_path):
     path = tmp_path / "old.db"
     old_database(path).close()
     versions = await asyncio.gather(*(SqliteSessionStore(path).schema_version() for _ in range(2)))
-    assert versions == [24, 24]
+    assert versions == [25, 25]
     assert (tmp_path / "old.db.bak-2").exists()
 
 
@@ -195,7 +195,7 @@ async def test_typed_schema_upgrade_backfills_authors(tmp_path):
     typed_database(path).close()
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 24
+    assert await store.schema_version() == 25
 
     session = await store.get("s")
     assert [message.author for message in session.messages] == [
@@ -349,7 +349,7 @@ async def test_older_schema_upgrade_backfills_authors(tmp_path):
     old_database(path).close()
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 24
+    assert await store.schema_version() == 25
 
     session = await store.get("s")
     assert session.agent_id == "a"

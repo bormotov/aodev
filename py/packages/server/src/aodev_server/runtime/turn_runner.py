@@ -99,6 +99,7 @@ from aodev_server.command_templates import CommandTemplate, discover_command_tem
 from aodev_server.composition import build_tools, resolve_turn_capabilities
 from aodev_server.config import ServerSettings
 from aodev_server.integrations import IntegrationService
+from aodev_server.kanban_tools import board_tools_for_turn
 from aodev_server.projects import (
     project_workspace_roots,
     resolve_project_workspace_roots,
@@ -116,7 +117,7 @@ from aodev_server.skill_discovery import (
     resolve_effective_agent,
     resolve_skill_context,
 )
-from aodev_server.system_tools import CombinedToolRegistry
+from aodev_server.tools import CombinedToolRegistry
 
 AGENT_ID = "agent-1"
 AGENT_NAME = "aodev"
@@ -745,6 +746,9 @@ class TurnRunner:
                 self._integrations,
                 self._built_in_skill_roots,
                 memory_tools_service=self._memory_tools_service,
+                board_tools=await board_tools_for_turn(
+                    self._store, session, backend.capabilities.tool_mode, agent.id
+                ),
                 ask_user_eligible=(
                     self._user_input_guide_enabled
                     and self._user_input_store() is not None

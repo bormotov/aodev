@@ -143,6 +143,7 @@ def project_to_dto(project: Project, workspace_root: Path) -> project_models.Pro
         workspace_id=project.workspace_id,
         name=project.name,
         directory=directory,
+        board_enabled=project.board_enabled,
     )
 
 

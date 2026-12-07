@@ -16,6 +16,13 @@ export type Route =
   | { name: "agent"; agentId: string }
   | { name: "skills" }
   | { name: "projects" }
+  | { name: "project-board"; workspaceId: string; projectId: string }
+  | {
+      name: "project-card";
+      workspaceId: string;
+      projectId: string;
+      cardId: string;
+    }
   | { name: "change-plans" }
   | { name: "change-plan"; planId: string }
   | { name: "integrations" }
@@ -31,8 +38,10 @@ interface RouteDefinition {
 
 function idAfter(path: string, prefix: string): string | null {
   if (!path.startsWith(prefix)) return null;
-  const raw = path.slice(prefix.length);
-  if (raw === "" || raw.includes("/")) return null;
+  return decodeId(path.slice(prefix.length));
+}
+
+function decodeId(raw: string): string | null {
   let id: string;
   try {
     id = decodeURIComponent(raw);
@@ -60,6 +69,21 @@ function backendRoute(path: string): Route | null {
 function integrationRoute(path: string): Route | null {
   const id = idAfter(path, "/system/integrations/");
   return id === null ? null : { name: "integration", integrationId: id };
+}
+
+function projectBoardRoute(path: string): Route | null {
+  const match =
+    /^\/projects\/([^/]+)\/([^/]+)\/board(?:\/cards\/([^/]+))?$/.exec(path);
+  if (!match) return null;
+  const workspaceId = decodeId(match[1]);
+  const projectId = decodeId(match[2]);
+  if (!workspaceId || !projectId) return null;
+  if (match[3] === undefined)
+    return { name: "project-board", workspaceId, projectId };
+  const cardId = decodeId(match[3]);
+  return cardId
+    ? { name: "project-card", workspaceId, projectId, cardId }
+    : null;
 }
 
 /** Routes in resolution order; the first match wins. */
@@ -91,6 +115,20 @@ export const ROUTE_TABLE: readonly RouteDefinition[] = [
   {
     name: "projects",
     match: (path) => (path === "/projects" ? { name: "projects" } : null),
+  },
+  {
+    name: "project-board",
+    match: (path) => {
+      const route = projectBoardRoute(path);
+      return route?.name === "project-board" ? route : null;
+    },
+  },
+  {
+    name: "project-card",
+    match: (path) => {
+      const route = projectBoardRoute(path);
+      return route?.name === "project-card" ? route : null;
+    },
   },
   {
     name: "change-plans",
@@ -162,6 +200,10 @@ export function routeHref(route: Route): string {
       return "#/skills";
     case "projects":
       return "#/projects";
+    case "project-board":
+      return `#/projects/${encodeURIComponent(route.workspaceId)}/${encodeURIComponent(route.projectId)}/board`;
+    case "project-card":
+      return `${routeHref({ name: "project-board", workspaceId: route.workspaceId, projectId: route.projectId })}/cards/${encodeURIComponent(route.cardId)}`;
     case "change-plans":
       return "#/change-plans";
     case "change-plan":

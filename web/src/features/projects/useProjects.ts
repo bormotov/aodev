@@ -12,6 +12,13 @@ export function projectWorkspaceId(connection: ConnectionInfo): string | null {
     : null;
 }
 
+export function supportsProjectBoard(connection: ConnectionInfo): boolean {
+  return (
+    !!projectWorkspaceId(connection) &&
+    connection.capabilities.includes("project-kanban-board")
+  );
+}
+
 export function projectListKey(baseUrl: string, workspaceId: string | null) {
   return ["projects", baseUrl, workspaceId] as const;
 }

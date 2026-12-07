@@ -81,8 +81,11 @@ const agent = {
 const convSession = {
   id: "sess-conv",
   agent,
+  agent_id: agent.id,
   title: "Refactor the API client",
   active_turn_id: null,
+  project_id: "release-plan",
+  participants: [{ kind: "agent", id: agent.id, label: agent.name }],
   created_at: T("2026-01-15T09:00:00Z"),
   updated_at: T("2026-01-15T11:45:00Z"),
   message_count: 5,
@@ -389,9 +392,65 @@ const configSources = {
   ],
 };
 
+const project = {
+  id: "release-plan",
+  workspace_id: "workspace-main",
+  name: "Release plan",
+  directory: null,
+  board_enabled: true,
+};
+const board = {
+  project_id: project.id,
+  columns: [
+    { id: "backlog", role: "backlog", label: "Backlog" },
+    { id: "building", role: "in_progress", label: "Building" },
+    { id: "done", role: "done", label: "Done" },
+  ],
+  transitions: [
+    {
+      source_column_id: "backlog",
+      action: "take",
+      destination_column_id: "building",
+    },
+    {
+      source_column_id: "building",
+      action: "finish",
+      destination_column_id: "done",
+    },
+  ],
+  cards: [
+    {
+      id: "launch-notes",
+      column_id: "backlog",
+      title: "Draft launch notes",
+      description: "Summarize the features shipping this week.",
+      taker: null,
+    },
+    {
+      id: "review-dates",
+      column_id: "building",
+      title: "Confirm release dates",
+      description: "Check the publication window with the release team.",
+      taker: { kind: "agent", id: "agent-writer" },
+    },
+    {
+      id: "handoff",
+      column_id: "done",
+      title: "Send the handoff",
+      description: null,
+      taker: { kind: "human", id: "local-human" },
+    },
+  ],
+};
+const projectRoute = `/projects/${project.workspace_id}/${project.id}`;
+const projectApiPath = `/v1/workspaces/${project.workspace_id}/projects`;
+
 function fixtures(url) {
   const path = url.pathname;
   if (path === "/v1/info") return info;
+  if (path === projectApiPath) return { items: [project], next_cursor: null };
+  if (path === `${projectApiPath}/${project.id}`) return project;
+  if (path === `${projectApiPath}/${project.id}/board`) return board;
   if (path === "/v1/backends") return backends;
   if (path === "/v1/backends/conformance") return backendDetail;
   if (path === "/v1/integrations") return integrationCatalogue;
@@ -459,8 +518,23 @@ function serveStatic(req, res) {
 // --- subjects -------------------------------------------------------------
 const SUBJECTS = [
   {
+    name: "project-board",
+    hash: `#${projectRoute}/board`,
+    projectBoard: true,
+    viewport: { width: 1280, height: 800 },
+    waitSelector: ".board-columns",
+  },
+  {
+    name: "project-board-narrow",
+    hash: `#${projectRoute}/board`,
+    projectBoard: true,
+    viewport: { width: 390, height: 844 },
+    waitSelector: ".board-columns",
+  },
+  {
     name: "conversation",
     hash: "#/sessions/sess-conv",
+    projectBoard: true,
     viewport: { width: 1280, height: 800 },
   },
   {
@@ -578,10 +652,15 @@ async function main() {
   try {
     for (const subject of SUBJECTS) {
       info.capabilities = info.capabilities.filter(
-        (capability) => capability !== "session-commands",
+        (capability) =>
+          !["session-commands", "projects", "project-kanban-board"].includes(
+            capability,
+          ),
       );
       if (subject.action === "show-commands")
         info.capabilities.push("session-commands");
+      if (subject.projectBoard)
+        info.capabilities.push("projects", "project-kanban-board");
       info.active_workspace_id =
         subject.workspaceId === undefined
           ? "workspace-main"

@@ -14,10 +14,11 @@ import json
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import timedelta
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +76,14 @@ from aodev_core.errors import (
     SkillNotFound,
     StorageError,
 )
+from aodev_core.kanban import (
+    BoardCardNotFound,
+    BoardColumnNotFound,
+    BoardCreationConflict,
+    BoardMoveConflict,
+    BoardUnavailable,
+    ProjectBoardStore,
+)
 from aodev_core.memory import (
     DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
     MemoryService,
@@ -100,7 +109,7 @@ from aodev_core.skill_refs import SkillRef, managed_skill_paths
 from aodev_core.user_input import UserInputPhase, parse_user_input_submission
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from loguru import logger
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
@@ -147,6 +156,8 @@ from aodev_server.api.models.memory_entry_page import MemoryEntryPage
 from aodev_server.api.models.memory_entry_patch_v2 import MemoryEntryPatchV2
 from aodev_server.api.models.memory_search_results import MemorySearchResults
 from aodev_server.api.models.memory_stats import MemoryStats
+from aodev_server.api.models.project_board_card_create import ProjectBoardCardCreate
+from aodev_server.api.models.project_board_column_patch import ProjectBoardColumnPatch
 from aodev_server.api.models.project_create import ProjectCreate
 from aodev_server.api.models.project_patch import ProjectPatch
 from aodev_server.api.models.skill_create import SkillCreate
@@ -186,6 +197,7 @@ from aodev_server.integrations import (
     IntegrationValidationError,
     IntegrationView,
 )
+from aodev_server.kanban_tools import board_payload
 from aodev_server.local_token import TokenError, read_token
 from aodev_server.managed_config import ManagedRevisionConflict
 from aodev_server.managed_store import ManagedConfigurationStore
@@ -839,6 +851,7 @@ def create_app(
     projects_supported = project_workspace_root is not None and isinstance(
         store, ProjectManagementStore
     )
+    board_store = store if projects_supported and isinstance(store, ProjectBoardStore) else None
     agents_supported = isinstance(store, AgentStore)
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
     user_input_supported = isinstance(store, UserInputStore)
@@ -925,6 +938,8 @@ def create_app(
             capabilities.append("integrations")
         if projects_supported:
             capabilities.append("projects")
+        if board_store is not None:
+            capabilities.append("project-kanban-board")
         if skills_supported:
             capabilities.extend(("skills", "skill-references"))
         if skill_catalog_supported:
@@ -2702,7 +2717,7 @@ def create_app(
             return _project_problem(request, 404, "workspace_not_found", "Workspace not found")
         return None
 
-    async def _project_payload[T: (ProjectCreate, ProjectPatch)](
+    async def _parse_project_body[T: BaseModel](
         request: Request, model: type[T]
     ) -> T | JSONResponse:
         try:
@@ -2710,12 +2725,24 @@ def create_app(
         except ValueError:
             return _agent_validation_problem(request, "invalid JSON body", ["body"])
         try:
-            payload = model.model_validate(body, strict=True)
+            return model.model_validate(body, strict=True)
         except ValidationError as exc:
             errors = sorted(
                 {".".join(str(part) for part in error["loc"]) or "body" for error in exc.errors()}
             )
             return _agent_validation_problem(request, "invalid project request", errors)
+
+    async def _project_payload[T: (ProjectCreate, ProjectPatch)](
+        request: Request, model: type[T]
+    ) -> T | JSONResponse:
+        payload = await _parse_project_body(request, model)
+        if isinstance(payload, JSONResponse):
+            return payload
+        if isinstance(payload, ProjectPatch) and "board_enabled" in payload.model_fields_set:
+            if board_store is None or payload.board_enabled is None:
+                return _agent_validation_problem(
+                    request, "board_enabled requires board support and a boolean", ["board_enabled"]
+                )
         if "name" in payload.model_fields_set and (
             payload.name is None or not payload.name.strip()
         ):
@@ -2736,7 +2763,9 @@ def create_app(
 
     def _project_json(project: Project) -> dict[str, Any]:
         assert project_workspace_root is not None
-        return project_to_dto(project, project_workspace_root).model_dump(mode="json")
+        return project_to_dto(project, project_workspace_root).model_dump(
+            mode="json", exclude={"board_enabled"} if board_store is None else None
+        )
 
     async def list_projects_route(request: Request) -> Response:
         if (error := _validate_project_path(request)) is not None:
@@ -2821,6 +2850,97 @@ def create_app(
         except ProjectInUse:
             return _project_problem(request, 409, "project_in_use", "Project still has sessions")
         return Response(status_code=204)
+
+    board_problems = {
+        ProjectNotFound: (404, "project_not_found", "Project not found"),
+        BoardUnavailable: (404, "project_board_unavailable", "Project board unavailable"),
+        BoardColumnNotFound: (404, "project_board_column_not_found", "Board column not found"),
+        BoardCardNotFound: (404, "project_board_card_not_found", "Board card not found"),
+        BoardCreationConflict: (409, "project_board_creation_conflict", "Card creation conflict"),
+        BoardMoveConflict: (409, "project_board_move_conflict", "Card action is unavailable"),
+    }
+    board_errors = tuple(board_problems)
+
+    def _board_route(
+        operation: Callable[[Request, ProjectBoardStore, str, str], Awaitable[Response]],
+    ) -> Callable[[Request], Awaitable[Response]]:
+        @wraps(operation)
+        async def endpoint(request: Request) -> Response:
+            assert board_store is not None
+            if (error := _validate_project_path(request)) is not None:
+                return error
+            try:
+                return await operation(
+                    request,
+                    board_store,
+                    request.path_params["workspace_id"],
+                    request.path_params["project_id"],
+                )
+            except board_errors as exc:
+                return _project_problem(request, *board_problems[type(exc)])
+
+        return endpoint
+
+    async def get_board(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        board = await boards.get_board(ws, project)
+        return _json_response(request, board_payload(board))
+
+    async def rename_board_column(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        payload = await _parse_project_body(request, ProjectBoardColumnPatch)
+        if isinstance(payload, JSONResponse):
+            return payload
+        if not payload.label.strip():
+            return _agent_validation_problem(request, "label must be nonblank text", ["label"])
+        column = await boards.rename_board_column(
+            ws, project, request.path_params["column_id"], payload.label
+        )
+        return _json_response(request, asdict(column))
+
+    async def create_board_card(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        payload = await _parse_project_body(request, ProjectBoardCardCreate)
+        if isinstance(payload, JSONResponse):
+            return payload
+        if not payload.title.strip():
+            return _agent_validation_problem(request, "title must be nonblank text", ["title"])
+        card = await boards.create_board_card(
+            ws,
+            project,
+            creation_id=payload.creation_id,
+            title=payload.title,
+            description=payload.description,
+        )
+        return _json_response(
+            request,
+            asdict(card),
+            status=201,
+            headers={"Location": f"/v1/workspaces/{ws}/projects/{project}/board/cards/{card.id}"},
+        )
+
+    async def get_board_card(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        card = await boards.get_board_card(ws, project, request.path_params["card_id"])
+        return _json_response(request, asdict(card))
+
+    async def take_board_card(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        card = await boards.take_board_card(
+            ws, project, request.path_params["card_id"], _viewer_author()
+        )
+        return _json_response(request, asdict(card))
+
+    async def finish_board_card(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        card = await boards.finish_board_card(ws, project, request.path_params["card_id"])
+        return _json_response(request, asdict(card))
 
     async def create_session(request: Request) -> Response:
         try:
@@ -4168,6 +4288,23 @@ def create_app(
                 Route(detail, delete_project_route, methods=["DELETE"]),
             ]
         )
+        if board_store is not None:
+            board = detail + "/board"
+            card = board + "/cards/{card_id}"
+            routes.extend(
+                [
+                    Route(board, _board_route(get_board), methods=["GET"]),
+                    Route(
+                        board + "/columns/{column_id}",
+                        _board_route(rename_board_column),
+                        methods=["PATCH"],
+                    ),
+                    Route(board + "/cards", _board_route(create_board_card), methods=["POST"]),
+                    Route(card, _board_route(get_board_card), methods=["GET"]),
+                    Route(card + "/take", _board_route(take_board_card), methods=["POST"]),
+                    Route(card + "/finish", _board_route(finish_board_card), methods=["POST"]),
+                ]
+            )
 
     if skills_supported:
         routes.extend(

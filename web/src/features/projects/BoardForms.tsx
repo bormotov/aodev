@@ -1,0 +1,137 @@
+import { useEffect, useId, useRef, useState } from "react";
+import type { components } from "../../api/schema";
+import { Button } from "../../components/ui";
+import { text as ui } from "../../strings";
+
+export function CreateCardForm({
+  pending,
+  cancel,
+  save,
+}: {
+  pending: boolean;
+  cancel: () => void;
+  save: (body: components["schemas"]["ProjectBoardCardCreate"]) => void;
+}) {
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const attempt = useRef<{
+    title: string;
+    description: string | null;
+    creation_id: string;
+  } | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => input.current?.focus(), []);
+  const headingId = useId();
+  return (
+    <form
+      className="board-form board-create-form"
+      aria-labelledby={headingId}
+      onSubmit={(event) => {
+        event.preventDefault();
+        const nextTitle = title.trim();
+        const nextDescription = description.trim() ? description : null;
+        if (!nextTitle || pending) return;
+        if (
+          attempt.current?.title !== nextTitle ||
+          attempt.current.description !== nextDescription
+        ) {
+          const bytes = crypto.getRandomValues(new Uint8Array(16));
+          attempt.current = {
+            title: nextTitle,
+            description: nextDescription,
+            creation_id: Array.from(bytes, (byte) =>
+              byte.toString(16).padStart(2, "0"),
+            ).join(""),
+          };
+        }
+        save(attempt.current);
+      }}
+    >
+      <h2 id={headingId}>{ui.newBoardCard}</h2>
+      <label>
+        {ui.boardCardTitle}
+        <input
+          ref={input}
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+          disabled={pending}
+          required
+        />
+      </label>
+      <label>
+        {ui.boardCardDescription}
+        <textarea
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+          disabled={pending}
+          rows={3}
+        />
+      </label>
+      <div className="project-actions">
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={!title.trim() || pending}
+        >
+          {ui.addBoardCard}
+        </Button>
+        <Button onClick={cancel} disabled={pending}>
+          {ui.cancel}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+export function RenameColumnForm({
+  initial,
+  pending,
+  cancel,
+  save,
+}: {
+  initial: string;
+  pending: boolean;
+  cancel: () => void;
+  save: (label: string) => void;
+}) {
+  const [label, setLabel] = useState(initial);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    input.current?.focus();
+    input.current?.select();
+  }, []);
+  const changed = label.trim() && label.trim() !== initial;
+  return (
+    <form
+      className="board-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (changed && !pending) save(label.trim());
+      }}
+    >
+      <label>
+        {ui.boardColumnLabel}
+        <input
+          ref={input}
+          value={label}
+          onChange={(event) => setLabel(event.target.value)}
+          disabled={pending}
+          required
+        />
+      </label>
+      <div className="project-actions">
+        <Button
+          type="submit"
+          size="sm"
+          variant="primary"
+          disabled={!changed || pending}
+        >
+          {ui.save}
+        </Button>
+        <Button size="sm" onClick={cancel} disabled={pending}>
+          {ui.cancel}
+        </Button>
+      </div>
+    </form>
+  );
+}

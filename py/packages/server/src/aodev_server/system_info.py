@@ -36,11 +36,13 @@ from aodev_core.skill_refs import SkillRef, built_in_skill_path
 
 from aodev_server.config_redaction import redact_url_credentials
 from aodev_server.integrations import IntegrationView
+from aodev_server.kanban_tools import BOARD_GUIDES
 from aodev_server.projects import _available_workspace, resolve_project_directory
 from aodev_server.skill_discovery import discover_built_in_skills, discover_skills
 
 GUIDE_SKILL_NAMES = frozenset(
     {
+        *BOARD_GUIDES,
         "using-memory",
         "asking-the-user",
         "understanding-aodev",

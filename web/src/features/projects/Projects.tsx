@@ -7,17 +7,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
+import { routeHref } from "../../app/routes";
 import { ConfirmDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { ProjectForm } from "./ProjectForm";
+import { boardKey } from "./useProjectBoard";
 import {
   type Project,
   projectDetailKey,
   projectListKey,
   projectWorkspaceId,
+  supportsProjectBoard,
   useProjects,
 } from "./useProjects";
 
@@ -35,6 +38,7 @@ export function Projects({
   const { query, projects } = useProjects(api, connection);
   const cache = useQueryClient();
   const workspaceId = projectWorkspaceId(connection);
+  const boardSupported = supportsProjectBoard(connection);
   const listKey = projectListKey(connection.baseUrl, workspaceId);
   const [editor, setEditor] = useState<{ project: Project | null } | null>(
     null,
@@ -68,6 +72,15 @@ export function Projects({
     );
     await cache.cancelQueries({ queryKey: detail, exact: true });
     cache.setQueryData(detail, project);
+    if (boardSupported && !project.board_enabled) {
+      cache.removeQueries({
+        queryKey: boardKey(
+          connection.baseUrl,
+          project.workspace_id,
+          project.id,
+        ),
+      });
+    }
     await refreshProjects();
     setEditor(null);
   }
@@ -110,6 +123,9 @@ export function Projects({
         queryKey: projectDetailKey(connection.baseUrl, workspaceId, id),
         exact: true,
       });
+      cache.removeQueries({
+        queryKey: boardKey(connection.baseUrl, workspaceId, id),
+      });
       await refreshProjects();
     },
   });
@@ -140,6 +156,7 @@ export function Projects({
           api={api}
           workspaceId={workspaceId}
           project={editor.project}
+          boardSupported={boardSupported}
           onCancel={() => setEditor(null)}
           onSaved={saved}
         />
@@ -187,6 +204,19 @@ export function Projects({
                 )}
               </div>
               <div className="project-actions">
+                {boardSupported && project.board_enabled && workspaceId && (
+                  <a
+                    className="btn btn-secondary btn-sm"
+                    aria-label={ui.openNamedProjectBoard(project.name)}
+                    href={routeHref({
+                      name: "project-board",
+                      workspaceId,
+                      projectId: project.id,
+                    })}
+                  >
+                    {ui.openProjectBoard}
+                  </a>
+                )}
                 <Button
                   size="sm"
                   aria-label={ui.editNamedProject(project.name)}

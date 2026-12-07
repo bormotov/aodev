@@ -1,0 +1,10 @@
+{
+  "id": "card-1",
+  "column_id": "col-in-progress",
+  "title": "Draft notes",
+  "description": null,
+  "taker": {
+    "kind": "agent",
+    "id": "agent-1"
+  }
+}

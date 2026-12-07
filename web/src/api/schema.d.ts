@@ -780,9 +780,163 @@ export interface paths {
         head?: never;
         /**
          * Update a project
-         * @description Requires projects. Omitted fields are preserved. Null clears the directory.
+         * @description Requires projects. Omitted fields are preserved. Null clears the directory. With project-kanban-board, board_enabled updates the board switch.
          */
         patch: operations["updateProject"];
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/board": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the project board
+         * @description Requires project-kanban-board. Returns the current board snapshot.
+         */
+        get: operations["getProjectBoard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/board/columns/{column_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                column_id: components["parameters"]["projectBoardColumnIdPath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Rename a board column
+         * @description Requires project-kanban-board. Updates the display label and preserves workflow and card membership.
+         */
+        patch: operations["renameProjectBoardColumn"];
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/board/cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a board card
+         * @description Requires project-kanban-board. Places the card in Backlog. A matching creation retry returns the same card and Location with its current state.
+         */
+        post: operations["createProjectBoardCard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                card_id: components["parameters"]["projectBoardCardIdPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a board card
+         * @description Requires project-kanban-board. Returns a card from this board.
+         */
+        get: operations["getProjectBoardCard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/take": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                card_id: components["parameters"]["projectBoardCardIdPath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take a board card
+         * @description Requires project-kanban-board. Moves Backlog to In progress and records the authenticated participant as taker.
+         */
+        post: operations["takeProjectBoardCard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                card_id: components["parameters"]["projectBoardCardIdPath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish a board card
+         * @description Requires project-kanban-board. Moves In progress to Done and keeps the original taker. Any authorized project participant can finish.
+         */
+        post: operations["finishProjectBoardCard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/sessions": {
@@ -2021,7 +2175,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
             /** @description Active turn blocking session admission, when known. */
             active_turn_id?: string;
             /** @description Optional list of offending field names or locations when validation fails. */
@@ -2079,6 +2233,42 @@ export interface components {
             /** @description Display label when known. */
             label?: string;
         };
+        ProjectBoardColumn: {
+            id: string;
+            /** @enum {string} */
+            role: "backlog" | "in_progress" | "done";
+            label: string;
+        };
+        ProjectBoardTransition: {
+            source_column_id: string;
+            /** @enum {string} */
+            action: "take" | "finish";
+            destination_column_id: string;
+        };
+        ProjectBoardCard: {
+            id: string;
+            column_id: string;
+            title: string;
+            description: string | null;
+            taker: components["schemas"]["Author"] | null;
+        };
+        ProjectBoard: {
+            project_id: string;
+            /** @description Columns in Backlog, In progress, Done role order with current display labels. */
+            columns: components["schemas"]["ProjectBoardColumn"][];
+            /** @description Allowed actions keyed by stable source and destination column IDs. */
+            transitions: components["schemas"]["ProjectBoardTransition"][];
+            cards: components["schemas"]["ProjectBoardCard"][];
+        };
+        ProjectBoardColumnPatch: {
+            label: string;
+        };
+        ProjectBoardCardCreate: {
+            /** @description Caller-generated idempotency identifier scoped to this project. */
+            creation_id: string;
+            title: string;
+            description?: string | null;
+        };
         Project: {
             /** @description Opaque project identifier. */
             id: string;
@@ -2088,6 +2278,8 @@ export interface components {
             name: string;
             /** @description Relative to the owning workspace. Null means the project has no directory. */
             directory: string | null;
+            /** @description Present when project-kanban-board is advertised. New projects start disabled. */
+            board_enabled?: boolean;
         };
         ProjectPage: {
             items: components["schemas"]["Project"][];
@@ -2105,6 +2297,8 @@ export interface components {
             name?: string;
             /** @description Relative to the owning workspace. Null means the project has no directory. */
             directory?: string | null;
+            /** @description Requires project-kanban-board. Enables the board or suspends access while preserving its data. */
+            board_enabled?: boolean;
         };
         SessionCreate: components["schemas"]["SessionCreateByAgent"] | components["schemas"]["SessionCreateInline"];
         SessionCreateByAgent: {
@@ -2471,8 +2665,8 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "session-commands")[];
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "session-commands")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -2978,6 +3172,8 @@ export interface components {
         memorySearchQuery: string;
         /** @description Opaque workspace identifier. */
         workspaceIdPath: string;
+        projectBoardColumnIdPath: string;
+        projectBoardCardIdPath: string;
         /** @description Opaque project identifier. */
         projectIdPath: string;
         /** @description Requires projects. Selects a project in the active workspace. */
@@ -5079,6 +5275,494 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getProjectBoard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get the project board */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "project_id": "project-1",
+                     *       "columns": [
+                     *         {
+                     *           "id": "col-backlog",
+                     *           "role": "backlog",
+                     *           "label": "Backlog"
+                     *         },
+                     *         {
+                     *           "id": "col-in-progress",
+                     *           "role": "in_progress",
+                     *           "label": "Building"
+                     *         },
+                     *         {
+                     *           "id": "col-done",
+                     *           "role": "done",
+                     *           "label": "Done"
+                     *         }
+                     *       ],
+                     *       "transitions": [
+                     *         {
+                     *           "source_column_id": "col-backlog",
+                     *           "action": "take",
+                     *           "destination_column_id": "col-in-progress"
+                     *         },
+                     *         {
+                     *           "source_column_id": "col-in-progress",
+                     *           "action": "finish",
+                     *           "destination_column_id": "col-done"
+                     *         }
+                     *       ],
+                     *       "cards": [
+                     *         {
+                     *           "id": "card-1",
+                     *           "column_id": "col-in-progress",
+                     *           "title": "Draft notes",
+                     *           "description": null,
+                     *           "taker": {
+                     *             "kind": "agent",
+                     *             "id": "agent-1"
+                     *           }
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ProjectBoard"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace or project, or board disabled (workspace_not_found, project_not_found, or project_board_unavailable) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "https://aodev.dev/problems/project-board-unavailable",
+                     *       "title": "Unknown workspace or project, or board disabled (workspace_not_found, project_not_found, or project_board_unavailable)",
+                     *       "status": 404,
+                     *       "code": "project_board_unavailable"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    renameProjectBoardColumn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                column_id: components["parameters"]["projectBoardColumnIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "label": "Building"
+                 *     }
+                 */
+                "application/merge-patch+json": components["schemas"]["ProjectBoardColumnPatch"];
+            };
+        };
+        responses: {
+            /** @description Rename a board column */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "col-in-progress",
+                     *       "role": "in_progress",
+                     *       "label": "Building"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ProjectBoardColumn"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace or project, or board disabled (workspace_not_found, project_not_found, or project_board_unavailable). Missing resource on the selected board (project_board_column_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "https://aodev.dev/problems/project-board-unavailable",
+                     *       "title": "Unknown workspace or project, or board disabled (workspace_not_found, project_not_found, or project_board_unavailable). Missing resource on the selected board (project_board_column_not_found).",
+                     *       "status": 404,
+                     *       "code": "project_board_unavailable"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createProjectBoardCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "creation_id": "request-1",
+                 *       "title": "Draft notes"
+                 *     }
+                 */
+                "application/json": components["schemas"]["ProjectBoardCardCreate"];
+            };
+        };
+        responses: {
+            /** @description Create a board card */
+            201: {
+                headers: {
+                    Location: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "card-1",
+                     *       "column_id": "col-in-progress",
+                     *       "title": "Draft notes",
+                     *       "description": null,
+                     *       "taker": {
+                     *         "kind": "agent",
+                     *         "id": "agent-1"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ProjectBoardCard"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace or project, or board disabled (workspace_not_found, project_not_found, or project_board_unavailable) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "https://aodev.dev/problems/project-board-unavailable",
+                     *       "title": "Unknown workspace or project, or board disabled (workspace_not_found, project_not_found, or project_board_unavailable)",
+                     *       "status": 404,
+                     *       "code": "project_board_unavailable"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Creation identifier already used with different input */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "https://aodev.dev/problems/project-board-creation-conflict",
+                     *       "title": "Creation identifier already used with different input",
+                     *       "status": 409,
+                     *       "code": "project_board_creation_conflict"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getProjectBoardCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                card_id: components["parameters"]["projectBoardCardIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a board card */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "card-1",
+                     *       "column_id": "col-in-progress",
+                     *       "title": "Draft notes",
+                     *       "description": null,
+                     *       "taker": {
+                     *         "kind": "agent",
+                     *         "id": "agent-1"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ProjectBoardCard"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace or project, or board disabled (workspace_not_found, project_not_found, or project_board_unavailable). Missing resource on the selected board (project_board_card_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "https://aodev.dev/problems/project-board-unavailable",
+                     *       "title": "Unknown workspace or project, or board disabled (workspace_not_found, project_not_found, or project_board_unavailable). Missing resource on the selected board (project_board_card_not_found).",
+                     *       "status": 404,
+                     *       "code": "project_board_unavailable"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    takeProjectBoardCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                card_id: components["parameters"]["projectBoardCardIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Take a board card */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "card-1",
+                     *       "column_id": "col-in-progress",
+                     *       "title": "Draft notes",
+                     *       "description": null,
+                     *       "taker": {
+                     *         "kind": "agent",
+                     *         "id": "agent-1"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ProjectBoardCard"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace or project, or board disabled (workspace_not_found, project_not_found, or project_board_unavailable). Missing resource on the selected board (project_board_card_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "https://aodev.dev/problems/project-board-unavailable",
+                     *       "title": "Unknown workspace or project, or board disabled (workspace_not_found, project_not_found, or project_board_unavailable). Missing resource on the selected board (project_board_card_not_found).",
+                     *       "status": 404,
+                     *       "code": "project_board_unavailable"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Action unavailable in the current column */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "https://aodev.dev/problems/project-board-move-conflict",
+                     *       "title": "Action unavailable in the current column",
+                     *       "status": 409,
+                     *       "code": "project_board_move_conflict"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    finishProjectBoardCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                card_id: components["parameters"]["projectBoardCardIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Finish a board card */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "card-1",
+                     *       "column_id": "col-in-progress",
+                     *       "title": "Draft notes",
+                     *       "description": null,
+                     *       "taker": {
+                     *         "kind": "agent",
+                     *         "id": "agent-1"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ProjectBoardCard"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace or project, or board disabled (workspace_not_found, project_not_found, or project_board_unavailable). Missing resource on the selected board (project_board_card_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "https://aodev.dev/problems/project-board-unavailable",
+                     *       "title": "Unknown workspace or project, or board disabled (workspace_not_found, project_not_found, or project_board_unavailable). Missing resource on the selected board (project_board_card_not_found).",
+                     *       "status": 404,
+                     *       "code": "project_board_unavailable"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Action unavailable in the current column */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "https://aodev.dev/problems/project-board-move-conflict",
+                     *       "title": "Action unavailable in the current column",
+                     *       "status": 409,
+                     *       "code": "project_board_move_conflict"
+                     *     }
+                     */
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };

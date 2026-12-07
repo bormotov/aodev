@@ -27,3 +27,11 @@ class ProjectPatch(BaseModel):
         min_length=1,
         pattern="\\S",
     )
+    board_enabled: bool | None = Field(
+        None,
+        description=(
+            "Requires project-kanban-board. E"
+            "nables the board or suspends acc"
+            "ess while preserving its data."
+        ),
+    )

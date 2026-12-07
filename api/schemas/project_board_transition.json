@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board_transition.json",
+  "title": "ProjectBoardTransition",
+  "type": "object",
+  "properties": {
+    "source_column_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "take",
+        "finish"
+      ]
+    },
+    "destination_column_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    }
+  },
+  "required": [
+    "source_column_id",
+    "action",
+    "destination_column_id"
+  ]
+}

@@ -208,6 +208,12 @@
           "type": "string | null",
           "required": true,
           "description": "Relative to the owning workspace. Null means the project has no directory."
+        },
+        {
+          "name": "board_enabled",
+          "type": "boolean",
+          "required": false,
+          "description": "Present when project-kanban-board is advertised. New projects start disabled."
         }
       ],
       "relationships": [
@@ -423,6 +429,7 @@
         "skill-references",
         "skill-installation",
         "projects",
+        "project-kanban-board",
         "project-skill-catalog",
         "memory",
         "memory-scope-filter",

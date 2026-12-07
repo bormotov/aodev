@@ -66,24 +66,28 @@ async def test_template_admission_commits_or_rolls_back_as_a_unit(tmp_path, dura
             assert db.execute("SELECT display_json FROM command_invocations").fetchall() == []
 
 
-async def test_upgrade_from_22_preserves_template_provenance_without_display(tmp_path):
+async def test_upgrade_from_22_preserves_template_provenance_without_display(tmp_path, monkeypatch):
     path = tmp_path / "session.db"
-    store = SqliteSessionStore(path)
-    session = await store.create(AgentConfig("agent", "Agent"))
-    turn = Turn("turn", session.id, "running", input_message_id="message", started_at=STAMP)
     command = CommandProvenance("invoked", "review", "project")
-    message = UserMessage("message", (TextPart("Expanded content"),), command=command)
-    await store.admit_turn(turn, message, expected_count=0)
-    await store.aclose()
+    with monkeypatch.context() as legacy:
+        legacy.setattr(sqlite_store, "SCHEMA_VERSION", 23)
+        legacy.setattr(
+            sqlite_store, "MIGRATIONS", tuple(m for m in sqlite_store.MIGRATIONS if m[0] <= 23)
+        )
+        store = SqliteSessionStore(path)
+        session = await store.create(AgentConfig("agent", "Agent"))
+        turn = Turn("turn", session.id, "running", input_message_id="message", started_at=STAMP)
+        message = UserMessage("message", (TextPart("Expanded content"),), command=command)
+        await store.admit_turn(turn, message, expected_count=0)
+        await store.aclose()
     with closing(sqlite3.connect(path)) as db:
-        db.execute("DROP TABLE completion_diagnostics")
         db.execute("ALTER TABLE command_invocations DROP COLUMN display_json")
         db.execute("PRAGMA user_version = 22")
         db.commit()
 
     upgraded = SqliteSessionStore(path)
     assert (await upgraded.list_messages(session.id, 5)).items[0].command == command
-    assert await upgraded.schema_version() == 24
+    assert await upgraded.schema_version() == 25
     await upgraded.aclose()
     with closing(sqlite3.connect(f"{path}.bak-22")) as backup:
         assert backup.execute("PRAGMA user_version").fetchone() == (22,)

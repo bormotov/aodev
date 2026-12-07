@@ -263,10 +263,12 @@ The UI SHALL fetch all message pages in ascending order and render typed content
 - **AND** it does not display the unknown part's payload
 
 ### Requirement: Compact conversation header
-The conversation header SHALL use minimal vertical space for its title, backend, message count, activity date, and actions. Backend badges and the actions control SHALL use compact sizing consistent with the reduced header.
+
+The conversation header SHALL use minimal vertical space for its title, message count, activity date, and actions. The actions control SHALL use compact sizing consistent with the reduced header.
 
 #### Scenario: View a conversation header
-- **WHEN** a user opens a conversation with backend and activity metadata
+
+- **WHEN** a user opens a conversation with identity and activity metadata
 - **THEN** its title and available metadata remain readable in a compact header
 - **AND** the actions control and badges do not inflate the header height
 
@@ -494,7 +496,7 @@ An unknown app route SHALL show a page-not-found view; a `session_not_found` res
 
 ### Requirement: Conversation identity and details
 
-The conversation header SHALL show the editable title or a muted dash, available participant names as chips, the available session backend, message count and last activity. It SHALL identify the configured agent by its session participant label when available, with the session's agent ID as fallback. Its menu SHALL offer Rename, Copy session ID, Details and Delete. Details SHALL show the session ID with a copy action, creation and last-activity timestamps, and available participant and current resolved agent configuration data.
+The conversation header SHALL show the editable title or a muted dash, available participant names as chips, message count and last activity. It SHALL identify the configured agent by its session participant label when available, with the session's agent ID as fallback. Agent and project identities SHALL appear as chips without visible category prefixes, and the header SHALL NOT show a session backend badge. Its menu SHALL offer Rename, Copy session ID, Details and Delete. Details SHALL show the session ID with a copy action, creation and last-activity timestamps, and available participant and current resolved agent configuration data.
 
 #### Scenario: Rename and inspect a conversation
 
@@ -511,6 +513,12 @@ The conversation header SHALL show the editable title or a muted dash, available
 
 - **WHEN** the session names multiple participants and supplies an agent ID
 - **THEN** the header identifies the agent by the label of the agent participant with that ID, or by the ID if the label is absent
+
+#### Scenario: Read header identities without category labels
+
+- **WHEN** the header shows an agent and a project
+- **THEN** each chip shows only its name without an "Agent" or "Project" prefix
+- **AND** the header does not show a backend badge
 
 #### Scenario: An agent changes after a conversation starts
 
@@ -1267,7 +1275,7 @@ On servers advertising `projects` with an active workspace, New chat SHALL offer
 
 ### Requirement: Show a session's project
 
-The conversation header SHALL show the current project name when the session has a project and the name is available. A failed project lookup SHALL leave the transcript and composer usable. Projectless sessions and legacy sessions without project metadata SHALL remain usable.
+The conversation header SHALL show the current project name when the session has a project and the name is available, as a chip without a visible "Project" prefix and with "Project" as its tooltip title. When the project's Kanban board is enabled and the server supports boards, the header SHALL offer a board link beside the project name. A failed project lookup SHALL leave the transcript and composer usable, and projectless or legacy sessions SHALL remain usable.
 
 #### Scenario: Open a session after a project rename
 
@@ -1278,6 +1286,24 @@ The conversation header SHALL show the current project name when the session has
 
 - **WHEN** the session identifies a project but the UI cannot resolve its name
 - **THEN** the header indicates that project information is unavailable and the user can continue the session
+
+#### Scenario: Identify the project without a label
+
+- **WHEN** the header shows a resolved project name
+- **THEN** it omits a visible "Project" prefix
+- **AND** the project name reveals "Project" as its tooltip title
+
+#### Scenario: Open the project board from the header
+
+- **WHEN** a session's project has its Kanban board enabled and the server supports boards
+- **THEN** the header shows a board icon link after the project name
+- **AND** activating it opens that project's board view
+
+#### Scenario: The project board is unavailable
+
+- **WHEN** the project's board is disabled or the server does not support boards
+- **THEN** the header shows no board link
+- **AND** the project name remains visible
 
 ### Requirement: Show Skill origins in the Skills browser
 

@@ -127,6 +127,8 @@ class InMemorySessionStore:
 
     async def create_project(self, project: Project) -> Project:
         self._ensure_open()
+        if project.board_enabled:
+            raise ValueError("new projects start with the board disabled")
         if project.id in self._projects:
             raise ProjectConflict(project.id)
         project = replace(project, name=project.name.strip())

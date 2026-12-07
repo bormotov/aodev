@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board.json",
+  "title": "ProjectBoard",
+  "type": "object",
+  "properties": {
+    "project_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "columns": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "$ref": "#/$defs/ProjectBoardColumn"
+      },
+      "description": "Columns in Backlog, In progress, Done role order with current display labels."
+    },
+    "transitions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ProjectBoardTransition"
+      },
+      "description": "Allowed actions keyed by stable source and destination column IDs."
+    },
+    "cards": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ProjectBoardCard"
+      }
+    }
+  },
+  "required": [
+    "project_id",
+    "columns",
+    "transitions",
+    "cards"
+  ],
+  "$defs": {
+    "ProjectBoardColumn": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "backlog",
+            "in_progress",
+            "done"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "label"
+      ]
+    },
+    "ProjectBoardTransition": {
+      "type": "object",
+      "properties": {
+        "source_column_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "take",
+            "finish"
+          ]
+        },
+        "destination_column_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        }
+      },
+      "required": [
+        "source_column_id",
+        "action",
+        "destination_column_id"
+      ]
+    },
+    "Author": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Extensible participant kind, such as human, agent, or tool."
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Opaque participant identifier."
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProjectBoardCard": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "column_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "taker": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Author"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "column_id",
+        "title",
+        "description",
+        "taker"
+      ]
+    }
+  }
+}

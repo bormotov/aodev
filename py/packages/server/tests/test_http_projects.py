@@ -256,3 +256,49 @@ def test_session_project_membership_and_rejected_creates(tmp_path: Path, sqlite:
             )
             assert updated["project_id"] == "local-project"
             assert updated["agent_id"] == session["agent_id"]
+
+
+def test_board_switch_is_atomic_with_project_edits(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    with TestClient(_build_app(workspace_root=workspace, store=store)) as client:
+        info = checked(client.get("/v1/info"), 200, "info")
+        assert "project-kanban-board" in info["capabilities"]
+        collection = f"/v1/workspaces/{info['active_workspace_id']}/projects"
+        checked(client.post(collection, json={"name": "Existing"}), 201, "project")
+        response = client.post(collection, json={"name": "Project"})
+        project = checked(response, 201, "project")
+        detail = response.headers["location"]
+        assert project["board_enabled"] is False
+        error = checked(
+            client.patch(detail, json={"name": "Existing", "board_enabled": True}, headers=MERGE),
+            409,
+            "problem",
+        )
+        assert error["code"] == "project_name_conflict"
+        assert checked(client.get(detail), 200, "project") == project
+        updated = checked(
+            client.patch(detail, json={"name": "Updated", "board_enabled": True}, headers=MERGE),
+            200,
+            "project",
+        )
+        assert updated == {**project, "name": "Updated", "board_enabled": True}
+        assert updated in checked(client.get(collection), 200, "project_page")["items"]
+        assert len(checked(client.get(f"{detail}/board"), 200, "project_board")["columns"]) == 3
+
+
+def test_board_is_absent_for_in_memory_projects(tmp_path: Path) -> None:
+    with TestClient(_build_app(workspace_root=tmp_path)) as client:
+        info = checked(client.get("/v1/info"), 200, "info")
+        assert "projects" in info["capabilities"]
+        assert "project-kanban-board" not in info["capabilities"]
+        collection = f"/v1/workspaces/{info['active_workspace_id']}/projects"
+        response = client.post(collection, json={"name": "Project"})
+        assert "board_enabled" not in checked(response, 201, "project")
+        detail = response.headers["location"]
+        assert client.get(f"{detail}/board").status_code == 404
+        error = checked(
+            client.patch(detail, json={"board_enabled": True}, headers=MERGE), 400, "problem"
+        )
+        assert error["errors"] == ["board_enabled"]

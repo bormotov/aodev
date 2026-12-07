@@ -25,11 +25,10 @@ from aodev_core.domain import (
     ToolResult,
     ToolSpec,
 )
-from aodev_core.errors import StorageError, ToolNotFound
+from aodev_core.errors import StorageError
 from aodev_core.memory import MemoryService, encode_prompt_data
 from aodev_core.memory_redaction import redact_memory_text
 from aodev_core.protocols import Tool
-from aodev_core.tools import ToolRegistry as CoreToolRegistry
 
 from aodev_server.config_redaction import redact_url_credentials
 from aodev_server.system_description import (
@@ -799,29 +798,6 @@ def _setting_row(row: Any) -> dict[str, Any]:
         "editable": row.editable,
         "restart_required": row.restart_required,
     }
-
-
-class CombinedToolRegistry:
-    """Present the turn's ordinary registry plus the suite without merging state."""
-
-    def __init__(self, base: Any, extra: Sequence[Tool]) -> None:
-        self._base = base
-        self._extra = CoreToolRegistry(extra)
-
-    def get(self, name: str) -> Tool:
-        try:
-            return self._extra.get(name)
-        except ToolNotFound:
-            return self._base.get(name)
-
-    def author_for(self, name: str):
-        try:
-            return self._extra.author_for(name)
-        except ToolNotFound:
-            return self._base.author_for(name)
-
-    def specs(self):
-        return (*self._base.specs(), *self._extra.specs())
 
 
 class SystemInformationFactory:

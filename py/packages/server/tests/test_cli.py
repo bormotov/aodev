@@ -1751,9 +1751,42 @@ def test_db_info(tmp_path):
     result = _run_cli(tmp_path, db, "db", "info")
     assert result.exit_code == 0
     assert str(db) in result.output
-    assert "schema version: 24" in result.output
+    assert "schema version: 25" in result.output
     assert "sessions: 1" in result.output
     assert "messages: 2" in result.output
+
+
+def test_cli_continues_project_session_with_board_tools(tmp_path, monkeypatch):
+    from aodev_core.domain import Done, TextDelta
+    from aodev_server.kanban_tools import ADD, BOARD_GUIDES, FINISH, INSPECT, TAKE
+    from aodev_store import SqliteSessionStore
+
+    async def seed():
+        store = SqliteSessionStore(tmp_path / "sessions.db")
+        project = await store.create_project(Project("project", "workspace", "Project"))
+        await store.set_board_enabled(project.workspace_id, project.id, True)
+        session = await store.create(
+            AgentConfig("agent", "Agent"),
+            workspace_id=project.workspace_id,
+            project_id=project.id,
+        )
+        await store.aclose()
+        return session.id
+
+    session_id = asyncio.run(seed())
+
+    async def stream(self, request):
+        assert {INSPECT, ADD, TAKE, FINISH, "load_skill"} <= {tool.name for tool in request.tools}
+        assert all(name in request.messages[0].text for name in BOARD_GUIDES)
+        yield TextDelta("Board ready.")
+        yield Done()
+
+    monkeypatch.setattr(StubInferenceBackend, "stream", stream)
+    result = _run_cli(
+        tmp_path, tmp_path / "sessions.db", "run", "Check board", "--session", session_id
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == "Board ready."
 
 
 def _create_cli_session(tmp_path, db, prompt):

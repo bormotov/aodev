@@ -34,10 +34,14 @@ def assert_problem(response: httpx.Response, status: int, code: str) -> dict:
 
 @pytest.fixture
 def project_api(base_url: str) -> Iterator[tuple[httpx.Client, str, str]]:
+    yield from _project_api(base_url, "projects")
+
+
+def _project_api(base_url: str, capability: str) -> Iterator[tuple[httpx.Client, str, str]]:
     with httpx.Client(base_url=base_url, headers=auth_headers(), timeout=10) as client:
         info = assert_json(client.get("/info"), 200, "info")
-        if "projects" not in info["capabilities"]:
-            pytest.skip("implementation does not advertise projects")
+        if capability not in info["capabilities"]:
+            pytest.skip(f"implementation does not advertise {capability}")
         workspace = info["active_workspace_id"]
         assert workspace
         yield client, workspace, f"/workspaces/{workspace}/projects"
@@ -78,7 +82,7 @@ def test_project_lifecycle(project_api: tuple[httpx.Client, str, str]) -> None:
     path = f"{collection}/{before['id']}"
     other_path = None
     try:
-        assert before == {
+        assert {key: before[key] for key in ("id", "workspace_id", "name", "directory")} == {
             "id": before["id"],
             "workspace_id": workspace,
             "name": name,
@@ -328,3 +332,173 @@ def test_project_session_membership_and_filters(project_api: tuple[httpx.Client,
             client.delete(f"{collection}/{project['id']}")
         if agent_id is not None:
             client.post(f"/agents/{agent_id}/archive")
+
+
+@pytest.fixture
+def board_api(base_url: str) -> Iterator[tuple[httpx.Client, str, str]]:
+    yield from _project_api(base_url, "project-kanban-board")
+
+
+def set_board(client: httpx.Client, project: str, enabled: bool) -> None:
+    response = client.patch(project, headers=MERGE_PATCH, json={"board_enabled": enabled})
+    assert assert_json(response, 200, "project")["board_enabled"] is enabled
+
+
+def test_project_board_lifecycle(board_api: tuple[httpx.Client, str, str]) -> None:
+    client, _, collection = board_api
+    project = create_project(client, collection, name=f"Board {uuid4().hex}")
+    detail = f"{collection}/{project['id']}"
+    board = f"{detail}/board"
+    try:
+        assert project["directory"] is None
+        assert project["board_enabled"] is False
+        assert assert_json(client.get(detail), 200, "project")["board_enabled"] is False
+        assert_problem(client.get(board), 404, "project_board_unavailable")
+        for invalid in (None, "true", 1):
+            response = client.patch(detail, headers=MERGE_PATCH, json={"board_enabled": invalid})
+            assert "board_enabled" in assert_problem(response, 400, "validation_error")["errors"]
+
+        set_board(client, detail, True)
+        initial = assert_json(client.get(board), 200, "project_board")
+        backlog, doing, done = initial["columns"]
+        assert initial["project_id"] == project["id"] and initial["cards"] == []
+        assert [(col["role"], col["label"]) for col in initial["columns"]] == [
+            ("backlog", "Backlog"),
+            ("in_progress", "In progress"),
+            ("done", "Done"),
+        ]
+        assert len({column["id"] for column in initial["columns"]}) == 3
+        assert initial["transitions"] == [
+            {
+                "source_column_id": backlog["id"],
+                "action": "take",
+                "destination_column_id": doing["id"],
+            },
+            {
+                "source_column_id": doing["id"],
+                "action": "finish",
+                "destination_column_id": done["id"],
+            },
+        ]
+
+        cards = f"{board}/cards"
+        body = {"creation_id": uuid4().hex, "title": "Write notes", "description": "Meeting"}
+        for invalid in ({**body, "title": " "}, {**body, "extra": True}):
+            assert_problem(client.post(cards, json=invalid), 400, "validation_error")
+        response = client.post(cards, json=body)
+        card = assert_json(response, 201, "project_board_card")
+        card_path = f"{cards}/{card['id']}"
+        assert response.headers["location"].endswith(card_path)
+        assert (card["column_id"], card["taker"]) == (backlog["id"], None)
+        assert assert_json(client.post(cards, json=body), 201, "project_board_card") == card
+        assert_problem(
+            client.post(cards, json={**body, "title": "Changed"}),
+            409,
+            "project_board_creation_conflict",
+        )
+        assert_problem(client.post(f"{card_path}/finish"), 409, "project_board_move_conflict")
+        assert assert_json(client.get(card_path), 200, "project_board_card") == card
+        taken = assert_json(client.post(f"{card_path}/take"), 200, "project_board_card")
+        assert taken["id"] == card["id"] and taken["column_id"] == doing["id"]
+        assert taken["taker"]["kind"] == "human" and taken["taker"]["id"]
+        assert_problem(client.post(f"{card_path}/take"), 409, "project_board_move_conflict")
+
+        column_path = f"{board}/columns/{doing['id']}"
+        assert_problem(
+            client.patch(column_path, headers=MERGE_PATCH, json={"label": " "}),
+            400,
+            "validation_error",
+        )
+        renamed = assert_json(
+            client.patch(column_path, headers=MERGE_PATCH, json={"label": "Building"}),
+            200,
+            "project_board_column",
+        )
+        assert renamed == {**doing, "label": "Building"}
+        current = assert_json(client.get(board), 200, "project_board")
+        assert current["columns"] == [backlog, renamed, done]
+        assert current["transitions"] == initial["transitions"]
+        assert current["cards"] == [taken]
+
+        set_board(client, detail, False)
+        assert assert_json(client.get(detail), 200, "project")["board_enabled"] is False
+        for response in (
+            client.get(board),
+            client.get(card_path),
+            client.post(cards, json=body),
+            client.post(f"{card_path}/take"),
+            client.post(f"{card_path}/finish"),
+            client.patch(column_path, headers=MERGE_PATCH, json={"label": "Others"}),
+        ):
+            assert_problem(response, 404, "project_board_unavailable")
+        set_board(client, detail, True)
+        assert assert_json(client.get(board), 200, "project_board") == current
+        finished = assert_json(client.post(f"{card_path}/finish"), 200, "project_board_card")
+        assert finished == {**taken, "column_id": done["id"]}
+        assert assert_json(client.post(cards, json=body), 201, "project_board_card") == finished
+        assert client.delete(detail).status_code == 204
+        assert_problem(client.get(board), 404, "project_not_found")
+    finally:
+        client.delete(detail)
+
+
+def test_project_board_access(
+    board_api: tuple[httpx.Client, str, str],
+    base_url: str,
+) -> None:
+    client, workspace, collection = board_api
+    projects = []
+    try:
+        for _ in range(2):
+            project = create_project(client, collection, name=f"Board {uuid4().hex}")
+            detail = f"{collection}/{project['id']}"
+            projects.append(detail)
+            set_board(client, detail, True)
+        first, other = (f"{detail}/board" for detail in projects)
+        body = {"creation_id": uuid4().hex, "title": "Scoped"}
+        card = assert_json(client.post(f"{first}/cards", json=body), 201, "project_board_card")
+        foreign_card = f"{other}/cards/{card['id']}"
+        for response in (
+            client.get(foreign_card),
+            client.post(f"{foreign_card}/take"),
+            client.post(f"{foreign_card}/finish"),
+        ):
+            assert_problem(response, 404, "project_board_card_not_found")
+        assert_problem(
+            client.patch(
+                f"{other}/columns/{card['column_id']}",
+                json={"label": "Changed"},
+                headers=MERGE_PATCH,
+            ),
+            404,
+            "project_board_column_not_found",
+        )
+        assert_problem(
+            client.get(first.replace(f"/{workspace}/", f"/unknown-{uuid4().hex}/", 1)),
+            404,
+            "workspace_not_found",
+        )
+        assert_problem(
+            client.get(f"{collection}/unknown-{uuid4().hex}/board"), 404, "project_not_found"
+        )
+        assert (
+            assert_json(client.get(f"{first}/cards/{card['id']}"), 200, "project_board_card")
+            == card
+        )
+
+        if auth_headers():
+            with httpx.Client(base_url=base_url, timeout=10) as anonymous:
+                card_path = f"{first}/cards/{card['id']}"
+                for method, path in (
+                    ("PATCH", projects[0]),
+                    ("GET", first),
+                    ("GET", card_path),
+                    ("PATCH", f"{first}/columns/{card['column_id']}"),
+                    ("POST", f"{first}/cards"),
+                    ("POST", f"{card_path}/take"),
+                    ("POST", f"{card_path}/finish"),
+                ):
+                    assert_problem(anonymous.request(method, path), 401, "unauthorized")
+    finally:
+        for detail in projects:
+            client.delete(detail)

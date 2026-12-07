@@ -33,6 +33,7 @@ from aodev_core.errors import (
     StorageError,
 )
 from aodev_store import SqliteSessionStore
+from aodev_store import sqlite as sqlite_store
 
 AGENT = AgentConfig(id="agent-1", name="aodev")
 
@@ -57,14 +58,17 @@ async def test_data_survives_close_and_reopen(db_path: str) -> None:
     await reopened.aclose()
 
 
-async def test_completion_diagnostics_survive_upgrade_and_reopen(db_path: str) -> None:
-    store = SqliteSessionStore(db_path)
-    session = await store.create(AGENT)
-    await store.aclose()
-    with closing(sqlite3.connect(db_path)) as db:
-        db.execute("DROP TABLE completion_diagnostics")
-        db.execute("PRAGMA user_version = 23")
-        db.commit()
+async def test_completion_diagnostics_survive_upgrade_and_reopen(
+    db_path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as legacy:
+        legacy.setattr(sqlite_store, "SCHEMA_VERSION", 23)
+        legacy.setattr(
+            sqlite_store, "MIGRATIONS", tuple(m for m in sqlite_store.MIGRATIONS if m[0] <= 23)
+        )
+        store = SqliteSessionStore(db_path)
+        session = await store.create(AGENT)
+        await store.aclose()
 
     store = SqliteSessionStore(db_path)
     await store.record_completion_diagnostic(
@@ -289,7 +293,7 @@ async def test_fresh_database_gets_current_version(db_path: str) -> None:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert version == 24
+    assert version == 25
 
 
 async def test_newer_schema_is_refused(db_path: str) -> None:

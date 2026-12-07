@@ -1806,7 +1806,7 @@ paths:
         - projects
       operationId: updateProject
       summary: Update a project
-      description: Requires projects. Omitted fields are preserved. Null clears the directory.
+      description: Requires projects. Omitted fields are preserved. Null clears the directory. With project-kanban-board, board_enabled updates the board switch.
       security:
         - bearerAuth: []
       requestBody:
@@ -1816,6 +1816,9 @@ paths:
             schema:
               $ref: '#/components/schemas/ProjectPatch'
             examples:
+              enableBoard:
+                value:
+                  board_enabled: true
               clearDirectory:
                 value:
                   directory: null
@@ -1891,6 +1894,372 @@ paths:
                     title: Project in use
                     status: 409
                     code: project_in_use
+
+  /workspaces/{workspace_id}/projects/{project_id}/board:
+    parameters:
+      - $ref: '#/components/parameters/workspaceIdPath'
+      - $ref: '#/components/parameters/projectIdPath'
+    get:
+      tags:
+        - projects
+      operationId: getProjectBoard
+      summary: Get the project board
+      description: Requires project-kanban-board. Returns the current board snapshot.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Get the project board
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectBoard'
+              example:
+                project_id: project-1
+                columns:
+                  - id: col-backlog
+                    role: backlog
+                    label: Backlog
+                  - id: col-in-progress
+                    role: in_progress
+                    label: Building
+                  - id: col-done
+                    role: done
+                    label: Done
+                transitions:
+                  - source_column_id: col-backlog
+                    action: take
+                    destination_column_id: col-in-progress
+                  - source_column_id: col-in-progress
+                    action: finish
+                    destination_column_id: col-done
+                cards:
+                  - id: card-1
+                    column_id: col-in-progress
+                    title: Draft notes
+                    description: null
+                    taker:
+                      kind: agent
+                      id: agent-1
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProjectRequest'
+        '404':
+          description: Unknown workspace or project, or board disabled (workspace_not_found, project_not_found,
+            or project_board_unavailable)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://aodev.dev/problems/project-board-unavailable
+                title: Unknown workspace or project, or board disabled (workspace_not_found, project_not_found,
+                  or project_board_unavailable)
+                status: 404
+                code: project_board_unavailable
+  /workspaces/{workspace_id}/projects/{project_id}/board/columns/{column_id}:
+    parameters:
+      - $ref: '#/components/parameters/workspaceIdPath'
+      - $ref: '#/components/parameters/projectIdPath'
+      - $ref: '#/components/parameters/projectBoardColumnIdPath'
+    patch:
+      tags:
+        - projects
+      operationId: renameProjectBoardColumn
+      summary: Rename a board column
+      description: Requires project-kanban-board. Updates the display label and preserves workflow and card membership.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Rename a board column
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectBoardColumn'
+              example:
+                id: col-in-progress
+                role: in_progress
+                label: Building
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProjectRequest'
+        '404':
+          description: Unknown workspace or project, or board disabled (workspace_not_found, project_not_found,
+            or project_board_unavailable). Missing resource on the selected board (project_board_column_not_found).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://aodev.dev/problems/project-board-unavailable
+                title: Unknown workspace or project, or board disabled (workspace_not_found, project_not_found,
+                  or project_board_unavailable). Missing resource on the selected board (project_board_column_not_found).
+                status: 404
+                code: project_board_unavailable
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/ProjectBoardColumnPatch'
+            example:
+              label: Building
+  /workspaces/{workspace_id}/projects/{project_id}/board/cards:
+    parameters:
+      - $ref: '#/components/parameters/workspaceIdPath'
+      - $ref: '#/components/parameters/projectIdPath'
+    post:
+      tags:
+        - projects
+      operationId: createProjectBoardCard
+      summary: Create a board card
+      description: Requires project-kanban-board. Places the card in Backlog. A matching creation retry returns
+        the same card and Location with its current state.
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: Create a board card
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectBoardCard'
+              example:
+                id: card-1
+                column_id: col-in-progress
+                title: Draft notes
+                description: null
+                taker:
+                  kind: agent
+                  id: agent-1
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProjectRequest'
+        '404':
+          description: Unknown workspace or project, or board disabled (workspace_not_found, project_not_found,
+            or project_board_unavailable)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://aodev.dev/problems/project-board-unavailable
+                title: Unknown workspace or project, or board disabled (workspace_not_found, project_not_found,
+                  or project_board_unavailable)
+                status: 404
+                code: project_board_unavailable
+        '409':
+          description: Creation identifier already used with different input
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://aodev.dev/problems/project-board-creation-conflict
+                title: Creation identifier already used with different input
+                status: 409
+                code: project_board_creation_conflict
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectBoardCardCreate'
+            example:
+              creation_id: request-1
+              title: Draft notes
+  /workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}:
+    parameters:
+      - $ref: '#/components/parameters/workspaceIdPath'
+      - $ref: '#/components/parameters/projectIdPath'
+      - $ref: '#/components/parameters/projectBoardCardIdPath'
+    get:
+      tags:
+        - projects
+      operationId: getProjectBoardCard
+      summary: Get a board card
+      description: Requires project-kanban-board. Returns a card from this board.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Get a board card
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectBoardCard'
+              example:
+                id: card-1
+                column_id: col-in-progress
+                title: Draft notes
+                description: null
+                taker:
+                  kind: agent
+                  id: agent-1
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProjectRequest'
+        '404':
+          description: Unknown workspace or project, or board disabled (workspace_not_found, project_not_found,
+            or project_board_unavailable). Missing resource on the selected board (project_board_card_not_found).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://aodev.dev/problems/project-board-unavailable
+                title: Unknown workspace or project, or board disabled (workspace_not_found, project_not_found,
+                  or project_board_unavailable). Missing resource on the selected board (project_board_card_not_found).
+                status: 404
+                code: project_board_unavailable
+  /workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/take:
+    parameters:
+      - $ref: '#/components/parameters/workspaceIdPath'
+      - $ref: '#/components/parameters/projectIdPath'
+      - $ref: '#/components/parameters/projectBoardCardIdPath'
+    post:
+      tags:
+        - projects
+      operationId: takeProjectBoardCard
+      summary: Take a board card
+      description: Requires project-kanban-board. Moves Backlog to In progress and records the authenticated participant
+        as taker.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Take a board card
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectBoardCard'
+              example:
+                id: card-1
+                column_id: col-in-progress
+                title: Draft notes
+                description: null
+                taker:
+                  kind: agent
+                  id: agent-1
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProjectRequest'
+        '404':
+          description: Unknown workspace or project, or board disabled (workspace_not_found, project_not_found,
+            or project_board_unavailable). Missing resource on the selected board (project_board_card_not_found).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://aodev.dev/problems/project-board-unavailable
+                title: Unknown workspace or project, or board disabled (workspace_not_found, project_not_found,
+                  or project_board_unavailable). Missing resource on the selected board (project_board_card_not_found).
+                status: 404
+                code: project_board_unavailable
+        '409':
+          description: Action unavailable in the current column
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://aodev.dev/problems/project-board-move-conflict
+                title: Action unavailable in the current column
+                status: 409
+                code: project_board_move_conflict
+  /workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/finish:
+    parameters:
+      - $ref: '#/components/parameters/workspaceIdPath'
+      - $ref: '#/components/parameters/projectIdPath'
+      - $ref: '#/components/parameters/projectBoardCardIdPath'
+    post:
+      tags:
+        - projects
+      operationId: finishProjectBoardCard
+      summary: Finish a board card
+      description: Requires project-kanban-board. Moves In progress to Done and keeps the original taker. Any authorized
+        project participant can finish.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Finish a board card
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectBoardCard'
+              example:
+                id: card-1
+                column_id: col-in-progress
+                title: Draft notes
+                description: null
+                taker:
+                  kind: agent
+                  id: agent-1
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProjectRequest'
+        '404':
+          description: Unknown workspace or project, or board disabled (workspace_not_found, project_not_found,
+            or project_board_unavailable). Missing resource on the selected board (project_board_card_not_found).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://aodev.dev/problems/project-board-unavailable
+                title: Unknown workspace or project, or board disabled (workspace_not_found, project_not_found,
+                  or project_board_unavailable). Missing resource on the selected board (project_board_card_not_found).
+                status: 404
+                code: project_board_unavailable
+        '409':
+          description: Action unavailable in the current column
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://aodev.dev/problems/project-board-move-conflict
+                title: Action unavailable in the current column
+                status: 409
+                code: project_board_move_conflict
 
   /sessions:
     get:
@@ -5261,6 +5630,11 @@ components:
             - agent_archived
             - workspace_not_found
             - project_not_found
+            - project_board_unavailable
+            - project_board_card_not_found
+            - project_board_column_not_found
+            - project_board_creation_conflict
+            - project_board_move_conflict
             - project_name_conflict
             - project_in_use
             - memory_not_found
@@ -5393,6 +5767,128 @@ components:
           description: Display label when known.
       additionalProperties: false
 
+    ProjectBoardColumn:
+      type: object
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        role:
+          type: string
+          enum:
+            - backlog
+            - in_progress
+            - done
+        label:
+          type: string
+          minLength: 1
+          pattern: \S
+      required:
+        - id
+        - role
+        - label
+    ProjectBoardTransition:
+      type: object
+      properties:
+        source_column_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        action:
+          type: string
+          enum:
+            - take
+            - finish
+        destination_column_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      required:
+        - source_column_id
+        - action
+        - destination_column_id
+    ProjectBoardCard:
+      type: object
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        column_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        title:
+          type: string
+          minLength: 1
+          pattern: \S
+        description:
+          type:
+            - string
+            - 'null'
+        taker:
+          anyOf:
+            - $ref: '#/components/schemas/Author'
+            - type: 'null'
+      required:
+        - id
+        - column_id
+        - title
+        - description
+        - taker
+    ProjectBoard:
+      type: object
+      properties:
+        project_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        columns:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/ProjectBoardColumn'
+          description: Columns in Backlog, In progress, Done role order with current display labels.
+        transitions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectBoardTransition'
+          description: Allowed actions keyed by stable source and destination column IDs.
+        cards:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectBoardCard'
+      required:
+        - project_id
+        - columns
+        - transitions
+        - cards
+    ProjectBoardColumnPatch:
+      type: object
+      properties:
+        label:
+          type: string
+          minLength: 1
+          pattern: \S
+      additionalProperties: false
+      required:
+        - label
+    ProjectBoardCardCreate:
+      type: object
+      properties:
+        creation_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Caller-generated idempotency identifier scoped to this project.
+        title:
+          type: string
+          minLength: 1
+          pattern: \S
+        description:
+          type:
+            - string
+            - 'null'
+      additionalProperties: false
+      required:
+        - creation_id
+        - title
+
     Project:
       type: object
       required:
@@ -5422,6 +5918,9 @@ components:
           minLength: 1
           pattern: \S
           description: Relative to the owning workspace. Null means the project has no directory.
+        board_enabled:
+          type: boolean
+          description: Present when project-kanban-board is advertised. New projects start disabled.
       additionalProperties: false
     ProjectPage:
       type: object
@@ -5474,6 +5973,9 @@ components:
           minLength: 1
           pattern: \S
           description: Relative to the owning workspace. Null means the project has no directory.
+        board_enabled:
+          type: boolean
+          description: Requires project-kanban-board. Enables the board or suspends access while preserving its data.
       additionalProperties: false
 
     SessionCreate:
@@ -6232,10 +6734,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history.
+          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, session-commands]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, session-commands]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -7001,6 +7503,20 @@ components:
       in: path
       required: true
       description: Opaque workspace identifier.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    projectBoardColumnIdPath:
+      name: column_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    projectBoardCardIdPath:
+      name: card_id
+      in: path
+      required: true
       schema:
         type: string
         pattern: ^[A-Za-z0-9_-]{1,128}$

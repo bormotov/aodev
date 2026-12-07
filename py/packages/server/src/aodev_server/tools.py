@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from aodev_core.domain import ToolCall, ToolResult, ToolSpec
+from aodev_core.domain import Author, ToolCall, ToolResult, ToolSpec
 from aodev_core.errors import ToolArgumentError as ToolArgumentError
+from aodev_core.errors import ToolNotFound
+from aodev_core.protocols import Tool, ToolRegistry
+from aodev_core.tools import ToolRegistry as CoreToolRegistry
 
 
 def checked_arguments(call: ToolCall, *allowed: str) -> Mapping[str, Any]:
@@ -57,3 +60,26 @@ class EchoTool:
         if not isinstance(payload, str):
             raise ToolArgumentError("echo payload must be a string")
         return ToolResult(tool_call_id=call.id, content=payload)
+
+
+class CombinedToolRegistry:
+    """Add turn-local tools while preserving the underlying registry."""
+
+    def __init__(self, base: ToolRegistry, extra: Sequence[Tool]) -> None:
+        self._base = base
+        self._extra = CoreToolRegistry(extra)
+
+    def get(self, name: str) -> Tool:
+        try:
+            return self._extra.get(name)
+        except ToolNotFound:
+            return self._base.get(name)
+
+    def author_for(self, name: str) -> Author:
+        try:
+            return self._extra.author_for(name)
+        except ToolNotFound:
+            return self._base.author_for(name)
+
+    def specs(self) -> Sequence[ToolSpec]:
+        return (*self._base.specs(), *self._extra.specs())
