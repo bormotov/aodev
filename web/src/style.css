@@ -1196,15 +1196,35 @@ details[open] > .transcript-disclosure .transcript-chevron {
 .transcript :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
   max-width: var(--measure);
 }
-/* Code, tables and tool output keep the available width with local overflow. */
+/* Code and tool output keep the available width with local overflow. */
 .transcript .code-block,
-.transcript pre,
-.transcript table {
+.transcript pre {
   max-width: none;
 }
-.transcript table {
-  display: block;
+/* The renderer wraps tables so native table layout stays intact while wide
+   content scrolls locally instead of widening the page. */
+.markdown-table {
+  max-width: 100%;
+  margin-block: var(--space-3);
   overflow-x: auto;
+}
+.markdown-table table {
+  width: 100%;
+  min-width: max-content;
+  border-collapse: collapse;
+  font-size: var(--text-ui);
+  line-height: var(--leading-ui);
+}
+.markdown-table :is(th, td) {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.markdown-table th {
+  background: color-mix(in srgb, var(--chat-ink) 6%, transparent);
+  font-weight: var(--weight-title);
 }
 /* Waiting-for-user indication shown above the open conversation. */
 .waiting-for-user {

@@ -1,7 +1,7 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
-import { resetSessions, seedSessions } from "./helpers";
+import { resetSessions, seedSession, seedSessions } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetSessions(request);
@@ -772,3 +772,62 @@ for (const palette of ["blue", "brown", "sand"] as const) {
     });
   }
 }
+
+test("wide Markdown tables scroll locally without widening the page", async ({
+  page,
+  request,
+}) => {
+  const { id } = await seedSession(request);
+  const table = [
+    "| Artifact | Owner | Status | Description | Verification |",
+    "| --- | --- | --- | --- | --- |",
+    "| specs/webui | platform | done | Rendering contract and scenarios | Unit tests |",
+    "| web/components | platform | done | Shared GFM renderer wrapper | Vitest |",
+  ].join("\n");
+  await page.route(`**/v1/sessions/${id}/messages*`, (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            id: "table-message",
+            role: "assistant",
+            author: { kind: "agent", id: "agent-1" },
+            content: [{ type: "text", text: table }],
+          },
+        ],
+        next_cursor: null,
+      },
+    }),
+  );
+
+  await page.setViewportSize({ width: 600, height: 800 });
+  await page.goto("/#token=e2e-secret");
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await page.goto(`/#/sessions/${id}`);
+  const renderedTable = page.locator(".markdown-table table");
+  await expect(renderedTable).toBeVisible();
+  await expect(renderedTable.locator("th")).toHaveCount(5);
+
+  const narrow = await page.evaluate(() => {
+    const wrapper = document.querySelector<HTMLElement>(".markdown-table");
+    return {
+      clientWidth: wrapper?.clientWidth ?? 0,
+      scrollWidth: wrapper?.scrollWidth ?? 0,
+      pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
+  expect(narrow.scrollWidth).toBeGreaterThan(narrow.clientWidth);
+  expect(narrow.pageOverflow).toBe(false);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(renderedTable).toBeVisible();
+  const wide = await page.evaluate(() => {
+    const wrapper = document.querySelector<HTMLElement>(".markdown-table");
+    const table = wrapper?.querySelector("table");
+    return {
+      wrapperWidth: wrapper?.getBoundingClientRect().width ?? 0,
+      tableWidth: table?.getBoundingClientRect().width ?? 0,
+    };
+  });
+  expect(wide.tableWidth).toBeCloseTo(wide.wrapperWidth, 0);
+});

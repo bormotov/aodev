@@ -382,6 +382,40 @@ Assistant Markdown SHALL reject raw HTML and remote images. Links SHALL open in 
 - **WHEN** model output contains HTML, an unsafe link or a remote image
 - **THEN** it cannot execute markup or unsafe link schemes and does not load the image
 
+### Requirement: Render GitHub-flavored Markdown tables
+Assistant Markdown SHALL render GitHub-flavored Markdown tables as semantic table elements with a header row and body rows instead of literal pipe text. A table SHALL use the available content width, and a table wider than its container SHALL scroll horizontally inside the transcript without widening the page or shrinking running prose.
+
+#### Scenario: Read an authored table
+- **WHEN** an assistant reply contains a GFM pipe table with a header separator row
+- **THEN** each authored row renders as a table row with its header and body cells in the original column order
+- **AND** the pipe characters and separator row are not shown as prose
+
+#### Scenario: View a table in a narrow window
+- **WHEN** a rendered table is wider than the available content width
+- **THEN** the table keeps its columns and scrolls horizontally inside the transcript
+- **AND** surrounding prose keeps its reading measure and the page does not scroll horizontally
+
+#### Scenario: Read a table in a Skill body
+- **WHEN** a Skill body or install preview contains a GFM table
+- **THEN** it renders as a table under the same safe Markdown policy as assistant output
+
+### Requirement: Support standard GFM extensions under the safe Markdown policy
+The WebUI SHALL parse the standard GitHub-flavored Markdown extensions, including strikethrough, autolinks and task lists, in every surface that uses the shared safe Markdown renderer. These extensions SHALL preserve the existing restriction on raw HTML, remote images and unsafe link schemes.
+
+#### Scenario: Read strikethrough and an autolink
+- **WHEN** an assistant reply contains struck text and a bare URL
+- **THEN** the struck text renders with strikethrough
+- **AND** the URL becomes a link that opens in a new tab with `noopener noreferrer`
+
+#### Scenario: Read a task list
+- **WHEN** an assistant reply contains a GFM task list
+- **THEN** each item renders as a list item with a disabled checkbox reflecting its checked state
+- **AND** the checkbox is not interactive
+
+#### Scenario: Unsafe content in a supported extension
+- **WHEN** a table cell or another GFM construct contains raw HTML, a remote image or an unsafe link
+- **THEN** the markup cannot execute, the image does not load and the link does not navigate to the unsafe scheme
+
 ### Requirement: Send and cancel turns
 Enter SHALL submit nonempty composer text, Shift+Enter SHALL insert a newline, and sending SHALL be disabled during an active turn. A per-turn backend override SHALL be optional. Stop SHALL request cancellation and reflect the actual returned or streamed outcome. When a submitted message or chat command is accepted and the input is cleared, the textarea SHALL return to its one-line resting height, including when it was expanded by pasted multi-line text.
 

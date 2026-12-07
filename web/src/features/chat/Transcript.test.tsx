@@ -90,6 +90,37 @@ it("renders Markdown without HTML, unsafe links or remote images, and copies cod
   fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
   expect(writeText).toHaveBeenCalledWith("const a = 1;\n");
 });
+
+it("renders an assistant GFM table inside the transcript", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "m",
+        role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
+        content: [
+          {
+            type: "text",
+            text: "| Artifact | Status |\n| --- | --- |\n| specs | done |\n| tasks | pending |",
+          },
+        ],
+      }}
+    />,
+  );
+
+  expect(container.querySelector(".markdown-table table")).not.toBeNull();
+  expect(
+    Array.from(container.querySelectorAll("thead th")).map(
+      (cell) => cell.textContent,
+    ),
+  ).toEqual(["Artifact", "Status"]);
+  expect(
+    Array.from(container.querySelectorAll("tbody td")).map(
+      (cell) => cell.textContent,
+    ),
+  ).toEqual(["specs", "done", "tasks", "pending"]);
+  expect(container.textContent).not.toContain("|");
+});
 it("collapses reasoning and unknown parts and displays generation metadata", () => {
   const { container } = render(
     <TranscriptMessage

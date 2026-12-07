@@ -242,7 +242,7 @@ const convMessages = {
         },
         {
           type: "text",
-          text: "Keep the client thin and typed from the contract.",
+          text: "Keep the client thin and typed from the contract.\n\n| Surface | Rule |\n| --- | --- |\n| Specs | Generate types from the contract |\n| UI | Never hand-write API types |",
         },
       ],
       created_at: T("2026-01-15T09:00:05Z"),
