@@ -255,7 +255,7 @@ async def test_tools_reject_paths_and_limits(tmp_path: Path) -> None:
     (tmp_path / "leaf-link").symlink_to(tmp_path / "absent")
     (tmp_path / "target").write_text("original")
     _, create, write = build(tmp_path)
-    for path in (str(tmp_path / "absolute"), "../outside"):
+    for path in (str(tmp_path / ".." / f"{tmp_path.name}-outside"), "../outside"):
         with pytest.raises((WorkspaceError, ToolArgumentError)):
             await invoke(create, path=path)
     for path in ("link/new", "leaf-link"):

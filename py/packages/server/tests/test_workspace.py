@@ -17,12 +17,15 @@ from aodev_server.workspace import (
     MAX_READ_BYTES,
     CatTool,
     CdTool,
+    CreateTool,
+    EditTool,
     GrepTool,
     LsTool,
     PwdTool,
     ReadTool,
     Workspace,
     WorkspaceError,
+    WriteTool,
 )
 
 
@@ -251,6 +254,81 @@ async def test_cd_allows_parent_over_real_directories(tmp_path: Path) -> None:
 
     assert result.content == "src"
     assert workspace.cwd == "src"
+
+
+async def test_absolute_paths_resolve_from_the_root_without_doubling_cwd(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "notes.txt").write_text("project notes\n", encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "notes.txt").write_text("other notes\n", encoding="utf-8")
+    workspace, cd, ls, read, grep = build(tmp_path)
+    await invoke(cd, path="project")
+
+    assert (await invoke(read, path=str(project / "notes.txt"))).content == "project notes\n"
+    assert "notes.txt" in (await invoke(ls, path=str(project))).content
+    assert (await invoke(grep, pattern="other", path=str(other))).content == (
+        "other/notes.txt:1:other notes"
+    )
+
+    cat_workspace, cat_cd, cat = build_cat(tmp_path)
+    await invoke(cat_cd, path="project")
+    assert (await invoke(cat, path=str(project / "notes.txt"))).content == "project notes\n"
+    assert cat_workspace.cwd == "project"
+
+    assert (await invoke(cd, path=str(other))).content == "other"
+    assert workspace.cwd == "other"
+    assert (await invoke(cd, path=str(project / ".." / "other"))).content == "other"
+
+    assert (await invoke(ls, path=str(tmp_path))).content == "dir other\ndir project"
+    assert (await invoke(cd, path=str(tmp_path))).content == "."
+    assert workspace.cwd == "."
+
+
+@pytest.mark.parametrize("tool_name", ["cd", "ls", "read", "cat", "grep"])
+async def test_inspection_tools_reject_absolute_paths_outside_the_root(
+    tmp_path: Path, tool_name: str
+) -> None:
+    workspace = Workspace(tmp_path)
+    tools = {
+        "cd": CdTool(workspace),
+        "ls": LsTool(workspace),
+        "read": ReadTool(workspace),
+        "cat": CatTool(workspace),
+        "grep": GrepTool(workspace),
+    }
+    arguments = {"pattern": "needle"} if tool_name == "grep" else {}
+
+    with pytest.raises(ToolArgumentError, match="outside the workspace root"):
+        await invoke(tools[tool_name], path=str(tmp_path / ".." / "outside"), **arguments)
+
+
+async def test_absolute_symlink_targets_are_rejected(tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    os.symlink(tmp_path / "real", tmp_path / "link")
+    _, _, ls, _, _ = build(tmp_path)
+
+    with pytest.raises(WorkspaceError, match="symbolic link"):
+        await invoke(ls, path=str(tmp_path / "link"))
+
+
+async def test_absolute_path_errors_do_not_echo_the_server_path(tmp_path: Path) -> None:
+    _, _, _, read, _ = build(tmp_path)
+
+    with pytest.raises(WorkspaceError) as error:
+        await invoke(read, path=str(tmp_path / "missing.txt"))
+
+    assert str(tmp_path) not in str(error.value)
+    assert str(error.value).startswith("missing.txt:")
+
+
+async def test_path_arguments_describe_absolute_workspace_paths(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    for tool_type in (CdTool, LsTool, ReadTool, CatTool, GrepTool, EditTool, CreateTool, WriteTool):
+        description = tool_type(workspace).spec.parameters["properties"]["path"]["description"]
+        assert "absolute path" in description
+        assert "workspace root" in description
 
 
 async def test_workspaces_keep_independent_state(tmp_path: Path) -> None:

@@ -342,8 +342,10 @@ Rules for changing the API contract:
 - Workspace tools: with a valid `[workspace] root`, tool-capable regular turns receive `pwd` plus
   `cd`, `ls`, `grep`, `read`, and `cat`. Each turn starts in its stored project's available directory
   when it resolves inside the configured tool root, otherwise at the root. Relative paths resolve
-  from that turn-local directory; successful `cd` affects later calls in that turn only. `pwd`
-  returns its absolute path. The conformance profile and tool mode `none` omit these tools.
+  from that turn-local directory; absolute paths inside the workspace root resolve from the root
+  and are not joined to the turn-local directory. Successful `cd` affects later calls in that turn
+  only. `pwd` returns its absolute path. The conformance profile and tool mode `none` omit these
+  tools.
   Workspace path arguments use filesystem-reported name limits and identify invalid names without
   echoing the supplied value. File mutations check names before content validation or directory
   creation. Explicit execution directories also check the full path used at launch.
@@ -378,8 +380,9 @@ Rules for changing the API contract:
   root is a configuration error before any turn runs. Tool mode `none` and the conformance profile
   never receive the tool, and the conformance registry never touches the filesystem. `edit` replaces
   exactly one literal occurrence of text in an existing UTF-8 file within the workspace, resolved
-  from the turn's working directory, and commits it through a temporary sibling so a reader sees
-  either the old or the new contents. The file and its replacement are each limited to 8 MiB, the
+  from the turn's working directory when relative or from the workspace root when absolute inside
+  it, and commits it through a temporary sibling so a reader sees either the old or the new
+  contents. The file and its replacement are each limited to 8 MiB, the
   text must occur exactly once, and an absent or ambiguous match leaves the file untouched. Edits
   to one workspace root are serialized across turns, so two calls cannot both replace the same
   fragment. The tool needs write permission on the target and its directory, and the replacement
@@ -387,11 +390,12 @@ Rules for changing the API contract:
 - Workspace file creation and writing: an optional `[workspace] write_enabled = true` independently
   enables the `create` and `write` tools for `run`, `chat` and the regular server. It defaults to
   false, must be boolean, and requires a valid workspace root. Tool mode `none` and conformance
-  never receive these tools. `create` accepts a relative `path` and optional UTF-8 `text` (default
-  empty), creates any missing parent directories within the workspace, and fails when any destination
-  entry exists. `write` accepts a relative `path`, required UTF-8 `text`, and `mode` (`append` by
-  default or `overwrite`). For an absent target, either mode creates a file containing exactly the
-  supplied text and creates missing parents. For an existing regular UTF-8 file, append adds bytes
+  never receive these tools. `create` accepts a `path` relative to the turn directory or absolute
+  inside the workspace root, plus optional UTF-8 `text` (default empty), creates any missing parent
+  directories within the workspace, and fails when any destination entry exists. `write` accepts the
+  same `path` forms, required UTF-8 `text`, and `mode` (`append` by default or `overwrite`). For an
+  absent target, either mode creates a file containing exactly the supplied text and creates missing
+  parents. For an existing regular UTF-8 file, append adds bytes
   verbatim at EOF and overwrite replaces all contents, including clearing it when text is empty.
   Missing parents are created one component at a time relative to the already-opened
   parent without following symbolic links; an existing directory is reused, and a file or symbolic
@@ -399,10 +403,10 @@ Rules for changing the API contract:
   atomically and exclusively, so a concurrently created destination remains an error and no partial
   target file appears on failure. Directories created before a later failure remain. `write` accepts
   `path`, required UTF-8 `text`, and `mode` (`append` by default or `overwrite`) for existing regular
-  UTF-8 files. Source and result are limited to 8 MiB. Both reject absolute paths, traversal outside
-  the root, and symbolic links. Creation requires parent-directory write permission; writing stages
-  an atomic replacement and requires target read/write plus parent-directory write permission. Writes
-  preserve ordinary permission bits.
+  UTF-8 files. Source and result are limited to 8 MiB. Both reject absolute paths outside the root,
+  traversal outside the root, and symbolic links. Creation requires parent-directory write
+  permission; writing stages an atomic replacement and requires target read/write plus
+  parent-directory write permission. Writes preserve ordinary permission bits.
 - HTTP server configuration: the `[server]` table in the config file (overridable via CLI options or
   `AODEV_SERVER_*` environment variables) sets `host`, `port`, `token_env`, `cors_origins`,
   `event_retention_seconds`, `max_retained_turns`, `max_events_per_turn`, `max_request_bytes`,

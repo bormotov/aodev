@@ -14,9 +14,11 @@ from aodev_core.domain import ToolCall, ToolResult
 from aodev_server.tools import ToolArgumentError
 from aodev_server.workspace import (
     MAX_EDIT_BYTES,
+    CreateTool,
     EditTool,
     Workspace,
     WorkspaceError,
+    WriteTool,
 )
 
 
@@ -233,15 +235,72 @@ async def test_edit_allows_parent_over_real_directories(tmp_path: Path) -> None:
     assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "beta\n"
 
 
-async def test_edit_rejects_absolute_paths(tmp_path: Path) -> None:
-    target = tmp_path / "notes.txt"
+async def test_edit_accepts_an_absolute_path_inside_the_workspace(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    target = project / "notes.txt"
     target.write_text("alpha\n", encoding="utf-8")
-    _, edit = build(tmp_path)
+    workspace = Workspace(tmp_path, project)
+    edit = EditTool(workspace)
 
-    with pytest.raises(ToolArgumentError, match="absolute paths are not allowed"):
-        await invoke(edit, path=str(target), old_text="alpha", new_text="beta")
+    result = await invoke(edit, path=str(target), old_text="alpha", new_text="beta")
 
-    assert target.read_text(encoding="utf-8") == "alpha\n"
+    assert result.content == "edited project/notes.txt"
+    assert target.read_text(encoding="utf-8") == "beta\n"
+
+
+async def test_edit_rejects_an_absolute_path_outside_the_workspace(tmp_path: Path) -> None:
+    outside = tmp_path.parent / "outside.txt"
+    outside.write_text("alpha\n", encoding="utf-8")
+    root = tmp_path / "root"
+    root.mkdir()
+    _, edit = build(root)
+
+    with pytest.raises(ToolArgumentError, match="outside the workspace root"):
+        await invoke(edit, path=str(outside), old_text="alpha", new_text="beta")
+
+    assert outside.read_text(encoding="utf-8") == "alpha\n"
+
+
+async def test_create_accepts_an_absolute_path_inside_the_workspace(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    target = project / "nested" / "new.txt"
+    create = CreateTool(Workspace(tmp_path, project))
+
+    result = await invoke(create, path=str(target), text="new\n")
+
+    assert result.content == "created project/nested/new.txt"
+    assert target.read_text(encoding="utf-8") == "new\n"
+
+
+async def test_write_accepts_an_absolute_path_inside_the_workspace(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    target = project / "log.txt"
+    write = WriteTool(Workspace(tmp_path, project))
+
+    result = await invoke(write, path=str(target), text="one", mode="append")
+
+    assert result.content == "wrote project/log.txt"
+    assert target.read_text(encoding="utf-8") == "one"
+
+
+async def test_create_and_write_reject_absolute_paths_outside_the_workspace(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside.txt"
+    create = CreateTool(Workspace(root))
+    write = WriteTool(Workspace(root))
+
+    with pytest.raises(ToolArgumentError, match="outside the workspace root"):
+        await invoke(create, path=str(outside), text="new")
+    with pytest.raises(ToolArgumentError, match="outside the workspace root"):
+        await invoke(write, path=str(outside), text="new")
+
+    assert not outside.exists()
 
 
 async def test_edit_rejects_escaping_paths(tmp_path: Path) -> None:

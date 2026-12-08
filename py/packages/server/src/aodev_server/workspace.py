@@ -55,6 +55,12 @@ EXEC_DEADLINE_SECONDS = 30
 DEFAULT_START_LINE = 1
 DEFAULT_LINE_COUNT = 200
 
+_PATH_DESCRIPTION = (
+    "Path to a file or directory within the workspace. A relative path resolves "
+    "from the turn's current working directory; an absolute path inside the "
+    "workspace root resolves from the root."
+)
+
 _TRUNCATION_MARKER = "\n[truncated]"
 _READ_CHUNK_BYTES = 65_536
 _NEWLINE = 0x0A
@@ -128,19 +134,29 @@ def _close(fd: int) -> None:
         pass
 
 
-def _components(path: object) -> list[str]:
-    """Split a model-supplied relative path into normalized components."""
+def _components(root: Path, path: object) -> tuple[list[str], bool]:
+    """Split a model-supplied path into normalized components.
+
+    The boolean result reports whether the components start at the workspace
+    root, which is true for an absolute path inside the root. Absolute paths
+    are normalized lexically and never resolved, so a missing create target
+    still works and a symlink component is rejected by the caller's walk.
+    """
 
     if not isinstance(path, str):
         raise ToolArgumentError("path must be a string")
     if path == "":
         raise ToolArgumentError("path must not be empty")
-    if path.startswith("/"):
+    if not Path(path).is_absolute():
+        return [part for part in path.split("/") if part not in ("", ".")], False
+    try:
+        relative = Path(os.path.normpath(path)).relative_to(root)
+    except ValueError:
         raise ToolArgumentError(
-            "Use a path relative to the workspace.",
-            detail="absolute paths are not allowed",
-        )
-    return [part for part in path.split("/") if part not in ("", ".")]
+            "Use a path relative to the workspace or an absolute path inside it.",
+            detail="absolute paths are not allowed outside the workspace root",
+        ) from None
+    return [part for part in relative.parts if part not in ("", ".")], True
 
 
 def _relative(components: Sequence[str]) -> str:
@@ -199,7 +215,9 @@ def _walk(
     fails before anything is opened. The caller owns the returned descriptor.
     """
 
-    parts = [*cwd, *_components(path)]
+    components, from_root = _components(root, path)
+    parts = [*components] if from_root else [*cwd, *components]
+    display = _relative(parts)
     logical: list[str] = []
     try:
         fd = os.open(root, _DIR_FLAGS)
@@ -214,7 +232,7 @@ def _walk(
                 try:
                     next_fd = os.open("..", _DIR_FLAGS, dir_fd=fd)
                 except OSError as exc:
-                    raise _fs_error(path, exc) from None
+                    raise _fs_error(display, exc) from None
                 logical.pop()
             else:
                 flags = _FILE_FLAGS if last and final != "dir" else _DIR_FLAGS
@@ -224,14 +242,14 @@ def _walk(
                     next_fd = os.open(part, flags, dir_fd=fd)
                 except OSError as exc:
                     _raise_name_error(exc, field=field, target=target)
-                    raise _open_error(fd, part, path, exc) from None
+                    raise _open_error(fd, part, display, exc) from None
                 logical.append(part)
             os.close(fd)
             fd = next_fd
-        _require_kind(fd, final, path)
+        _require_kind(fd, final, display)
     except OSError as exc:
         _close(fd)
-        raise _fs_error(path, exc) from None
+        raise _fs_error(display, exc) from None
     except BaseException:
         _close(fd)
         raise
@@ -259,13 +277,14 @@ def _open_parent(
     are checked provisionally against its limits, without creating directories.
     """
 
-    path_parts = _components(path)
+    path_parts, from_root = _components(root, path)
     if not path_parts:
         raise WorkspaceError("path must name a file")
     leaf = path_parts[-1]
     if leaf == "..":
         raise WorkspaceError("path escapes the workspace root")
-    parts = [*cwd, *path_parts]
+    parts = [*path_parts] if from_root else [*cwd, *path_parts]
+    display = _relative(parts)
     logical: list[str] = []
     missing_depth = 0
     try:
@@ -284,7 +303,7 @@ def _open_parent(
                 try:
                     next_fd = os.open("..", _DIR_FLAGS, dir_fd=fd)
                 except OSError as exc:
-                    raise _fs_error(path, exc) from None
+                    raise _fs_error(display, exc) from None
             else:
                 validate_name(part, fd, field="path", target="directory name")
                 if missing_depth:
@@ -296,7 +315,7 @@ def _open_parent(
                 except OSError as exc:
                     if exc.errno != errno.ENOENT or parents == "existing":
                         _raise_name_error(exc, field="path", target="directory name")
-                        raise _open_error(fd, part, path, exc) from None
+                        raise _open_error(fd, part, display, exc) from None
                     if parents == "preflight":
                         logical.append(part)
                         missing_depth = 1
@@ -309,12 +328,12 @@ def _open_parent(
                         pass
                     except OSError as mkdir_exc:
                         _raise_name_error(mkdir_exc, field="path", target="directory name")
-                        raise _open_error(fd, part, path, mkdir_exc) from None
+                        raise _open_error(fd, part, display, mkdir_exc) from None
                     try:
                         next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
                     except OSError as retry_exc:
                         _raise_name_error(retry_exc, field="path", target="directory name")
-                        raise _open_error(fd, part, path, retry_exc) from None
+                        raise _open_error(fd, part, display, retry_exc) from None
                 logical.append(part)
             os.close(fd)
             fd = next_fd
@@ -688,9 +707,9 @@ class Workspace:
     ) -> str:
         addition = _encode_text(text, "write")
         if len(addition) > MAX_EDIT_BYTES:
-            raise WorkspaceError(
-                f"text exceeds the file limit of {MAX_EDIT_BYTES} bytes", path=path
-            )
+            components, from_root = _components(self._root, path)
+            rel = _relative(components if from_root else (*self._cwd, *components))
+            raise WorkspaceError(f"text exceeds the file limit of {MAX_EDIT_BYTES} bytes", path=rel)
         with _edit_lock(self._root):
             parent_fd, leaf, logical = _open_parent(self._root, self._cwd, path, parents="create")
             rel = _relative((*logical, leaf))
@@ -876,11 +895,12 @@ class Workspace:
     ) -> str:
         """Replace one literal occurrence of ``old_text`` in a workspace file.
 
-        The target is resolved relative to the current working directory and
-        committed through a temporary sibling in its own directory, so a reader
-        sees either the old or the new contents. The whole sequence runs under
-        the workspace lock, so a second turn validates its replacement against
-        the latest committed contents.
+        The target is resolved from the current working directory when relative,
+        or from the workspace root when absolute, and committed through a
+        temporary sibling in its own directory, so a reader sees either the old
+        or the new contents. The whole sequence runs under the workspace lock, so
+        a second turn validates its replacement against the latest committed
+        contents.
         """
 
         with _edit_lock(self._root):
@@ -901,7 +921,7 @@ class Workspace:
                 leaf_fd = os.open(leaf, _LEAF_WRITE_FLAGS, dir_fd=parent_fd)
             except OSError as exc:
                 _raise_name_error(exc, field="path", target="filename")
-                raise _open_error(parent_fd, leaf, path, exc) from None
+                raise _open_error(parent_fd, leaf, rel, exc) from None
             try:
                 if _fstat_kind(leaf_fd, rel) != "file":
                     raise WorkspaceError("not a regular file", path=rel)
@@ -990,7 +1010,7 @@ class CdTool:
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Directory relative to the current working directory.",
+                        "description": _PATH_DESCRIPTION,
                     }
                 },
                 "required": ["path"],
@@ -1040,7 +1060,7 @@ class LsTool:
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Directory relative to the current working directory.",
+                        "description": _PATH_DESCRIPTION,
                     }
                 },
                 "additionalProperties": False,
@@ -1076,7 +1096,7 @@ class ReadTool:
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "File relative to the current working directory.",
+                        "description": _PATH_DESCRIPTION,
                     },
                     "start_line": {
                         "type": "integer",
@@ -1123,7 +1143,7 @@ class CatTool:
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "File relative to the current working directory.",
+                        "description": _PATH_DESCRIPTION,
                     },
                 },
                 "required": ["path"],
@@ -1160,7 +1180,7 @@ class GrepTool:
                     },
                     "path": {
                         "type": "string",
-                        "description": "File or directory relative to the working directory.",
+                        "description": _PATH_DESCRIPTION,
                     },
                 },
                 "required": ["pattern"],
@@ -1475,7 +1495,7 @@ class EditTool:
                     "path": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "File relative to the current working directory.",
+                        "description": _PATH_DESCRIPTION,
                     },
                     "old_text": {
                         "type": "string",
@@ -1540,7 +1560,11 @@ class CreateTool:
             parameters={
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "minLength": 1},
+                    "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": _PATH_DESCRIPTION,
+                    },
                     "text": {
                         "type": "string",
                         "default": "",
@@ -1585,7 +1609,11 @@ class WriteTool:
             parameters={
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "minLength": 1},
+                    "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": _PATH_DESCRIPTION,
+                    },
                     "text": {"type": "string"},
                     "mode": {
                         "type": "string",
