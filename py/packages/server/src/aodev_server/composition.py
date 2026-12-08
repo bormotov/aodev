@@ -39,6 +39,7 @@ from aodev_core.tools import ToolRegistry as CoreToolRegistry
 from aodev_server.config import LoadedBackends
 from aodev_server.integrations import IntegrationService
 from aodev_server.kanban_tools import BOARD_GUIDES
+from aodev_server.linear import LINEAR_TOOL_NAMES
 from aodev_server.skill_discovery import discover_built_in_skills, resolve_effective_agent
 from aodev_server.tools import CombinedToolRegistry, EchoTool
 from aodev_server.workspace import (
@@ -59,6 +60,7 @@ from aodev_server.workspace import (
 DEFAULT_AGENT_ID = "agent-1"
 DEFAULT_AGENT_NAME = "aodev"
 ASKING_THE_USER_SKILL_NAME = "asking-the-user"
+LINEAR_GUIDE_SKILL_NAME = "using-linear"
 DEFAULT_BACKEND_ID = "stub"
 DEFAULT_TOOL_NAME = "echo"
 
@@ -237,6 +239,10 @@ async def resolve_turn_capabilities(
         (MEMORY_SKILL_NAME, memory_tools_available(agent.memory_tools, memory_tools_service, mode)),
         (ASKING_THE_USER_SKILL_NAME, ask_user_eligible),
     )
+    if mode is not ToolMode.none and not LINEAR_TOOL_NAMES.isdisjoint(
+        spec.name for spec in tools.specs()
+    ):
+        automatic_guides += ((LINEAR_GUIDE_SKILL_NAME, True),)
     if system_information_eligible and mode is not ToolMode.none:
         automatic_guides += tuple((name, True) for name in SYSTEM_GUIDE_SKILL_NAMES)
     if board_tools and mode is not ToolMode.none:

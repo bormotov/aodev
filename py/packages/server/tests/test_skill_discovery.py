@@ -19,6 +19,7 @@ from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_core.tools import LoadSkillTool
 from aodev_core.user_input import ASK_USER_TOOL_SPEC
 from aodev_server import managed_config
+from aodev_server.linear import LINEAR_TOOL_NAMES
 from aodev_server.skill_discovery import (
     DiskSkillMetadata,
     build_disk_skill_catalog,
@@ -91,6 +92,26 @@ def test_shipped_asking_the_user_skill_names_registered_tools(unknown_name):
     assert "ask_user" in mentioned
     known = {ASK_USER_TOOL_SPEC.name, LoadSkillTool.spec.name}
     assert mentioned - known == ({unknown_name} if unknown_name else set())
+
+
+def test_shipped_using_linear_skill_names_registered_tools():
+    root = Path(managed_config.__file__).with_name("built_in_skills")
+    (entry,) = (
+        item
+        for item in build_disk_skill_catalog(None, built_in_roots=(root,))
+        if item.skill_ref == "/!/using-linear"
+    )
+    assert entry.origin == "built-in"
+    (guide,) = (
+        candidate.skill
+        for candidate in discover_built_in_skills((root,))
+        if candidate.skill.id == entry.id
+    )
+    assert guide.description.startswith("Load when ")
+    assert guide.body.strip()
+
+    mentioned = set(re.findall(r"`([a-z][a-z0-9_]*)`", f"{guide.description}\n{guide.body}"))
+    assert LINEAR_TOOL_NAMES <= mentioned
 
 
 def _write(path, text):

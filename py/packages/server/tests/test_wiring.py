@@ -22,10 +22,10 @@ from aodev_core.domain import (
     ToolMode,
 )
 from aodev_core.events import TurnFinished
-from aodev_core.integrations import IntegrationContribution
+from aodev_core.integrations import IntegrationContribution, IntegrationTool
 from aodev_core.memory import MemoryService
 from aodev_core.skill_refs import SkillAttachment, SkillRef
-from aodev_core.tools import ToolRegistry
+from aodev_core.tools import StubTool, ToolRegistry
 from aodev_inference import StubInferenceBackend
 from aodev_server.composition import resolve_turn_capabilities
 from aodev_server.config import LoadedBackends
@@ -388,3 +388,105 @@ async def test_automatic_memory_skill_preserves_effective_namesake(tmp_path, sou
     )
     assert resolved.skills == (other, namesake)
     assert resolved.skill_origins == ("global", "global")
+
+
+@pytest.mark.asyncio
+async def test_linear_tools_automatically_offer_using_linear_guide(tmp_path):
+    root = tmp_path / "built-in"
+    guide = root / ".agents/skills/using-linear/SKILL.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("Bundled Linear body", encoding="utf-8")
+    contribution = IntegrationContribution(
+        "linear",
+        (IntegrationTool("list_teams", StubTool("linear_list_teams")),),
+    )
+
+    async def contributions(_ids):
+        return (contribution,)
+
+    agent = AgentConfig("agent", "Agent", integration_ids=("linear",))
+    resolved, tools = await resolve_turn_capabilities(
+        agent,
+        SkillContext(),
+        StubInferenceBackend(),
+        ToolRegistry(),
+        SimpleNamespace(contributions=contributions),
+        (root,),
+    )
+    assert [skill.name for skill in resolved.skills] == ["using-linear"]
+    assert resolved.skill_origins == ("built-in",)
+    assert resolved.skills[0].body == "Bundled Linear body"
+    assert "linear_list_teams" in {spec.name for spec in tools.specs()}
+
+
+@pytest.mark.asyncio
+async def test_using_linear_guide_is_absent_without_linear_tools(tmp_path):
+    root = tmp_path / "built-in"
+    guide = root / ".agents/skills/using-linear/SKILL.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("Bundled Linear body", encoding="utf-8")
+
+    async def no_contributions(_ids):
+        return ()
+
+    agent = AgentConfig("agent", "Agent")
+    resolved, _ = await resolve_turn_capabilities(
+        agent,
+        SkillContext(),
+        StubInferenceBackend(),
+        ToolRegistry(),
+        SimpleNamespace(contributions=no_contributions),
+        (root,),
+    )
+    assert resolved.skills == ()
+
+
+@pytest.mark.asyncio
+async def test_using_linear_guide_is_absent_without_tool_support(tmp_path):
+    root = tmp_path / "built-in"
+    guide = root / ".agents/skills/using-linear/SKILL.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("Bundled Linear body", encoding="utf-8")
+
+    async def contributions(_ids):
+        raise AssertionError("integrations must not compose without tool support")
+
+    agent = AgentConfig("agent", "Agent", integration_ids=("linear",))
+    resolved, tools = await resolve_turn_capabilities(
+        agent,
+        SkillContext(),
+        NoToolsBackend(),
+        ToolRegistry(),
+        SimpleNamespace(contributions=contributions),
+        (root,),
+    )
+    assert resolved.skills == ()
+    assert tools.specs() == ()
+
+
+@pytest.mark.asyncio
+async def test_using_linear_namesake_wins_over_the_builtin_guide(tmp_path):
+    root = tmp_path / "built-in"
+    guide = root / ".agents/skills/using-linear/SKILL.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("Bundled Linear body", encoding="utf-8")
+    namesake = Skill("custom", "using-linear", "", "Custom Linear body")
+    contribution = IntegrationContribution(
+        "linear",
+        (IntegrationTool("list_teams", StubTool("linear_list_teams")),),
+    )
+
+    async def contributions(_ids):
+        return (contribution,)
+
+    agent = AgentConfig("agent", "Agent", skills=(namesake,), integration_ids=("linear",))
+    resolved, _ = await resolve_turn_capabilities(
+        agent,
+        SkillContext(),
+        StubInferenceBackend(),
+        ToolRegistry(),
+        SimpleNamespace(contributions=contributions),
+        (root,),
+    )
+    assert resolved.skills == (namesake,)
+    assert "Bundled Linear body" not in resolved.skills[0].body

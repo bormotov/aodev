@@ -50,6 +50,7 @@ from aodev_core.memory import MemoryService, MemoryWriteContext
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_core.tools import StubTool, ToolRegistry
+from aodev_server import managed_config
 from aodev_server.api.app import create_app
 from aodev_server.api.models.system_config import SystemConfig, SystemConfigOption
 from aodev_server.config import ServerSettings, load_backends_from_data
@@ -3050,7 +3051,7 @@ def test_tavily_end_to_end_catalog_skill_and_tools(tmp_path, monkeypatch):
     with TestClient(build_app(SqliteSessionStore(database))) as client:
         # The default catalog entry is available before anything is configured.
         catalog = {entry["id"]: entry for entry in client.get("/v1/integrations").json()}
-        assert set(catalog) == {"exa", "tavily"}
+        assert set(catalog) == {"exa", "tavily", "linear"}
         assert catalog["tavily"] == {
             "id": "tavily",
             "name": "Tavily",
@@ -4185,3 +4186,363 @@ def test_system_information_turn_explains_project_binding_and_scope(tmp_path):
     assert rows[("server", "host")]["location"]["route"] == "#/system#server"
     assert rows[("workspace", "root")]["value"] == str(root)
     assert str(foreign_root) not in json.dumps(settings)
+
+
+def test_linear_end_to_end_catalog_tools_guide_and_credentials(tmp_path, monkeypatch):
+    import httpx
+    from aodev_server import linear
+
+    key = "fake-linear-key"
+    team = "11111111-1111-4111-8111-111111111111"
+    user = "22222222-2222-4222-8222-222222222222"
+    state = "33333333-3333-4333-8333-333333333333"
+    project = "44444444-4444-4444-8444-444444444444"
+    label = "55555555-5555-4555-8555-555555555555"
+    requests = []
+
+    def issue_value(identifier="ENG-123", title="Login fails"):
+        return {
+            "id": f"issue-{identifier}",
+            "identifier": identifier,
+            "title": title,
+            "description": "Markdown body",
+            "priority": 2,
+            "priorityLabel": "High",
+            "state": {"id": state, "name": "In Progress", "type": "started"},
+            "assignee": {"id": user, "name": "Ada", "displayName": "Ada L"},
+            "team": {"id": team, "key": "ENG", "name": "Engineering"},
+            "project": {"id": project, "name": "Launch"},
+            "labels": {"nodes": [{"id": label, "name": "Bug"}]},
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-02T00:00:00Z",
+            "url": f"https://linear.app/acme/issue/{identifier}",
+        }
+
+    def provider_response(request):
+        requests.append(request)
+        assert request.url == "https://api.linear.app/graphql"
+        assert request.headers["authorization"] == key
+        body = json.loads(request.content)
+        query = body["query"]
+        if "query LinearTeams" in query:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "teams": {
+                            "nodes": [
+                                {
+                                    "id": team,
+                                    "key": "ENG",
+                                    "name": "Engineering",
+                                    "states": {
+                                        "nodes": [
+                                            {
+                                                "id": state,
+                                                "name": "In Progress",
+                                                "type": "started",
+                                            }
+                                        ]
+                                    },
+                                    "labels": {"nodes": [{"id": label, "name": "Bug"}]},
+                                }
+                            ],
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        }
+                    }
+                },
+            )
+        if "query LinearUsers" in query:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "users": {
+                            "nodes": [{"id": user, "name": "Ada", "displayName": "Ada L"}],
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        }
+                    }
+                },
+            )
+        if "query LinearIssues" in query:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "issues": {
+                            "nodes": [issue_value()],
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        }
+                    }
+                },
+            )
+        if "query LinearIssue" in query:
+            value = issue_value()
+            value["comments"] = {
+                "nodes": [
+                    {
+                        "id": "comment-1",
+                        "body": "A comment",
+                        "createdAt": "2026-01-03T00:00:00Z",
+                        "url": "https://linear.app/acme/comment/1",
+                        "user": {"id": user, "name": "Ada", "displayName": "Ada L"},
+                    }
+                ],
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+            }
+            return httpx.Response(200, json={"data": {"issue": value}})
+        if "query LinearProjects" in query:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "projects": {
+                            "nodes": [
+                                {
+                                    "id": project,
+                                    "name": "Launch",
+                                    "state": "started",
+                                    "progress": 0.5,
+                                    "targetDate": "2026-06-01",
+                                    "url": "https://linear.app/acme/project/launch",
+                                    "lead": {"id": user, "name": "Ada", "displayName": "Ada L"},
+                                }
+                            ],
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        }
+                    }
+                },
+            )
+        if "mutation LinearCreateIssue" in query:
+            assert body["variables"] == {"input": {"teamId": team, "title": "New issue"}}
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "issueCreate": {
+                            "success": True,
+                            "issue": issue_value("ENG-124", "New issue"),
+                        }
+                    }
+                },
+            )
+        if "mutation LinearUpdateIssue" in query:
+            assert body["variables"] == {
+                "id": "ENG-123",
+                "input": {"title": "Updated title"},
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "issueUpdate": {
+                            "success": True,
+                            "issue": issue_value("ENG-123", "Updated title"),
+                        }
+                    }
+                },
+            )
+        assert "mutation LinearAddComment" in query
+        assert body["variables"] == {"input": {"issueId": "ENG-123", "body": "A comment"}}
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "commentCreate": {
+                        "success": True,
+                        "comment": {
+                            "id": "comment-1",
+                            "url": "https://linear.app/acme/comment/1",
+                            "createdAt": "2026-01-03T00:00:00Z",
+                        },
+                    }
+                }
+            },
+        )
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        linear.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(provider_response), **kwargs),
+    )
+
+    class LinearBackend(FakeBackend):
+        def __init__(self):
+            super().__init__()
+            self.requests = []
+            self.script: list[ToolCall] = []
+
+        async def stream(self, request):
+            self.requests.append(request)
+            names = {tool.name for tool in request.tools}
+            if self.script and self.script[0].name in names:
+                yield ToolCallChunk(self.script.pop(0))
+            else:
+                yield TextDelta("done")
+            yield Done()
+
+    backend = LinearBackend()
+    database = tmp_path / "linear-sessions.db"
+    key_file = database.with_name(database.name + ".integration-key")
+    roots = (Path(managed_config.__file__).with_name("built_in_skills"),)
+
+    def build_app(store):
+        startup = resolve_and_save_configuration(data_dir=tmp_path, config_paths=[], environ={})
+        return create_app(
+            settings=_settings(),
+            backends={"stub": backend},
+            store=store,
+            turn_store=store,
+            integrations=IntegrationService(
+                BUILTIN_INTEGRATIONS, store, IntegrationCredentials(key_file)
+            ),
+            built_in_skill_roots=roots,
+            system_config=build_system_config(startup),
+            clock=SystemClock(),
+            ids=Uuid4IdGenerator(),
+        )
+
+    with TestClient(build_app(SqliteSessionStore(database))) as client:
+        catalog = {entry["id"]: entry for entry in client.get("/v1/integrations").json()}
+        assert set(catalog) == {"exa", "tavily", "linear"}
+        assert catalog["linear"] == {
+            "id": "linear",
+            "name": "Linear",
+            "endpoint": "https://api.linear.app",
+            "skill_id": None,
+            "skill_body": None,
+            "has_api_key": False,
+            "status": "needs_api_key",
+        }
+
+        managed_body = "Use Linear for team work and cite issue identifiers."
+        saved = client.patch(
+            "/v1/integrations/linear",
+            json={"api_key": key, "skill_body": managed_body},
+        ).json()
+        skill_id = saved["skill_id"]
+        assert saved["has_api_key"] is True and saved["status"] == "ready"
+        agent = client.post(
+            "/v1/agents",
+            json={"name": "Planner", "backend_id": "stub", "integration_ids": ["linear"]},
+        ).json()
+        agent_path = f"/v1/agents/{agent['id']}"
+        session_id = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()["id"]
+
+        calls = [
+            ("teams-call", "linear_list_teams", {}, "list_teams"),
+            ("users-call", "linear_list_users", {}, "list_users"),
+            ("issues-call", "linear_list_issues", {"team_id": team}, "list_issues"),
+            ("issue-call", "linear_get_issue", {"issue": "ENG-123"}, "get_issue"),
+            ("projects-call", "linear_list_projects", {}, "list_projects"),
+            (
+                "create-call",
+                "linear_create_issue",
+                {"team_id": team, "title": "New issue"},
+                "create_issue",
+            ),
+            (
+                "update-call",
+                "linear_update_issue",
+                {"issue": "ENG-123", "title": "Updated title"},
+                "update_issue",
+            ),
+            (
+                "comment-call",
+                "linear_add_comment",
+                {"issue": "ENG-123", "body": "A comment"},
+                "add_comment",
+            ),
+        ]
+        backend.script = [ToolCall(call_id, name, args) for call_id, name, args, _ in calls]
+        backend.script.append(ToolCall("skill-call", "load_skill", {"skill_id": skill_id}))
+        events = _run_turn_to_completion(client, session_id, "Use Linear")
+        linear_tools = {
+            "linear_list_teams",
+            "linear_list_users",
+            "linear_list_issues",
+            "linear_get_issue",
+            "linear_list_projects",
+            "linear_create_issue",
+            "linear_update_issue",
+            "linear_add_comment",
+        }
+        first_request = backend.requests[0]
+        assert linear_tools <= {tool.name for tool in first_request.tools}
+        assert "using-linear" in "\n".join(message.text for message in first_request.messages)
+        assert managed_body in "\n".join(message.text for message in backend.requests[-1].messages)
+
+        called = {
+            event["tool_call"]["id"]: event for event in events if event["type"] == "tool.called"
+        }
+        for call_id, _name, _args, operation in calls:
+            assert called[call_id]["tool_author"]["id"] == tool_author_id(
+                "integration", "linear", operation
+            )
+        assert called["create-call"]["tool_author"]["id"] == tool_author_id(
+            "integration", "linear", "create_issue"
+        )
+        assert called["comment-call"]["tool_author"]["id"] == tool_author_id(
+            "integration", "linear", "add_comment"
+        )
+
+        history = _read_all_messages(client, session_id)
+        returned = [message for message in history if message["role"] == "tool"]
+        for _call_id, _name, _args, operation in calls:
+            assert tool_author_id("integration", "linear", operation) in {
+                message["author"]["id"] for message in returned
+            }
+        assert "ENG-124" in json.dumps(returned)
+        assert "A comment" in json.dumps(returned)
+        assert len(requests) == 8
+
+        for path in (
+            "/v1/integrations",
+            "/v1/integrations/linear",
+            "/v1/inventory",
+            "/v1/system/config",
+            agent_path,
+            f"/v1/skills/{skill_id}",
+        ):
+            response = client.get(path)
+            assert response.status_code == 200, path
+            assert key not in response.text
+        assert key not in json.dumps(events)
+        assert key not in json.dumps(history)
+        assert all(
+            key not in message.text for item in backend.requests for message in item.messages
+        )
+
+        skills = client.get("/v1/skills").json()["items"]
+        assert [skill["id"] for skill in skills] == [skill_id]
+
+        assert client.patch("/v1/integrations/linear", json={"api_key": None}).status_code == 200
+        backend.requests.clear()
+        _run_turn_to_completion(client, session_id, "Without a key")
+        assert all(
+            linear_tools.isdisjoint({tool.name for tool in item.tools}) for item in backend.requests
+        )
+        assert all(
+            "using-linear" not in "\n".join(message.text for message in item.messages)
+            for item in backend.requests
+        )
+
+        assert client.patch("/v1/integrations/linear", json={"api_key": key}).status_code == 200
+        assert client.patch(agent_path, json={"integration_ids": []}).status_code == 200
+        backend.requests.clear()
+        _run_turn_to_completion(client, session_id, "Without the selection")
+        assert all(
+            linear_tools.isdisjoint({tool.name for tool in item.tools}) for item in backend.requests
+        )
+        assert all(
+            "using-linear" not in "\n".join(message.text for message in item.messages)
+            for item in backend.requests
+        )
+
+    with TestClient(build_app(SqliteSessionStore(database))) as client:
+        reopened = client.get("/v1/integrations/linear").json()
+        assert reopened["has_api_key"] is True and reopened["status"] == "ready"
+        assert reopened["skill_id"] == skill_id
+        assert reopened["skill_body"] == managed_body
+        assert key not in json.dumps(reopened)

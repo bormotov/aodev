@@ -45,6 +45,7 @@ GUIDE_SKILL_NAMES = frozenset(
         *BOARD_GUIDES,
         "using-memory",
         "asking-the-user",
+        "using-linear",
         "understanding-aodev",
         "configuring-agents-and-skills",
         "working-with-projects-and-workspaces",

@@ -353,9 +353,34 @@ def _tavily_tools(endpoint: str, api_key: str) -> tuple[IntegrationTool, ...]:
     )
 
 
+def _linear_tools(endpoint: str, api_key: str) -> tuple[IntegrationTool, ...]:
+    from aodev_server.linear import (
+        LinearAddCommentTool,
+        LinearCreateIssueTool,
+        LinearGetIssueTool,
+        LinearListIssuesTool,
+        LinearListProjectsTool,
+        LinearListTeamsTool,
+        LinearListUsersTool,
+        LinearUpdateIssueTool,
+    )
+
+    return (
+        IntegrationTool("list_teams", LinearListTeamsTool(endpoint, api_key)),
+        IntegrationTool("list_users", LinearListUsersTool(endpoint, api_key)),
+        IntegrationTool("list_issues", LinearListIssuesTool(endpoint, api_key)),
+        IntegrationTool("get_issue", LinearGetIssueTool(endpoint, api_key)),
+        IntegrationTool("list_projects", LinearListProjectsTool(endpoint, api_key)),
+        IntegrationTool("create_issue", LinearCreateIssueTool(endpoint, api_key)),
+        IntegrationTool("update_issue", LinearUpdateIssueTool(endpoint, api_key)),
+        IntegrationTool("add_comment", LinearAddCommentTool(endpoint, api_key)),
+    )
+
+
 BUILTIN_INTEGRATIONS: tuple[IntegrationDefinition, ...] = (
     IntegrationDefinition("exa", "Exa", "https://api.exa.ai", _exa_tools),
     IntegrationDefinition("tavily", "Tavily", "https://api.tavily.com", _tavily_tools),
+    IntegrationDefinition("linear", "Linear", "https://api.linear.app", _linear_tools),
 )
 
 

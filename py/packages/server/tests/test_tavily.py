@@ -64,7 +64,7 @@ class Probe(tavily.TavilyTool):
 
 async def test_catalog_registers_tavily_next_to_exa_with_local_and_model_names():
     definitions = {entry.id: entry for entry in BUILTIN_INTEGRATIONS}
-    assert set(definitions) == {"exa", "tavily"}
+    assert set(definitions) == {"exa", "tavily", "linear"}
     assert (definitions["exa"].name, definitions["exa"].default_endpoint) == (
         "Exa",
         "https://api.exa.ai",
