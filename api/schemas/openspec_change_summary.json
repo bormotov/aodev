@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/openspec_change_summary.json",
+  "title": "OpenSpecChangeSummary",
+  "description": "One active or archived OpenSpec change.",
+  "type": "object",
+  "required": [
+    "name",
+    "artifacts",
+    "completed_tasks",
+    "total_tasks"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Change directory name."
+    },
+    "modified_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "description": "Latest observed change-directory modification, when available."
+    },
+    "schema": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The change's declared schema, when present."
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/openspec_artifact.json"
+      }
+    },
+    "completed_tasks": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "total_tasks": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false
+}

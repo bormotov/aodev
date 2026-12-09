@@ -996,6 +996,7 @@ export function Chat({
   sessionId,
   panelTab,
   cardId,
+  changeName,
   onUnauthorized,
   onMissing,
 }: {
@@ -1003,6 +1004,7 @@ export function Chat({
   sessionId: string;
   panelTab?: string;
   cardId?: string;
+  changeName?: string;
   onUnauthorized: () => void;
   onMissing?: (id: string) => void;
 }) {
@@ -1265,14 +1267,14 @@ export function Chat({
       /* Clipboard access is optional; the ID remains visible in Details. */
     }
   }
-  async function send() {
-    if (!input.trim() || turnId || sendingRef.current) return;
+  async function send(textOverride?: string) {
+    const text = textOverride ?? input;
+    if (!text.trim() || turnId || sendingRef.current) return;
     sendingRef.current = true;
     setSending(true);
     setAnnouncement("");
     setError("");
     setProblem(undefined);
-    const text = input;
     const command = commandsEnabled && isSlashCommand(text);
     const options = {
       params: { path: { session_id: sessionId } },
@@ -1286,7 +1288,7 @@ export function Chat({
         ? await commandInputApi.POST("/v2/sessions/{session_id}/turns", options)
         : await api.POST("/sessions/{session_id}/turns", options);
       if (r.data) {
-        setInput("");
+        if (!textOverride) setInput("");
         if ("kind" in r.data) {
           if (r.data.kind === "system") {
             sessionCommands.accept(r.data);
@@ -1381,6 +1383,22 @@ export function Chat({
           sessionId,
           panelTab: "board",
         }),
+        changeName,
+        changeHref: (name: string) =>
+          routeHref({
+            name: "session",
+            sessionId,
+            panelTab: "openspec",
+            changeName: name,
+          }),
+        openspecHref: routeHref({
+          name: "session",
+          sessionId,
+          panelTab: "openspec",
+        }),
+        submitText: (text: string) => {
+          void send(text);
+        },
         onUnauthorized,
       }
     : null;
@@ -1449,7 +1467,9 @@ export function Chat({
     connection,
     sessionId,
     projectId: sessionData?.project_id ?? null,
-    enabled: panelTabs.some((tab) => tab.id === "board"),
+    enabled: panelTabs.some(
+      (tab) => tab.id === "board" || tab.id === "openspec",
+    ),
     onUnauthorized,
   });
 
@@ -1839,7 +1859,7 @@ export function Chat({
               <button
                 type="button"
                 className="composer-action composer-action-icon"
-                onClick={send}
+                onClick={() => void send()}
                 disabled={!input.trim() || sending}
                 aria-label={ui.send}
               >

@@ -168,6 +168,10 @@ export const text = {
   project: "Project",
   projectBoard: "Project board",
   projectBoardEnabled: "Enable Kanban board",
+  projectOpenSpecEnabled: "Enable OpenSpec support",
+  projectOpenSpecChecking: "Checking OpenSpec CLI…",
+  projectOpenSpecUnavailable:
+    "OpenSpec CLI compatibility could not be checked.",
   sessionPanel: "Session panel",
   openSessionPanel: "Open panel",
   closeSessionPanel: "Close panel",
@@ -198,6 +202,50 @@ export const text = {
   renameBoardColumn: (label: string) => `Rename column “${label}”`,
   boardColumnLabel: "Column name",
   noBoardCards: "No cards.",
+  openspecPanelTab: "OpenSpec",
+  openspecUnavailable: "OpenSpec support is unavailable for this project.",
+  loadingOpenSpec: "Loading OpenSpec…",
+  openspecLoadError: "Could not load OpenSpec state.",
+  openspecChangeLoadError: "Could not load the change.",
+  loadingOpenSpecChange: "Loading change…",
+  openspecArchive: "Archive",
+  loadingOpenSpecArchive: "Loading archive…",
+  openspecArchiveLoadError: "Could not load the archive.",
+  noOpenSpecChanges: "No changes in flight.",
+  noOpenSpecArchive: "No archived changes.",
+  openspecRefresh: "Refresh",
+  openspecBackToChanges: "All changes",
+  openspecTasks: "Tasks",
+  openspecArtifacts: "Artifacts",
+  openspecDeltaSpecs: "Delta specs",
+  openspecActions: "Actions",
+  openspecCompatibility: "OpenSpec compatibility",
+  openspecSchema: (schema: string | null | undefined) =>
+    schema ? `Schema: ${schema}` : "Schema: unknown",
+  openspecTaskProgress: (completed: number, total: number) =>
+    `${completed} of ${total} tasks`,
+  openspecArtifactLabel: (id: string) => {
+    switch (id) {
+      case "proposal":
+        return "Proposal";
+      case "specs":
+        return "Specs";
+      case "design":
+        return "Design";
+      case "tasks":
+        return "Tasks";
+      default:
+        return id;
+    }
+  },
+  openspecArtifactStatus: (status: string) => status,
+  openspecActionUnavailable: (reason: string) => `Unavailable: ${reason}`,
+  copyOpenSpecLink: "Copy change link",
+  openspecLinkCopied: "Change link copied.",
+  openspecCreated: (created: string) => `Created ${created}`,
+  openspecGoal: (goal: string) => `Goal: ${goal}`,
+  openspecVersion: (version: string, range: string) =>
+    `CLI ${version} (supported ${range})`,
   noProject: "No project",
   projectSkills: "Project Skills",
   projectSkillsLoadError: "Could not load project Skills.",

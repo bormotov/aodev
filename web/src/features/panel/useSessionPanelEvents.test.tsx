@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import { openspecKey } from "../openspec/queries";
 import { boardKey } from "../projects/useProjectBoard";
 import { useSessionPanelEvents } from "./useSessionPanelEvents";
 
@@ -20,6 +21,7 @@ const connection = {
     "projects",
     "project-kanban-board",
     "session-panel",
+    "openspec",
   ],
   active_workspace_id: "workspace-a",
 };
@@ -74,6 +76,26 @@ it("invalidates the board on a board event for this session", async () => {
   expect(invalidate).toHaveBeenCalledWith({ queryKey: key });
 });
 
+it("invalidates OpenSpec reads on an openspec event for this session", async () => {
+  const { invalidate, options } = setup();
+  const key = openspecKey(connection.baseUrl, "workspace-a", "p1");
+  await act(async () => {
+    options.onFrame({
+      event: "openspec.updated",
+      id: "9",
+      data: JSON.stringify({
+        type: "openspec.updated",
+        session_id: "s1",
+        project_id: "p1",
+      }),
+    });
+  });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: key });
+  expect(invalidate).not.toHaveBeenCalledWith({
+    queryKey: boardKey(connection.baseUrl, "workspace-a", "p1"),
+  });
+});
+
 it("ignores another session and refreshes after reconnect and expiry", async () => {
   const { invalidate, options } = setup();
   const key = boardKey(connection.baseUrl, "workspace-a", "p1");
@@ -90,7 +112,7 @@ it("ignores another session and refreshes after reconnect and expiry", async () 
   });
   expect(invalidate).not.toHaveBeenCalled();
   await act(async () => options.onOpen());
-  expect(invalidate).toHaveBeenLastCalledWith({ queryKey: key });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: key });
   await expect(options.onExpired()).resolves.toBe("reconnect");
   invalidate.mockClear();
   await act(async () => options.onOpen());

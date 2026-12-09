@@ -38,6 +38,7 @@ export default defineConfig({
       AODEV_E2E_CHANGE_PLANS: "1",
       AODEV_E2E_COMMANDS: "1",
       AODEV_E2E_PROJECTS: "1",
+      AODEV_CONFORMANCE_OPENSPEC: "1",
     },
   },
 });

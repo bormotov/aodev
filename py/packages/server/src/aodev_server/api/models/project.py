@@ -39,3 +39,6 @@ class Project(BaseModel):
             "Present when project-kanban-board is advertised. New projects start disabled."
         ),
     )
+    openspec_enabled: bool | None = Field(
+        None, description=("Present when openspec is advertised. New projects start disabled.")
+    )

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/openspec_task.json",
+  "title": "OpenSpecTask",
+  "description": "One checkbox list item from a change's tasks file.",
+  "type": "object",
+  "required": [
+    "text",
+    "completed",
+    "line"
+  ],
+  "properties": {
+    "text": {
+      "type": "string"
+    },
+    "completed": {
+      "type": "boolean",
+      "description": "True only for an x or X marker."
+    },
+    "line": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "One-based line number in the tasks file."
+    }
+  },
+  "additionalProperties": false
+}

@@ -473,8 +473,9 @@ const project = {
   id: "release-plan",
   workspace_id: "workspace-main",
   name: "Release plan",
-  directory: null,
+  directory: "release-plan",
   board_enabled: true,
+  openspec_enabled: true,
 };
 const emptyProject = {
   id: "design-system",
@@ -482,6 +483,7 @@ const emptyProject = {
   name: "Design system",
   directory: null,
   board_enabled: false,
+  openspec_enabled: false,
 };
 const board = {
   project_id: project.id,
@@ -527,6 +529,114 @@ const board = {
   ],
 };
 const projectApiPath = `/v1/workspaces/${project.workspace_id}/projects`;
+const openspecPath = `${projectApiPath}/${project.id}/openspec`;
+const openspecState = {
+  compatibility: {
+    supported: true,
+    version: "1.16.1",
+    install_scope: "global",
+    supported_range: ">=1.0.0 <2.0.0",
+  },
+  changes: [
+    {
+      name: "add-openspec-panel",
+      modified_at: "2026-12-09T09:00:00Z",
+      schema: "spec-driven",
+      artifacts: [
+        { id: "proposal", present: true, status: "done" },
+        { id: "specs", present: true, status: "done" },
+        { id: "design", present: true, status: "done" },
+        { id: "tasks", present: true, status: "done" },
+      ],
+      completed_tasks: 3,
+      total_tasks: 7,
+    },
+    {
+      name: "refresh-readme",
+      modified_at: "2026-12-08T16:30:00Z",
+      schema: "spec-driven",
+      artifacts: [
+        { id: "proposal", present: true, status: "done" },
+        { id: "specs", present: false, status: "skipped" },
+        { id: "design", present: false, status: "pending" },
+        { id: "tasks", present: true, status: "done" },
+      ],
+      completed_tasks: 1,
+      total_tasks: 2,
+    },
+  ],
+  actions: [
+    {
+      id: "propose",
+      label: "Propose",
+      command: "/opsx-propose",
+      available: true,
+    },
+    {
+      id: "continue",
+      label: "Continue",
+      command: "/opsx-continue",
+      available: true,
+    },
+    {
+      id: "apply",
+      label: "Apply",
+      command: "/opsx-apply",
+      available: true,
+    },
+    {
+      id: "archive",
+      label: "Archive",
+      command: "/opsx-archive",
+      available: false,
+      reason: "No command template named opsx-archive.",
+    },
+  ],
+};
+const openspecArchive = {
+  changes: [
+    {
+      name: "2026-12-01-readable-archive",
+      modified_at: "2026-12-01T12:00:00Z",
+      schema: "spec-driven",
+      artifacts: [
+        { id: "proposal", present: true, status: "done" },
+        { id: "tasks", present: true, status: "done" },
+      ],
+      completed_tasks: 2,
+      total_tasks: 2,
+    },
+    {
+      name: "2026-11-20-initial-panel",
+      modified_at: "2026-11-20T12:00:00Z",
+      schema: "spec-driven",
+      artifacts: [
+        { id: "proposal", present: true, status: "done" },
+        { id: "tasks", present: true, status: "done" },
+      ],
+      completed_tasks: 4,
+      total_tasks: 4,
+    },
+  ],
+};
+const openspecChange = {
+  name: "add-openspec-panel",
+  modified_at: "2026-12-09T09:00:00Z",
+  schema: "spec-driven",
+  created: "2026-12-09",
+  goal: "Show OpenSpec work beside the conversation",
+  skip_specs: false,
+  artifacts: openspecState.changes[0].artifacts,
+  tasks: [
+    { text: "Define the project opt-in", completed: true, line: 1 },
+    { text: "Read changes and the archive", completed: true, line: 2 },
+    { text: "Offer the panel tab", completed: true, line: 3 },
+    { text: "Start actions as turns", completed: false, line: 4 },
+  ],
+  completed_tasks: 3,
+  total_tasks: 4,
+  delta_capabilities: ["openspec"],
+};
 
 function fixtures(url) {
   const path = url.pathname;
@@ -535,6 +645,20 @@ function fixtures(url) {
     return { items: [emptyProject, project], next_cursor: null };
   if (path === `${projectApiPath}/${project.id}`) return project;
   if (path === `${projectApiPath}/${project.id}/board`) return board;
+  if (path === openspecPath) return openspecState;
+  if (path === `${openspecPath}/archive`) return openspecArchive;
+  if (path === `${openspecPath}/changes/add-openspec-panel`)
+    return openspecChange;
+  if (path.startsWith(`${openspecPath}/changes/add-openspec-panel/artifacts/`))
+    return {
+      path: "proposal.md",
+      text: "# Add the OpenSpec panel\n\nThe session panel reads the project's changes and starts actions as turns.\n",
+    };
+  if (path === `${openspecPath}/changes/add-openspec-panel/specs/openspec`)
+    return {
+      path: "specs/openspec/spec.md",
+      text: "# openspec\n\n## ADDED Requirements\n\n### Requirement: Panel tab\n\nThe panel offers the process beside the conversation.\n",
+    };
   if (path === "/v1/backends") return backends;
   if (path === "/v1/backends/conformance") return backendDetail;
   if (path === "/v1/integrations") return integrationCatalogue;
@@ -614,6 +738,27 @@ const SUBJECTS = [
     projectBoard: true,
     viewport: { width: 390, height: 844 },
     waitSelector: ".board-columns",
+  },
+  {
+    name: "session-panel-openspec",
+    hash: "#/sessions/sess-conv/panel/openspec",
+    projectBoard: true,
+    viewport: { width: 1280, height: 900 },
+    waitSelector: ".openspec-changes",
+  },
+  {
+    name: "session-panel-openspec-change",
+    hash: "#/sessions/sess-conv/panel/openspec/changes/add-openspec-panel",
+    projectBoard: true,
+    viewport: { width: 1280, height: 1100 },
+    waitSelector: ".openspec-tasks",
+  },
+  {
+    name: "session-panel-openspec-narrow",
+    hash: "#/sessions/sess-conv/panel/openspec",
+    projectBoard: true,
+    viewport: { width: 390, height: 844 },
+    waitSelector: ".openspec-changes",
   },
   {
     name: "conversation",
@@ -751,6 +896,7 @@ async function main() {
             "projects",
             "project-kanban-board",
             "session-panel",
+            "openspec",
           ].includes(capability),
       );
       if (subject.action === "show-commands")
@@ -760,6 +906,7 @@ async function main() {
           "projects",
           "project-kanban-board",
           "session-panel",
+          "openspec",
         );
       info.active_workspace_id =
         subject.workspaceId === undefined

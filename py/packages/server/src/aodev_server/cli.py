@@ -84,6 +84,7 @@ from aodev_server.managed_config import (
     setup_resolved_logging,
 )
 from aodev_server.managed_store import ManagedConfigurationStore
+from aodev_server.openspec import OpenSpecCliProbe
 from aodev_server.projects import (
     bind_legacy_project_scopes,
     project_workspace_roots,
@@ -1455,6 +1456,7 @@ def serve(
         system_config=system_config,
         system_config_sources=system_config_sources,
         openrouter_supported=not conformance,
+        openspec_probe=None if conformance else OpenSpecCliProbe(),
         managed_config_store=(
             None
             if conformance

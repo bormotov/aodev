@@ -144,6 +144,7 @@ def project_to_dto(project: Project, workspace_root: Path) -> project_models.Pro
         name=project.name,
         directory=directory,
         board_enabled=project.board_enabled,
+        openspec_enabled=project.openspec_enabled,
     )
 
 

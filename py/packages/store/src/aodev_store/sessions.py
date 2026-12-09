@@ -12,6 +12,7 @@ from aodev_core.command_history import (
     CommandEvent,
     CommandInvocation,
     CommandSessionEvent,
+    SessionFeedEvent,
     command_status,
     historical_invocation,
 )
@@ -52,6 +53,7 @@ from aodev_core.errors import (
     StorageError,
 )
 from aodev_core.integrations import IntegrationSettings
+from aodev_core.openspec import OpenSpecSessionEvent
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.session_panel import SessionPanel
@@ -116,6 +118,7 @@ class InMemorySessionStore:
         self._command_invocations: dict[str, CommandInvocation] = {}
         self._command_owners: dict[str, str] = {}
         self._command_feed: dict[str, list[tuple[datetime, CommandSessionEvent]]] = {}
+        self._openspec_feed: dict[str, list[tuple[datetime, int, str]]] = {}
         self._session_event_sequence = 0
         self._compaction_reservations: dict[str, _CompactionReservation] = {}
         self._user_input: dict[str, UserInputCheckpoint] = {}
@@ -131,6 +134,8 @@ class InMemorySessionStore:
         self._ensure_open()
         if project.board_enabled:
             raise ValueError("new projects start with the board disabled")
+        if project.openspec_enabled:
+            raise ValueError("new projects start with OpenSpec disabled")
         if project.id in self._projects:
             raise ProjectConflict(project.id)
         project = replace(project, name=project.name.strip())
@@ -184,14 +189,45 @@ class InMemorySessionStore:
         self._ensure_open()
         current = self._require_project(project_id, workspace_id)
         updated = update(current)
-        if updated != replace(current, name=updated.name, directory=updated.directory):
-            raise ValueError("a project edit can change only its name and directory")
+        if updated != replace(
+            current,
+            name=updated.name,
+            directory=updated.directory,
+            openspec_enabled=updated.openspec_enabled,
+        ):
+            raise ValueError(
+                "a project edit can change only its name, directory and OpenSpec switch"
+            )
         if updated.name != current.name:
             updated = replace(updated, name=updated.name.strip())
             if updated.name != current.name.strip():
                 self._require_available_project_name(updated)
         self._projects[project_id] = updated
+        if updated.openspec_enabled != current.openspec_enabled:
+            self._record_openspec_event(project_id)
         return updated
+
+    async def set_openspec_enabled(
+        self, workspace_id: str, project_id: str, enabled: bool
+    ) -> Project:
+        self._ensure_open()
+        current = self._require_project(project_id, workspace_id)
+        updated = replace(current, openspec_enabled=enabled)
+        self._projects[project_id] = updated
+        if enabled != current.openspec_enabled:
+            self._record_openspec_event(project_id)
+        return updated
+
+    async def record_openspec_event(self, project_id: str) -> None:
+        self._ensure_open()
+        self._require_project(project_id)
+        self._record_openspec_event(project_id)
+
+    def _record_openspec_event(self, project_id: str) -> None:
+        self._session_event_sequence += 1
+        self._openspec_feed.setdefault(project_id, []).append(
+            (self._clock.now(), self._session_event_sequence, project_id)
+        )
 
     async def delete_project(self, workspace_id: str, project_id: str) -> None:
         self._ensure_open()
@@ -782,10 +818,25 @@ class InMemorySessionStore:
         end = start + limit
         return Page(tuple(deepcopy(items[start:end])), str(end) if end < len(items) else None)
 
+    def _session_feed_entries(self, session_id: str) -> list[tuple[datetime, SessionFeedEvent]]:
+        entries: list[tuple[datetime, SessionFeedEvent]] = list(
+            self._command_feed.get(session_id, ())
+        )
+        record = self._sessions.get(session_id)
+        if record is not None and record.project_id is not None:
+            entries.extend(
+                (timestamp, OpenSpecSessionEvent(sequence, session_id, project_id))
+                for timestamp, sequence, project_id in self._openspec_feed.get(
+                    record.project_id, ()
+                )
+            )
+        entries.sort(key=lambda item: item[1].sequence)
+        return entries
+
     async def latest_session_feed_event(self, session_id: str, reviewer_id: str) -> int:
         self._ensure_open()
-        events = self._command_feed.get(session_id, ())
-        return events[-1][1].sequence if events else 0
+        entries = self._session_feed_entries(session_id)
+        return entries[-1][1].sequence if entries else 0
 
     async def list_session_feed_events(
         self,
@@ -795,16 +846,16 @@ class InMemorySessionStore:
         after: int,
         retained_since: datetime | None = None,
         limit: int = 200,
-    ) -> tuple[CommandSessionEvent, ...] | None:
+    ) -> tuple[SessionFeedEvent, ...] | None:
         self._ensure_open()
         if after < 0 or not 1 <= limit <= 200:
             raise ValueError("invalid session event position or limit")
-        events = self._command_feed.get(session_id, ())
+        entries = self._session_feed_entries(session_id)
         if retained_since is not None and not any(
-            event.sequence == after and timestamp >= retained_since for timestamp, event in events
+            event.sequence == after and timestamp >= retained_since for timestamp, event in entries
         ):
             return None
-        return tuple(deepcopy([event for _, event in events if event.sequence > after][:limit]))
+        return tuple(deepcopy([event for _, event in entries if event.sequence > after][:limit]))
 
     async def list_command_events(
         self, session_id: str, limit: int, cursor: str | None = None

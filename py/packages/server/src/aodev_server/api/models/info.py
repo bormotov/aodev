@@ -28,6 +28,7 @@ class Capability(Enum):
     projects = "projects"
     project_kanban_board = "project-kanban-board"
     session_panel = "session-panel"
+    openspec = "openspec"
     project_skill_catalog = "project-skill-catalog"
     memory = "memory"
     memory_scope_filter = "memory-scope-filter"

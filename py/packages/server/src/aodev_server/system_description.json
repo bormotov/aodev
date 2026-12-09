@@ -220,6 +220,12 @@
           "type": "boolean",
           "required": false,
           "description": "Present when project-kanban-board is advertised. New projects start disabled."
+        },
+        {
+          "name": "openspec_enabled",
+          "type": "boolean",
+          "required": false,
+          "description": "Present when openspec is advertised. New projects start disabled."
         }
       ],
       "relationships": [
@@ -437,6 +443,7 @@
         "projects",
         "project-kanban-board",
         "session-panel",
+        "openspec",
         "project-skill-catalog",
         "memory",
         "memory-scope-filter",

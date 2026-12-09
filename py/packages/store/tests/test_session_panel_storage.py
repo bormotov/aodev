@@ -79,7 +79,7 @@ async def test_v26_migrates_v25_sessions_projects_and_boards(tmp_path, monkeypat
         await store.aclose()
 
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == 26
+    assert await upgraded.schema_version() == 27
     restored = await upgraded.get(session.id)
     assert isinstance(restored, Session)
     assert restored.panel == SessionPanel(False, None)

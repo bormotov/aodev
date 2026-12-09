@@ -227,6 +227,7 @@ def _build_app(
     skill_install_enabled=True,
     system_information_enabled=True,
     system_config=None,
+    openspec_probe=None,
 ):
     store = store or InMemorySessionStore()
     return create_app(
@@ -246,6 +247,7 @@ def _build_app(
         memory_tools_enabled=memory_tools_enabled,
         system_information_enabled=system_information_enabled,
         system_config=system_config,
+        openspec_probe=openspec_probe,
         clock=SystemClock(),
         ids=Uuid4IdGenerator(),
     )

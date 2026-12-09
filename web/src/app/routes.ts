@@ -16,6 +16,7 @@ export type Route =
       sessionId: string;
       panelTab?: string;
       cardId?: string;
+      changeName?: string;
     }
   | { name: "agents" }
   | { name: "agent"; agentId: string }
@@ -54,9 +55,20 @@ function newChatProjectRoute(path: string): Route | null {
   return projectId === null ? null : { name: "new", projectId };
 }
 
+function decodeName(raw: string): string | null {
+  let name: string;
+  try {
+    name = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  if (!name || name.length > 128 || /[/\\]/.test(name)) return null;
+  return name;
+}
+
 function sessionRoute(path: string): Route | null {
   const match =
-    /^\/sessions\/([^/]+)(?:\/panel\/([^/]+))?(?:\/cards\/([^/]+))?$/.exec(
+    /^\/sessions\/([^/]+)(?:\/panel\/([^/]+))?(?:(?:\/cards\/([^/]+))|(?:\/changes\/([^/]+)))?$/.exec(
       path,
     );
   if (!match) return null;
@@ -72,6 +84,11 @@ function sessionRoute(path: string): Route | null {
     const cardId = decodeId(match[3]);
     if (cardId === null) return null;
     route.cardId = cardId;
+  }
+  if (match[4] !== undefined) {
+    const changeName = decodeName(match[4]);
+    if (changeName === null) return null;
+    route.changeName = changeName;
   }
   return route;
 }
@@ -189,6 +206,8 @@ export function routeHref(route: Route): string {
       if (route.panelTab)
         href += `/panel/${encodeURIComponent(route.panelTab)}`;
       if (route.cardId) href += `/cards/${encodeURIComponent(route.cardId)}`;
+      if (route.changeName)
+        href += `/changes/${encodeURIComponent(route.changeName)}`;
       return href;
     }
     case "agents":

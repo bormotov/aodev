@@ -5,20 +5,25 @@ import type { components } from "../../api/schema";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
+import { useOpenSpecState } from "../openspec/queries";
 import type { Project } from "./useProjects";
 
 export function ProjectForm({
   api,
+  baseUrl,
   workspaceId,
   project,
   boardSupported,
+  openspecSupported,
   onCancel,
   onSaved,
 }: {
   api: ReturnType<typeof createApi>;
+  baseUrl: string;
   workspaceId: string;
   project: Project | null;
   boardSupported: boolean;
+  openspecSupported: boolean;
   onCancel: () => void;
   onSaved: (project: Project) => Promise<void>;
 }) {
@@ -26,6 +31,16 @@ export function ProjectForm({
   const [directory, setDirectory] = useState(project?.directory ?? "");
   const [boardEnabled, setBoardEnabled] = useState(
     project?.board_enabled === true,
+  );
+  const [openspecEnabled, setOpenspecEnabled] = useState(
+    project?.openspec_enabled === true,
+  );
+  const compatibility = useOpenSpecState(
+    api,
+    baseUrl,
+    workspaceId,
+    project?.id ?? "",
+    openspecSupported && project?.openspec_enabled === true,
   );
   const nameInput = useRef<HTMLInputElement>(null);
   useEffect(() => nameInput.current?.focus(), []);
@@ -35,8 +50,13 @@ export function ProjectForm({
     !!project &&
     boardSupported &&
     boardEnabled !== (project.board_enabled === true);
+  const openspecChanged =
+    !!project &&
+    openspecSupported &&
+    openspecEnabled !== (project.openspec_enabled === true);
   const changed =
     boardChanged ||
+    openspecChanged ||
     !project ||
     submittedName !== project.name ||
     submittedDirectory !== project.directory;
@@ -48,6 +68,7 @@ export function ProjectForm({
       if (project && submittedDirectory !== project.directory)
         patch.directory = submittedDirectory;
       if (boardChanged) patch.board_enabled = boardEnabled;
+      if (openspecChanged) patch.openspec_enabled = openspecEnabled;
       const result = project
         ? await api.PATCH("/workspaces/{workspace_id}/projects/{project_id}", {
             params: { path: { ...path, project_id: project.id } },
@@ -114,6 +135,34 @@ export function ProjectForm({
             />
             {ui.projectBoardEnabled}
           </label>
+        )}
+        {project && openspecSupported && (
+          <>
+            <label className="project-board-switch">
+              <input
+                type="checkbox"
+                checked={openspecEnabled}
+                onChange={(event) => setOpenspecEnabled(event.target.checked)}
+                disabled={save.isPending}
+              />
+              {ui.projectOpenSpecEnabled}
+            </label>
+            {project.openspec_enabled && (
+              <p className="project-openspec-version">
+                {compatibility.isPending
+                  ? ui.projectOpenSpecChecking
+                  : compatibility.data
+                    ? ui.openspecVersion(
+                        compatibility.data.compatibility.version ?? "unknown",
+                        compatibility.data.compatibility.supported_range,
+                      )
+                    : compatibility.error instanceof ApiError
+                      ? (compatibility.error.problem?.detail ??
+                        ui.projectOpenSpecUnavailable)
+                      : ui.projectOpenSpecUnavailable}
+              </p>
+            )}
+          </>
         )}
         <div className="project-actions">
           <Button

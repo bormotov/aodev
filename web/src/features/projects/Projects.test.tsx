@@ -303,6 +303,64 @@ it("keeps settings available and hides board options on older servers", async ()
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+it("enables and disables OpenSpec through project settings", async () => {
+  let project = {
+    ...research,
+    board_enabled: false,
+    openspec_enabled: false,
+  };
+  const patches: unknown[] = [];
+  const fetch = vi.fn(async (request: Request) => {
+    const path = new URL(request.url).pathname;
+    if (request.method === "GET" && path.endsWith("/openspec")) {
+      return Response.json({
+        compatibility: {
+          supported: true,
+          version: "1.16.1",
+          install_scope: "global",
+          supported_range: ">=1.0.0 <2.0.0",
+        },
+        changes: [],
+        actions: [],
+      });
+    }
+    if (request.method === "GET") {
+      return Response.json({ items: [project], next_cursor: null });
+    }
+    expect(request.method).toBe("PATCH");
+    const patch = await request.json();
+    patches.push(patch);
+    project = { ...project, ...patch };
+    return Response.json(project);
+  });
+  setup(fetch, ["projects", "openspec"]);
+  const edit = await screen.findByRole("button", {
+    name: "Edit project “Research”",
+  });
+  fireEvent.click(edit);
+  const enabled = screen.getByRole("checkbox", {
+    name: "Enable OpenSpec support",
+  });
+  expect(enabled).not.toBeChecked();
+  fireEvent.click(enabled);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(edit).toBeEnabled());
+  fireEvent.click(edit);
+  expect(
+    screen.getByRole("checkbox", { name: "Enable OpenSpec support" }),
+  ).toBeChecked();
+  expect(await screen.findByText(/CLI 1.16.1/)).toBeVisible();
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "Enable OpenSpec support" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(edit).toBeEnabled());
+  expect(patches).toEqual([
+    { openspec_enabled: true },
+    { openspec_enabled: false },
+  ]);
+});
+
 it("enables and disables a directoryless board through project settings", async () => {
   let project = { ...design, board_enabled: false };
   const patches: unknown[] = [];

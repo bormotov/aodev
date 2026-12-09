@@ -98,6 +98,7 @@ from aodev_core.kanban import (
     ProjectBoard,
     board_destination,
 )
+from aodev_core.openspec import OpenSpecSessionEvent
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.session_panel import BoardSessionEvent, SessionPanel
@@ -136,7 +137,8 @@ COMMAND_DISPLAY_SCHEMA_VERSION = 23
 COMPLETION_DIAGNOSTIC_SCHEMA_VERSION = 24
 KANBAN_SCHEMA_VERSION = 25
 SESSION_PANEL_SCHEMA_VERSION = 26
-SCHEMA_VERSION = SESSION_PANEL_SCHEMA_VERSION
+OPENSPEC_SCHEMA_VERSION = 27
+SCHEMA_VERSION = OPENSPEC_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT id, column_id, title, description, taker_kind, taker_id
@@ -152,14 +154,19 @@ _COMMAND_PROVENANCE = """
 """
 _SESSION_FEED = """
     SELECT sequence, recorded_at, plan_id, status AS plan_status,
-           NULL AS invocation_id, NULL AS type, NULL AS board_project_id
+           NULL AS invocation_id, NULL AS type, NULL AS board_project_id,
+           NULL AS openspec_project_id
     FROM change_plan_events WHERE session_id = ? AND reviewer_id = ?
     UNION ALL
-    SELECT sequence, recorded_at, NULL, NULL, invocation_id, type, NULL
+    SELECT sequence, recorded_at, NULL, NULL, invocation_id, type, NULL, NULL
     FROM command_session_events WHERE session_id = ?
     UNION ALL
-    SELECT event.sequence, event.recorded_at, NULL, NULL, NULL, NULL, event.project_id
+    SELECT event.sequence, event.recorded_at, NULL, NULL, NULL, NULL, event.project_id, NULL
     FROM project_board_events AS event
+    JOIN sessions AS session ON session.id = ? AND session.project_id = event.project_id
+    UNION ALL
+    SELECT event.sequence, event.recorded_at, NULL, NULL, NULL, NULL, NULL, event.project_id
+    FROM project_openspec_events AS event
     JOIN sessions AS session ON session.id = ? AND session.project_id = event.project_id
 """
 _PROJECT_FIELDS = "id, workspace_id, name, directory, legacy_scope_id"
@@ -677,6 +684,20 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         );
         CREATE INDEX project_board_events_project
             ON project_board_events(project_id, sequence);
+        """,
+    ),
+    (
+        OPENSPEC_SCHEMA_VERSION,
+        """
+        ALTER TABLE projects ADD COLUMN openspec_enabled INTEGER NOT NULL DEFAULT 0
+            CHECK (openspec_enabled IN (0, 1));
+        CREATE TABLE project_openspec_events (
+            sequence INTEGER PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            recorded_at TEXT NOT NULL
+        );
+        CREATE INDEX project_openspec_events_project
+            ON project_openspec_events(project_id, sequence);
         """,
     ),
 )
@@ -2182,6 +2203,8 @@ class SqliteSessionStore:
     async def create_project(self, project: Project) -> Project:
         if project.board_enabled:
             raise ValueError("new projects start with the board disabled")
+        if project.openspec_enabled:
+            raise ValueError("new projects start with OpenSpec disabled")
         project = replace(project, name=project.name.strip())
         async with self._agent_transaction() as conn:
             await self._require_available_project_name(conn, project)
@@ -2212,6 +2235,17 @@ class SqliteSessionStore:
                 if name.strip() == project.name:
                     raise ProjectNameConflict(project.id)
 
+    async def _project_select(self, conn: aiosqlite.Connection, *, include_board: bool) -> str:
+        fields = _PROJECT_FIELDS
+        if include_board:
+            fields += (
+                ", COALESCE((SELECT enabled FROM project_boards "
+                "WHERE project_id = projects.id), 0) AS board_enabled"
+            )
+        if await self._has_column(conn, "projects", "openspec_enabled"):
+            fields += ", openspec_enabled"
+        return f"SELECT {fields} FROM projects "
+
     async def _require_project(
         self,
         conn: aiosqlite.Connection,
@@ -2220,7 +2254,7 @@ class SqliteSessionStore:
         *,
         include_board: bool = False,
     ) -> Project:
-        select = _PROJECT_BOARD_SELECT if include_board else _PROJECT_SELECT
+        select = await self._project_select(conn, include_board=include_board)
         cursor = await conn.execute(select + "WHERE id = ?", (project_id,))
         row = await cursor.fetchone()
         if row is None or (workspace_id is not None and row["workspace_id"] != workspace_id):
@@ -2231,6 +2265,7 @@ class SqliteSessionStore:
     def _row_to_project(row: aiosqlite.Row) -> Project:
         fields = dict(row)
         fields["board_enabled"] = bool(fields.get("board_enabled", False))
+        fields["openspec_enabled"] = bool(fields.get("openspec_enabled", False))
         return Project(**fields)
 
     async def get_project(self, project_id: str, *, workspace_id: str | None = None) -> Project:
@@ -2429,7 +2464,8 @@ class SqliteSessionStore:
 
     async def list_projects(self) -> tuple[Project, ...]:
         async with self._connect() as conn:
-            cursor = await conn.execute(_PROJECT_BOARD_SELECT + "ORDER BY id")
+            select = await self._project_select(conn, include_board=True)
+            cursor = await conn.execute(select + "ORDER BY id")
             return tuple(self._row_to_project(row) for row in await cursor.fetchall())
 
     async def list_projects_page(
@@ -2439,8 +2475,9 @@ class SqliteSessionStore:
             raise ValueError("project page limit must be between 1 and 200")
         after = cursor if cursor is not None else ""
         async with self._connect() as conn:
+            select = await self._project_select(conn, include_board=True)
             result = await conn.execute(
-                _PROJECT_BOARD_SELECT + "WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?",
+                select + "WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?",
                 (workspace_id, after, limit + 1),
             )
             rows = await result.fetchall()
@@ -2462,9 +2499,11 @@ class SqliteSessionStore:
                 name=updated.name,
                 directory=updated.directory,
                 board_enabled=updated.board_enabled,
+                openspec_enabled=updated.openspec_enabled,
             ):
                 raise ValueError(
-                    "a project edit can change only its name, directory and board switch"
+                    "a project edit can change only its name, directory, "
+                    "board switch and OpenSpec switch"
                 )
             if updated.name != current.name:
                 updated = replace(updated, name=updated.name.strip())
@@ -2476,7 +2515,42 @@ class SqliteSessionStore:
             )
             if updated.board_enabled != current.board_enabled:
                 await self._set_board_enabled(conn, project_id, updated.board_enabled)
+            if updated.openspec_enabled != current.openspec_enabled:
+                await self._set_openspec_enabled(conn, project_id, updated.openspec_enabled)
             return updated
+
+    async def set_openspec_enabled(
+        self, workspace_id: str, project_id: str, enabled: bool
+    ) -> Project:
+        async with self._agent_transaction() as conn:
+            await self._require_project(conn, project_id, workspace_id)
+            await self._set_openspec_enabled(conn, project_id, enabled)
+            return await self._require_project(conn, project_id, workspace_id, include_board=True)
+
+    async def _set_openspec_enabled(
+        self, conn: aiosqlite.Connection, project_id: str, enabled: bool
+    ) -> None:
+        cursor = await conn.execute(
+            "UPDATE projects SET openspec_enabled = ? WHERE id = ? AND openspec_enabled <> ?",
+            (1 if enabled else 0, project_id, 1 if enabled else 0),
+        )
+        if cursor.rowcount:
+            await self._record_openspec_event(conn, project_id)
+
+    async def record_openspec_event(self, project_id: str) -> None:
+        async with self._agent_transaction() as conn:
+            await self._require_project(conn, project_id)
+            await self._record_openspec_event(conn, project_id)
+
+    async def _record_openspec_event(self, conn: aiosqlite.Connection, project_id: str) -> None:
+        sequence = await self._next_session_event(conn)
+        await conn.execute(
+            """
+            INSERT INTO project_openspec_events (sequence, project_id, recorded_at)
+            VALUES (?, ?, ?)
+            """,
+            (sequence, project_id, _sortable_timestamp(self._clock.now().isoformat())),
+        )
 
     async def delete_project(self, workspace_id: str, project_id: str) -> None:
         async with self._agent_transaction() as conn:
@@ -3106,7 +3180,7 @@ class SqliteSessionStore:
         async with self._connect() as conn:
             result = await conn.execute(
                 f"SELECT COALESCE(MAX(sequence), 0) FROM ({_SESSION_FEED})",
-                (session_id, reviewer_id, session_id, session_id),
+                (session_id, reviewer_id, session_id, session_id, session_id),
             )
             return int((await result.fetchone())[0])
 
@@ -3123,7 +3197,7 @@ class SqliteSessionStore:
             raise ValueError("invalid session event position or limit")
         async with self._connect() as conn:
             await conn.execute("BEGIN")
-            scope = (session_id, reviewer_id, session_id, session_id)
+            scope = (session_id, reviewer_id, session_id, session_id, session_id)
             if retained_since is not None:
                 anchor = await conn.execute(
                     f"SELECT 1 FROM ({_SESSION_FEED}) WHERE sequence = ? AND recorded_at >= ?",
@@ -3157,6 +3231,13 @@ class SqliteSessionStore:
                 if row["board_project_id"] is not None:
                     events.append(
                         BoardSessionEvent(row["sequence"], session_id, row["board_project_id"])
+                    )
+                    continue
+                if row["openspec_project_id"] is not None:
+                    events.append(
+                        OpenSpecSessionEvent(
+                            row["sequence"], session_id, row["openspec_project_id"]
+                        )
                     )
                     continue
                 invocation = self._command_invocation(row)

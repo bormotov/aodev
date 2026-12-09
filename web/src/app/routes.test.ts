@@ -32,6 +32,15 @@ it.each([
     "#/sessions/abc/cards/card-3",
     { name: "session", sessionId: "abc", cardId: "card-3" },
   ],
+  [
+    "#/sessions/abc/panel/openspec/changes/add%20greeting",
+    {
+      name: "session",
+      sessionId: "abc",
+      panelTab: "openspec",
+      changeName: "add greeting",
+    },
+  ],
   ["#/change-plans", { name: "change-plans" }],
   ["#/change-plans/plan%2D1", { name: "change-plan", planId: "plan-1" }],
   ["#/integrations", { name: "integrations" }],
@@ -64,6 +73,8 @@ it.each([
   "#/sessions/a/panel/not%20an%20id",
   "#/sessions/a/cards/",
   "#/sessions/a/panel/board/cards/invalid%2Fcard",
+  "#/sessions/a/panel/openspec/changes/",
+  "#/sessions/a/panel/openspec/changes/invalid%2Fchange",
   "#/projects/workspace/project/board",
   "#/change-plans/a/b",
   "#/change-plans/a%20b",
@@ -117,6 +128,15 @@ it.each([
     } as const,
     "#/sessions/a%20b/panel/board/cards/c%20d",
   ],
+  [
+    {
+      name: "session",
+      sessionId: "a b",
+      panelTab: "openspec",
+      changeName: "add greeting",
+    } as const,
+    "#/sessions/a%20b/panel/openspec/changes/add%20greeting",
+  ],
   [{ name: "system" } as const, "#/system"],
   [{ name: "system", section: "backends" } as const, "#/system#backends"],
   [
@@ -158,6 +178,12 @@ it("round-trips a session panel and selected card", () => {
       sessionId: "s-1",
       panelTab: "board",
       cardId: "c-1",
+    },
+    {
+      name: "session",
+      sessionId: "s-1",
+      panelTab: "openspec",
+      changeName: "add greeting",
     },
   ] as const) {
     expect(resolveRoute(routeHref(route))).toEqual(route);

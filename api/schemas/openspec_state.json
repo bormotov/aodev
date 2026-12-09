@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/openspec_state.json",
+  "title": "OpenSpecState",
+  "description": "A project's OpenSpec compatibility, active changes and available actions.",
+  "type": "object",
+  "required": [
+    "compatibility",
+    "changes",
+    "actions"
+  ],
+  "properties": {
+    "compatibility": {
+      "type": "object",
+      "required": [
+        "supported",
+        "supported_range"
+      ],
+      "properties": {
+        "supported": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "install_scope": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supported_range": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ChangeSummary"
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Action"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Artifact": {
+      "type": "object",
+      "required": [
+        "id",
+        "present",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": [
+            "proposal",
+            "specs",
+            "design",
+            "tasks"
+          ]
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "done",
+            "pending",
+            "skipped",
+            "unknown"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChangeSummary": {
+      "type": "object",
+      "required": [
+        "name",
+        "artifacts",
+        "completed_tasks",
+        "total_tasks"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "modified_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "schema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          }
+        },
+        "completed_tasks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_tasks": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Action": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "command",
+        "available"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

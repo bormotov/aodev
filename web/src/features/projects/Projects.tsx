@@ -12,6 +12,7 @@ import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import { openspecKey } from "../openspec/queries";
 import { ProjectForm } from "./ProjectForm";
 import { boardKey } from "./useProjectBoard";
 import {
@@ -19,6 +20,7 @@ import {
   projectDetailKey,
   projectListKey,
   projectWorkspaceId,
+  supportsOpenSpec,
   supportsProjectBoard,
   useProjects,
 } from "./useProjects";
@@ -38,6 +40,7 @@ export function Projects({
   const cache = useQueryClient();
   const workspaceId = projectWorkspaceId(connection);
   const boardSupported = supportsProjectBoard(connection);
+  const openspecSupported = supportsOpenSpec(connection);
   const listKey = projectListKey(connection.baseUrl, workspaceId);
   const [editor, setEditor] = useState<{ project: Project | null } | null>(
     null,
@@ -74,6 +77,15 @@ export function Projects({
     if (boardSupported && !project.board_enabled) {
       cache.removeQueries({
         queryKey: boardKey(
+          connection.baseUrl,
+          project.workspace_id,
+          project.id,
+        ),
+      });
+    }
+    if (openspecSupported && !project.openspec_enabled) {
+      cache.removeQueries({
+        queryKey: openspecKey(
           connection.baseUrl,
           project.workspace_id,
           project.id,
@@ -153,9 +165,11 @@ export function Projects({
       {editor && workspaceId && (
         <ProjectForm
           api={api}
+          baseUrl={connection.baseUrl}
           workspaceId={workspaceId}
           project={editor.project}
           boardSupported={boardSupported}
+          openspecSupported={openspecSupported}
           onCancel={() => setEditor(null)}
           onSaved={saved}
         />

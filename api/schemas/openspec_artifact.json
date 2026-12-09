@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/openspec_artifact.json",
+  "title": "OpenSpecArtifact",
+  "description": "Presence and workflow status of one change artifact.",
+  "type": "object",
+  "required": [
+    "id",
+    "present",
+    "status"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "enum": [
+        "proposal",
+        "specs",
+        "design",
+        "tasks"
+      ]
+    },
+    "present": {
+      "type": "boolean",
+      "description": "Whether the artifact's backing file or directory exists."
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "pending",
+        "skipped",
+        "unknown"
+      ],
+      "description": "Workflow status for the known schema, or unknown for an unrecognized schema."
+    }
+  },
+  "additionalProperties": false
+}

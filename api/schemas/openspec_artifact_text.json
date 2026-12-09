@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/openspec_artifact_text.json",
+  "title": "OpenSpecArtifactText",
+  "description": "The current text of one artifact file.",
+  "type": "object",
+  "required": [
+    "path",
+    "text"
+  ],
+  "properties": {
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path relative to the change directory."
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}

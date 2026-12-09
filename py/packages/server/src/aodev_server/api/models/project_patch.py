@@ -35,3 +35,13 @@ class ProjectPatch(BaseModel):
             "ess while preserving its data."
         ),
     )
+    openspec_enabled: bool | None = Field(
+        None,
+        description=(
+            "Requires openspec. Enables OpenS"
+            "pec support for a project with a"
+            " directory containing openspec, "
+            "after checking the installed CLI"
+            "."
+        ),
+    )

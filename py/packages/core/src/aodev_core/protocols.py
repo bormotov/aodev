@@ -323,6 +323,16 @@ class ProjectManagementStore(ProjectStore, Protocol):
 
     async def delete_project(self, workspace_id: str, project_id: str) -> None: ...
 
+    async def set_openspec_enabled(
+        self, workspace_id: str, project_id: str, enabled: bool
+    ) -> Project:
+        """Store the OpenSpec opt-in and record one change event in one commit."""
+        ...
+
+    async def record_openspec_event(self, project_id: str) -> None:
+        """Record one OpenSpec change event for an existing project."""
+        ...
+
 
 @runtime_checkable
 class MemorySaveStore(Protocol):

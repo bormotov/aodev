@@ -53,6 +53,7 @@ from aodev_core.errors import (
 )
 from aodev_core.events import (
     ModelInterrupted,
+    ToolReturned,
     TurnFailed,
     TurnFailureReason,
     TurnFinished,
@@ -254,6 +255,7 @@ class TurnRunner:
         repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
         repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
         system_information_factory=None,
+        openspec_observer=None,
         clock,
         ids,
         settings: ServerSettings,
@@ -293,6 +295,7 @@ class TurnRunner:
         self._repetition_min_fragment_length = repetition_min_fragment_length
         self._repetition_repeat_count = repetition_repeat_count
         self._system_information_factory = system_information_factory
+        self._openspec_observer = openspec_observer
         self._clock = clock
         self._ids = ids
         self._settings = settings
@@ -837,6 +840,11 @@ class TurnRunner:
                     break
                 await state.log.append(event_from_core(core_event, state.turn.id, agent=agent))
                 state.event_count += 1
+                if isinstance(core_event, ToolReturned) and self._openspec_observer is not None:
+                    try:
+                        await self._openspec_observer.observe(session)
+                    except Exception:
+                        logger.exception("OpenSpec change observation failed")
                 if state.event_count > self._settings.max_events_per_turn:
                     await self._fail(
                         state,

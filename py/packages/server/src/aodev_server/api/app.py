@@ -93,6 +93,7 @@ from aodev_core.memory import (
     MemoryService,
     MemoryWriteContext,
 )
+from aodev_core.openspec import OpenSpecProbe, OpenSpecSessionEvent
 from aodev_core.protocols import (
     AgentStore,
     BackendModelCatalog,
@@ -190,6 +191,7 @@ from aodev_server.api.skill_catalog import catalog_page, discover_catalog_skills
 from aodev_server.change_plan_config import ChangePlanSettings
 from aodev_server.change_plan_service import ChangePlanService
 from aodev_server.change_plans import ChangePlan
+from aodev_server.command_templates import discover_command_templates
 from aodev_server.composition import backend_model_bindings, inline_agent_config
 from aodev_server.config import ServerSettings, _is_loopback
 from aodev_server.config_snapshot import ConfigSnapshot
@@ -206,6 +208,17 @@ from aodev_server.kanban_tools import board_payload
 from aodev_server.local_token import TokenError, read_token
 from aodev_server.managed_config import ManagedRevisionConflict
 from aodev_server.managed_store import ManagedConfigurationStore
+from aodev_server.openspec import (
+    OpenSpecChangeNotFound,
+    OpenSpecChangeObserver,
+    OpenSpecCliUnavailable,
+    OpenSpecError,
+    OpenSpecFileNotFound,
+    OpenSpecReader,
+    OpenSpecUnavailable,
+    OpenSpecVersionUnsupported,
+    action_payloads,
+)
 from aodev_server.projects import (
     project_workspace_roots,
     resolve_project_directory,
@@ -835,6 +848,7 @@ def create_app(
     system_config_sources: SystemConfigSources | None = None,
     managed_config_store: ManagedConfigurationStore | None = None,
     openrouter_supported: bool = False,
+    openspec_probe: OpenSpecProbe | None = None,
     clock,
     ids,
 ) -> Starlette:
@@ -863,6 +877,14 @@ def create_app(
         store, ProjectManagementStore
     )
     board_store = store if projects_supported and isinstance(store, ProjectBoardStore) else None
+    openspec_store = (
+        store
+        if projects_supported
+        and isinstance(store, ProjectManagementStore)
+        and openspec_probe is not None
+        else None
+    )
+    openspec_observer = OpenSpecChangeObserver(store) if openspec_store is not None else None
     panel_store = (
         store
         if isinstance(store, SessionPanelStore) and isinstance(store, ProjectBoardStore)
@@ -958,6 +980,8 @@ def create_app(
             capabilities.append("projects")
         if board_store is not None:
             capabilities.append("project-kanban-board")
+        if openspec_store is not None:
+            capabilities.append("openspec")
         if session_panel_supported:
             capabilities.append("session-panel")
         if skills_supported:
@@ -1036,6 +1060,7 @@ def create_app(
         edit_enabled=edit_enabled,
         write_enabled=write_enabled,
         system_information_factory=system_information_factory,
+        openspec_observer=openspec_observer,
         clock=clock,
         ids=ids,
         settings=settings,
@@ -2763,6 +2788,13 @@ def create_app(
                 return _agent_validation_problem(
                     request, "board_enabled requires board support and a boolean", ["board_enabled"]
                 )
+        if isinstance(payload, ProjectPatch) and "openspec_enabled" in payload.model_fields_set:
+            if openspec_store is None or payload.openspec_enabled is None:
+                return _agent_validation_problem(
+                    request,
+                    "openspec_enabled requires OpenSpec support and a boolean",
+                    ["openspec_enabled"],
+                )
         if "name" in payload.model_fields_set and (
             payload.name is None or not payload.name.strip()
         ):
@@ -2783,8 +2815,13 @@ def create_app(
 
     def _project_json(project: Project) -> dict[str, Any]:
         assert project_workspace_root is not None
+        exclude: set[str] = set()
+        if board_store is None:
+            exclude.add("board_enabled")
+        if openspec_store is None:
+            exclude.add("openspec_enabled")
         return project_to_dto(project, project_workspace_root).model_dump(
-            mode="json", exclude={"board_enabled"} if board_store is None else None
+            mode="json", exclude=exclude or None
         )
 
     async def list_projects_route(request: Request) -> Response:
@@ -2846,17 +2883,222 @@ def create_app(
         if isinstance(payload, JSONResponse):
             return payload
         changes = payload.model_dump(exclude_unset=True)
+        workspace = request.path_params["workspace_id"]
+        project_id = request.path_params["project_id"]
+        enabling = changes.get("openspec_enabled") is True
+        root: Path | None = None
         try:
+            if enabling:
+                assert openspec_probe is not None
+                current = await store.get_project(project_id, workspace_id=workspace)
+                root = await _openspec_enable_root(current)
             project = await store.patch_project(
-                request.path_params["workspace_id"],
-                request.path_params["project_id"],
+                workspace,
+                project_id,
                 lambda current: replace(current, **changes),
             )
         except ProjectNotFound:
             return _project_problem(request, 404, "project_not_found", "Project not found")
         except ProjectNameConflict:
             return _project_problem(request, 409, "project_name_conflict", "Project name conflict")
+        except OpenSpecCliUnavailable as exc:
+            await _disable_openspec_after_failed_check(workspace, project_id, enabling)
+            return _openspec_problem(request, exc)
+        except OpenSpecVersionUnsupported as exc:
+            await _disable_openspec_after_failed_check(workspace, project_id, enabling)
+            return _openspec_problem(request, exc)
+        except ValueError as exc:
+            return _agent_validation_problem(request, str(exc), ["directory"])
+        if enabling and root is not None and openspec_observer is not None:
+            await openspec_observer.baseline(project.id, root)
         return _json_response(request, _project_json(project))
+
+    async def _openspec_enable_root(project: Project) -> Path:
+        assert openspec_probe is not None
+        if project.directory is None:
+            raise ValueError("Project directory is required to enable OpenSpec support.")
+        root = Path(project.directory)
+        if not await asyncio.to_thread(root.is_dir):
+            raise ValueError("Project directory is not available.")
+        has_root = await asyncio.to_thread(
+            lambda: (root / "openspec").is_dir() and not (root / "openspec").is_symlink()
+        )
+        if not has_root:
+            raise ValueError("Project directory does not contain an openspec directory.")
+        probe = await openspec_probe.check(str(root), refresh=True)
+        if not probe.available:
+            raise OpenSpecCliUnavailable(probe.detail)
+        if not probe.supported:
+            raise OpenSpecVersionUnsupported(probe.version or "unknown", probe.supported_range)
+        return root
+
+    async def _disable_openspec_after_failed_check(
+        workspace: str, project_id: str, enabling: bool
+    ) -> None:
+        if not enabling:
+            return
+        try:
+            await store.patch_project(
+                workspace,
+                project_id,
+                lambda current: replace(current, openspec_enabled=False),
+            )
+        except (ProjectNotFound, ProjectNameConflict):
+            pass
+
+    def _openspec_problem(request: Request, exc: OpenSpecError) -> JSONResponse:
+        if isinstance(exc, OpenSpecUnavailable):
+            status, code, title = 404, "openspec_unavailable", "OpenSpec unavailable"
+        elif isinstance(exc, OpenSpecChangeNotFound):
+            status, code, title = 404, "openspec_change_not_found", "OpenSpec change not found"
+        elif isinstance(exc, OpenSpecFileNotFound):
+            status, code, title = 404, "openspec_file_not_found", "OpenSpec file not found"
+        elif isinstance(exc, OpenSpecCliUnavailable):
+            status, code, title = 409, "openspec_cli_unavailable", "OpenSpec CLI unavailable"
+        else:
+            status, code, title = (
+                409,
+                "openspec_version_unsupported",
+                "OpenSpec version unsupported",
+            )
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/" + code.replace("_", "-"),
+            title=title,
+            status=status,
+            code=code,
+            detail=str(exc) or None,
+        )
+
+    async def _openspec_scope(request: Request) -> tuple[Project, Path, Any]:
+        assert openspec_probe is not None
+        project = await store.get_project(
+            request.path_params["project_id"],
+            workspace_id=request.path_params["workspace_id"],
+        )
+        if not project.openspec_enabled or project.directory is None:
+            raise OpenSpecUnavailable("OpenSpec support is not enabled for this project.")
+        root = Path(project.directory)
+        if not await asyncio.to_thread(root.is_dir):
+            raise OpenSpecUnavailable("Project directory is not available.")
+        probe = await openspec_probe.check(str(root))
+        if not probe.available:
+            raise OpenSpecCliUnavailable(probe.detail)
+        if not probe.supported:
+            raise OpenSpecVersionUnsupported(probe.version or "unknown", probe.supported_range)
+        return project, root, probe
+
+    async def get_openspec_state(request: Request) -> Response:
+        if (error := _validate_project_path(request)) is not None:
+            return error
+        try:
+            project, root, probe = await _openspec_scope(request)
+            assert active_workspace_id is not None and project_workspace_root is not None
+            context = SkillContext(
+                active_workspace_id,
+                str(project_workspace_root),
+                project.id,
+                str(root),
+            )
+            templates = await run_in_threadpool(
+                discover_command_templates,
+                context,
+                data_dir if data_dir is not None else Path.cwd(),
+                built_in_skill_roots,
+            )
+            actions = action_payloads(templates, exec_enabled=exec_enabled)
+            state = await run_in_threadpool(OpenSpecReader(root).state, actions)
+            state["compatibility"] = {
+                "supported": probe.supported,
+                "version": probe.version,
+                "install_scope": probe.install_scope,
+                "supported_range": probe.supported_range,
+            }
+            return _json_response(request, state)
+        except ProjectNotFound:
+            return _project_problem(request, 404, "project_not_found", "Project not found")
+        except OpenSpecError as exc:
+            return _openspec_problem(request, exc)
+
+    async def get_openspec_change(request: Request) -> Response:
+        return await _openspec_detail(request, archived=False)
+
+    async def get_openspec_archived_change(request: Request) -> Response:
+        return await _openspec_detail(request, archived=True)
+
+    async def _openspec_detail(request: Request, *, archived: bool) -> Response:
+        if (error := _validate_project_path(request)) is not None:
+            return error
+        try:
+            _, root, _ = await _openspec_scope(request)
+            detail = await run_in_threadpool(
+                OpenSpecReader(root).detail,
+                request.path_params["change_name"],
+                archived=archived,
+            )
+            return _json_response(request, detail)
+        except ProjectNotFound:
+            return _project_problem(request, 404, "project_not_found", "Project not found")
+        except OpenSpecError as exc:
+            return _openspec_problem(request, exc)
+
+    async def get_openspec_artifact(request: Request) -> Response:
+        return await _openspec_artifact(request, archived=False)
+
+    async def get_openspec_archived_artifact(request: Request) -> Response:
+        return await _openspec_artifact(request, archived=True)
+
+    async def _openspec_artifact(request: Request, *, archived: bool) -> Response:
+        if (error := _validate_project_path(request)) is not None:
+            return error
+        try:
+            _, root, _ = await _openspec_scope(request)
+            artifact = await run_in_threadpool(
+                OpenSpecReader(root).read_artifact,
+                request.path_params["change_name"],
+                request.path_params["artifact"],
+                archived=archived,
+            )
+            return _json_response(request, artifact)
+        except ProjectNotFound:
+            return _project_problem(request, 404, "project_not_found", "Project not found")
+        except OpenSpecError as exc:
+            return _openspec_problem(request, exc)
+
+    async def get_openspec_delta_spec(request: Request) -> Response:
+        return await _openspec_delta(request, archived=False)
+
+    async def get_openspec_archived_delta_spec(request: Request) -> Response:
+        return await _openspec_delta(request, archived=True)
+
+    async def _openspec_delta(request: Request, *, archived: bool) -> Response:
+        if (error := _validate_project_path(request)) is not None:
+            return error
+        try:
+            _, root, _ = await _openspec_scope(request)
+            artifact = await run_in_threadpool(
+                OpenSpecReader(root).read_delta_spec,
+                request.path_params["change_name"],
+                request.path_params["capability"],
+                archived=archived,
+            )
+            return _json_response(request, artifact)
+        except ProjectNotFound:
+            return _project_problem(request, 404, "project_not_found", "Project not found")
+        except OpenSpecError as exc:
+            return _openspec_problem(request, exc)
+
+    async def list_openspec_archive(request: Request) -> Response:
+        if (error := _validate_project_path(request)) is not None:
+            return error
+        try:
+            _, root, _ = await _openspec_scope(request)
+            changes = await run_in_threadpool(OpenSpecReader(root).list_archive)
+            return _json_response(request, {"changes": changes})
+        except ProjectNotFound:
+            return _project_problem(request, 404, "project_not_found", "Project not found")
+        except OpenSpecError as exc:
+            return _openspec_problem(request, exc)
 
     async def delete_project_route(request: Request) -> Response:
         if (error := _validate_project_path(request)) is not None:
@@ -3805,6 +4047,13 @@ def create_app(
                             project_id=event.project_id,
                         ).model_dump(mode="json")
                         yield _sse_frame("board.updated", format(position, "x"), data)
+                    elif isinstance(event, OpenSpecSessionEvent):
+                        data = session_event_models.OpenSpecSessionEvent(
+                            type="openspec.updated",
+                            session_id=event.session_id,
+                            project_id=event.project_id,
+                        ).model_dump(mode="json")
+                        yield _sse_frame("openspec.updated", format(position, "x"), data)
                     elif isinstance(event, CommandSessionEvent):
                         data = await _command_session_event_dto(event)
                         yield _sse_frame(event.type, format(position, "x"), data)
@@ -4405,6 +4654,38 @@ def create_app(
                     Route(card, _board_route(get_board_card), methods=["GET"]),
                     Route(card + "/take", _board_route(take_board_card), methods=["POST"]),
                     Route(card + "/finish", _board_route(finish_board_card), methods=["POST"]),
+                ]
+            )
+        if openspec_store is not None:
+            openspec = detail + "/openspec"
+            change = openspec + "/changes/{change_name}"
+            archived = openspec + "/archive/{change_name}"
+            routes.extend(
+                [
+                    Route(openspec, get_openspec_state, methods=["GET"]),
+                    Route(change, get_openspec_change, methods=["GET"]),
+                    Route(
+                        change + "/artifacts/{artifact}",
+                        get_openspec_artifact,
+                        methods=["GET"],
+                    ),
+                    Route(
+                        change + "/specs/{capability}",
+                        get_openspec_delta_spec,
+                        methods=["GET"],
+                    ),
+                    Route(openspec + "/archive", list_openspec_archive, methods=["GET"]),
+                    Route(archived, get_openspec_archived_change, methods=["GET"]),
+                    Route(
+                        archived + "/artifacts/{artifact}",
+                        get_openspec_archived_artifact,
+                        methods=["GET"],
+                    ),
+                    Route(
+                        archived + "/specs/{capability}",
+                        get_openspec_archived_delta_spec,
+                        methods=["GET"],
+                    ),
                 ]
             )
 

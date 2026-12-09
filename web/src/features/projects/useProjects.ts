@@ -19,6 +19,13 @@ export function supportsProjectBoard(connection: ConnectionInfo): boolean {
   );
 }
 
+export function supportsOpenSpec(connection: ConnectionInfo): boolean {
+  return (
+    !!projectWorkspaceId(connection) &&
+    connection.capabilities.includes("openspec")
+  );
+}
+
 export function projectListKey(baseUrl: string, workspaceId: string | null) {
   return ["projects", baseUrl, workspaceId] as const;
 }

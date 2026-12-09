@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/openspec_change_detail.json",
+  "title": "OpenSpecChangeDetail",
+  "description": "A change with its artifacts, tasks and declared metadata.",
+  "type": "object",
+  "required": [
+    "name",
+    "artifacts",
+    "tasks",
+    "delta_capabilities",
+    "skip_specs",
+    "completed_tasks",
+    "total_tasks"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "modified_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "schema": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "created": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "goal": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "skip_specs": {
+      "type": "boolean"
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Artifact"
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Task"
+      }
+    },
+    "completed_tasks": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "total_tasks": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "delta_capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Artifact": {
+      "type": "object",
+      "required": [
+        "id",
+        "present",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": [
+            "proposal",
+            "specs",
+            "design",
+            "tasks"
+          ]
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "done",
+            "pending",
+            "skipped",
+            "unknown"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Task": {
+      "type": "object",
+      "required": [
+        "text",
+        "completed",
+        "line"
+      ],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

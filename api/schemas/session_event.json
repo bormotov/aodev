@@ -11,6 +11,9 @@
     },
     {
       "$ref": "#/$defs/BoardSessionEvent"
+    },
+    {
+      "$ref": "#/$defs/OpenSpecSessionEvent"
     }
   ],
   "$defs": {
@@ -37,6 +40,34 @@
         "project_id": {
           "type": "string",
           "description": "Project whose board changed.",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "OpenSpecSessionEvent": {
+      "type": "object",
+      "description": "A project's OpenSpec data changed; refresh the receiving session's OpenSpec tab.",
+      "required": [
+        "type",
+        "session_id",
+        "project_id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "openspec.updated"
+          ]
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Session whose stream delivers this event.",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "project_id": {
+          "type": "string",
+          "description": "Project whose OpenSpec data changed.",
           "pattern": "^[A-Za-z0-9_-]{1,128}$"
         }
       },

@@ -77,6 +77,11 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `project_board_card_not_found` | 404 | The card is absent from the selected board |
 | `project_board_creation_conflict` | 409 | The creation identifier was used with different input |
 | `project_board_move_conflict` | 409 | The action is unavailable in the card's current column |
+| `openspec_unavailable` | 404 | The selected project has not enabled OpenSpec support |
+| `openspec_change_not_found` | 404 | The requested OpenSpec change does not exist |
+| `openspec_file_not_found` | 404 | The requested artifact or delta spec file does not exist |
+| `openspec_cli_unavailable` | 409 | The OpenSpec CLI cannot be launched or its version read |
+| `openspec_version_unsupported` | 409 | The reported OpenSpec CLI version is outside the supported range |
 | `events_expired` | 410 | Requested event stream events are no longer retained |
 | `invalid_host` | 400 | `Host` header not accepted on this bind |
 | `internal_error` | 500 | Unexpected server failure |
@@ -122,6 +127,48 @@ then `project_board_take` or `project_board_finish` with a card ID as the
 workflow allows. The taker on an agent tool call is the active agent. Eligible
 turns with the bundled Skills can load `working-with-project-board` and the
 individual add, take and finish guides through `load_skill`.
+
+## OpenSpec projects
+
+Check `GET /v1/info` for `openspec` and use the returned `active_workspace_id`.
+OpenSpec support starts disabled on every project. A project must have a
+directory and that directory must contain an `openspec` directory. Enable it by
+sending `{"openspec_enabled":true}` with
+`Content-Type: application/merge-patch+json` to
+`PATCH /v1/workspaces/{workspace_id}/projects/{project_id}`. Enabling also
+checks the installed CLI in the project directory against the supported range
+reported by reads. A failed check leaves the project disabled and returns
+`409 openspec_cli_unavailable` or `409 openspec_version_unsupported`. Set the
+switch to false to suspend reads.
+
+Reads live under `/openspec` on the project URL and require the opt-in:
+
+| Method | Suffix under the project URL | Use |
+|--------|------------------------------|-----|
+| GET | `/openspec` | Compatibility, active changes and available actions |
+| GET | `/openspec/changes/{change_name}` | One active change with artifacts, tasks and delta capabilities |
+| GET | `/openspec/changes/{change_name}/artifacts/{artifact}` | Proposal, design or tasks text |
+| GET | `/openspec/changes/{change_name}/specs/{capability}` | One delta spec text |
+| GET | `/openspec/archive` | Archived changes |
+| GET | `/openspec/archive/{change_name}` | One archived change in the active change shape |
+| GET | `/openspec/archive/{change_name}/artifacts/{artifact}` | Archived proposal, design or tasks text |
+| GET | `/openspec/archive/{change_name}/specs/{capability}` | One archived delta spec text |
+
+A read of a disabled project returns `404 openspec_unavailable`. An unknown
+change or file returns `404 openspec_change_not_found` or
+`404 openspec_file_not_found`. Reads resolve only inside the project's own
+`openspec` directory: store declarations, global defaults and symbolic links
+are not followed. A change's `.openspec.yaml` supplies `schema`, `created`,
+`goal` and `skip_specs`; unknown files and keys are ignored. A task is a
+Markdown list item carrying a checkbox, and only `x` or `X` marks it complete.
+Artifact workflow status is derived only for `spec-driven`; other schemas
+report `unknown` status and still list the files. Reads are bounded in size.
+
+The `openspec` state lists actions with their `command` (a project command
+template such as `/opsx-apply`), `available` and, when unavailable, the
+`reason`. Start an action by submitting a turn in the current session with the
+command and the change name as its argument. The extension adds no agent
+tools, prompts or Skills.
 
 ## Session and Turn Lifecycle
 
@@ -265,7 +312,11 @@ and `change_plan.declined` (`declined`). Implementations advertising
 `session-panel` also deliver `board.updated` for the session's project after a
 successful board mutation. A `board.updated` object carries `type`,
 `session_id` (the receiving session) and `project_id`, and no board data, so
-clients refetch the board. Clients ignore unknown event types.
+clients refetch the board. Implementations advertising `openspec` also deliver
+`openspec.updated` for the session's project after enabling or disabling
+OpenSpec support and after an observed turn writes a change; it carries the
+same `type`, `session_id` and `project_id` fields and no OpenSpec data, so
+clients refetch the OpenSpec state. Clients ignore unknown event types.
 
 Start a fresh stream, fetch the pending list, and reconcile buffered events
 by plan ID using plan detail. On reconnect, send the last received SSE ID
@@ -344,6 +395,25 @@ conformance mode exposes a backend with id `conformance`:
 
 This profile is documented so that conformance suites can test turn behavior
 without a real model and with deterministic results.
+
+### OpenSpec fixtures
+
+An implementation started for OpenSpec conformance seeds these directories in
+the active workspace and uses a deterministic CLI version probe, so the suite
+stays HTTP-only:
+
+- `openspec-fixture` contains `openspec/changes/add-greeting/{proposal.md,design.md,tasks.md,specs/greeting/spec.md}`
+  and `.openspec.yaml`. `tasks.md` has two complete and one open checkbox item
+  and one plain list item. `openspec/changes/archive/2026-01-01-old-change`
+  contains a proposal and a tasks file. The probe reports `1.16.1` here.
+- `openspec-fixture-unsupported` has the same layout, and its probe reports
+  `2.0.0`.
+- `openspec-fixture-no-cli` has the same layout, and its probe is unavailable.
+
+The suite enables these fixture projects, reads state, a change, an artifact
+and the archive, requests an unknown change and a disabled project, and
+subscribes to a session stream while enabling and disabling OpenSpec support.
+
 
 ## Participants and authors
 

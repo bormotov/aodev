@@ -42,7 +42,7 @@ async def test_v25_migrates_projects_and_sessions_with_a_verified_v24_backup(
         await old.aclose()
 
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == 26
+    assert await upgraded.schema_version() == 27
     assert not await upgraded.is_board_enabled(project.workspace_id, project.id)
     await upgraded.set_board_enabled(project.workspace_id, project.id, True)
     await upgraded.aclose()

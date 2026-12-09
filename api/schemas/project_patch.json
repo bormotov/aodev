@@ -22,6 +22,10 @@
     "board_enabled": {
       "type": "boolean",
       "description": "Requires project-kanban-board. Enables the board or suspends access while preserving its data."
+    },
+    "openspec_enabled": {
+      "type": "boolean",
+      "description": "Requires openspec. Enables OpenSpec support for a project with a directory containing openspec, after checking the installed CLI."
     }
   },
   "additionalProperties": false

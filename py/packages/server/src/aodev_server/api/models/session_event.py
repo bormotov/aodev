@@ -184,6 +184,25 @@ class BoardSessionEvent(BaseModel):
 
 
 class Type1(Enum):
+    openspec_updated = "openspec.updated"
+
+
+class OpenSpecSessionEvent(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    type: Type1
+    session_id: str = Field(
+        ...,
+        description=("Session whose stream delivers this event."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    project_id: str = Field(
+        ..., description=("Project whose OpenSpec data changed."), pattern="^[A-Za-z0-9_-]{1,128}$"
+    )
+
+
+class Type2(Enum):
     change_plan_submitted = "change_plan.submitted"
     change_plan_applied = "change_plan.applied"
     change_plan_declined = "change_plan.declined"
@@ -199,7 +218,7 @@ class ChangePlanSessionEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    type: Type1
+    type: Type2
     plan_id: str = Field(
         ..., description="Change plan identifier.", pattern="^[A-Za-z0-9_-]{1,128}$"
     )
@@ -327,7 +346,11 @@ class CommandSessionEvent(
     ) = Field(..., title="CommandSessionEvent")
 
 
-class SessionEvent(RootModel[ChangePlanSessionEvent | CommandSessionEvent | BoardSessionEvent]):
-    root: ChangePlanSessionEvent | CommandSessionEvent | BoardSessionEvent = Field(
-        ..., title="SessionEvent"
-    )
+class SessionEvent(
+    RootModel[
+        ChangePlanSessionEvent | CommandSessionEvent | BoardSessionEvent | OpenSpecSessionEvent
+    ]
+):
+    root: (
+        ChangePlanSessionEvent | CommandSessionEvent | BoardSessionEvent | OpenSpecSessionEvent
+    ) = Field(..., title="SessionEvent")

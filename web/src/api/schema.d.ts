@@ -939,6 +939,226 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workspaces/{workspace_id}/projects/{project_id}/openspec": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read a project's OpenSpec state
+         * @description Requires openspec. Returns the current CLI compatibility, active changes with task progress and artifact presence, and the available actions. The project must have OpenSpec enabled; a disabled project returns openspec_unavailable.
+         */
+        get: operations["getProjectOpenSpecState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/openspec/changes/{change_name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                /** @description OpenSpec change directory name. URL-encode names containing reserved characters. */
+                change_name: components["parameters"]["openspecChangeName"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read one active OpenSpec change
+         * @description Requires openspec. Returns the change's artifacts, tasks, delta capability names and declared metadata. Unknown files and keys are ignored.
+         */
+        get: operations["getProjectOpenSpecChange"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/openspec/changes/{change_name}/artifacts/{artifact}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                /** @description OpenSpec change directory name. URL-encode names containing reserved characters. */
+                change_name: components["parameters"]["openspecChangeName"];
+                /** @description Artifact inside the change. */
+                artifact: components["parameters"]["openspecArtifactId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read one active change artifact
+         * @description Requires openspec. Returns the bounded current text of proposal, design or tasks.
+         */
+        get: operations["getProjectOpenSpecArtifact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/openspec/changes/{change_name}/specs/{capability}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                /** @description OpenSpec change directory name. URL-encode names containing reserved characters. */
+                change_name: components["parameters"]["openspecChangeName"];
+                /** @description Delta spec capability directory name. */
+                capability: components["parameters"]["openspecCapability"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read one active change delta spec
+         * @description Requires openspec. Returns the bounded current text of a delta capability's spec.
+         */
+        get: operations["getProjectOpenSpecDeltaSpec"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/openspec/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List archived OpenSpec changes
+         * @description Requires openspec. Returns archived changes with their task progress and artifact presence.
+         */
+        get: operations["listProjectOpenSpecArchive"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/openspec/archive/{change_name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                /** @description OpenSpec change directory name. URL-encode names containing reserved characters. */
+                change_name: components["parameters"]["openspecChangeName"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read one archived OpenSpec change
+         * @description Requires openspec. Returns an archived change in the same shape as an active one.
+         */
+        get: operations["getProjectOpenSpecArchivedChange"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/openspec/archive/{change_name}/artifacts/{artifact}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                /** @description OpenSpec change directory name. URL-encode names containing reserved characters. */
+                change_name: components["parameters"]["openspecChangeName"];
+                /** @description Artifact inside the change. */
+                artifact: components["parameters"]["openspecArtifactId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read one archived change artifact
+         * @description Requires openspec. Returns the bounded current text of proposal, design or tasks.
+         */
+        get: operations["getProjectOpenSpecArchivedArtifact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/openspec/archive/{change_name}/specs/{capability}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                /** @description OpenSpec change directory name. URL-encode names containing reserved characters. */
+                change_name: components["parameters"]["openspecChangeName"];
+                /** @description Delta spec capability directory name. */
+                capability: components["parameters"]["openspecCapability"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read one archived change delta spec
+         * @description Requires openspec. Returns the bounded current text of a delta capability's spec.
+         */
+        get: operations["getProjectOpenSpecArchivedDeltaSpec"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions": {
         parameters: {
             query?: never;
@@ -1758,7 +1978,7 @@ export interface components {
             status: "failed";
             result: components["schemas"]["CommandOutcome"];
         };
-        SessionEvent: components["schemas"]["ChangePlanSessionEvent"] | components["schemas"]["CommandSessionEvent"] | components["schemas"]["BoardSessionEvent"];
+        SessionEvent: components["schemas"]["ChangePlanSessionEvent"] | components["schemas"]["CommandSessionEvent"] | components["schemas"]["BoardSessionEvent"] | components["schemas"]["OpenSpecSessionEvent"];
         /** @description A project board changed; refresh the receiving session's panel data. */
         BoardSessionEvent: {
             /** @enum {string} */
@@ -1766,6 +1986,15 @@ export interface components {
             /** @description Session whose stream delivers this event. */
             session_id: string;
             /** @description Project whose board changed. */
+            project_id: string;
+        };
+        /** @description A project's OpenSpec data changed; refresh the receiving session's OpenSpec tab. */
+        OpenSpecSessionEvent: {
+            /** @enum {string} */
+            type: "openspec.updated";
+            /** @description Session whose stream delivers this event. */
+            session_id: string;
+            /** @description Project whose OpenSpec data changed. */
             project_id: string;
         };
         /** @description Committed change plan transition carried in a session SSE data field. */
@@ -2290,6 +2519,8 @@ export interface components {
             directory: string | null;
             /** @description Present when project-kanban-board is advertised. New projects start disabled. */
             board_enabled?: boolean;
+            /** @description Present when openspec is advertised. New projects start disabled. */
+            openspec_enabled?: boolean;
         };
         ProjectPage: {
             items: components["schemas"]["Project"][];
@@ -2309,6 +2540,68 @@ export interface components {
             directory?: string | null;
             /** @description Requires project-kanban-board. Enables the board or suspends access while preserving its data. */
             board_enabled?: boolean;
+            /** @description Requires openspec. Enables OpenSpec support for a project with a directory containing openspec, after checking the installed CLI. */
+            openspec_enabled?: boolean;
+        };
+        OpenSpecCompatibility: {
+            supported: boolean;
+            version?: string | null;
+            install_scope?: string | null;
+            supported_range: string;
+        };
+        OpenSpecArtifact: {
+            /** @enum {string} */
+            id: "proposal" | "specs" | "design" | "tasks";
+            present: boolean;
+            /** @enum {string} */
+            status: "done" | "pending" | "skipped" | "unknown";
+        };
+        OpenSpecTask: {
+            text: string;
+            completed: boolean;
+            line: number;
+        };
+        OpenSpecChangeSummary: {
+            name: string;
+            /** Format: date-time */
+            modified_at?: string | null;
+            schema?: string | null;
+            artifacts: components["schemas"]["OpenSpecArtifact"][];
+            completed_tasks: number;
+            total_tasks: number;
+        };
+        OpenSpecChangeDetail: {
+            name: string;
+            /** Format: date-time */
+            modified_at?: string | null;
+            schema?: string | null;
+            created?: string | null;
+            goal?: string | null;
+            skip_specs: boolean;
+            artifacts: components["schemas"]["OpenSpecArtifact"][];
+            tasks: components["schemas"]["OpenSpecTask"][];
+            completed_tasks: number;
+            total_tasks: number;
+            delta_capabilities: string[];
+        };
+        OpenSpecAction: {
+            id: string;
+            label: string;
+            command: string;
+            available: boolean;
+            reason?: string | null;
+        };
+        OpenSpecState: {
+            compatibility: components["schemas"]["OpenSpecCompatibility"];
+            changes: components["schemas"]["OpenSpecChangeSummary"][];
+            actions: components["schemas"]["OpenSpecAction"][];
+        };
+        OpenSpecArtifactText: {
+            path: string;
+            text: string;
+        };
+        OpenSpecArchive: {
+            changes: components["schemas"]["OpenSpecChangeSummary"][];
         };
         SessionCreate: components["schemas"]["SessionCreateByAgent"] | components["schemas"]["SessionCreateInline"];
         SessionCreateByAgent: {
@@ -2688,7 +2981,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "tool-call-labels" | "session-commands")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "tool-call-labels" | "session-commands")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -3198,6 +3491,12 @@ export interface components {
         projectBoardCardIdPath: string;
         /** @description Opaque project identifier. */
         projectIdPath: string;
+        /** @description OpenSpec change directory name. URL-encode names containing reserved characters. */
+        openspecChangeName: string;
+        /** @description Artifact inside the change. */
+        openspecArtifactId: "proposal" | "design" | "tasks";
+        /** @description Delta spec capability directory name. */
+        openspecCapability: string;
         /** @description Requires projects. Selects a project in the active workspace. */
         projectId: string;
         /** @description Restricts results to scopes eligible for this agent. */
@@ -5785,6 +6084,450 @@ export interface operations {
                      *       "code": "project_board_move_conflict"
                      *     }
                      */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getProjectOpenSpecState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Project OpenSpec state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenSpecState"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace or project, or OpenSpec disabled (workspace_not_found, project_not_found, or openspec_unavailable) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The installed CLI is unavailable or unsupported (openspec_cli_unavailable or openspec_version_unsupported) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getProjectOpenSpecChange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                /** @description OpenSpec change directory name. URL-encode names containing reserved characters. */
+                change_name: components["parameters"]["openspecChangeName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OpenSpec change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenSpecChangeDetail"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace, project or change, or OpenSpec disabled (workspace_not_found, project_not_found, openspec_unavailable, or openspec_change_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The installed CLI is unavailable or unsupported (openspec_cli_unavailable or openspec_version_unsupported) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getProjectOpenSpecArtifact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                /** @description OpenSpec change directory name. URL-encode names containing reserved characters. */
+                change_name: components["parameters"]["openspecChangeName"];
+                /** @description Artifact inside the change. */
+                artifact: components["parameters"]["openspecArtifactId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Artifact text */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenSpecArtifactText"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace, project, change or artifact, or OpenSpec disabled (workspace_not_found, project_not_found, openspec_unavailable, openspec_change_not_found, or openspec_file_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The installed CLI is unavailable or unsupported (openspec_cli_unavailable or openspec_version_unsupported) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getProjectOpenSpecDeltaSpec: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                /** @description OpenSpec change directory name. URL-encode names containing reserved characters. */
+                change_name: components["parameters"]["openspecChangeName"];
+                /** @description Delta spec capability directory name. */
+                capability: components["parameters"]["openspecCapability"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delta spec text */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenSpecArtifactText"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace, project, change or file, or OpenSpec disabled (workspace_not_found, project_not_found, openspec_unavailable, openspec_change_not_found, or openspec_file_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The installed CLI is unavailable or unsupported (openspec_cli_unavailable or openspec_version_unsupported) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listProjectOpenSpecArchive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Archived changes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenSpecArchive"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace or project, or OpenSpec disabled (workspace_not_found, project_not_found, or openspec_unavailable) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The installed CLI is unavailable or unsupported (openspec_cli_unavailable or openspec_version_unsupported) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getProjectOpenSpecArchivedChange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                /** @description OpenSpec change directory name. URL-encode names containing reserved characters. */
+                change_name: components["parameters"]["openspecChangeName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Archived OpenSpec change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenSpecChangeDetail"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace, project or change, or OpenSpec disabled (workspace_not_found, project_not_found, openspec_unavailable, or openspec_change_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The installed CLI is unavailable or unsupported (openspec_cli_unavailable or openspec_version_unsupported) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getProjectOpenSpecArchivedArtifact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                /** @description OpenSpec change directory name. URL-encode names containing reserved characters. */
+                change_name: components["parameters"]["openspecChangeName"];
+                /** @description Artifact inside the change. */
+                artifact: components["parameters"]["openspecArtifactId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Artifact text */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenSpecArtifactText"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace, project, change or artifact, or OpenSpec disabled (workspace_not_found, project_not_found, openspec_unavailable, openspec_change_not_found, or openspec_file_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The installed CLI is unavailable or unsupported (openspec_cli_unavailable or openspec_version_unsupported) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getProjectOpenSpecArchivedDeltaSpec: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                /** @description OpenSpec change directory name. URL-encode names containing reserved characters. */
+                change_name: components["parameters"]["openspecChangeName"];
+                /** @description Delta spec capability directory name. */
+                capability: components["parameters"]["openspecCapability"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delta spec text */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenSpecArtifactText"];
+                };
+            };
+            /** @description Invalid request (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace, project, change or file, or OpenSpec disabled (workspace_not_found, project_not_found, openspec_unavailable, openspec_change_not_found, or openspec_file_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The installed CLI is unavailable or unsupported (openspec_cli_unavailable or openspec_version_unsupported) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };

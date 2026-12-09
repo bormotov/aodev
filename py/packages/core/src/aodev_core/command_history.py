@@ -8,6 +8,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 from aodev_core.change_plans import ChangePlanEvent
 from aodev_core.domain import CommandSource, Page, Turn, UserMessage
+from aodev_core.openspec import OpenSpecSessionEvent
 from aodev_core.session_panel import BoardSessionEvent
 
 
@@ -49,7 +50,9 @@ class CommandSessionEvent:
     invocation: CommandInvocation
 
 
-type SessionFeedEvent = ChangePlanEvent | CommandSessionEvent | BoardSessionEvent
+type SessionFeedEvent = (
+    ChangePlanEvent | CommandSessionEvent | BoardSessionEvent | OpenSpecSessionEvent
+)
 
 
 @runtime_checkable

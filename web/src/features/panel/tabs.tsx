@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { components } from "../../api/schema";
 import type { ConnectionInfo } from "../connection/Connection";
+import { OpenSpecTab } from "../openspec/OpenSpecTab";
 import { supportsProjectBoard } from "../projects/useProjects";
 import { BoardTab } from "./BoardTab";
 
@@ -13,6 +14,10 @@ export interface PanelTabContext {
   cardId?: string;
   cardHref: (cardId: string) => string;
   boardHref: string;
+  changeName?: string;
+  changeHref: (name: string) => string;
+  openspecHref: string;
+  submitText: (text: string) => void;
   onUnauthorized: () => void;
 }
 
@@ -56,8 +61,40 @@ const boardTab: PanelTabDefinition = {
   },
 };
 
+const openspecTab: PanelTabDefinition = {
+  id: "openspec",
+  label: "OpenSpec",
+  requires: ({ connection, session, project }) =>
+    connection.capabilities.includes("session-panel") &&
+    connection.capabilities.includes("openspec") &&
+    session.project_id !== null &&
+    project !== null &&
+    project.openspec_enabled === true &&
+    project.directory !== null,
+  render: (context) => {
+    const project = context.project;
+    if (!project) return null;
+    return (
+      <OpenSpecTab
+        connection={context.connection}
+        onUnauthorized={context.onUnauthorized}
+        workspaceId={project.workspace_id}
+        projectId={project.id}
+        projectName={project.name}
+        changeName={context.changeName}
+        changeHref={context.changeHref}
+        openspecHref={context.openspecHref}
+        submitText={context.submitText}
+      />
+    );
+  },
+};
+
 /** Every panel data source declares its requirements before it appears. */
-export const PANEL_TABS: readonly PanelTabDefinition[] = [boardTab];
+export const PANEL_TABS: readonly PanelTabDefinition[] = [
+  boardTab,
+  openspecTab,
+];
 
 export function availablePanelTabs(context: PanelTabContext): PanelTab[] {
   return PANEL_TABS.filter((tab) => tab.requires(context)).map((tab) => ({

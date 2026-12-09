@@ -87,7 +87,7 @@ async def test_upgrade_from_22_preserves_template_provenance_without_display(tmp
 
     upgraded = SqliteSessionStore(path)
     assert (await upgraded.list_messages(session.id, 5)).items[0].command == command
-    assert await upgraded.schema_version() == 26
+    assert await upgraded.schema_version() == 27
     await upgraded.aclose()
     with closing(sqlite3.connect(f"{path}.bak-22")) as backup:
         assert backup.execute("PRAGMA user_version").fetchone() == (22,)

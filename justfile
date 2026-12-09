@@ -37,7 +37,7 @@ conformance:
 # Run the conformance suite against a locally-started Python server:
 #   just conformance-py
 conformance-py:
-    uv run python scripts/conformance_py.py
+    CONFORMANCE_TOKEN=test-token AODEV_CONFORMANCE_OPENSPEC=1 uv run python scripts/conformance_py.py
 
 # Lint the API contract (openapi.yaml, schemas, examples).
 api-lint:

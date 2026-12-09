@@ -423,6 +423,42 @@ def _wait_for_server(
     raise TimeoutError(f"server did not become ready at {info_url}: {last_error}")
 
 
+def _seed_openspec_fixtures(workspace_root: Path) -> None:
+    """Write the documented OpenSpec project directories for conformance."""
+
+    def write(path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    tasks = "- [x] First step\n- [x] Second step\n- [ ] Third step\n- Plain note\n"
+    for name in ("openspec-fixture", "openspec-fixture-unsupported", "openspec-fixture-no-cli"):
+        project = workspace_root / name
+        change = project / "openspec" / "changes" / "add-greeting"
+        write(
+            change / ".openspec.yaml",
+            (
+                'schema: "spec-driven"\ncreated: "2026-12-09"\n'
+                'goal: "Add a greeting"\nskip_specs: false\n'
+            ),
+        )
+        write(change / "proposal.md", "# Proposal\n\nAdd a greeting.\n")
+        write(change / "design.md", "# Design\n\nGreet on startup.\n")
+        write(change / "tasks.md", tasks)
+        write(
+            change / "specs" / "greeting" / "spec.md",
+            "# greeting\n\n## ADDED Requirements\n\n### Requirement: Greeting\n\nGreet the user.\n",
+        )
+        for command in ("opsx-apply", "opsx-continue", "opsx-propose"):
+            write(
+                project / ".opencode" / "commands" / f"{command}.md",
+                "---\ndescription: OpenSpec action fixture\n---\nRun the OpenSpec action.\n",
+            )
+        archived = project / "openspec" / "changes" / "archive" / "2026-01-01-old-change"
+        write(archived / ".openspec.yaml", 'schema: "spec-driven"\ncreated: "2026-01-01"\n')
+        write(archived / "proposal.md", "# Old proposal\n")
+        write(archived / "tasks.md", "- [x] Done\n")
+
+
 def _serve_authenticated() -> None:
     """Compose the test backend with normal bearer authentication."""
     import uvicorn
@@ -437,6 +473,7 @@ def _serve_authenticated() -> None:
         conformance_integrations,
     )
     from aodev_server.integrations import IntegrationCredentials
+    from aodev_server.openspec import ConformanceOpenSpecProbe
     from aodev_store import SqliteMemoryStore, SqliteSessionStore
 
     port = int(sys.argv[2])
@@ -452,9 +489,12 @@ def _serve_authenticated() -> None:
     else:
         Path(data_dir).mkdir(parents=True, exist_ok=True)
     workspace_root = None
-    if os.environ.get("AODEV_E2E_PROJECTS") == "1":
+    openspec_fixtures = os.environ.get("AODEV_CONFORMANCE_OPENSPEC") == "1"
+    if os.environ.get("AODEV_E2E_PROJECTS") == "1" or openspec_fixtures:
         workspace_root = Path(data_dir) / "workspace"
         workspace_root.mkdir(exist_ok=True)
+    if openspec_fixtures and workspace_root is not None:
+        _seed_openspec_fixtures(workspace_root)
     commands_data_dir = None
     if os.environ.get("AODEV_E2E_COMMANDS") == "1":
         commands_data_dir = Path(data_dir)
@@ -574,6 +614,8 @@ def _serve_authenticated() -> None:
         system_config_sources=system_config_sources,
         managed_config_store=managed_config_store,
         data_dir=commands_data_dir,
+        openspec_probe=ConformanceOpenSpecProbe() if openspec_fixtures else None,
+        exec_enabled=openspec_fixtures,
         clock=SystemClock(),
         ids=Uuid4IdGenerator(),
     )

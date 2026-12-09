@@ -12,7 +12,7 @@ Give each datum a home. Show primary information where users act on it. Use quie
 | Participants | Second line in the sidebar and chips in the conversation header, when the API supplies names |
 | Message count and last activity | Secondary text in the sidebar and conversation header |
 | Backend | Backend for the next message on the composer chip, and configuration in Details |
-| Session panel and project board | A panel control in the conversation header when the server supports the session panel and at least one tab is available; the board lives in the panel's Board tab |
+| Session panel, project board and OpenSpec | A panel control in the conversation header when the server supports the session panel and at least one tab is available; the board lives in the panel's Board tab and OpenSpec work in its OpenSpec tab |
 | Backend settings | System Backends tab: the list selects the backend and the detail shows its settings |
 | Session ID | Conversation Details with a copy action, plus Copy session ID in the header menu |
 | Reusable Skill names, descriptions and Markdown instructions | Skills management page; Agent attachment selector; current agent values in conversation Details |
@@ -30,6 +30,7 @@ Use backend IDs as labels where the API supplies those IDs. Leave participant na
 - Use the system light or dark preference. Reserve the accent for primary actions, selection and visible focus. Use muted text for secondary information and check WCAG AA contrast in both themes.
 - Let users resize the expanded desktop session sidebar with its separator. Keep a 260px default, bounded minimum and maximum, a visible focus and drag state, and a remembered width. Do not show the resize control while the sidebar is collapsed or when it is the narrow-screen drawer.
 - Put project-scoped tools in the session panel beside the conversation. Its open state and selected tab belong to the session; an item inside a tab belongs to the address. Resize the panel with the same separator semantics as the sidebar (arrow keys; Home or a double-click restores the default) and remember the width on the device. At narrow widths open it as an overlay drawer that closes on Escape or overlay activation and returns focus to its opener; dismissal must not add a history entry. When a stored tab is unavailable, treat the panel as closed without rewriting the stored tab, and offer no panel control when no tab is available.
+- Keep the OpenSpec tab inside the panel's list-and-detail flow: the list of changes in flight and the archive use the available width, selecting a change updates the session address (`/changes/<name>`), and Back walks the changes a participant opened. Show artifact status, the task checklist and the compatibility state before actions. Render artifact text through the shared safe Markdown surface. Start an available action through the ordinary composer turn path so the agent-turn indicator and transcript behave exactly as for typed input; keep an unavailable action disabled and show its reason. Offer a copyable change link, and refresh reads from `openspec.updated` plus an explicit refresh control.
 - Let message rows and rich blocks use the available content width. Apply the 120ch reading measure to running prose.
 
 ## Labels, counts and activity
@@ -54,5 +55,5 @@ Use backend IDs as labels where the API supplies those IDs. Leave participant na
 
 ## Visual review
 
-- Run `just web-shots` to capture deterministic review screenshots into the git-ignored `web/screenshots/`. The fixtures include conversation, empty chat, System, the session panel with its board tab and Skills management at standard and narrow widths, Agent selection and editing, and current attached Skills across blue, brown and sand palettes in both themes. The script fixes the browser clock, locale and time zone so the images are reproducible.
+- Run `just web-shots` to capture deterministic review screenshots into the git-ignored `web/screenshots/`. The fixtures include conversation, empty chat, System, the session panel with its Board and OpenSpec tabs at standard and narrow widths, OpenSpec change detail, and Skills management, Agent selection and editing, and current attached Skills across blue, brown and sand palettes in both themes. The script fixes the browser clock, locale and time zone so the images are reproducible.
 - Inspect the relevant light and dark screenshots after visual changes to check information placement, spacing, density and contrast at a glance.

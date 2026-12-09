@@ -345,6 +345,11 @@ Rules for changing the API contract:
   project-scoped event in its transaction; rejected mutations record none. To roll back, stop the
   service and restore the verified `<database>.bak-25` with version 25 code. The restore discards
   later session, project and board writes.
+- Session schema version 27 adds each project's durable OpenSpec opt-in with a disabled default for
+  new and upgraded projects, and `project_openspec_events` on the shared session event sequence.
+  The flag changes and the project-scoped event commit together; observed changes record one event
+  each. To roll back, stop the service and restore the verified `<database>.bak-26` with version 26
+  code. The restore discards later session, project and OpenSpec event writes.
 - Workspace tools: with a valid `[workspace] root`, tool-capable regular turns receive `pwd` plus
   `cd`, `ls`, `grep`, `read`, and `cat`. Each turn starts in its stored project's available directory
   when it resolves inside the configured tool root, otherwise at the root. Relative paths resolve
@@ -658,6 +663,20 @@ Rules for changing the API contract:
   receiving `session_id` and `project_id`, ordered with other session events and replayable after
   `Last-Event-ID`. The WebUI session page offers a panel control only when the capability is
   advertised and at least one tab is available.
+- OpenSpec projects: regular servers with project routes and an injected OpenSpec probe advertise
+  `openspec`. `Project` carries `openspec_enabled` (default false, including upgraded projects) and
+  the project merge patch accepts it. Enabling requires a resolved project directory containing an
+  `openspec` directory and runs `openspec version --json` once through the bounded probe; the
+  supported range is advertised by reads. Enabling and disabling record one durable
+  `openspec.updated` event in the same transaction as the flag. Turns in enabled projects also
+  compare a bounded tree fingerprint after each `tool.returned` event and record one event when it
+  changed. The event carries the receiving `session_id` and `project_id`, order with other session
+  events and replay after `Last-Event-ID`. Reads under the project's `/openspec` URL use only the
+  project's own tree, ignore store declarations and symbolic links, bound their size, and expose
+  state, a change, artifact text, delta specs, and the archive. Problem codes are
+  `openspec_unavailable`, `openspec_change_not_found`, `openspec_file_not_found`,
+  `openspec_cli_unavailable` and `openspec_version_unsupported`. The probe is part of the server
+  runtime and needs no configuration.
 
 - Project Skill compatibility: SQLite schema version 13 adds one optional unique legacy catalog
   scope alias to each project. Existing projects have no alias until a matching configured project
