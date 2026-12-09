@@ -61,7 +61,7 @@ async def test_imported_skill_data_migrates_and_survives_edits_and_reopen(
         await store.aclose()
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 25
+    assert await store.schema_version() == 26
     assert (await store.get_agent(agent.id)).skill_ids == (old_skill.id,)
     imported = replace(
         old_skill,
@@ -114,7 +114,7 @@ async def test_v9_migrates_names_before_managed_ids_in_archived_agents(
         )
         await old.aclose()
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == 25
+    assert await upgraded.schema_version() == 26
     agent = await upgraded.get_agent(original.id)
     assert agent == original
     assert agent.ordered_skill_attachments == (
@@ -229,12 +229,12 @@ async def test_v6_skill_migration_and_session_config_migration(
         with pytest.raises(sqlite3.OperationalError):
             await store.schema_version()
     else:
-        assert await store.schema_version() == 25
+        assert await store.schema_version() == 26
         assert await store.get_agent(agent.id) == agent
         assert (await store.get(session_id)).agent == agent.snapshot()
 
     with closing(sqlite3.connect(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (7 if fail else 25,)
+        assert db.execute("PRAGMA user_version").fetchone() == (7 if fail else 26,)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         tables = db.execute("SELECT name FROM sqlite_master WHERE name = 'skills'").fetchall()
         assert tables
@@ -476,7 +476,7 @@ async def test_archived_reference_survives_reopen(
         path = skill_store.db_path
         await skill_store.aclose()
         reopened = SqliteSessionStore(path)
-        assert await reopened.schema_version() == 25
+        assert await reopened.schema_version() == 26
         assert await reopened.get(session.id) == session
         assert await reopened.get_skill(skill.id) == skill
         assert not path.with_suffix(".db.bak-7").exists()
@@ -542,7 +542,7 @@ async def test_v8_to_v9_migration_preserves_managed_links_sessions_and_history(
         await old.aclose()
 
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == 25
+    assert await upgraded.schema_version() == 26
     assert (await upgraded.get_agent(agent.id)).skill_ids == (skill.id,)
     assert (await upgraded.get(session_id)).messages[0].id == "history"
     with closing(sqlite3.connect(f"{path}.bak-8")) as backup:

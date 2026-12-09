@@ -25,6 +25,7 @@ from typing import Any
 from aodev_core.authors import local_human_author
 from aodev_core.change_plans import ChangePlanStatus
 from aodev_core.command_history import (
+    BoardSessionEvent,
     CommandHistoryStore,
     CommandResult,
     CommandSessionEvent,
@@ -108,6 +109,7 @@ from aodev_core.protocols import (
     UserInputStore,
 )
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
+from aodev_core.session_panel import SessionPanel, SessionPanelStore
 from aodev_core.skill_refs import SkillRef, managed_skill_paths
 from aodev_core.user_input import UserInputPhase, parse_user_input_submission
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
@@ -861,6 +863,12 @@ def create_app(
         store, ProjectManagementStore
     )
     board_store = store if projects_supported and isinstance(store, ProjectBoardStore) else None
+    panel_store = (
+        store
+        if isinstance(store, SessionPanelStore) and isinstance(store, ProjectBoardStore)
+        else None
+    )
+    session_panel_supported = panel_store is not None
     agents_supported = isinstance(store, AgentStore)
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
     user_input_supported = isinstance(store, UserInputStore)
@@ -950,6 +958,8 @@ def create_app(
             capabilities.append("projects")
         if board_store is not None:
             capabilities.append("project-kanban-board")
+        if session_panel_supported:
+            capabilities.append("session-panel")
         if skills_supported:
             capabilities.extend(("skills", "skill-references"))
         if skill_catalog_supported:
@@ -3073,6 +3083,7 @@ def create_app(
             session,
             summary,
             include_project_id=projects_supported,
+            include_panel=session_panel_supported,
             waiting_for_user=await _waiting_for_user(session.id),
         )
         headers = {"location": f"/v1/sessions/{session.id}"}
@@ -3109,6 +3120,7 @@ def create_app(
                     summary,
                     active_turn_id=active.id if active else None,
                     include_project_id=projects_supported,
+                    include_panel=session_panel_supported,
                     waiting_for_user=await _waiting_for_user(session.id),
                 )
             )
@@ -3143,6 +3155,7 @@ def create_app(
                 summary,
                 active_turn_id=active.id if active else None,
                 include_project_id=projects_supported,
+                include_panel=session_panel_supported,
                 waiting_for_user=await _waiting_for_user(session_id),
             ),
         )
@@ -3160,15 +3173,36 @@ def create_app(
                 code="validation_error",
                 detail="invalid JSON body",
             )
-        if isinstance(body, dict) and "project_id" in body:
+        if not isinstance(body, dict):
+            return _agent_validation_problem(request, "invalid session update", ["body"])
+        if "project_id" in body:
             return _agent_validation_problem(
                 request, "project membership is immutable", ["project_id"]
             )
-        title = body.get("title")
-        if title is None:
-            title = ""
+        allowed = {"title", "panel"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            return _agent_validation_problem(request, "unknown session update fields", unknown)
+        if "title" in body and body["title"] is not None and not isinstance(body["title"], str):
+            return _agent_validation_problem(request, "title must be a string or null", ["title"])
+        panel = None
+        if "panel" in body:
+            if not session_panel_supported:
+                return _agent_validation_problem(
+                    request,
+                    "session panel updates require the session-panel capability",
+                    ["panel"],
+                )
+            try:
+                panel = session_models.Panel.model_validate(body["panel"], strict=True)
+            except ValidationError:
+                return _agent_validation_problem(request, "invalid session panel", ["panel"])
         try:
-            await store.set_title(session_id, title)
+            if "title" in body:
+                await store.set_title(session_id, body["title"] or "")
+            if panel is not None:
+                assert panel_store is not None
+                await panel_store.set_session_panel(session_id, SessionPanel(panel.open, panel.tab))
         except SessionNotFound:
             return _problem_response(
                 request,
@@ -3195,6 +3229,7 @@ def create_app(
                 summary,
                 active_turn_id=active.id if active else None,
                 include_project_id=projects_supported,
+                include_panel=session_panel_supported,
                 waiting_for_user=await _waiting_for_user(session_id),
             ),
         )
@@ -3763,7 +3798,14 @@ def create_app(
                     heartbeat_at = time.monotonic() + 10
                 for event in batch:
                     position = event.sequence
-                    if isinstance(event, CommandSessionEvent):
+                    if isinstance(event, BoardSessionEvent):
+                        data = session_event_models.BoardSessionEvent(
+                            type="board.updated",
+                            session_id=event.session_id,
+                            project_id=event.project_id,
+                        ).model_dump(mode="json")
+                        yield _sse_frame("board.updated", format(position, "x"), data)
+                    elif isinstance(event, CommandSessionEvent):
                         data = await _command_session_event_dto(event)
                         yield _sse_frame(event.type, format(position, "x"), data)
                     else:

@@ -998,7 +998,8 @@ export interface paths {
         head?: never;
         /**
          * Update a session
-         * @description JSON merge patch. Only title is mutable. A project_id field returns validation_error.
+         * @description JSON merge patch. Only title is mutable, plus panel on implementations advertising
+         *     session-panel. A project_id field returns validation_error.
          *     A `title` of `null` clears the title.
          */
         patch: operations["updateSession"];
@@ -1386,7 +1387,7 @@ export interface paths {
         };
         /**
          * Stream session events
-         * @description Available with change-plans or session-commands. Streams admitted commands and system outcomes visible to the viewer, and committed change-plan transitions bound to the viewer. Uses event, id and data SSE fields with SessionEvent JSON in data and heartbeat comments at least every 15 seconds. The stream spans turns. Without Last-Event-ID, delivery starts with new events. A retained Last-Event-ID replays later events. If replay expired, open a fresh stream and read command invocation history or the pending plan list and plan detail, as applicable.
+         * @description Available with change-plans, session-commands or session-panel. Streams admitted commands and system outcomes visible to the viewer, committed change-plan transitions bound to the viewer, and board.updated events for the session's project. Uses event, id and data SSE fields with SessionEvent JSON in data and heartbeat comments at least every 15 seconds. The stream spans turns. Without Last-Event-ID, delivery starts with new events. A retained Last-Event-ID replays later events. If replay expired, open a fresh stream and read command invocation history or the pending plan list and plan detail, as applicable.
          */
         get: operations["streamSessionEvents"];
         put?: never;
@@ -1757,7 +1758,16 @@ export interface components {
             status: "failed";
             result: components["schemas"]["CommandOutcome"];
         };
-        SessionEvent: components["schemas"]["ChangePlanSessionEvent"] | components["schemas"]["CommandSessionEvent"];
+        SessionEvent: components["schemas"]["ChangePlanSessionEvent"] | components["schemas"]["CommandSessionEvent"] | components["schemas"]["BoardSessionEvent"];
+        /** @description A project board changed; refresh the receiving session's panel data. */
+        BoardSessionEvent: {
+            /** @enum {string} */
+            type: "board.updated";
+            /** @description Session whose stream delivers this event. */
+            session_id: string;
+            /** @description Project whose board changed. */
+            project_id: string;
+        };
         /** @description Committed change plan transition carried in a session SSE data field. */
         ChangePlanSessionEvent: {
             /** @enum {string} */
@@ -2383,6 +2393,14 @@ export interface components {
             message_count: number;
             /** @description Stored project membership, or null. Present when projects is advertised. */
             project_id?: string | null;
+            panel?: components["schemas"]["SessionPanel"];
+        };
+        /** @description Stored session panel state. Present when session-panel is advertised. */
+        SessionPanel: {
+            /** @description Whether the panel is open. */
+            open: boolean;
+            /** @description Opaque selected tab identifier, retained when the panel closes. */
+            tab: string | null;
         };
         TextPart: {
             /** @constant */
@@ -2669,8 +2687,8 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "tool-call-labels" | "session-commands")[];
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "project-skill-catalog" | "memory" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "tool-call-labels" | "session-commands")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -5971,6 +5989,7 @@ export interface operations {
                 "application/merge-patch+json": {
                     /** @description User-facing session title. Set to `null` to clear the title. */
                     title?: string | null;
+                    panel?: components["schemas"]["SessionPanel"];
                 };
             };
         };

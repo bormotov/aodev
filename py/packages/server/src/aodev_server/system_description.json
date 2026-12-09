@@ -170,6 +170,12 @@
           "type": "string | null",
           "required": false,
           "description": "Stored project membership, or null. Present when projects is advertised."
+        },
+        {
+          "name": "panel",
+          "type": "object",
+          "required": false,
+          "description": "Stored session panel state. Present when session-panel is advertised."
         }
       ],
       "relationships": [
@@ -430,6 +436,7 @@
         "skill-installation",
         "projects",
         "project-kanban-board",
+        "session-panel",
         "project-skill-catalog",
         "memory",
         "memory-scope-filter",

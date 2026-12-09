@@ -7,7 +7,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
-import { routeHref } from "../../app/routes";
 import { ConfirmDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState } from "../../components/ui";
@@ -204,19 +203,6 @@ export function Projects({
                 )}
               </div>
               <div className="project-actions">
-                {boardSupported && project.board_enabled && workspaceId && (
-                  <a
-                    className="btn btn-secondary btn-sm"
-                    aria-label={ui.openNamedProjectBoard(project.name)}
-                    href={routeHref({
-                      name: "project-board",
-                      workspaceId,
-                      projectId: project.id,
-                    })}
-                  >
-                    {ui.openProjectBoard}
-                  </a>
-                )}
                 <Button
                   size="sm"
                   aria-label={ui.editNamedProject(project.name)}

@@ -12,7 +12,7 @@ Give each datum a home. Show primary information where users act on it. Use quie
 | Participants | Second line in the sidebar and chips in the conversation header, when the API supplies names |
 | Message count and last activity | Secondary text in the sidebar and conversation header |
 | Backend | Backend for the next message on the composer chip, and configuration in Details |
-| Project board | A board icon link in the conversation header when the session's project board is enabled and the server supports boards |
+| Session panel and project board | A panel control in the conversation header when the server supports the session panel and at least one tab is available; the board lives in the panel's Board tab |
 | Backend settings | System Backends tab: the list selects the backend and the detail shows its settings |
 | Session ID | Conversation Details with a copy action, plus Copy session ID in the header menu |
 | Reusable Skill names, descriptions and Markdown instructions | Skills management page; Agent attachment selector; current agent values in conversation Details |
@@ -29,6 +29,7 @@ Use backend IDs as labels where the API supplies those IDs. Leave participant na
 - Use the 4px spacing grid for gaps and padding. Use the base and raised surfaces with subdued one-pixel borders. Use spacing and alignment to group content. Keep list rows unboxed.
 - Use the system light or dark preference. Reserve the accent for primary actions, selection and visible focus. Use muted text for secondary information and check WCAG AA contrast in both themes.
 - Let users resize the expanded desktop session sidebar with its separator. Keep a 260px default, bounded minimum and maximum, a visible focus and drag state, and a remembered width. Do not show the resize control while the sidebar is collapsed or when it is the narrow-screen drawer.
+- Put project-scoped tools in the session panel beside the conversation. Its open state and selected tab belong to the session; an item inside a tab belongs to the address. Resize the panel with the same separator semantics as the sidebar (arrow keys; Home or a double-click restores the default) and remember the width on the device. At narrow widths open it as an overlay drawer that closes on Escape or overlay activation and returns focus to its opener; dismissal must not add a history entry. When a stored tab is unavailable, treat the panel as closed without rewriting the stored tab, and offer no panel control when no tab is available.
 - Let message rows and rich blocks use the available content width. Apply the 120ch reading measure to running prose.
 
 ## Labels, counts and activity
@@ -53,5 +54,5 @@ Use backend IDs as labels where the API supplies those IDs. Leave participant na
 
 ## Visual review
 
-- Run `just web-shots` to capture deterministic review screenshots into the git-ignored `web/screenshots/`. The fixtures include conversation, empty chat, System, project boards and Skills management at standard and narrow widths, Agent selection and editing, and current attached Skills across blue, brown and sand palettes in both themes. The script fixes the browser clock, locale and time zone so the images are reproducible.
+- Run `just web-shots` to capture deterministic review screenshots into the git-ignored `web/screenshots/`. The fixtures include conversation, empty chat, System, the session panel with its board tab and Skills management at standard and narrow widths, Agent selection and editing, and current attached Skills across blue, brown and sand palettes in both themes. The script fixes the browser clock, locale and time zone so the images are reproducible.
 - Inspect the relevant light and dark screenshots after visual changes to check information placement, spacing, density and contrast at a glance.

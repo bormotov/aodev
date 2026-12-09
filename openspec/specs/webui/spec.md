@@ -1454,7 +1454,7 @@ On servers advertising `projects` with an active workspace, New chat SHALL offer
 
 ### Requirement: Show a session's project
 
-The conversation header SHALL show the current project name when the session has a project and the name is available, as a chip without a visible "Project" prefix and with "Project" as its tooltip title. When the project's Kanban board is enabled and the server supports boards, the header SHALL offer a board link beside the project name. A failed project lookup SHALL leave the transcript and composer usable, and projectless or legacy sessions SHALL remain usable.
+The conversation header SHALL show the current project name when the session has a project and the name is available, as a chip without a visible "Project" prefix and with "Project" as its tooltip title. When the server supports the session panel and at least one panel tab is available for the session, the header SHALL offer a control beside the project name that opens and closes the panel. A failed project lookup SHALL leave the transcript and composer usable, and projectless or legacy sessions SHALL remain usable.
 
 #### Scenario: Open a session after a project rename
 
@@ -1474,15 +1474,20 @@ The conversation header SHALL show the current project name when the session has
 
 #### Scenario: Open the project board from the header
 
-- **WHEN** a session's project has its Kanban board enabled and the server supports boards
-- **THEN** the header shows a board icon link after the project name
-- **AND** activating it opens that project's board view
+- **WHEN** a session's project has its Kanban board enabled and the server supports boards and the session panel
+- **THEN** the header shows a panel control after the project name
+- **AND** activating it opens the panel on the session's stored tab or the first available tab
 
 #### Scenario: The project board is unavailable
 
-- **WHEN** the project's board is disabled or the server does not support boards
-- **THEN** the header shows no board link
+- **WHEN** the project's board is disabled, or the server does not support boards or the session panel
+- **THEN** the header shows no panel control
 - **AND** the project name remains visible
+
+#### Scenario: Close the panel from the header
+
+- **WHEN** the panel is open and the user activates the panel control again
+- **THEN** the panel closes and the session keeps its selected tab
 
 ### Requirement: Show Skill origins in the Skills browser
 

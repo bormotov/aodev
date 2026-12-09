@@ -110,6 +110,29 @@
       ],
       "pattern": "^[A-Za-z0-9_-]{1,128}$",
       "description": "Stored project membership, or null. Present when projects is advertised."
+    },
+    "panel": {
+      "type": "object",
+      "description": "Stored session panel state. Present when session-panel is advertised.",
+      "required": [
+        "open",
+        "tab"
+      ],
+      "properties": {
+        "open": {
+          "type": "boolean",
+          "description": "Whether the panel is open."
+        },
+        "tab": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Opaque selected tab identifier, retained when the panel closes."
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false,

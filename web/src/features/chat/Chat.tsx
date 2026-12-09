@@ -8,13 +8,14 @@ import {
   Copy,
   FileText,
   Lightbulb,
-  SquareKanban,
+  PanelRight,
   Wrench,
 } from "lucide-react";
 import {
   Fragment,
   forwardRef,
   type ReactNode,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -26,7 +27,7 @@ import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { streamTurn } from "../../api/stream";
 import { Page } from "../../app/Page";
-import { routeHref } from "../../app/routes";
+import { pushRoute, replaceRoute, routeHref } from "../../app/routes";
 import { MarkdownText } from "../../components/MarkdownText";
 import { ConfirmDialog, Menu } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
@@ -41,7 +42,10 @@ import {
 } from "../changePlans/queries";
 import { SessionChangePlans } from "../changePlans/SessionChangePlans";
 import type { ConnectionInfo } from "../connection/Connection";
-import { supportsProjectBoard, useProject } from "../projects/useProjects";
+import { SessionPanel } from "../panel/SessionPanel";
+import { availablePanelTabs, panelTabAvailable } from "../panel/tabs";
+import { useSessionPanelEvents } from "../panel/useSessionPanelEvents";
+import { useProject } from "../projects/useProjects";
 import {
   formatLastActivity,
   formatMessageCount,
@@ -990,11 +994,15 @@ export function ConversationDetails({
 export function Chat({
   connection,
   sessionId,
+  panelTab,
+  cardId,
   onUnauthorized,
   onMissing,
 }: {
   connection: ConnectionInfo;
   sessionId: string;
+  panelTab?: string;
+  cardId?: string;
   onUnauthorized: () => void;
   onMissing?: (id: string) => void;
 }) {
@@ -1023,6 +1031,8 @@ export function Chat({
   const completedBoundaries = useRef<string[]>([]);
   const [pausedBoundaries, setPausedBoundaries] = useState<string[]>([]);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const panelToggleRef = useRef<HTMLButtonElement>(null);
+  const linkedPanel = useRef<string | null>(null);
   const commandsEnabled = connection.capabilities.includes("session-commands");
   const sessionCommands = useSessionCommands({
     api,
@@ -1353,6 +1363,115 @@ export function Chat({
       .map((entry) => [entry.user_message_id, entry]),
   );
   const sessionData = session.data;
+  const panelContext = sessionData
+    ? {
+        connection,
+        session: sessionData,
+        project: project.data ?? null,
+        cardId,
+        cardHref: (id: string) =>
+          routeHref({
+            name: "session",
+            sessionId,
+            panelTab: "board",
+            cardId: id,
+          }),
+        boardHref: routeHref({
+          name: "session",
+          sessionId,
+          panelTab: "board",
+        }),
+        onUnauthorized,
+      }
+    : null;
+  const panelTabs = panelContext ? availablePanelTabs(panelContext) : [];
+  const routePanelAvailable = Boolean(
+    panelTab && panelContext && panelTabAvailable(panelTab, panelContext),
+  );
+  const storedPanel = sessionData?.panel;
+  const storedTab = storedPanel?.tab ?? null;
+  const storedTabAvailable = Boolean(
+    storedTab && panelContext && panelTabAvailable(storedTab, panelContext),
+  );
+  const fallbackTab = storedTabAvailable
+    ? storedTab
+    : (panelTabs[0]?.id ?? null);
+  const activePanelTab = routePanelAvailable
+    ? panelTab
+    : storedPanel?.open && storedTabAvailable
+      ? storedTab
+      : undefined;
+  const panelOpen = Boolean(activePanelTab && panelTabs.length > 0);
+
+  const patchPanel = useCallback(
+    (panel: components["schemas"]["Session"]["panel"]): void => {
+      if (!panel) return;
+      cache.setQueryData<components["schemas"]["Session"]>(
+        ["session", sessionId],
+        (current) => (current ? { ...current, panel } : current),
+      );
+      void api
+        .PATCH("/sessions/{session_id}", {
+          params: { path: { session_id: sessionId } },
+          headers: { "Content-Type": "application/merge-patch+json" },
+          body: { panel },
+        })
+        .then((result) => {
+          if (result.data)
+            cache.setQueryData(["session", sessionId], result.data);
+        })
+        .catch(() => {
+          // The optimistic state keeps the panel usable when the patch fails.
+        });
+    },
+    [api, cache, sessionId],
+  );
+
+  function openPanel(): void {
+    if (!fallbackTab) return;
+    patchPanel({ open: true, tab: fallbackTab });
+    pushRoute({ name: "session", sessionId, panelTab: fallbackTab });
+  }
+
+  function closePanel(): void {
+    const tab = activePanelTab ?? fallbackTab;
+    if (tab) patchPanel({ open: false, tab });
+    replaceRoute({ name: "session", sessionId });
+    panelToggleRef.current?.focus();
+  }
+
+  function selectPanelTab(id: string): void {
+    patchPanel({ open: true, tab: id });
+    pushRoute({ name: "session", sessionId, panelTab: id });
+  }
+
+  useSessionPanelEvents({
+    connection,
+    sessionId,
+    projectId: sessionData?.project_id ?? null,
+    enabled: panelTabs.some((tab) => tab.id === "board"),
+    onUnauthorized,
+  });
+
+  useEffect(() => {
+    if (!sessionData || !panelContext || !panelTab || !routePanelAvailable)
+      return;
+    const key = `${sessionId}:${panelTab}:${storedPanel?.open}:${storedPanel?.tab}`;
+    if (linkedPanel.current === key) return;
+    linkedPanel.current = key;
+    if (storedPanel?.open && storedPanel.tab === panelTab) return;
+    patchPanel({ open: true, tab: panelTab });
+  }, [
+    panelContext,
+    panelTab,
+    patchPanel,
+    routePanelAvailable,
+    sessionData,
+    sessionId,
+    storedPanel?.open,
+    storedPanel?.tab,
+  ]);
+
   const hasPendingChangePlan =
     supportsChangePlanReview(connection) &&
     pendingChangePlans.data?.some((plan) => plan.session_id === sessionId);
@@ -1526,19 +1645,20 @@ export function Chat({
             <span className="chip" title={ui.project}>
               {project.data.name}
             </span>
-            {supportsProjectBoard(connection) && project.data.board_enabled && (
-              <a
+            {panelTabs.length > 0 && (
+              <button
+                ref={panelToggleRef}
+                type="button"
                 className="chip project-board-link"
-                href={routeHref({
-                  name: "project-board",
-                  workspaceId: project.data.workspace_id,
-                  projectId: project.data.id,
-                })}
-                title={ui.openNamedProjectBoard(project.data.name)}
-                aria-label={ui.openNamedProjectBoard(project.data.name)}
+                aria-expanded={panelOpen}
+                title={panelOpen ? ui.closeSessionPanel : ui.openSessionPanel}
+                aria-label={
+                  panelOpen ? ui.closeSessionPanel : ui.openSessionPanel
+                }
+                onClick={panelOpen ? closePanel : openPanel}
               >
-                <SquareKanban size={14} aria-hidden="true" />
-              </a>
+                <PanelRight size={14} aria-hidden="true" />
+              </button>
             )}
           </>
         ) : project.isError ? (
@@ -1652,6 +1772,16 @@ export function Chat({
         />
       }
       actions={headerActions}
+      panel={
+        panelOpen && activePanelTab ? (
+          <SessionPanel
+            tabs={panelTabs}
+            activeTab={activePanelTab}
+            onSelectTab={selectPanelTab}
+            onClose={closePanel}
+          />
+        ) : undefined
+      }
       focusKey={sessionId}
       contentRef={contentRef}
       contentLabel={ui.chatTranscript}

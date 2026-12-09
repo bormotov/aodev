@@ -54,6 +54,7 @@ from aodev_core.errors import (
 from aodev_core.integrations import IntegrationSettings
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+from aodev_core.session_panel import SessionPanel
 from aodev_core.user_input import (
     UserInputAnswer,
     UserInputCheckpoint,
@@ -81,6 +82,7 @@ class _Record:
     project_id: str | None
     memory_save_seq: int = 0
     compaction: SessionCompaction | None = None
+    panel: SessionPanel = SessionPanel()
 
 
 @dataclass(frozen=True, slots=True)
@@ -588,6 +590,7 @@ class InMemorySessionStore:
             created_at=record.created_at.isoformat(),
             updated_at=record.updated_at.isoformat(),
             compaction=record.compaction,
+            panel=record.panel,
         )
 
     async def append(
@@ -1413,6 +1416,18 @@ class InMemorySessionStore:
         now = self._clock.now()
         updated = replace(record, title=title, updated_at=now)
         self._sessions[session_id] = updated
+
+    async def get_session_panel(self, session_id: str) -> SessionPanel:
+        record = self._sessions.get(session_id)
+        if record is None:
+            raise SessionNotFound(session_id)
+        return record.panel
+
+    async def set_session_panel(self, session_id: str, panel: SessionPanel) -> None:
+        record = self._sessions.get(session_id)
+        if record is None:
+            raise SessionNotFound(session_id)
+        self._sessions[session_id] = replace(record, panel=panel)
 
     async def delete(self, session_id: str) -> None:
         if session_id not in self._sessions:

@@ -258,10 +258,14 @@ through the user API. Agents submit plans through their opted-in tool.
 `GET /v1/sessions/{session_id}/events` uses `event:`, `id:` and `data:`.
 It sends heartbeat comments at least every 15 seconds and stays open across
 turns. Events are visible to the bound reviewer after the corresponding
-transition is committed. Each `data:` object carries `type`, `plan_id`,
+transition is committed. Change plan `data:` objects carry `type`, `plan_id`,
 `session_id`, `turn_id` and `status`. The types are
 `change_plan.submitted` (`pending_review`), `change_plan.applied` (`applied`)
-and `change_plan.declined` (`declined`). Clients ignore unknown event types.
+and `change_plan.declined` (`declined`). Implementations advertising
+`session-panel` also deliver `board.updated` for the session's project after a
+successful board mutation. A `board.updated` object carries `type`,
+`session_id` (the receiving session) and `project_id`, and no board data, so
+clients refetch the board. Clients ignore unknown event types.
 
 Start a fresh stream, fetch the pending list, and reconcile buffered events
 by plan ID using plan detail. On reconnect, send the last received SSE ID

@@ -6,6 +6,18 @@ from __future__ import annotations
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
+class Panel(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    open: bool = Field(..., description="Whether the panel is open.")
+    tab: str | None = Field(
+        ...,
+        description=("Opaque selected tab identifier, retained when the panel closes."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+
+
 class Participant(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -114,4 +126,7 @@ class Session(BaseModel):
         None,
         description=("Stored project membership, or null. Present when projects is advertised."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    panel: Panel | None = Field(
+        None, description=("Stored session panel state. Present when session-panel is advertised.")
     )

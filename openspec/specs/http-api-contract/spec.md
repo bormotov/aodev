@@ -143,7 +143,7 @@ A server supporting model discovery SHALL advertise `backend-model-catalog` in `
 - **THEN** the response reports readiness for the configured model without disclosing other catalog entries
 
 ### Requirement: Session operations
-The API SHALL expose `createSession` (201 with `Location`; body selects an agent by ID when supported or carries inline configuration), `listSessions` (newest-updated first, filter `agent_id`), `getSession` (summary incl. `active_turn_id` or null), `updateSession` (JSON merge patch; only `title` mutable) and `deleteSession` (204; `409 session_busy` while a turn runs).
+The API SHALL expose `createSession` (201 with `Location`; body selects an agent by ID when supported or carries inline configuration), `listSessions` (newest-updated first, filter `agent_id`), `getSession` (summary incl. `active_turn_id` or null), `updateSession` (JSON merge patch; `title` mutable, plus `panel` on implementations advertising `session-panel`) and `deleteSession` (204; `409 session_busy` while a turn runs).
 
 #### Scenario: createSession returns 201 with inline agent config
 - **WHEN** `createSession` is invoked with an inline agent configuration
@@ -160,6 +160,20 @@ The API SHALL expose `createSession` (201 with `Location`; body selects an agent
 #### Scenario: deleteSession rejects busy session
 - **WHEN** `deleteSession` is invoked while a turn runs
 - **THEN** the response is `409 session_busy`
+
+### Requirement: Session panel state in the contract
+
+An implementation advertising `session-panel` SHALL include `panel` in session responses as an object with boolean `open` and nullable `tab`, and SHALL accept the same object in the `updateSession` merge patch. A `tab` SHALL be an opaque identifier. Unknown request fields SHALL remain rejected.
+
+#### Scenario: Read and update panel state
+
+- **WHEN** a client reads a session and then sends a merge patch with `panel`
+- **THEN** the response carries the stored `open` and `tab` values and the patch replaces them
+
+#### Scenario: Server without the capability
+
+- **WHEN** a server does not advertise `session-panel`
+- **THEN** session responses omit `panel` and a merge patch carrying `panel` is rejected as a validation error
 
 ### Requirement: Message listing
 The API SHALL expose `listMessages` for a session in ascending order with cursor pagination. An assistant record SHALL be listed only if it has at least one nonempty text or reasoning part, an unsupported content part, a tool call, a positive reported input or output token count, or an explanatory finish reason. Empty or whitespace-only text and reasoning parts MUST NOT make the record visible on their own. An explanatory finish reason is a nonblank `generation.finish_reason` other than `stop`. Internal metadata alone MUST NOT make the record visible.

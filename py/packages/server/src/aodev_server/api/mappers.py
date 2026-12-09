@@ -202,6 +202,7 @@ def session_to_dto(
     active_turn_id: str | None = None,
     *,
     waiting_for_user: bool | None = None,
+    include_panel: bool = False,
 ) -> session_models.Session:
     fields: dict[str, Any] = {
         "id": session.id,
@@ -217,6 +218,8 @@ def session_to_dto(
     }
     if waiting_for_user is not None:
         fields["waiting_for_user"] = waiting_for_user
+    if include_panel:
+        fields["panel"] = {"open": session.panel.open, "tab": session.panel.tab}
     return session_models.Session(**fields)
 
 
@@ -227,6 +230,7 @@ def session_to_json(
     *,
     include_project_id: bool = False,
     waiting_for_user: bool | None = None,
+    include_panel: bool = False,
 ) -> dict:
     """Serialize a session for the wire, leaving absent labels out entirely.
 
@@ -242,6 +246,7 @@ def session_to_json(
         summary,
         active_turn_id=active_turn_id,
         waiting_for_user=waiting_for_user,
+        include_panel=include_panel,
     ).model_dump(
         mode="json", exclude_unset=True, exclude=None if include_project_id else {"project_id"}
     )

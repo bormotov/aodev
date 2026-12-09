@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
 from aodev_core.errors import ProjectWorkspaceMismatch
+from aodev_core.session_panel import SessionPanel
 from aodev_core.skill_refs import SkillAttachment, legacy_attachments
 
 if TYPE_CHECKING:
@@ -775,6 +776,7 @@ class Session:
     agent_id: str | None = None
     project_id: str | None = None
     compaction: SessionCompaction | None = None
+    panel: SessionPanel = SessionPanel()
 
 
 class MemoryMode(StrEnum):

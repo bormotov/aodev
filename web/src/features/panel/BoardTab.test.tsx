@@ -11,8 +11,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
-import { ProjectBoard } from "./ProjectBoard";
-import { boardCardKey, boardKey } from "./useProjectBoard";
+import { boardCardKey, boardKey } from "../projects/useProjectBoard";
+import { BoardTab } from "./BoardTab";
 
 type Board = components["schemas"]["ProjectBoard"];
 type Card = components["schemas"]["ProjectBoardCard"];
@@ -106,10 +106,13 @@ function setup(
   }
   render(
     <QueryClientProvider client={cache}>
-      <ProjectBoard
+      <BoardTab
         connection={connection}
         workspaceId={workspaceId}
         projectId={projectId}
+        projectName={project.name}
+        cardHref={(id) => `#/sessions/s1/panel/board/cards/${id}`}
+        boardHref="#/sessions/s1/panel/board"
         cardId={cardId}
         onUnauthorized={vi.fn()}
       />
@@ -146,7 +149,7 @@ it("renders API column order, card data and only the offered actions", async () 
     screen
       .getAllByRole("heading", { level: 2 })
       .map((heading) => heading.textContent),
-  ).toEqual(["Backlog", "In progress", "Done"]);
+  ).toEqual(["Research board", "Backlog", "In progress", "Done"]);
   expect(column("Backlog").getByText("For Friday")).toBeVisible();
   expect(column("Backlog").getByRole("button", { name: "Take" })).toBeEnabled();
   expect(
@@ -326,7 +329,7 @@ it.each([
 
 it("offers a selectable card link when the clipboard is unavailable", async () => {
   setup(async () => Response.json(initial));
-  const href = "#/projects/workspace-a/project-a/board/cards/notes";
+  const href = "#/sessions/s1/panel/board/cards/notes";
   expect(
     await screen.findByRole("link", { name: "Write notes" }),
   ).toHaveAttribute("href", href);

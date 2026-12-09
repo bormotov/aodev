@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
-import { ROUTE_TABLE, resolveRoute, routeHref } from "./routes";
+// @vitest-environment jsdom
+import { expect, it, vi } from "vitest";
+import { ROUTE_TABLE, replaceRoute, resolveRoute, routeHref } from "./routes";
 
 it.each([
   ["", { name: "landing" }],
@@ -15,21 +16,21 @@ it.each([
   ["#/skills", { name: "skills" }],
   ["#/projects", { name: "projects" }],
   [
-    "#/projects/workspace%2D1/project%5F1/board",
+    "#/sessions/abc/panel/board",
+    { name: "session", sessionId: "abc", panelTab: "board" },
+  ],
+  [
+    "#/sessions/abc/panel/board/cards/card%2D3",
     {
-      name: "project-board",
-      workspaceId: "workspace-1",
-      projectId: "project_1",
+      name: "session",
+      sessionId: "abc",
+      panelTab: "board",
+      cardId: "card-3",
     },
   ],
   [
-    "#/projects/workspace%2D1/project%5F1/board/cards/card%2D3",
-    {
-      name: "project-card",
-      workspaceId: "workspace-1",
-      projectId: "project_1",
-      cardId: "card-3",
-    },
+    "#/sessions/abc/cards/card-3",
+    { name: "session", sessionId: "abc", cardId: "card-3" },
   ],
   ["#/change-plans", { name: "change-plans" }],
   ["#/change-plans/plan%2D1", { name: "change-plan", planId: "plan-1" }],
@@ -59,10 +60,11 @@ it.each([
   "#/system/integrations/",
   "#/system/integrations/a/b",
   "#/system/integrations/not%20an%20id",
-  "#/projects/invalid%2Fworkspace/project/board",
-  "#/projects/workspace/%GG/board",
-  "#/projects/workspace/project/board/cards/",
-  "#/projects/workspace/project/board/cards/invalid%2Fcard",
+  "#/sessions/a/panel/",
+  "#/sessions/a/panel/not%20an%20id",
+  "#/sessions/a/cards/",
+  "#/sessions/a/panel/board/cards/invalid%2Fcard",
+  "#/projects/workspace/project/board",
   "#/change-plans/a/b",
   "#/change-plans/a%20b",
 ])("treats %s as not found", (hash) => {
@@ -80,8 +82,6 @@ it("keeps the route table and href builder in sync", () => {
       "agent",
       "skills",
       "projects",
-      "project-board",
-      "project-card",
       "change-plans",
       "change-plan",
       "integrations",
@@ -104,6 +104,19 @@ it.each([
   [{ name: "projects" } as const, "#/projects"],
   [{ name: "integrations" } as const, "#/integrations"],
   [{ name: "session", sessionId: "a b" } as const, "#/sessions/a%20b"],
+  [
+    { name: "session", sessionId: "a b", panelTab: "board" } as const,
+    "#/sessions/a%20b/panel/board",
+  ],
+  [
+    {
+      name: "session",
+      sessionId: "a b",
+      panelTab: "board",
+      cardId: "c d",
+    } as const,
+    "#/sessions/a%20b/panel/board/cards/c%20d",
+  ],
   [{ name: "system" } as const, "#/system"],
   [{ name: "system", section: "backends" } as const, "#/system#backends"],
   [
@@ -132,21 +145,22 @@ it("round-trips every canonical href", () => {
               ? ({ name: "integration", integrationId: "i-1" } as const)
               : definition.name === "change-plan"
                 ? ({ name: "change-plan", planId: "plan-1" } as const)
-                : definition.name === "project-board"
-                  ? ({
-                      name: "project-board",
-                      workspaceId: "w-1",
-                      projectId: "p-1",
-                    } as const)
-                  : definition.name === "project-card"
-                    ? ({
-                        name: "project-card",
-                        workspaceId: "w-1",
-                        projectId: "p-1",
-                        cardId: "c-1",
-                      } as const)
-                    : ({ name: definition.name } as const);
+                : ({ name: definition.name } as const);
     expect(resolveRoute(routeHref(sample))).toEqual(sample);
+  }
+});
+
+it("round-trips a session panel and selected card", () => {
+  for (const route of [
+    { name: "session", sessionId: "s-1", panelTab: "board" },
+    {
+      name: "session",
+      sessionId: "s-1",
+      panelTab: "board",
+      cardId: "c-1",
+    },
+  ] as const) {
+    expect(resolveRoute(routeHref(route))).toEqual(route);
   }
 });
 
@@ -159,4 +173,18 @@ it("retains a destination when the hash is read again on reload", () => {
   const first = resolveRoute("#/system/backends/stub");
   const reloaded = resolveRoute("#/system/backends/stub");
   expect(reloaded).toEqual(first);
+});
+
+it("replaces the address and notifies route listeners without a new entry", () => {
+  window.history.replaceState(null, "", "/#/sessions/s1/panel/board");
+  const listener = vi.fn();
+  window.addEventListener("hashchange", listener);
+  try {
+    replaceRoute({ name: "session", sessionId: "s1" });
+    expect(window.location.hash).toBe("#/sessions/s1");
+    expect(listener).toHaveBeenCalledTimes(1);
+  } finally {
+    window.removeEventListener("hashchange", listener);
+    window.history.replaceState(null, "", "/");
+  }
 });

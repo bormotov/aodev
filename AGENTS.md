@@ -339,6 +339,12 @@ Rules for changing the API contract:
   project deletion removes the board. To roll back, stop the service and restore the verified
   `<database>.bak-24` with version 24 code, or the backup and code for the original version when
   upgrading from an older schema. The restore discards later session, project and board writes.
+- Session schema version 26 adds the session panel's stored open flag and nullable tab, and durable
+  `project_board_events` sharing the session event sequence. New and upgraded sessions start closed
+  with no tab, and closing keeps the selected tab. Every successful board mutation records one
+  project-scoped event in its transaction; rejected mutations record none. To roll back, stop the
+  service and restore the verified `<database>.bak-25` with version 25 code. The restore discards
+  later session, project and board writes.
 - Workspace tools: with a valid `[workspace] root`, tool-capable regular turns receive `pwd` plus
   `cd`, `ls`, `grep`, `read`, and `cat`. Each turn starts in its stored project's available directory
   when it resolves inside the configured tool root, otherwise at the root. Relative paths resolve
@@ -644,6 +650,14 @@ Rules for changing the API contract:
   `project-kanban-board`. The project PATCH updates `board_enabled` atomically with project edits.
   Tool-capable project turns use the stored session project and recheck board access on every board
   tool call. The bundled board Skills are offered on demand when their tools are available.
+- Session panel: servers whose store supports panel state and board events advertise
+  `session-panel`. `Session` carries `panel` with boolean `open` and a nullable opaque `tab`;
+  `updateSession` accepts the same strict object. New and upgraded sessions start closed with no
+  tab, and closing keeps the selected tab. Every successful board mutation records one durable
+  project-scoped event, delivered through the session event stream as `board.updated` with the
+  receiving `session_id` and `project_id`, ordered with other session events and replayable after
+  `Last-Event-ID`. The WebUI session page offers a panel control only when the capability is
+  advertised and at least one tab is available.
 
 - Project Skill compatibility: SQLite schema version 13 adds one optional unique legacy catalog
   scope alias to each project. Existing projects have no alias until a matching configured project

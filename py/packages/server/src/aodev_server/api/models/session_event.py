@@ -165,6 +165,25 @@ class CommandCompactionResult(BaseModel):
 
 
 class Type(Enum):
+    board_updated = "board.updated"
+
+
+class BoardSessionEvent(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    type: Type
+    session_id: str = Field(
+        ...,
+        description=("Session whose stream delivers this event."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    project_id: str = Field(
+        ..., description="Project whose board changed.", pattern="^[A-Za-z0-9_-]{1,128}$"
+    )
+
+
+class Type1(Enum):
     change_plan_submitted = "change_plan.submitted"
     change_plan_applied = "change_plan.applied"
     change_plan_declined = "change_plan.declined"
@@ -180,7 +199,7 @@ class ChangePlanSessionEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    type: Type
+    type: Type1
     plan_id: str = Field(
         ..., description="Change plan identifier.", pattern="^[A-Za-z0-9_-]{1,128}$"
     )
@@ -308,5 +327,7 @@ class CommandSessionEvent(
     ) = Field(..., title="CommandSessionEvent")
 
 
-class SessionEvent(RootModel[ChangePlanSessionEvent | CommandSessionEvent]):
-    root: ChangePlanSessionEvent | CommandSessionEvent = Field(..., title="SessionEvent")
+class SessionEvent(RootModel[ChangePlanSessionEvent | CommandSessionEvent | BoardSessionEvent]):
+    root: ChangePlanSessionEvent | CommandSessionEvent | BoardSessionEvent = Field(
+        ..., title="SessionEvent"
+    )

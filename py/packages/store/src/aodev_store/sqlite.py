@@ -100,6 +100,7 @@ from aodev_core.kanban import (
 )
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+from aodev_core.session_panel import BoardSessionEvent, SessionPanel
 from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_core.user_input import (
     ChoiceMode,
@@ -134,7 +135,8 @@ COMMAND_INVOCATION_SCHEMA_VERSION = 22
 COMMAND_DISPLAY_SCHEMA_VERSION = 23
 COMPLETION_DIAGNOSTIC_SCHEMA_VERSION = 24
 KANBAN_SCHEMA_VERSION = 25
-SCHEMA_VERSION = KANBAN_SCHEMA_VERSION
+SESSION_PANEL_SCHEMA_VERSION = 26
+SCHEMA_VERSION = SESSION_PANEL_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT id, column_id, title, description, taker_kind, taker_id
@@ -150,11 +152,15 @@ _COMMAND_PROVENANCE = """
 """
 _SESSION_FEED = """
     SELECT sequence, recorded_at, plan_id, status AS plan_status,
-           NULL AS invocation_id, NULL AS type
+           NULL AS invocation_id, NULL AS type, NULL AS board_project_id
     FROM change_plan_events WHERE session_id = ? AND reviewer_id = ?
     UNION ALL
-    SELECT sequence, recorded_at, NULL, NULL, invocation_id, type
+    SELECT sequence, recorded_at, NULL, NULL, invocation_id, type, NULL
     FROM command_session_events WHERE session_id = ?
+    UNION ALL
+    SELECT event.sequence, event.recorded_at, NULL, NULL, NULL, NULL, event.project_id
+    FROM project_board_events AS event
+    JOIN sessions AS session ON session.id = ? AND session.project_id = event.project_id
 """
 _PROJECT_FIELDS = "id, workspace_id, name, directory, legacy_scope_id"
 _PROJECT_SELECT = f"SELECT {_PROJECT_FIELDS} FROM projects "
@@ -656,6 +662,21 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             CHECK ((taker_kind IS NULL) = (taker_id IS NULL))
         );
         CREATE INDEX project_board_cards_column ON project_board_cards(project_id, column_id);
+        """,
+    ),
+    (
+        SESSION_PANEL_SCHEMA_VERSION,
+        """
+        ALTER TABLE sessions ADD COLUMN panel_open INTEGER NOT NULL DEFAULT 0
+            CHECK (panel_open IN (0, 1));
+        ALTER TABLE sessions ADD COLUMN panel_tab TEXT;
+        CREATE TABLE project_board_events (
+            sequence INTEGER PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            recorded_at TEXT NOT NULL
+        );
+        CREATE INDEX project_board_events_project
+            ON project_board_events(project_id, sequence);
         """,
     ),
 )
@@ -1860,6 +1881,19 @@ class SqliteSessionStore:
         )
         return int((await cursor.fetchone())[0])
 
+    async def _record_board_event(self, conn: aiosqlite.Connection, project_id: str) -> None:
+        # Older schema versions under test create boards without the event table.
+        if not await self._has_table(conn, "project_board_events"):
+            return
+        sequence = await self._next_session_event(conn)
+        await conn.execute(
+            """
+            INSERT INTO project_board_events (sequence, project_id, recorded_at)
+            VALUES (?, ?, ?)
+            """,
+            (sequence, project_id, _sortable_timestamp(self._clock.now().isoformat())),
+        )
+
     async def list_change_plans(
         self, session_id: str, reviewer_id: str
     ) -> tuple[PendingChangePlan, ...]:
@@ -2215,9 +2249,12 @@ class SqliteSessionStore:
         self, conn: aiosqlite.Connection, project_id: str, enabled: bool
     ) -> None:
         if not enabled:
-            await conn.execute(
-                "UPDATE project_boards SET enabled = 0 WHERE project_id = ?", (project_id,)
+            cursor = await conn.execute(
+                "UPDATE project_boards SET enabled = 0 WHERE project_id = ? AND enabled = 1",
+                (project_id,),
             )
+            if cursor.rowcount:
+                await self._record_board_event(conn, project_id)
             return
         cursor = await conn.execute(
             "INSERT INTO project_boards (project_id, enabled) VALUES (?, 1) "
@@ -2230,10 +2267,14 @@ class SqliteSessionStore:
                 "VALUES (?, ?, ?, ?)",
                 [(project_id, self._ids.new_id(), role, label) for role, label in DEFAULT_COLUMNS],
             )
+            await self._record_board_event(conn, project_id)
         else:
-            await conn.execute(
-                "UPDATE project_boards SET enabled = 1 WHERE project_id = ?", (project_id,)
+            cursor = await conn.execute(
+                "UPDATE project_boards SET enabled = 1 WHERE project_id = ? AND enabled = 0",
+                (project_id,),
             )
+            if cursor.rowcount:
+                await self._record_board_event(conn, project_id)
 
     async def _require_enabled_board(
         self, conn: aiosqlite.Connection, workspace_id: str, project_id: str
@@ -2288,6 +2329,7 @@ class SqliteSessionStore:
                 "UPDATE project_board_columns SET label = ? WHERE project_id = ? AND id = ?",
                 (renamed.label, project_id, column_id),
             )
+            await self._record_board_event(conn, project_id)
             return renamed
 
     async def _require_board_card(
@@ -2339,6 +2381,7 @@ class SqliteSessionStore:
                 """,
                 (project_id, card.id, card.column_id, creation_id, card.title, card.description),
             )
+            await self._record_board_event(conn, project_id)
             return card
 
     async def take_board_card(
@@ -2381,6 +2424,7 @@ class SqliteSessionStore:
                     card_id,
                 ),
             )
+            await self._record_board_event(conn, project_id)
             return updated
 
     async def list_projects(self) -> tuple[Project, ...]:
@@ -2568,13 +2612,13 @@ class SqliteSessionStore:
     async def get(self, session_id: str) -> Session:
         async with self._connect() as conn:
             await conn.execute("BEGIN")
-            compaction_columns = await self._has_column(conn, "sessions", "compaction_summary")
-            columns = (
-                "id, title, created_at, updated_at, agent_ref, project_id, "
-                "compaction_summary, compaction_boundary_id, compaction_created_at"
-                if compaction_columns
-                else "id, title, created_at, updated_at, agent_ref, project_id"
-            )
+            compacted = await self._has_column(conn, "sessions", "compaction_summary")
+            panel_columns = await self._has_column(conn, "sessions", "panel_open")
+            columns = "id, title, created_at, updated_at, agent_ref, project_id"
+            if compacted:
+                columns += ", compaction_summary, compaction_boundary_id, compaction_created_at"
+            if panel_columns:
+                columns += ", panel_open, panel_tab"
             cursor = await conn.execute(
                 f"SELECT {columns} FROM sessions WHERE id = ?",
                 (session_id,),
@@ -2599,7 +2643,7 @@ class SqliteSessionStore:
             messages = tuple(row_to_message(row) for row in message_rows)
             compaction = None
             if (
-                compaction_columns
+                compacted
                 and row["compaction_summary"] is not None
                 and row["compaction_boundary_id"] is not None
                 and row["compaction_created_at"] is not None
@@ -2609,6 +2653,11 @@ class SqliteSessionStore:
                     row["compaction_boundary_id"],
                     row["compaction_created_at"],
                 )
+            panel = (
+                SessionPanel(bool(row["panel_open"]), row["panel_tab"])
+                if panel_columns
+                else SessionPanel()
+            )
             return Session(
                 id=row["id"],
                 agent=agent,
@@ -2619,6 +2668,7 @@ class SqliteSessionStore:
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
                 compaction=compaction,
+                panel=panel,
             )
 
     async def _resolve_agent(self, conn: aiosqlite.Connection, agent_id: str) -> AgentConfig | None:
@@ -3056,7 +3106,7 @@ class SqliteSessionStore:
         async with self._connect() as conn:
             result = await conn.execute(
                 f"SELECT COALESCE(MAX(sequence), 0) FROM ({_SESSION_FEED})",
-                (session_id, reviewer_id, session_id),
+                (session_id, reviewer_id, session_id, session_id),
             )
             return int((await result.fetchone())[0])
 
@@ -3073,7 +3123,7 @@ class SqliteSessionStore:
             raise ValueError("invalid session event position or limit")
         async with self._connect() as conn:
             await conn.execute("BEGIN")
-            scope = (session_id, reviewer_id, session_id)
+            scope = (session_id, reviewer_id, session_id, session_id)
             if retained_since is not None:
                 anchor = await conn.execute(
                     f"SELECT 1 FROM ({_SESSION_FEED}) WHERE sequence = ? AND recorded_at >= ?",
@@ -3102,6 +3152,11 @@ class SqliteSessionStore:
                             row["plan_turn_id"],
                             ChangePlanStatus(row["plan_status"]),
                         )
+                    )
+                    continue
+                if row["board_project_id"] is not None:
+                    events.append(
+                        BoardSessionEvent(row["sequence"], session_id, row["board_project_id"])
                     )
                     continue
                 invocation = self._command_invocation(row)
@@ -4128,6 +4183,26 @@ class SqliteSessionStore:
                 "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
                 (title, now, session_id),
             )
+            await conn.commit()
+
+    async def get_session_panel(self, session_id: str) -> SessionPanel:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                "SELECT panel_open, panel_tab FROM sessions WHERE id = ?", (session_id,)
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise SessionNotFound(session_id)
+            return SessionPanel(bool(row["panel_open"]), row["panel_tab"])
+
+    async def set_session_panel(self, session_id: str, panel: SessionPanel) -> None:
+        async with self._connect() as conn:
+            cursor = await conn.execute(
+                "UPDATE sessions SET panel_open = ?, panel_tab = ? WHERE id = ?",
+                (int(panel.open), panel.tab, session_id),
+            )
+            if cursor.rowcount == 0:
+                raise SessionNotFound(session_id)
             await conn.commit()
 
     async def delete(self, session_id: str) -> None:

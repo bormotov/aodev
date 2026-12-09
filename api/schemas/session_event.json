@@ -8,9 +8,40 @@
     },
     {
       "$ref": "https://aodev.dev/schemas/command_session_event.json"
+    },
+    {
+      "$ref": "#/$defs/BoardSessionEvent"
     }
   ],
   "$defs": {
+    "BoardSessionEvent": {
+      "type": "object",
+      "description": "A project board changed; refresh the receiving session's panel data.",
+      "required": [
+        "type",
+        "session_id",
+        "project_id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "board.updated"
+          ]
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Session whose stream delivers this event.",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "project_id": {
+          "type": "string",
+          "description": "Project whose board changed.",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        }
+      },
+      "additionalProperties": false
+    },
     "ChangePlanSessionEvent": {
       "type": "object",
       "description": "Committed change plan transition carried in a session SSE data field.",

@@ -85,6 +85,7 @@ const convSession = {
   title: "Refactor the API client",
   active_turn_id: null,
   project_id: "release-plan",
+  panel: { open: false, tab: null },
   participants: [{ kind: "agent", id: agent.id, label: agent.name }],
   created_at: T("2026-01-15T09:00:00Z"),
   updated_at: T("2026-01-15T11:45:00Z"),
@@ -95,6 +96,7 @@ const emptySession = {
   agent,
   title: "",
   active_turn_id: null,
+  panel: { open: false, tab: null },
   created_at: T("2026-01-15T10:00:00Z"),
   updated_at: T("2026-01-15T10:00:00Z"),
   message_count: 0,
@@ -524,7 +526,6 @@ const board = {
     },
   ],
 };
-const projectRoute = `/projects/${project.workspace_id}/${project.id}`;
 const projectApiPath = `/v1/workspaces/${project.workspace_id}/projects`;
 
 function fixtures(url) {
@@ -601,15 +602,15 @@ function serveStatic(req, res) {
 // --- subjects -------------------------------------------------------------
 const SUBJECTS = [
   {
-    name: "project-board",
-    hash: `#${projectRoute}/board`,
+    name: "session-panel",
+    hash: "#/sessions/sess-conv/panel/board",
     projectBoard: true,
     viewport: { width: 1280, height: 800 },
     waitSelector: ".board-columns",
   },
   {
-    name: "project-board-narrow",
-    hash: `#${projectRoute}/board`,
+    name: "session-panel-narrow",
+    hash: "#/sessions/sess-conv/panel/board",
     projectBoard: true,
     viewport: { width: 390, height: 844 },
     waitSelector: ".board-columns",
@@ -745,14 +746,21 @@ async function main() {
     for (const subject of SUBJECTS) {
       info.capabilities = info.capabilities.filter(
         (capability) =>
-          !["session-commands", "projects", "project-kanban-board"].includes(
-            capability,
-          ),
+          ![
+            "session-commands",
+            "projects",
+            "project-kanban-board",
+            "session-panel",
+          ].includes(capability),
       );
       if (subject.action === "show-commands")
         info.capabilities.push("session-commands");
       if (subject.projectBoard)
-        info.capabilities.push("projects", "project-kanban-board");
+        info.capabilities.push(
+          "projects",
+          "project-kanban-board",
+          "session-panel",
+        );
       info.active_workspace_id =
         subject.workspaceId === undefined
           ? "workspace-main"

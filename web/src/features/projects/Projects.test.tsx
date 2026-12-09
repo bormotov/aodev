@@ -327,11 +327,8 @@ it("enables and disables a directoryless board through project settings", async 
   expect(screen.getByRole("textbox", { name: "Project name" })).toBeEnabled();
   fireEvent.click(enabled);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  const link = await screen.findByRole("link", {
-    name: "Open board for “Design”",
-  });
-  expect(link).toHaveAttribute("href", "#/projects/workspace-a/p2/board");
   await waitFor(() => expect(edit).toBeEnabled());
+  expect(screen.queryByRole("link", { name: /open board/i })).toBeNull();
   fireEvent.click(edit);
   expect(
     screen.getByRole("checkbox", { name: "Enable Kanban board" }),
@@ -340,7 +337,7 @@ it("enables and disables a directoryless board through project settings", async 
     screen.getByRole("checkbox", { name: "Enable Kanban board" }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(link).not.toBeInTheDocument());
+  await waitFor(() => expect(edit).toBeEnabled());
   expect(patches).toEqual([{ board_enabled: true }, { board_enabled: false }]);
   expect(
     fetch.mock.calls.every(

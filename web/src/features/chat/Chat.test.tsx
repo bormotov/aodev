@@ -48,16 +48,26 @@ const connection = {
   capabilities: ["sessions"],
   active_workspace_id: null as string | null,
 };
-function renderChat(chatConnection = connection) {
+function renderChat(
+  chatConnection = connection,
+  panelTab?: string,
+  cardId?: string,
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  const tree = (sessionId: string) => (
+  const tree = (
+    sessionId: string,
+    tab: string | undefined = panelTab,
+    card: string | undefined = cardId,
+  ) => (
     <QueryClientProvider client={client}>
       <Chat
         key={sessionId}
         connection={chatConnection}
         sessionId={sessionId}
+        panelTab={tab}
+        cardId={card}
         onUnauthorized={() => {}}
       />
     </QueryClientProvider>
@@ -66,7 +76,11 @@ function renderChat(chatConnection = connection) {
   return {
     ...view,
     client,
-    rerenderChat: (sessionId = "s1") => view.rerender(tree(sessionId)),
+    rerenderChat: (
+      sessionId = "s1",
+      tab: string | undefined = panelTab,
+      card: string | undefined = cardId,
+    ) => view.rerender(tree(sessionId, tab, card)),
   };
 }
 beforeEach(() => {
@@ -101,6 +115,7 @@ beforeEach(() => {
   );
   mocks.stream.mockResolvedValue(undefined);
   mocks.sessionStream.mockResolvedValue(undefined);
+  mocks.patch.mockResolvedValue({ data: undefined });
 });
 afterEach(() => {
   cleanup();
@@ -685,7 +700,7 @@ it("resolves a deep-linked session's current project name by stored project ID",
   renderChat();
   const projectChip = await screen.findByText("Renamed project");
   expect(projectChip.getAttribute("title")).toBe("Project");
-  expect(screen.queryByRole("link", { name: /Open board/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open panel" })).toBeNull();
   expect(mocks.get).toHaveBeenCalledWith(
     "/workspaces/{workspace_id}/projects/{project_id}",
     expect.objectContaining({
@@ -696,12 +711,22 @@ it("resolves a deep-linked session's current project name by stored project ID",
   connection.active_workspace_id = null;
 });
 
-it("links to the project board from the header when the board is enabled", async () => {
-  connection.capabilities = ["sessions", "projects", "project-kanban-board"];
+function mockPanelProject(
+  boardEnabled = true,
+  panel: { open: boolean; tab: string | null } = { open: false, tab: null },
+) {
+  connection.capabilities = [
+    "sessions",
+    "projects",
+    "project-kanban-board",
+    "session-panel",
+  ];
   connection.active_workspace_id = "workspace-a";
   mocks.get.mockImplementation(async (path: string) => {
     if (path === "/sessions/{session_id}")
-      return { data: { id: "s1", title: "Chat", project_id: "p1" } };
+      return {
+        data: { id: "s1", title: "Chat", project_id: "p1", panel },
+      };
     if (path === "/workspaces/{workspace_id}/projects/{project_id}")
       return {
         data: {
@@ -709,42 +734,93 @@ it("links to the project board from the header when the board is enabled", async
           workspace_id: "workspace-a",
           name: "Alpha",
           directory: null,
-          board_enabled: true,
+          board_enabled: boardEnabled,
+        },
+      };
+    if (path.endsWith("/board"))
+      return {
+        data: {
+          project_id: "p1",
+          columns: [],
+          cards: [],
+          transitions: [],
         },
       };
     if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
     return { data: { items: [], next_cursor: null } };
   });
-  renderChat();
-  const link = await screen.findByRole("link", { name: /Open board/ });
-  expect(link.getAttribute("href")).toBe("#/projects/workspace-a/p1/board");
-  expect(link.getAttribute("aria-label")).toContain("Alpha");
+}
+
+it("opens and closes the session panel from the header", async () => {
+  mockPanelProject();
+  const view = renderChat();
+  const toggle = await screen.findByRole("button", { name: "Open panel" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(toggle);
+  await waitFor(() =>
+    expect(window.location.hash).toBe("#/sessions/s1/panel/board"),
+  );
+  expect(mocks.patch).toHaveBeenCalledWith(
+    "/sessions/{session_id}",
+    expect.objectContaining({
+      body: { panel: { open: true, tab: "board" } },
+    }),
+  );
+  view.rerenderChat("s1", "board");
+  expect(await screen.findByRole("tab", { name: "Board" })).toBeTruthy();
+  const push = vi.spyOn(window.history, "pushState");
+  fireEvent.click(screen.getAllByRole("button", { name: "Close panel" })[1]);
+  expect(push).not.toHaveBeenCalled();
+  await waitFor(() => expect(window.location.hash).toBe("#/sessions/s1"));
+  expect(mocks.patch).toHaveBeenCalledWith(
+    "/sessions/{session_id}",
+    expect.objectContaining({
+      body: { panel: { open: false, tab: "board" } },
+    }),
+  );
   connection.capabilities = ["sessions"];
   connection.active_workspace_id = null;
 });
 
-it("omits the project board link when the board is disabled", async () => {
-  connection.capabilities = ["sessions", "projects", "project-kanban-board"];
-  connection.active_workspace_id = "workspace-a";
-  mocks.get.mockImplementation(async (path: string) => {
-    if (path === "/sessions/{session_id}")
-      return { data: { id: "s1", title: "Chat", project_id: "p1" } };
-    if (path === "/workspaces/{workspace_id}/projects/{project_id}")
-      return {
-        data: {
-          id: "p1",
-          workspace_id: "workspace-a",
-          name: "Alpha",
-          directory: null,
-          board_enabled: false,
-        },
-      };
-    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
-    return { data: { items: [], next_cursor: null } };
-  });
+it("omits the panel control when the board is disabled", async () => {
+  mockPanelProject(false);
   renderChat();
   expect(await screen.findByText("Alpha")).toBeTruthy();
-  expect(screen.queryByRole("link", { name: /Open board/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open panel" })).toBeNull();
+  connection.capabilities = ["sessions"];
+  connection.active_workspace_id = null;
+});
+
+it("restores a stored open panel and treats an unknown stored tab as closed", async () => {
+  mockPanelProject(true, { open: true, tab: "board" });
+  renderChat();
+  expect(await screen.findByRole("tab", { name: "Board" })).toBeTruthy();
+  connection.capabilities = ["sessions"];
+  connection.active_workspace_id = null;
+  cleanup();
+
+  mockPanelProject(true, { open: true, tab: "retired" });
+  renderChat();
+  expect(
+    await screen.findByRole("button", { name: "Open panel" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("tab", { name: "Board" })).toBeNull();
+  connection.capabilities = ["sessions"];
+  connection.active_workspace_id = null;
+});
+
+it("keeps a linked panel usable when storing its tab fails", async () => {
+  mockPanelProject();
+  mocks.patch.mockRejectedValue(new Error("offline"));
+  renderChat(connection, "board");
+  expect(await screen.findByRole("tab", { name: "Board" })).toBeTruthy();
+  await waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(mocks.patch).toHaveBeenCalledWith(
+    "/sessions/{session_id}",
+    expect.objectContaining({
+      body: { panel: { open: true, tab: "board" } },
+    }),
+  );
   connection.capabilities = ["sessions"];
   connection.active_workspace_id = null;
 });

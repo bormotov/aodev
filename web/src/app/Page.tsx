@@ -25,6 +25,7 @@ export function Page({
   breadcrumbs,
   actions,
   footer,
+  panel,
   contentRef,
   contentLabel,
   focusKey,
@@ -35,6 +36,7 @@ export function Page({
   breadcrumbs?: readonly Breadcrumb[];
   actions?: ReactNode;
   footer?: ReactNode;
+  panel?: ReactNode;
   contentRef?: Ref<HTMLDivElement>;
   contentLabel?: string;
   focusKey?: string;
@@ -73,16 +75,32 @@ export function Page({
           {actions && <div className="page-actions">{actions}</div>}
         </div>
       </header>
-      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: The label and region role are supplied together. */}
-      <div
-        className="page-content"
-        ref={contentRef}
-        role={contentLabel ? "region" : undefined}
-        aria-label={contentLabel}
-        tabIndex={contentLabel ? 0 : undefined}
-      >
-        {children}
-      </div>
+      {panel ? (
+        <div className="page-body page-body-split">
+          {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: The label and region role are supplied together. */}
+          <div
+            className="page-content"
+            ref={contentRef}
+            role={contentLabel ? "region" : undefined}
+            aria-label={contentLabel}
+            tabIndex={contentLabel ? 0 : undefined}
+          >
+            {children}
+          </div>
+          {panel}
+        </div>
+      ) : (
+        // biome-ignore lint/a11y/useAriaPropsSupportedByRole: The label and region role are supplied together.
+        <div
+          className="page-content"
+          ref={contentRef}
+          role={contentLabel ? "region" : undefined}
+          aria-label={contentLabel}
+          tabIndex={contentLabel ? 0 : undefined}
+        >
+          {children}
+        </div>
+      )}
       {footer && <footer className="page-footer">{footer}</footer>}
     </div>
   );

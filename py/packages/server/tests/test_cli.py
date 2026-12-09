@@ -1751,7 +1751,7 @@ def test_db_info(tmp_path):
     result = _run_cli(tmp_path, db, "db", "info")
     assert result.exit_code == 0
     assert str(db) in result.output
-    assert "schema version: 25" in result.output
+    assert "schema version: 26" in result.output
     assert "sessions: 1" in result.output
     assert "messages: 2" in result.output
 
