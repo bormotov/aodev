@@ -81,7 +81,7 @@ requires-dist = [
 
 [[package]]
 name = "aodev-core"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "py/packages/core" }
 dependencies = [
     { name = "loguru" },
@@ -115,7 +115,7 @@ requires-dist = [
 
 [[package]]
 name = "aodev-inference"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "py/packages/inference" }
 dependencies = [
     { name = "aodev-core" },
@@ -141,7 +141,7 @@ provides-extras = ["apple-fm"]
 
 [[package]]
 name = "aodev-server"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "py/packages/server" }
 dependencies = [
     { name = "aodev-core" },
@@ -174,7 +174,7 @@ requires-dist = [
 
 [[package]]
 name = "aodev-store"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "py/packages/store" }
 dependencies = [
     { name = "aiosqlite" },

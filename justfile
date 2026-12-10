@@ -39,6 +39,10 @@ py-lint:
     uv run ruff check .
     uv run ruff format --check .
 
+# Ensure the product version is valid SemVer and all shipped manifests match.
+version-check:
+    uv run aodev-devtools version check
+
 # Start the Python HTTP API server (aodev serve).
 serve:
     uv run aodev serve --log-file logs/aodev.log --log-level INFO --verbose

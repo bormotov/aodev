@@ -509,6 +509,41 @@ def cmd_api_gen_models(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_version_check(args: argparse.Namespace) -> int:
+    from aodev_devtools.versioning import version_errors
+
+    errors = version_errors(ROOT)
+    if errors:
+        for error in errors:
+            print(f"ERROR: {error}")
+        return 1
+    print(f"version check: OK ({(ROOT / 'VERSION').read_text(encoding='utf-8').strip()})")
+    return 0
+
+
+def cmd_version_archive(args: argparse.Namespace) -> int:
+    from aodev_devtools.versioning import archive_change
+
+    try:
+        receipt, created = archive_change(ROOT, args.change, args.level, args.rationale)
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: {exc}")
+        return 1
+    if not created:
+        print(
+            f"Already archived: {receipt['change']} "
+            f"({receipt['from']} -> {receipt['to']}, {receipt['level']})"
+        )
+        print(f"Archived to: {receipt['archive_path']}")
+        return 0
+    print("Archive Complete")
+    print(f"Change: {receipt['change']}")
+    print(f"Archived to: {receipt['archive_path']}")
+    print(f"Version: {receipt['from']} -> {receipt['to']} ({receipt['level']})")
+    print(f"Rationale: {receipt['rationale']}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     from aodev_devtools.launcher import launch
 
@@ -530,6 +565,22 @@ def main(argv: list[str] | None = None) -> int:
         "gen-system-info", help="Generate the installed system description"
     )
     system_parser.set_defaults(func=cmd_api_gen_system_info)
+
+    version_parser = sub.add_parser("version", help="Product version tooling")
+    version_sub = version_parser.add_subparsers(dest="version_subcommand")
+    version_check_parser = version_sub.add_parser(
+        "check", help="Check SemVer and component version consistency"
+    )
+    version_check_parser.set_defaults(func=cmd_version_check)
+    version_archive_parser = version_sub.add_parser(
+        "archive", help="Archive an OpenSpec change and increment the product version"
+    )
+    version_archive_parser.add_argument("change", help="Active OpenSpec change name")
+    version_archive_parser.add_argument(
+        "--level", choices=("major", "minor", "patch"), required=True
+    )
+    version_archive_parser.add_argument("--rationale", required=True)
+    version_archive_parser.set_defaults(func=cmd_version_archive)
 
     for command in ("up", "dev"):
         launcher = sub.add_parser(command, help=f"Launch the application ({command})")

@@ -76,6 +76,15 @@ just conformance-py
 
 Run the checks for the components you changed as described below.
 
+## Product version
+
+The product version is stored in the root `VERSION` file as SemVer
+`MAJOR.MINOR.PATCH`. Runtime Python packages, Rust crates and the WebUI share
+that version. Run `just version-check` to validate its format and check for
+manifest drift. OpenSpec archive work uses the highest change impact to choose
+major for breaking behavior, minor for a backward-compatible capability, and
+patch for fixes or work without a new public capability.
+
 ## Connect to your own environment
 
 The server manages data/aodev.toml by default (select the directory with

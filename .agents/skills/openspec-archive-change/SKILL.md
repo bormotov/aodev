@@ -1,7 +1,9 @@
 ---
 name: openspec-archive-change
 description: Archive a completed OpenSpec change in the experimental workflow. Use when the user wants to finalize and archive a change after implementation is complete. Also use when the user says "openspec archive" or "opsx archive".
-allowed-tools: Bash(openspec:*)
+allowed-tools:
+  - Bash(openspec:*)
+  - Bash(uv:*)
 license: MIT
 compatibility: Requires openspec CLI.
 metadata:
@@ -166,30 +168,55 @@ In both branches, never create the root as a side effect: do not run `openspec i
 
    If the sync failed, or any capability does not match, report what differs and stop — do not archive. Nothing has moved and `changeRoot` is intact, so the user can fix the mismatch or re-run the sync and start the archive again.
 
-5. **Perform the archive**
+5. **Classify the release impact before archiving**
 
-   Create an `archive` directory under `planningHome.changesDir` if it doesn't exist:
+   After artifact, task, and spec-sync checks pass, inspect the change proposal,
+   delta specs, implementation outcome, and any completion summary. Select one
+   release level from the highest user-visible impact in the change:
+
+   - **Major** — a backward-incompatible public contract or behavior change,
+     including removing or changing a public API, persisted-data contract, or
+     command behavior clients rely on.
+   - **Minor** — a new backward-compatible public capability or optional
+     contract addition.
+   - **Patch** — a fix, internal refactor, tooling, or documentation change
+     that adds no public capability and does not break a public contract.
+
+   Breaking impact takes precedence over new capabilities, and new capabilities
+   take precedence over patch work. A `skip_specs` change is not automatically a
+   patch: use its proposal and implementation outcome to assess its actual
+   public impact. If the evidence does not make the level clear, explain the
+   competing interpretations and ask the user to resolve the level before any
+   archive or version side effect. Record a concise rationale for the selected
+   level; the release operation stores it with the archived change.
+
+6. **Perform the archive**
+
+   Use the repository release command so the archive, release receipt, and all
+   version files are updated as one recoverable operation. Do not invoke
+   `openspec archive` or move the change directory directly; those paths bypass
+   product versioning.
+
    ```bash
-   mkdir -p "<planningHome.changesDir>/archive"
+   uv run aodev-devtools version archive "<change-name>" \
+     --level "<major|minor|patch>" \
+     --rationale "<concise impact explanation>"
    ```
 
-   Generate the target name: use the change name as-is when it already starts with a `YYYY-MM-DD-` prefix; otherwise prepend the current date as `YYYY-MM-DD-<change-name>`. Never stack a second date (same rule as `openspec archive`).
+   The command applies the standard date-prefixed archive name, rejects an
+   occupied target, updates the canonical version and component manifests, and
+   writes `release.json` into the archive. If it fails, report the error and
+   verify that the change remains active and version metadata is unchanged; do
+   not retry with a direct move or the OpenSpec CLI archive command.
 
-   **Check if target already exists:**
-   - If yes: Fail with error, suggest renaming existing archive or using different date
-   - If no: Move `changeRoot` to the archive directory
-
-   ```bash
-   mv "<changeRoot>" "<planningHome.changesDir>/archive/<target-name>"
-   ```
-
-6. **Display summary**
+7. **Display summary**
 
    Show archive completion summary including:
    - Change name
    - Schema that was used
    - Archive location
    - Whether specs were synced (if applicable)
+   - Previous and resulting product versions, bump level, and release rationale from `release.json`
    - Note about any warnings (incomplete artifacts/tasks)
 
 **Output On Success**
