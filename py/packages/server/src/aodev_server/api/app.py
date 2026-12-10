@@ -35,8 +35,10 @@ from aodev_core.domain import (
     AssistantMessage,
     Author,
     BackendConfig,
+    MemoryAudience,
     MemoryContext,
     MemoryMode,
+    MemoryOrigin,
     MemoryQuery,
     MemoryRecord,
     MemoryScopeKind,
@@ -68,6 +70,7 @@ from aodev_core.errors import (
     BackendError,
     BackendErrorKind,
     MemoryNotFound,
+    MemoryReadOnly,
     ProjectInUse,
     ProjectNameConflict,
     ProjectNotFound,
@@ -98,6 +101,7 @@ from aodev_core.protocols import (
     AgentStore,
     BackendModelCatalog,
     ChangePlanStore,
+    DocumentationSource,
     InterruptionStore,
     ManagedSkillStore,
     Memory,
@@ -837,6 +841,7 @@ def create_app(
     edit_enabled: bool = False,
     write_enabled: bool = False,
     memory_obj: Memory | None = None,
+    documentation_obj: DocumentationSource | None = None,
     memory_tools_enabled: bool = True,
     memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
     memory_save_on_events: bool = False,
@@ -896,7 +901,9 @@ def create_app(
     user_input_supported = isinstance(store, UserInputStore)
     integrations = integrations if skills_supported and integrations and integrations.ids else None
     memory_service = MemoryService(
-        memory_obj if memory_obj is not None else StubMemory(), clock=clock
+        memory_obj if memory_obj is not None else StubMemory(),
+        clock=clock,
+        documentation=documentation_obj,
     )
     memory_save_supported = (
         agents_supported
@@ -1005,6 +1012,8 @@ def create_app(
         if memory_supported:
             capabilities.append("memory")
             capabilities.append("memory-write-v2")
+        if memory_supported and memory_service.supports_documentation:
+            capabilities.append("built-in-documentation")
         if memory_scope_filter_supported:
             capabilities.append("memory-scope-filter")
         if user_input_supported:
@@ -1188,6 +1197,10 @@ def create_app(
             "created_at": record.created_at,
             "updated_at": record.updated_at,
             "deleted_at": record.deleted_at,
+            "origin": record.origin.value,
+            "audiences": [audience.value for audience in record.audiences],
+            "document": record.document,
+            "heading": record.heading,
         }
 
     def _memory_query(
@@ -1229,7 +1242,29 @@ def create_app(
             ):
                 raise ValueError("invalid exact scope filter")
             exact_scope = CoreMemoryScope(MemoryScopeKind(kind), binding)
-        return MemoryQuery(context, mode, include_deleted == "true", exact_scope), limit
+        origin_text = params.get("origin")
+        audience_text = params.get("audience")
+        origin = MemoryOrigin(origin_text) if origin_text is not None else None
+        audience = None
+        if audience_text is not None:
+            if audience_text not in {"user", "developer", "all"}:
+                raise ValueError("audience must be user, developer or all")
+            if origin is MemoryOrigin.stored:
+                raise ValueError("origin=stored cannot be combined with an audience")
+            origin = MemoryOrigin.built_in
+            if audience_text != "all":
+                audience = MemoryAudience(audience_text)
+        return (
+            MemoryQuery(
+                context,
+                mode,
+                include_deleted == "true",
+                exact_scope,
+                origin or MemoryOrigin.stored,
+                audience,
+            ),
+            limit,
+        )
 
     async def _memory_body(request: Request, model: Any) -> Any:
         content_type = request.headers.get("content-type", "").split(";", 1)[0]
@@ -1371,6 +1406,8 @@ def create_app(
             return _json_response(request, dto.model_dump(mode="json"), headers=headers)
         except MemoryNotFound:
             return _memory_problem(request, 404, "memory_not_found", "Memory entry not found")
+        except MemoryReadOnly:
+            return _memory_problem(request, 409, "memory_read_only", "Memory entry is read-only")
         except (ValueError, ValidationError):
             return _memory_problem(request, 400, "validation_error", "Validation error")
         except StorageError as error:
@@ -1382,6 +1419,8 @@ def create_app(
             return Response(status_code=204)
         except MemoryNotFound:
             return _memory_problem(request, 404, "memory_not_found", "Memory entry not found")
+        except MemoryReadOnly:
+            return _memory_problem(request, 409, "memory_read_only", "Memory entry is read-only")
         except StorageError as error:
             return _memory_problem(request, 500, "internal_error", "Internal error", error=error)
 

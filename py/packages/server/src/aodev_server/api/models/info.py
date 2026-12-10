@@ -31,6 +31,7 @@ class Capability(Enum):
     openspec = "openspec"
     project_skill_catalog = "project-skill-catalog"
     memory = "memory"
+    built_in_documentation = "built-in-documentation"
     memory_scope_filter = "memory-scope-filter"
     memory_write_v2 = "memory-write-v2"
     integrations = "integrations"

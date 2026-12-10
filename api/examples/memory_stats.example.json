@@ -13,5 +13,13 @@
   },
   "last_write_at": "2026-11-25T14:15:00Z",
   "storage_location": "/var/lib/aodev/memory.db",
-  "storage_size_bytes": 32768
+  "storage_size_bytes": 32768,
+  "documentation": {
+    "available": true,
+    "total_chunks": 1449,
+    "by_audience": {
+      "user": 412,
+      "developer": 1037
+    }
+  }
 }

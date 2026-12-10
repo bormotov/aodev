@@ -24,6 +24,7 @@ from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES, MemoryService
 from aodev_core.memory_tools import MEMORY_SKILL_NAME, memory_tools_available
 from aodev_core.protocols import (
     Clock,
+    DocumentationSource,
     IdGenerator,
     InferenceBackend,
     Memory,
@@ -132,18 +133,19 @@ def build_services(
     clock: Clock | None = None,
     ids: IdGenerator | None = None,
     turn_store: TurnStore | None = None,
+    documentation: DocumentationSource | None = None,
 ) -> Services:
     """Build the shared service set from resolved backends and a session store.
 
-    Entry points select the memory adapter. The clock and ID generator
-    default to the system clock and UUID4. Tools are built per turn by
-    :func:`build_tools`.
+    Entry points select the memory adapter and optionally load the packaged
+    documentation source. The clock and ID generator default to the system
+    clock and UUID4. Tools are built per turn by :func:`build_tools`.
     """
     clock = clock if clock is not None else SystemClock()
     return Services(
         backends=backends,
         store=store,
-        memory=MemoryService(memory, clock=clock),
+        memory=MemoryService(memory, clock=clock, documentation=documentation),
         clock=clock,
         ids=ids or Uuid4IdGenerator(),
         turn_store=turn_store,

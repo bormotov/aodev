@@ -62,6 +62,14 @@ class MemoryNotFound(LookupError):
         super().__init__(f"memory entry not found: {memory_id}")
 
 
+class MemoryReadOnly(RuntimeError):
+    """Raised when a mutation targets read-only built-in documentation."""
+
+    def __init__(self, memory_id: str) -> None:
+        self.memory_id = memory_id
+        super().__init__(f"memory entry is read-only: {memory_id}")
+
+
 class AgentNotFound(LookupError):
     """Raised when the requested agent does not exist."""
 

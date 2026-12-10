@@ -2930,3 +2930,232 @@ it("switches to the file-based path when a removal is read-only", async () => {
   ).toBeTruthy();
   expect(await screen.findByText(/\[\[backends\]\]/)).toBeTruthy();
 });
+
+it("browses read-only documentation and restores stored filters", async () => {
+  const storedEntry = {
+    id: "stored-1",
+    text: "remember this result",
+    scope: { kind: "project", binding_id: "p-1" },
+    source: { agent_id: "a-1", session_id: "s-1" },
+    metadata: {},
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    deleted_at: null,
+    origin: "stored",
+    audiences: [],
+    document: null,
+    heading: null,
+  };
+  const documentationEntries = [
+    {
+      id: "doc-1",
+      text: "User documentation body",
+      scope: { kind: "system", binding_id: null },
+      source: { agent_id: null, session_id: null },
+      metadata: {},
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      deleted_at: null,
+      origin: "built-in",
+      audiences: ["user"],
+      document: "README.md",
+      heading: "README > Try the project",
+    },
+    {
+      id: "doc-2",
+      text: "Developer documentation body",
+      scope: { kind: "system", binding_id: null },
+      source: { agent_id: null, session_id: null },
+      metadata: {},
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      deleted_at: null,
+      origin: "built-in",
+      audiences: ["developer"],
+      document: "AGENTS.md",
+      heading: "AGENTS > Layout",
+    },
+  ];
+  const calls: Array<{ path: string; options?: unknown }> = [];
+  mocks.get.mockImplementation(
+    async (
+      path: string,
+      options?: {
+        params?: { query?: Record<string, unknown> };
+      },
+    ) => {
+      calls.push({ path, options });
+      if (path === "/info")
+        return {
+          data: {
+            implementation: "test",
+            version: "1.0",
+            capabilities: [
+              "sessions",
+              "memory",
+              "memory-scope-filter",
+              "built-in-documentation",
+            ],
+          },
+        };
+      if (path === "/backends") return { data: { backends: [] } };
+      if (path === "/memory/stats")
+        return {
+          data: {
+            total_entries: 1,
+            deleted_entries: 0,
+            by_scope: {
+              system: 0,
+              workspace: 0,
+              project: 1,
+              agent: 0,
+              user: 0,
+            },
+            by_project: { "p-1": 1 },
+            last_write_at: null,
+            storage_location: "/tmp/memory.db",
+            storage_size_bytes: 12,
+            documentation: {
+              available: true,
+              total_chunks: 3,
+              by_audience: { user: 2, developer: 1 },
+            },
+          },
+        };
+      const query = options?.params?.query ?? {};
+      if (path === "/memory/entries/{entry_id}") {
+        return {
+          data: documentationEntries.find((entry) => entry.id === "doc-1"),
+        };
+      }
+      if (path === "/memory/entries") {
+        if (query.origin === "built-in") {
+          const audience = query.audience;
+          return {
+            data: {
+              items:
+                audience === "user"
+                  ? [documentationEntries[0]]
+                  : documentationEntries,
+              cursor: null,
+            },
+          };
+        }
+        return { data: { items: [storedEntry], cursor: null } };
+      }
+      if (path === "/memory/search") {
+        return {
+          data: {
+            items:
+              query.origin === "built-in"
+                ? documentationEntries
+                : [storedEntry],
+          },
+        };
+      }
+      return { data: undefined };
+    },
+  );
+
+  renderSystem("memory");
+  await screen.findByText("/tmp/memory.db");
+  expect(await screen.findByText("Built-in documentation")).toBeTruthy();
+  expect(screen.getByText("user: 2, developer: 1")).toBeTruthy();
+  expect(await screen.findByText("remember this result")).toBeTruthy();
+  expect(screen.getByLabelText("Memory source")).toHaveProperty(
+    "value",
+    "stored",
+  );
+
+  fireEvent.change(screen.getByLabelText("Scope kind"), {
+    target: { value: "project" },
+  });
+  fireEvent.change(screen.getByLabelText("Binding ID"), {
+    target: { value: "p-1" },
+  });
+  fireEvent.click(screen.getByLabelText("Include deleted"));
+  fireEvent.change(screen.getByLabelText("Memory source"), {
+    target: { value: "documentation" },
+  });
+  await screen.findByText("User documentation body");
+  expect(screen.queryByText("remember this result")).toBeNull();
+  expect(screen.queryByLabelText("Include deleted")).toBeNull();
+  expect(
+    screen.getByText(/Stored-memory filters do not apply to documentation/),
+  ).toBeTruthy();
+  expect(screen.getByText(/README.md — README > Try the project/)).toBeTruthy();
+
+  const documentationCall = calls
+    .filter(
+      (call) =>
+        call.path === "/memory/entries" &&
+        (call.options as { params?: { query?: Record<string, unknown> } })
+          ?.params?.query?.origin === "built-in",
+    )
+    .at(-1);
+  expect(documentationCall).toBeTruthy();
+  const documentationQuery = (
+    documentationCall?.options as {
+      params?: { query?: Record<string, unknown> };
+    }
+  )?.params?.query;
+  expect(documentationQuery).toMatchObject({
+    origin: "built-in",
+    audience: "all",
+  });
+  expect(documentationQuery).not.toHaveProperty("scope_kind");
+  expect(documentationQuery).not.toHaveProperty("include_deleted");
+  expect(documentationQuery?.cursor).toBeUndefined();
+
+  fireEvent.change(screen.getByLabelText("Documentation audience"), {
+    target: { value: "user" },
+  });
+  await vi.waitFor(() =>
+    expect(
+      calls.filter(
+        (call) =>
+          call.path === "/memory/entries" &&
+          (call.options as { params?: { query?: Record<string, unknown> } })
+            ?.params?.query?.audience === "user",
+      ).length,
+    ).toBeGreaterThan(0),
+  );
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: "User documentation body" }),
+  );
+  expect(await screen.findByText(/Origin:/)).toBeTruthy();
+  expect(
+    within(
+      screen.getByRole("region", { name: "Memory entry details" }),
+    ).getByText(/README > Try the project/),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Mark as deleted" })).toBeNull();
+
+  fireEvent.change(screen.getByLabelText("Memory source"), {
+    target: { value: "stored" },
+  });
+  await screen.findByText("remember this result");
+  expect((screen.getByLabelText("Binding ID") as HTMLInputElement).value).toBe(
+    "p-1",
+  );
+  expect(
+    (screen.getByLabelText("Include deleted") as HTMLInputElement).checked,
+  ).toBe(true);
+  const restored = calls
+    .filter(
+      (call) =>
+        call.path === "/memory/entries" &&
+        (call.options as { params?: { query?: Record<string, unknown> } })
+          ?.params?.query?.origin !== "built-in",
+    )
+    .at(-1);
+  expect(
+    (restored?.options as { params?: { query?: Record<string, unknown> } })
+      ?.params?.query,
+  ).toMatchObject({
+    scope_kind: "project",
+    scope_id: "p-1",
+    include_deleted: true,
+  });
+});

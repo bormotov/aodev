@@ -70,8 +70,10 @@ from aodev_core.events import (
 from aodev_core.inference import CompletionAccumulator, CompletionDiagnosticStore
 from aodev_core.memory import (
     DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
+    DocumentationCatalog,
     MemoryPromptMessage,
     MemoryService,
+    documentation_catalog,
     read_memory_digest,
     resolve_session_memory_context,
 )
@@ -479,6 +481,16 @@ class AgentLoop:
                 + summaries
             )
             system_prompt = f"{system_prompt}\n\n{skill_prompt}" if system_prompt else skill_prompt
+        # The catalog is built once per turn from the loaded source, after Skill
+        # summaries and before the digest message assembled by _build_prompt.
+        documentation_counts = (
+            self._memory.documentation_counts()
+            if isinstance(self._memory, DocumentationCatalog)
+            else None
+        )
+        if documentation_counts:
+            catalog = documentation_catalog(documentation_counts)
+            system_prompt = f"{system_prompt}\n\n{catalog}" if system_prompt else catalog
         if allowed is not None:
             tool_specs = tuple(spec for spec in tool_specs if spec.name in allowed)
         author = agent_author(agent.id)

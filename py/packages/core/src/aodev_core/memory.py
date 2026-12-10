@@ -15,8 +15,10 @@ from aodev_core.domain import (
     DEFAULT_MEMORY_QUERY,
     Author,
     MemoryAddResult,
+    MemoryAudience,
     MemoryContext,
     MemoryInput,
+    MemoryOrigin,
     MemoryPatch,
     MemoryQuery,
     MemoryRecord,
@@ -28,9 +30,22 @@ from aodev_core.domain import (
     Session,
     SystemMessage,
 )
-from aodev_core.errors import ProjectNotFound, StorageError, ToolArgumentError
+from aodev_core.errors import (
+    MemoryNotFound,
+    MemoryReadOnly,
+    ProjectNotFound,
+    StorageError,
+    ToolArgumentError,
+)
 from aodev_core.memory_redaction import redact_memory_text
-from aodev_core.protocols import Clock, Memory, MemoryList, ProjectStore, SessionStore
+from aodev_core.protocols import (
+    Clock,
+    DocumentationSource,
+    Memory,
+    MemoryList,
+    ProjectStore,
+    SessionStore,
+)
 from aodev_core.runtime import SystemClock
 
 MEMORY_RECALL_LIMIT = 3
@@ -67,6 +82,11 @@ def _render_memory_entry(record: MemoryRecord) -> str:
         "created_at": record.created_at,
         "source": {key: value for key, value in asdict(record.source).items() if value is not None},
     }
+    if record.origin is not MemoryOrigin.stored:
+        entry["origin"] = record.origin.value
+        entry["audiences"] = [audience.value for audience in record.audiences]
+        entry["document"] = record.document
+        entry["heading"] = record.heading
     return encode_prompt_data(entry)
 
 
@@ -182,6 +202,29 @@ class MemoryContextCounter(Protocol):
     async def contextual_counts(self, context: MemoryContext) -> "ContextualMemoryCounts": ...
 
 
+@runtime_checkable
+class DocumentationCatalog(Protocol):
+    """Read-only documentation availability exposed for prompt assembly."""
+
+    def documentation_counts(self) -> Mapping[str, int] | None: ...
+
+
+DOCUMENTATION_ID_PREFIX = "doc_"
+
+
+def documentation_catalog(counts: Mapping[str, int]) -> str:
+    """Render the compact, counts-only catalog appended to the trusted prompt."""
+    lines = [
+        "Built-in documentation is available through memory search:",
+        *(
+            f"- {audience.value}: {counts.get(audience.value, 0):,} chunks"
+            for audience in MemoryAudience
+        ),
+        "Use the audience argument to select one collection.",
+    ]
+    return "\n".join(lines)
+
+
 @dataclass(frozen=True, slots=True)
 class ContextualMemoryCounts:
     """Aggregate-only counts eligible for contextual recall in one session."""
@@ -210,13 +253,42 @@ class MemoryUpdateOutcome:
 class MemoryService:
     """Apply harness rules before forwarding operations to a storage adapter."""
 
-    def __init__(self, store: Memory, *, clock: Clock | None = None) -> None:
+    def __init__(
+        self,
+        store: Memory,
+        *,
+        clock: Clock | None = None,
+        documentation: DocumentationSource | None = None,
+    ) -> None:
         self._store = store
         self._clock = clock if clock is not None else SystemClock()
+        self._documentation = documentation
 
     @property
     def author(self) -> Author:
         return self._store.author
+
+    @property
+    def documentation(self) -> DocumentationSource | None:
+        return self._documentation
+
+    @property
+    def supports_documentation(self) -> bool:
+        return self._documentation is not None
+
+    def documentation_counts(self) -> Mapping[str, int] | None:
+        if self._documentation is None:
+            return None
+        return self._documentation.counts_by_audience()
+
+    def _documentation_statistics(self) -> dict[str, object]:
+        if self._documentation is not None:
+            return self._documentation.statistics()
+        return {
+            "available": False,
+            "total_chunks": 0,
+            "by_audience": {audience.value: 0 for audience in MemoryAudience},
+        }
 
     @property
     def supports_agent_tools(self) -> bool:
@@ -358,6 +430,7 @@ class MemoryService:
         metadata: Mapping[str, Any] | None = None,
         context: MemoryContext | None = None,
     ) -> MemoryUpdateOutcome:
+        await self._reject_documentation_mutation(memory_id)
         if not isinstance(self._store, MemoryWriter):
             raise StorageError("memory writes are unavailable")
         if text is None and metadata is None:
@@ -389,14 +462,23 @@ class MemoryService:
     async def get(
         self, memory_id: str, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
     ) -> MemoryRecord:
+        if self._is_documentation_id(memory_id):
+            if self._documentation is None:
+                raise MemoryNotFound(memory_id)
+            return await self._documentation.get(memory_id, query=query)
         return await self._store.get(memory_id, query=query)
 
     async def search(
         self, text: str, limit: int, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
     ) -> Sequence[MemoryRecord]:
+        if query.origin is MemoryOrigin.built_in:
+            if self._documentation is None:
+                return ()
+            return await self._documentation.search(text, limit, query=query)
         return await self._store.search(text, limit, query=query)
 
     async def delete(self, memory_id: str, *, context: MemoryContext | None = None) -> None:
+        await self._reject_documentation_mutation(memory_id)
         if context is None:
             await self._store.delete(memory_id)
         else:
@@ -405,12 +487,32 @@ class MemoryService:
     async def list(
         self, limit: int, cursor: str | None = None, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
     ) -> Page[MemoryRecord]:
+        if query.origin is MemoryOrigin.built_in:
+            if self._documentation is None:
+                return Page(())
+            return await self._documentation.list(limit, cursor, query=query)
         return await self._store.list(limit, cursor, query=query)
 
     async def statistics(self) -> dict[str, object]:
         if not isinstance(self._store, MemoryStatistics):
             raise StorageError("memory statistics are unavailable")
-        return await self._store.statistics()
+        stats = await self._store.statistics()
+        stats["documentation"] = self._documentation_statistics()
+        return stats
+
+    def _is_documentation_id(self, memory_id: str) -> bool:
+        return memory_id.startswith(DOCUMENTATION_ID_PREFIX)
+
+    async def _reject_documentation_mutation(self, memory_id: str) -> None:
+        if not self._is_documentation_id(memory_id):
+            return
+        if self._documentation is None:
+            raise MemoryNotFound(memory_id)
+        try:
+            await self._documentation.get(memory_id)
+        except MemoryNotFound:
+            raise
+        raise MemoryReadOnly(memory_id)
 
     async def contextual_counts(self, context: MemoryContext) -> ContextualMemoryCounts:
         """Count active entries eligible under the contextual recall predicate."""

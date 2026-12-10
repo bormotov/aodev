@@ -8,8 +8,11 @@ type Api = ReturnType<typeof import("../../api/client").createApi>;
 type Entry = components["schemas"]["MemoryEntry"];
 type Stats = components["schemas"]["MemoryStats"];
 type ScopeKind = "workspace" | "project" | "agent" | "user";
+type Source = "stored" | "documentation";
+type Audience = "user" | "developer" | "all";
 
 const KINDS: ScopeKind[] = ["workspace", "project", "agent", "user"];
+const AUDIENCES: Audience[] = ["user", "developer", "all"];
 const SEARCH_LIMIT = 50;
 
 export function MemoryPanel({
@@ -26,6 +29,8 @@ export function MemoryPanel({
   const [items, setItems] = useState<Entry[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [source, setSource] = useState<Source>("stored");
+  const [audience, setAudience] = useState<Audience>("all");
   const [scopeKind, setScopeKind] = useState<ScopeKind>("workspace");
   const [scopeId, setScopeId] = useState("");
   const [includeDeleted, setIncludeDeleted] = useState(false);
@@ -40,7 +45,10 @@ export function MemoryPanel({
   const requestId = useRef(0);
   const detailRequestId = useRef(0);
   const canFilter = info.capabilities?.includes("memory-scope-filter") ?? false;
-  const filtered = canFilter && scopeId.trim().length > 0;
+  const canDocumentation =
+    info.capabilities?.includes("built-in-documentation") ?? false;
+  const isDocumentation = canDocumentation && source === "documentation";
+  const filtered = !isDocumentation && canFilter && scopeId.trim().length > 0;
 
   const loadStats = useCallback(async () => {
     setStatsError("");
@@ -57,23 +65,28 @@ export function MemoryPanel({
     const id = ++requestId.current;
     setLoading(true);
     setListError("");
-    const filter: {
+    const storedFilter: {
       scope_kind?: components["parameters"]["memoryScopeKind"];
       scope_id?: components["parameters"]["memoryScopeId"];
     } =
-      canFilter && scopeId.trim()
+      filtered && scopeId.trim()
         ? { scope_kind: scopeKind, scope_id: scopeId.trim() }
         : {};
+    const storedQuery = {
+      mode: "all" as const,
+      include_deleted: includeDeleted,
+      ...storedFilter,
+    };
     try {
       if (submittedQuery.trim()) {
         const result = await api.GET("/memory/search", {
           params: {
             query: {
               q: submittedQuery.trim(),
-              mode: "all",
-              include_deleted: includeDeleted,
               limit: SEARCH_LIMIT,
-              ...filter,
+              ...(isDocumentation
+                ? { origin: "built-in", audience }
+                : storedQuery),
             },
           },
         });
@@ -86,11 +99,11 @@ export function MemoryPanel({
         const result = await api.GET("/memory/entries", {
           params: {
             query: {
-              mode: "all",
-              include_deleted: includeDeleted,
               limit: 50,
               cursor: cursor ?? undefined,
-              ...filter,
+              ...(isDocumentation
+                ? { origin: "built-in", audience }
+                : storedQuery),
             },
           },
         });
@@ -108,9 +121,11 @@ export function MemoryPanel({
     }
   }, [
     api,
-    canFilter,
+    audience,
     cursor,
+    filtered,
     includeDeleted,
+    isDocumentation,
     scopeId,
     scopeKind,
     submittedQuery,
@@ -130,12 +145,16 @@ export function MemoryPanel({
     setSelected(entry);
     setDetailError("");
     try {
-      const result = await api.GET("/memory/entries/{entry_id}", {
-        params: {
-          path: { entry_id: entry.id },
-          query: { mode: "all", include_deleted: true },
-        },
-      });
+      const result = isDocumentation
+        ? await api.GET("/memory/entries/{entry_id}", {
+            params: { path: { entry_id: entry.id } },
+          })
+        : await api.GET("/memory/entries/{entry_id}", {
+            params: {
+              path: { entry_id: entry.id },
+              query: { mode: "all", include_deleted: true },
+            },
+          });
       if (result.data && id === detailRequestId.current)
         setSelected(result.data);
     } catch {
@@ -169,6 +188,7 @@ export function MemoryPanel({
 
   const time = (value: string | null | undefined) =>
     value ? new Date(value).toLocaleString() : "Never";
+  const documentationStats = stats?.documentation;
   return (
     <section className="system-section" aria-label="Memory">
       <h2>Running memory store</h2>
@@ -211,45 +231,107 @@ export function MemoryPanel({
         <p aria-live="polite">Loading memory statistics…</p>
       )}
 
+      {documentationStats?.available && (
+        <>
+          <h2>Built-in documentation</h2>
+          <dl className="key-value-list">
+            <dt>Total chunks</dt>
+            <dd>{documentationStats.total_chunks}</dd>
+            <dt>Chunks by audience</dt>
+            <dd>
+              {Object.entries(documentationStats.by_audience)
+                .map(([k, v]) => `${k}: ${v}`)
+                .join(", ")}
+            </dd>
+          </dl>
+        </>
+      )}
+
       <h2>Browse entries</h2>
-      {!canFilter && <p>Exact scope filters are unavailable on this server.</p>}
-      {canFilter && (
+      {canDocumentation && (
         <div>
           <label>
-            Scope kind{" "}
+            Memory source{" "}
             <select
-              value={scopeKind}
+              value={source}
               onChange={(e) => {
-                setScopeKind(e.target.value as ScopeKind);
+                setSource(e.target.value as Source);
                 setCursor(null);
+                setSelected(null);
               }}
             >
-              {KINDS.map((kind) => (
-                <option key={kind}>{kind}</option>
-              ))}
+              <option value="stored">Stored memory</option>
+              <option value="documentation">Documentation</option>
             </select>
-          </label>{" "}
-          <label>
-            Binding ID{" "}
-            <input
-              value={scopeId}
-              onChange={(e) => {
-                setScopeId(e.target.value);
-                setCursor(null);
-              }}
-            />
           </label>
-          {filtered && (
-            <Button
-              onClick={() => {
-                setScopeId("");
-                setCursor(null);
-              }}
-            >
-              Clear scope filter
-            </Button>
+          {isDocumentation && (
+            <>
+              {" "}
+              <label>
+                Documentation audience{" "}
+                <select
+                  value={audience}
+                  onChange={(e) => {
+                    setAudience(e.target.value as Audience);
+                    setCursor(null);
+                    setSelected(null);
+                  }}
+                >
+                  {AUDIENCES.map((value) => (
+                    <option key={value}>{value}</option>
+                  ))}
+                </select>
+              </label>
+            </>
           )}
         </div>
+      )}
+      {isDocumentation ? (
+        <p>Stored-memory filters do not apply to documentation.</p>
+      ) : (
+        <>
+          {!canFilter && (
+            <p>Exact scope filters are unavailable on this server.</p>
+          )}
+          {canFilter && (
+            <div>
+              <label>
+                Scope kind{" "}
+                <select
+                  value={scopeKind}
+                  onChange={(e) => {
+                    setScopeKind(e.target.value as ScopeKind);
+                    setCursor(null);
+                  }}
+                >
+                  {KINDS.map((kind) => (
+                    <option key={kind}>{kind}</option>
+                  ))}
+                </select>
+              </label>{" "}
+              <label>
+                Binding ID{" "}
+                <input
+                  value={scopeId}
+                  onChange={(e) => {
+                    setScopeId(e.target.value);
+                    setCursor(null);
+                  }}
+                />
+              </label>
+              {filtered && (
+                <Button
+                  onClick={() => {
+                    setScopeId("");
+                    setCursor(null);
+                  }}
+                >
+                  Clear scope filter
+                </Button>
+              )}
+            </div>
+          )}
+        </>
       )}
       <form
         onSubmit={(e) => {
@@ -259,7 +341,7 @@ export function MemoryPanel({
         }}
       >
         <label>
-          Search memory{" "}
+          {isDocumentation ? "Search documentation" : "Search memory"}{" "}
           <input value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>{" "}
         <Button type="submit">Search</Button>{" "}
@@ -275,17 +357,19 @@ export function MemoryPanel({
           </Button>
         )}
       </form>
-      <label>
-        <input
-          type="checkbox"
-          checked={includeDeleted}
-          onChange={(e) => {
-            setCursor(null);
-            setIncludeDeleted(e.target.checked);
-          }}
-        />{" "}
-        Include deleted
-      </label>
+      {!isDocumentation && (
+        <label>
+          <input
+            type="checkbox"
+            checked={includeDeleted}
+            onChange={(e) => {
+              setCursor(null);
+              setIncludeDeleted(e.target.checked);
+            }}
+          />{" "}
+          Include deleted
+        </label>
+      )}
       {listError && (
         <p role="alert">
           {listError} <Button onClick={() => void loadEntries()}>Retry</Button>
@@ -303,8 +387,21 @@ export function MemoryPanel({
                 {entry.text.slice(0, 120) || "(empty entry)"}
               </Button>
               {" — "}
-              {entry.scope.kind}
-              {entry.scope.binding_id ? `: ${entry.scope.binding_id}` : ""}
+              {entry.origin === "built-in" ? (
+                <>
+                  documentation
+                  {entry.document ? `: ${entry.document}` : ""}
+                  {entry.heading ? ` — ${entry.heading}` : ""}
+                  {entry.audiences?.length
+                    ? ` — ${entry.audiences.join(", ")}`
+                    : ""}
+                </>
+              ) : (
+                <>
+                  {entry.scope.kind}
+                  {entry.scope.binding_id ? `: ${entry.scope.binding_id}` : ""}
+                </>
+              )}
               {entry.deleted_at ? " — deleted" : ""}
               {" — "}
               {time(entry.created_at)} / {time(entry.updated_at)}
@@ -328,16 +425,41 @@ export function MemoryPanel({
               <Button onClick={() => void openEntry(selected)}>Retry</Button>
             </p>
           )}
-          <p>
-            <strong>Scope:</strong> {selected.scope.kind}
-            {selected.scope.binding_id ? ` (${selected.scope.binding_id})` : ""}
-          </p>
-          <p>
-            <strong>Source agent:</strong>{" "}
-            {selected.source.agent_id ?? ui.notAvailable};{" "}
-            <strong>session:</strong>{" "}
-            {selected.source.session_id ?? ui.notAvailable}
-          </p>
+          {selected.origin === "built-in" ? (
+            <>
+              <p>
+                <strong>Origin:</strong> {selected.origin}
+              </p>
+              <p>
+                <strong>Audiences:</strong>{" "}
+                {selected.audiences?.length
+                  ? selected.audiences.join(", ")
+                  : ui.notAvailable}
+              </p>
+              <p>
+                <strong>Document:</strong>{" "}
+                {selected.document ?? ui.notAvailable}
+              </p>
+              <p>
+                <strong>Heading:</strong> {selected.heading ?? ui.notAvailable}
+              </p>
+            </>
+          ) : (
+            <>
+              <p>
+                <strong>Scope:</strong> {selected.scope.kind}
+                {selected.scope.binding_id
+                  ? ` (${selected.scope.binding_id})`
+                  : ""}
+              </p>
+              <p>
+                <strong>Source agent:</strong>{" "}
+                {selected.source.agent_id ?? ui.notAvailable};{" "}
+                <strong>session:</strong>{" "}
+                {selected.source.session_id ?? ui.notAvailable}
+              </p>
+            </>
+          )}
           <p>
             <strong>Created:</strong> {time(selected.created_at)};{" "}
             <strong>Updated:</strong> {time(selected.updated_at)};{" "}
@@ -348,7 +470,7 @@ export function MemoryPanel({
           <h3>Metadata</h3>
           <pre>{JSON.stringify(selected.metadata, null, 2)}</pre>
           {deleteError && <p role="alert">{deleteError}</p>}
-          {!selected.deleted_at && (
+          {selected.origin !== "built-in" && !selected.deleted_at && (
             <Button
               variant="danger"
               onClick={() => void deleteEntry()}

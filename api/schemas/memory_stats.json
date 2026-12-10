@@ -10,7 +10,8 @@
     "by_project",
     "last_write_at",
     "storage_location",
-    "storage_size_bytes"
+    "storage_size_bytes",
+    "documentation"
   ],
   "properties": {
     "total_entries": {
@@ -60,10 +61,50 @@
       ],
       "minimum": 0,
       "description": "Backend-reported storage size in bytes, null when unavailable or inapplicable."
+    },
+    "documentation": {
+      "$ref": "#/$defs/MemoryDocumentationStats"
     }
   },
   "additionalProperties": false,
   "$defs": {
+    "MemoryDocumentationStats": {
+      "type": "object",
+      "required": [
+        "available",
+        "total_chunks",
+        "by_audience"
+      ],
+      "description": "Read-only built-in documentation availability and chunk counts, separate from stored statistics.",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "total_chunks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_audience": {
+          "type": "object",
+          "required": [
+            "user",
+            "developer"
+          ],
+          "properties": {
+            "user": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "developer": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "MemoryScopeCounts": {
       "type": "object",
       "required": [

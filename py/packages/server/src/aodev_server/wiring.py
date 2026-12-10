@@ -8,7 +8,7 @@ from pathlib import Path
 from aodev_core.domain import AgentConfig, SkillContext
 from aodev_core.loop import AgentLoop
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES
-from aodev_core.protocols import Memory
+from aodev_core.protocols import DocumentationSource, Memory
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from aodev_store import StubMemory
 
@@ -65,6 +65,7 @@ async def build_graph(
     registered_workspace_parent: Path | None = None,
     built_in_roots: tuple[Path, ...] = (),
     memory: Memory | None = None,
+    documentation: DocumentationSource | None = None,
     memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
     repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
     repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
@@ -79,7 +80,12 @@ async def build_graph(
     workspace root drive which tools are advertised.
     """
 
-    services = build_services(backends, store, memory if memory is not None else StubMemory())
+    services = build_services(
+        backends,
+        store,
+        memory if memory is not None else StubMemory(),
+        documentation=documentation,
+    )
     backend = backends.select(backend_id)
     default = resolve_skill_context(workspace_root, skill_context)
     backend_models = backend_model_bindings({config.id: config for config in backends.configs})

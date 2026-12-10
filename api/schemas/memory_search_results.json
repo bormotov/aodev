@@ -122,7 +122,11 @@
         "metadata",
         "created_at",
         "updated_at",
-        "deleted_at"
+        "deleted_at",
+        "origin",
+        "audiences",
+        "document",
+        "heading"
       ],
       "properties": {
         "id": {
@@ -160,6 +164,42 @@
           ],
           "format": "date-time",
           "description": "First deletion timestamp, null for a live entry."
+        },
+        "origin": {
+          "type": "string",
+          "enum": [
+            "stored",
+            "built-in"
+          ],
+          "description": "Source of the record: stored memory or read-only built-in documentation."
+        },
+        "audiences": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "Built-in documentation audiences; empty for stored entries.",
+          "items": {
+            "type": "string",
+            "enum": [
+              "user",
+              "developer"
+            ]
+          }
+        },
+        "document": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "Repository document path for built-in entries, null for stored entries."
+        },
+        "heading": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "Heading path for built-in entries, null for stored entries."
         }
       },
       "additionalProperties": false

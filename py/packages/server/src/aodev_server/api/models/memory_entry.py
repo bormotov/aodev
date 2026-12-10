@@ -9,6 +9,16 @@ from typing import Any, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
 
+class Origin(Enum):
+    stored = "stored"
+    built_in = "built-in"
+
+
+class Audience(Enum):
+    user = "user"
+    developer = "developer"
+
+
 class SystemMemoryScope(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -64,4 +74,21 @@ class MemoryEntry(BaseModel):
     updated_at: AwareDatetime
     deleted_at: AwareDatetime | None = Field(
         ..., description=("First deletion timestamp, null for a live entry.")
+    )
+    origin: Origin = Field(
+        ...,
+        description=("Source of the record: stored memory or read-only built-in documentation."),
+    )
+    audiences: list[Audience] = Field(
+        ..., description=("Built-in documentation audiences; empty for stored entries.")
+    )
+    document: str | None = Field(
+        ...,
+        description=("Repository document path for built-in entries, null for stored entries."),
+        min_length=1,
+    )
+    heading: str | None = Field(
+        ...,
+        description=("Heading path for built-in entries, null for stored entries."),
+        min_length=1,
     )

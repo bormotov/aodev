@@ -797,6 +797,20 @@ class MemoryScopeKind(StrEnum):
     user = "user"
 
 
+class MemoryOrigin(StrEnum):
+    """Where a memory record is served from."""
+
+    stored = "stored"
+    built_in = "built-in"
+
+
+class MemoryAudience(StrEnum):
+    """An audience assigned to built-in documentation chunks."""
+
+    user = "user"
+    developer = "developer"
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryScope:
     kind: MemoryScopeKind = MemoryScopeKind.system
@@ -824,8 +838,12 @@ class MemoryQuery:
     mode: MemoryMode = MemoryMode.relevant
     include_deleted: bool = False
     exact_scope: MemoryScope | None = None
+    origin: MemoryOrigin = MemoryOrigin.stored
+    audience: MemoryAudience | None = None
 
     def __post_init__(self) -> None:
+        if self.audience is not None and self.origin is not MemoryOrigin.built_in:
+            raise ValueError("an audience selects built-in documentation")
         if self.exact_scope is None:
             return
         if self.exact_scope.kind == MemoryScopeKind.system:
@@ -875,6 +893,83 @@ class MemoryRecord:
     source: MemorySource = MemorySource()
     metadata: Mapping[str, Any] = field(default_factory=dict)
     deleted_at: str | None = None
+    origin: MemoryOrigin = MemoryOrigin.stored
+    audiences: tuple[MemoryAudience, ...] = ()
+    document: str | None = None
+    heading: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.origin is MemoryOrigin.stored:
+            if self.audiences or self.document is not None or self.heading is not None:
+                raise ValueError("stored memory has no documentation fields")
+            return
+        if not self.audiences:
+            raise ValueError("built-in documentation requires an audience")
+        if any(not isinstance(audience, MemoryAudience) for audience in self.audiences):
+            raise ValueError("built-in documentation requires known audiences")
+        if not self.document or not self.heading:
+            raise ValueError("built-in documentation requires a document and heading")
+        if self.scope != MemoryScope():
+            raise ValueError("built-in documentation uses system scope")
+        if self.source != MemorySource():
+            raise ValueError("built-in documentation has no creation provenance")
+        if self.deleted_at is not None:
+            raise ValueError("built-in documentation is never deleted")
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentationChunk:
+    """One heading-scoped chunk compiled into the documentation artifact."""
+
+    id: str
+    document: str
+    title: str
+    heading: str
+    order: int
+    audiences: tuple[MemoryAudience, ...]
+    text: str
+    content_hash: str
+
+    def __post_init__(self) -> None:
+        if not self.id or not self.document or not self.heading:
+            raise ValueError("documentation chunk requires an identity and source")
+        if not self.audiences:
+            raise ValueError("documentation chunk requires an audience")
+        if self.order < 0:
+            raise ValueError("documentation chunk order must be non-negative")
+
+    def to_record(self, timestamp: str) -> MemoryRecord:
+        return MemoryRecord(
+            id=self.id,
+            text=self.text,
+            created_at=timestamp,
+            updated_at=timestamp,
+            origin=MemoryOrigin.built_in,
+            audiences=self.audiences,
+            document=self.document,
+            heading=self.heading,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentationManifest:
+    """The loaded description of one documentation artifact."""
+
+    format_version: int
+    source_revision: str
+    source_timestamp: str
+    content_hash: str
+    chunk_count: int
+    chunk_counts: Mapping[str, int]
+    document_count: int
+
+    def __post_init__(self) -> None:
+        if self.format_version < 1:
+            raise ValueError("documentation manifest format version is invalid")
+        if self.chunk_count < 0 or self.document_count < 0:
+            raise ValueError("documentation manifest counts must be non-negative")
+        if any(value < 0 for value in self.chunk_counts.values()):
+            raise ValueError("documentation manifest audience counts must be non-negative")
 
 
 @dataclass(frozen=True, slots=True)

@@ -544,6 +544,10 @@ def main(argv: list[str] | None = None) -> int:
 
     add_apple_fm_subparsers(sub)
 
+    from aodev_devtools.docs_memory import add_docs_subparsers
+
+    add_docs_subparsers(sub)
+
     args = parser.parse_args(argv)
     if args.command in ("up", "dev"):
         return launch(args, ROOT, forwarded)

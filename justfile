@@ -3,11 +3,25 @@ default:
 
 sync:
     uv sync
+    uv run aodev-devtools docs build
 
 # Install the optional Apple Foundation Models SDK (macOS, Apple Silicon).
 # Plain `uv sync` drops this extra again; re-run it after syncing.
 sync-apple-fm:
     uv sync --all-packages --extra apple-fm
+    uv run aodev-devtools docs build
+
+# Compile the built-in documentation memory artifact from repository Markdown.
+docs-memory:
+    uv run aodev-devtools docs build
+
+# Fail when the generated documentation artifact is stale or missing.
+docs-memory-check:
+    uv run aodev-devtools docs check
+
+# Build distributable Python packages after compiling the documentation artifact.
+py-build: docs-memory
+    uv build
 
 up *args:
     uv run aodev-devtools up {{args}}

@@ -834,6 +834,9 @@ paths:
         when following a cursor. With memory-scope-filter, the paired scope_kind
         and scope_id match the stored binding before pagination. The pair requires
         mode=all and cannot be combined with contextual selectors.
+        With built-in-documentation, origin=built-in or audience selects only
+        read-only documentation; the stored-only context, deletion and exact
+        scope controls do not apply to it.
         Pagination covers the eligible entries in order while the store is unchanged.
       security:
         - bearerAuth: []
@@ -842,6 +845,8 @@ paths:
         - $ref: '#/components/parameters/memoryProjectId'
         - $ref: '#/components/parameters/memoryAgentId'
         - $ref: '#/components/parameters/memoryUserId'
+        - $ref: '#/components/parameters/memoryOrigin'
+        - $ref: '#/components/parameters/memoryAudience'
         - $ref: '#/components/parameters/memoryMode'
         - $ref: '#/components/parameters/memoryIncludeDeleted'
         - $ref: '#/components/parameters/memoryLimit'
@@ -872,6 +877,7 @@ paths:
         Available when the memory capability is advertised.
         Uses the same scope and deletion filters as list and search. An entry
         outside the selected context or hidden by deletion returns memory_not_found.
+        A built-in documentation ID resolves regardless of stored filters.
       security:
         - bearerAuth: []
       parameters:
@@ -930,6 +936,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedMemoryRequest'
         '404':
           $ref: '#/components/responses/MemoryEntryNotFound'
+        '409':
+          $ref: '#/components/responses/MemoryReadOnly'
         '500':
           $ref: '#/components/responses/MemoryInternalError'
     delete:
@@ -952,6 +960,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedMemoryRequest'
         '404':
           $ref: '#/components/responses/MemoryEntryNotFound'
+        '409':
+          $ref: '#/components/responses/MemoryReadOnly'
         '500':
           $ref: '#/components/responses/MemoryInternalError'
   /v1/memory/entries:
@@ -1004,7 +1014,8 @@ paths:
         tie-break. The limit applies after filtering and ranking. With
         memory-scope-filter, the paired scope_kind and scope_id match the stored
         binding. The pair requires mode=all and cannot be combined with contextual
-        selectors.
+        selectors. With built-in-documentation, origin=built-in or audience
+        searches only read-only documentation and its stored-only filters do not apply.
       security:
         - bearerAuth: []
       parameters:
@@ -1012,6 +1023,8 @@ paths:
         - $ref: '#/components/parameters/memoryProjectId'
         - $ref: '#/components/parameters/memoryAgentId'
         - $ref: '#/components/parameters/memoryUserId'
+        - $ref: '#/components/parameters/memoryOrigin'
+        - $ref: '#/components/parameters/memoryAudience'
         - $ref: '#/components/parameters/memoryMode'
         - $ref: '#/components/parameters/memoryIncludeDeleted'
         - $ref: '#/components/parameters/memoryLimit'
@@ -1041,7 +1054,9 @@ paths:
         Returns live statistics for the caller's permitted memory store.
         Total and breakdown counts include deleted entries. Entry counts and
         the last write time reflect one consistent snapshot. Use system inventory
-        for the memory implementation type.
+        for the memory implementation type. With built-in-documentation, a separate
+        documentation object reports availability and per-audience chunk counts;
+        stored totals never include documentation.
       security:
         - bearerAuth: []
       responses:
@@ -5035,7 +5050,7 @@ components:
       additionalProperties: false
     MemoryEntry:
       type: object
-      required: [id, text, scope, source, metadata, created_at, updated_at, deleted_at]
+      required: [id, text, scope, source, metadata, created_at, updated_at, deleted_at, origin, audiences, document, heading]
       properties:
         id:
           type: string
@@ -5062,6 +5077,25 @@ components:
           type: [string, 'null']
           format: date-time
           description: First deletion timestamp, null for a live entry.
+        origin:
+          type: string
+          enum: [stored, built-in]
+          description: Source of the record, stored memory or read-only built-in documentation.
+        audiences:
+          type: array
+          uniqueItems: true
+          description: Built-in documentation audiences; empty for stored entries.
+          items:
+            type: string
+            enum: [user, developer]
+        document:
+          type: [string, 'null']
+          minLength: 1
+          description: Repository document path for built-in entries, null for stored entries.
+        heading:
+          type: [string, 'null']
+          minLength: 1
+          description: Heading path for built-in entries, null for stored entries.
       additionalProperties: false
     MemoryEntryCreate:
       type: object
@@ -5136,7 +5170,7 @@ components:
       additionalProperties: false
     MemoryStats:
       type: object
-      required: [total_entries, deleted_entries, by_scope, by_project, last_write_at, storage_location, storage_size_bytes]
+      required: [total_entries, deleted_entries, by_scope, by_project, last_write_at, storage_location, storage_size_bytes, documentation]
       properties:
         total_entries:
           type: integer
@@ -5168,6 +5202,26 @@ components:
           type: [integer, 'null']
           minimum: 0
           description: Backend-reported storage size in bytes, null when unavailable or inapplicable.
+        documentation:
+          $ref: '#/components/schemas/MemoryDocumentationStats'
+      additionalProperties: false
+    MemoryDocumentationStats:
+      type: object
+      required: [available, total_chunks, by_audience]
+      description: Read-only built-in documentation availability and chunk counts, separate from stored statistics.
+      properties:
+        available:
+          type: boolean
+        total_chunks:
+          type: integer
+          minimum: 0
+        by_audience:
+          type: object
+          required: [user, developer]
+          properties:
+            user: {type: integer, minimum: 0}
+            developer: {type: integer, minimum: 0}
+          additionalProperties: false
       additionalProperties: false
     MemoryScopeCounts:
       type: object
@@ -6020,6 +6074,7 @@ components:
             - project_in_use
             - memory_not_found
             - memory_write_version_retired
+            - memory_read_only
             - session_busy
             - session_conflict
             - events_expired
@@ -7297,10 +7352,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages.
+          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, tool-call-labels, session-commands]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, tool-call-labels, session-commands]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -7872,6 +7927,17 @@ components:
             title: Memory entry not found
             status: 404
             code: memory_not_found
+    MemoryReadOnly:
+      description: Built-in documentation is read-only (memory_read_only)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Memory entry is read-only
+            status: 409
+            code: memory_read_only
     MemoryWriteVersionRetired:
       description: The v1 write was retired (memory_write_version_retired)
       content:
@@ -8017,6 +8083,27 @@ components:
         type: string
         enum: [relevant, all]
         default: relevant
+    memoryOrigin:
+      name: origin
+      in: query
+      description: |
+        Select stored memory (the default) or read-only built-in documentation.
+        Supplying an audience without an origin implies built-in. Stored results
+        never mix with documentation results in one response. Requires
+        built-in-documentation for built-in.
+      schema:
+        type: string
+        enum: [stored, built-in]
+    memoryAudience:
+      name: audience
+      in: query
+      description: |
+        Selects built-in documentation for one audience and implies origin=built-in.
+        all selects every audience. Combining stored origin with an audience is
+        invalid. Requires built-in-documentation.
+      schema:
+        type: string
+        enum: [user, developer, all]
     memoryScopeKind:
       name: scope_kind
       in: query

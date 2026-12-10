@@ -446,6 +446,7 @@
         "openspec",
         "project-skill-catalog",
         "memory",
+        "built-in-documentation",
         "memory-scope-filter",
         "memory-write-v2",
         "integrations",

@@ -20,6 +20,7 @@ from aodev_core.domain import (
     Capabilities,
     CompletionChunk,
     CompletionRequest,
+    DocumentationManifest,
     MemoryInput,
     MemoryPatch,
     MemoryQuery,
@@ -447,6 +448,30 @@ class Memory(MemoryList, Protocol):
     async def update(self, memory_id: str, patch: MemoryPatch) -> MemoryRecord: ...
 
     async def delete(self, memory_id: str, *, query: MemoryQuery | None = None) -> None: ...
+
+
+@runtime_checkable
+class DocumentationSource(Protocol):
+    """Read-only built-in documentation loaded from the packaged artifact."""
+
+    author: Author
+    manifest: DocumentationManifest
+
+    async def get(
+        self, memory_id: str, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
+    ) -> MemoryRecord: ...
+
+    async def search(
+        self, text: str, limit: int, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
+    ) -> Sequence[MemoryRecord]: ...
+
+    async def list(
+        self, limit: int, cursor: str | None = None, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
+    ) -> Page[MemoryRecord]: ...
+
+    def counts_by_audience(self) -> Mapping[str, int]: ...
+
+    def statistics(self) -> dict[str, object]: ...
 
 
 @runtime_checkable

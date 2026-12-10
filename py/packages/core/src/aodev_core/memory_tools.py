@@ -5,8 +5,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from aodev_core.domain import (
+    MemoryAudience,
     MemoryContext,
     MemoryMode,
+    MemoryOrigin,
     MemoryQuery,
     MemoryScopeKind,
     MemoryToolName,
@@ -16,7 +18,13 @@ from aodev_core.domain import (
     ToolResult,
     ToolSpec,
 )
-from aodev_core.errors import MemoryNotFound, StorageError, ToolArgumentError, ToolExecutionError
+from aodev_core.errors import (
+    MemoryNotFound,
+    MemoryReadOnly,
+    StorageError,
+    ToolArgumentError,
+    ToolExecutionError,
+)
 from aodev_core.memory import MEMORY_RECALL_LIMIT, MemoryService, MemoryWriteContext, render_memory
 from aodev_core.tools import ToolRegistry
 
@@ -53,13 +61,18 @@ _SPECS = {
     MemoryToolName.search: _spec(
         MemoryToolName.search,
         "Search live memory by plain text. Returns up to three entries. "
-        "Defaults to relevant memory. Use all to widen this search.",
-        {"query": {"type": "string"}, "mode": {"type": "string", "enum": list(MemoryMode)}},
+        "Defaults to relevant memory. Use all to widen this search. "
+        "Set audience to user, developer or all to search built-in documentation instead.",
+        {
+            "query": {"type": "string"},
+            "mode": {"type": "string", "enum": list(MemoryMode)},
+            "audience": {"type": "string", "enum": ["user", "developer", "all"]},
+        },
         "query",
     ),
     MemoryToolName.read: _spec(
         MemoryToolName.read,
-        "Read one live, relevant memory entry by ID.",
+        "Read one live stored memory entry or built-in documentation chunk by ID.",
         {"entry_id": _ENTRY_ID},
         "entry_id",
     ),
@@ -166,6 +179,8 @@ class MemoryTool:
             content, duplicate = await self._execute(args)
         except MemoryNotFound:
             raise ToolArgumentError("memory entry not found") from None
+        except MemoryReadOnly:
+            raise ToolArgumentError("built-in documentation is read-only.") from None
         except StorageError:
             raise ToolExecutionError(
                 "The memory store could not complete the operation.",
@@ -177,8 +192,19 @@ class MemoryTool:
         match self._name:
             case MemoryToolName.search:
                 mode = MemoryMode(args.get("mode", MemoryMode.relevant))
+                query = MemoryQuery(self._context, mode)
+                if "audience" in args:
+                    audience = (
+                        None if args["audience"] == "all" else MemoryAudience(args["audience"])
+                    )
+                    query = MemoryQuery(
+                        context=self._context,
+                        mode=mode,
+                        origin=MemoryOrigin.built_in,
+                        audience=audience,
+                    )
                 records = await self._service.search(
-                    args["query"], MEMORY_RECALL_LIMIT, query=MemoryQuery(self._context, mode)
+                    args["query"], MEMORY_RECALL_LIMIT, query=query
                 )
                 return render_memory(records), False
             case MemoryToolName.read:

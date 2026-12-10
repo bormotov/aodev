@@ -117,7 +117,9 @@ def test_openspec_reads_and_refusals(openspec_api: tuple[httpx.Client, str, str]
         assert project["openspec_enabled"] is False
         assert_problem(client.get(f"{path}/openspec"), 404, "openspec_unavailable")
 
-        assert assert_json(set_enabled(client, path, True), 200, "project")["openspec_enabled"] is True
+        assert (
+            assert_json(set_enabled(client, path, True), 200, "project")["openspec_enabled"] is True
+        )
 
         state = assert_json(client.get(f"{path}/openspec"), 200, "openspec_state")
         assert state["compatibility"]["supported"] is True
@@ -180,9 +182,10 @@ def test_openspec_reads_and_refusals(openspec_api: tuple[httpx.Client, str, str]
             "openspec_change_not_found",
         )
 
-        assert assert_json(set_enabled(client, path, False), 200, "project")[
-            "openspec_enabled"
-        ] is False
+        assert (
+            assert_json(set_enabled(client, path, False), 200, "project")["openspec_enabled"]
+            is False
+        )
         assert_problem(client.get(f"{path}/openspec"), 404, "openspec_unavailable")
     finally:
         client.delete(path)

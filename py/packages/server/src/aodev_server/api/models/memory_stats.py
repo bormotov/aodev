@@ -10,6 +10,23 @@ class ByProject(RootModel[int]):
     root: int = Field(..., ge=1)
 
 
+class ByAudience(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    user: int = Field(..., ge=0)
+    developer: int = Field(..., ge=0)
+
+
+class MemoryDocumentationStats(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    available: bool
+    total_chunks: int = Field(..., ge=0)
+    by_audience: ByAudience
+
+
 class MemoryScopeCounts(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -51,3 +68,4 @@ class MemoryStats(BaseModel):
         ),
         ge=0,
     )
+    documentation: MemoryDocumentationStats

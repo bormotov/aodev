@@ -14,7 +14,9 @@ from aodev_core.domain import (
     Completion,
     CompletionChunk,
     CompletionRequest,
+    DocumentationManifest,
     Done,
+    MemoryAudience,
     MemoryInput,
     MemoryPatch,
     MemoryQuery,
@@ -35,6 +37,7 @@ from aodev_core.domain import (
 )
 from aodev_core.errors import (
     AmbiguousSessionId,
+    MemoryNotFound,
     SessionConflict,
     SessionNotFound,
     ToolNotFound,
@@ -231,6 +234,66 @@ class FakeMemory:
         if self.error is not None:
             raise self.error
         return Page(items=self.records[:limit])
+
+
+class FakeDocumentation:
+    """A documentation source that records queries over fixed built-in records."""
+
+    author = memory_author("fake-documentation")
+
+    def __init__(self, records: Sequence[MemoryRecord] = ()) -> None:
+        self.records = tuple(records)
+        self.get_calls: list[str] = []
+        self.list_calls: list[tuple[int, str | None, MemoryQuery]] = []
+        self.search_calls: list[tuple[str, int, MemoryQuery]] = []
+        self.manifest = DocumentationManifest(
+            format_version=1,
+            source_revision="test",
+            source_timestamp="2026-01-01T00:00:00+00:00",
+            content_hash="test",
+            chunk_count=len(self.records),
+            chunk_counts={
+                audience.value: sum(1 for record in self.records if audience in record.audiences)
+                for audience in MemoryAudience
+            },
+            document_count=len({record.document for record in self.records}),
+        )
+
+    def _matching(self, query: MemoryQuery) -> tuple[MemoryRecord, ...]:
+        if query.audience is None:
+            return self.records
+        return tuple(record for record in self.records if query.audience in record.audiences)
+
+    async def get(
+        self, memory_id: str, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
+    ) -> MemoryRecord:
+        self.get_calls.append(memory_id)
+        for record in self.records:
+            if record.id == memory_id:
+                return record
+        raise MemoryNotFound(memory_id)
+
+    async def search(
+        self, text: str, limit: int, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
+    ) -> Sequence[MemoryRecord]:
+        self.search_calls.append((text, limit, query))
+        return self._matching(query)[:limit]
+
+    async def list(
+        self, limit: int, cursor: str | None = None, *, query: MemoryQuery = DEFAULT_MEMORY_QUERY
+    ) -> Page[MemoryRecord]:
+        self.list_calls.append((limit, cursor, query))
+        return Page(items=self._matching(query)[:limit])
+
+    def counts_by_audience(self) -> dict[str, int]:
+        return dict(self.manifest.chunk_counts)
+
+    def statistics(self) -> dict[str, object]:
+        return {
+            "available": True,
+            "total_chunks": len(self.records),
+            "by_audience": dict(self.manifest.chunk_counts),
+        }
 
 
 class RecordingTool:

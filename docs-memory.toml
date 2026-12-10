@@ -1,0 +1,87 @@
+# Build manifest for the built-in documentation memory artifact.
+#
+# Each document entry selects repository Markdown by an exact path or glob.
+# Non-Markdown matches, empty files, hidden directories, changes, archives and
+# generated output are skipped. Every selected document needs a default
+# audience; a section override replaces it for the named heading and its
+# descendants. A chunk may carry both audiences. An unclassified chunk fails
+# the build.
+version = 1
+max_document_bytes = 2097152
+max_chunk_bytes = 65536
+
+[[documents]]
+path = "README.md"
+default_audience = "user"
+
+[[documents.sections]]
+heading = "Understand an existing behavior"
+audiences = ["developer"]
+
+[[documents.sections]]
+heading = "Reproduce and diagnose a problem"
+audiences = ["developer"]
+
+[[documents.sections]]
+heading = "Fix a bug"
+audiences = ["developer"]
+
+[[documents.sections]]
+heading = "Add or change behavior"
+audiences = ["developer"]
+
+[[documents.sections]]
+heading = "Prepare a change for review"
+audiences = ["developer"]
+
+[[documents]]
+path = "AGENTS.md"
+default_audience = "developer"
+
+[[documents]]
+path = "api/CONVENTIONS.md"
+default_audience = "developer"
+
+[[documents]]
+path = "web/README.md"
+default_audience = "user"
+
+[[documents.sections]]
+heading = "Local launcher"
+audiences = ["developer"]
+
+[[documents]]
+path = "docs/apple-fm.md"
+default_audience = "user"
+
+[[documents.sections]]
+heading = "Backend Capabilities"
+audiences = ["developer"]
+
+[[documents.sections]]
+heading = "Behavior"
+audiences = ["developer"]
+
+[[documents]]
+path = "docs/hf-cache.md"
+default_audience = "user"
+
+[[documents]]
+path = "docs/integrations.md"
+default_audience = "user"
+
+[[documents]]
+path = "docs/llamacpp-install.md"
+default_audience = "user"
+
+[[documents]]
+path = "docs/skills/*.md"
+default_audience = "user"
+
+[[documents]]
+path = "docs/ui-guidelines.md"
+default_audience = "developer"
+
+[[documents]]
+path = "openspec/specs/**/*.md"
+default_audience = "developer"

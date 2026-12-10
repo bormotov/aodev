@@ -75,6 +75,7 @@ from aodev_server.conformance_backend import (
     PermissiveToolRegistry,
     conformance_integrations,
 )
+from aodev_server.documentation_source import load_built_in_documentation
 from aodev_server.integrations import configured_integrations
 from aodev_server.local_token import TokenError, rotate_token
 from aodev_server.managed_config import (
@@ -536,6 +537,7 @@ async def _load_graph(
         registered_workspace_parent=load_change_plan_settings(config_data).workspace_parent,
         built_in_roots=_built_in_skill_roots(config),
         memory=memory,
+        documentation=load_built_in_documentation(),
         memory_digest_budget_bytes=config_data["memory"]["digest_budget_bytes"],
         repetition_min_fragment_length=config_data["repetition_detection"]["min_fragment_length"],
         repetition_repeat_count=config_data["repetition_detection"]["repeat_count"],
@@ -1280,6 +1282,7 @@ def serve(
                 resolve_memory_path(configuration.values["memory"]["path"], session_path=db_path)
             )
         )
+        startup["documentation"] = None if conformance else load_built_in_documentation()
         startup["loaded"] = load_backends_from_data(configuration.values)
         startup["settings"] = load_server_settings_from_toml(
             configuration.values,
@@ -1444,6 +1447,7 @@ def serve(
         edit_enabled=edit_enabled,
         write_enabled=write_enabled,
         memory_obj=memory,
+        documentation_obj=startup.get("documentation"),
         memory_digest_budget_bytes=resolved.values["memory"]["digest_budget_bytes"],
         memory_save_on_events=resolved.values["memory"]["save_on_events"],
         system_information_enabled=not conformance,

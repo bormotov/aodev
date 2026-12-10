@@ -701,3 +701,111 @@ def test_memory_v2_requires_bearer(memory_v2: httpx.Client, method: str, path: s
         response = client.request(method, path)
         assert_problem(response, 401, "unauthorized")
         assert response.headers["www-authenticate"].lower().startswith("bearer")
+
+
+@pytest.fixture
+def documentation_api(memory_api: httpx.Client) -> httpx.Client:
+    info = assert_json(memory_api.get("/info"), 200, "info")
+    if "built-in-documentation" not in info["capabilities"]:
+        pytest.skip("implementation does not advertise built-in-documentation")
+    return memory_api
+
+
+def documentation_entry(client: httpx.Client) -> dict:
+    page = assert_json(
+        client.get(ENTRIES, params={"origin": "built-in", "limit": 1}), 200, "memory_entry_page"
+    )
+    assert page["items"], "documentation source is empty"
+    entry = page["items"][0]
+    assert entry["origin"] == "built-in"
+    assert entry["audiences"]
+    assert entry["document"] and entry["heading"]
+    assert entry["scope"] == {"kind": "system", "binding_id": None}
+    assert all(value is None for value in entry["source"].values())
+    return entry
+
+
+def test_documentation_default_reads_stay_stored(documentation_api: httpx.Client) -> None:
+    default = list(list_entries(documentation_api, limit=200))
+    assert all(item["origin"] == "stored" for item in default)
+    for query in ("documentation", "memory"):
+        assert all(item["origin"] == "stored" for item in search(documentation_api, query))
+    assert_problem(
+        documentation_api.get(ENTRIES, params={"origin": "stored", "audience": "user"}),
+        400,
+        "validation_error",
+    )
+
+
+def test_documentation_audience_and_origin_selection(documentation_api: httpx.Client) -> None:
+    all_docs = list(list_entries(documentation_api, limit=200, origin="built-in"))
+    assert all_docs
+    by_audience = {
+        audience: list(list_entries(documentation_api, limit=200, audience=audience))
+        for audience in ("user", "developer")
+    }
+    assert all(item["origin"] == "built-in" for item in all_docs)
+    for audience, items in by_audience.items():
+        assert all(audience in item["audiences"] for item in items)
+    assert {item["id"] for item in all_docs} == {
+        item["id"] for items in by_audience.values() for item in items
+    }
+    assert list(list_entries(documentation_api, limit=200, audience="all")) == all_docs
+
+    entry = documentation_entry(documentation_api)
+    term = next(part for part in entry["text"].split() if len(part) > 3)
+    matches = search(documentation_api, term, audience=entry["audiences"][0], limit=200)
+    assert entry["id"] in {item["id"] for item in matches}
+    rewritten = assert_json(documentation_api.get(f"{ENTRIES}/{entry['id']}"), 200, "memory_entry")
+    assert rewritten == entry
+
+
+def test_documentation_pagination_and_validation(documentation_api: httpx.Client) -> None:
+    seen: list[str] = []
+    cursor = None
+    while True:
+        params = {"origin": "built-in", "limit": 1}
+        if cursor is not None:
+            params["cursor"] = cursor
+        page = assert_json(documentation_api.get(ENTRIES, params=params), 200, "memory_entry_page")
+        seen.extend(item["id"] for item in page["items"])
+        cursor = page.get("cursor")
+        if cursor is None or len(seen) >= 20:
+            break
+    assert len(seen) == len(set(seen)) > 1
+
+    for params in (
+        {"origin": "unknown"},
+        {"audience": "unknown"},
+        {"origin": "stored", "audience": "developer"},
+    ):
+        for path in (ENTRIES, SEARCH):
+            query = {"q": "doc", **params} if path == SEARCH else params
+            assert_problem(documentation_api.get(path, params=query), 400, "validation_error")
+
+
+def test_documentation_mutations_are_read_only(
+    documentation_api: httpx.Client, memory_v2: httpx.Client
+) -> None:
+    entry = documentation_entry(documentation_api)
+    path = f"{ENTRIES}/{entry['id']}"
+    patch = memory_v2.patch(path, json={"text": "changed documentation"})
+    assert patch.status_code == 409
+    assert patch.json()["code"] == "memory_read_only"
+    delete = documentation_api.delete(path)
+    assert delete.status_code == 409
+    assert delete.json()["code"] == "memory_read_only"
+    assert assert_json(documentation_api.get(path), 200, "memory_entry") == entry
+
+
+def test_documentation_statistics(documentation_api: httpx.Client) -> None:
+    before = stats(documentation_api)
+    documentation_stats = before["documentation"]
+    assert documentation_stats["available"] is True
+    assert documentation_stats["total_chunks"] >= 1
+    assert set(documentation_stats["by_audience"]) == {"user", "developer"}
+    assert all(count >= 0 for count in documentation_stats["by_audience"].values())
+    documentation_entry(documentation_api)
+    after = stats(documentation_api)
+    for key in ("total_entries", "deleted_entries", "by_scope", "by_project", "last_write_at"):
+        assert after[key] == before[key]
