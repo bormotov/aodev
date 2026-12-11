@@ -1049,6 +1049,43 @@ function AgentForm({
     connection,
     selectedBackend,
   );
+  const llamaAgentModels = useQuery({
+    queryKey: [
+      "agent-model-suggestions",
+      connection.baseUrl,
+      workspaceId,
+      selectedBackend?.id,
+    ],
+    enabled: selectedBackend?.kind === "llamacpp",
+    queryFn: async () => {
+      let cursor: string | undefined;
+      const seenCursors = new Set<string>();
+      const models = new Set<string>();
+      do {
+        const result = await api.GET("/agents", {
+          params: { query: cursor ? { cursor } : {} },
+        });
+        if (!result.data)
+          throw new ApiError(result.response.status, result.error);
+        for (const item of result.data.items) {
+          if (item.backend_id === selectedBackend?.id && item.model)
+            models.add(item.model);
+        }
+        cursor = result.data.next_cursor ?? undefined;
+        if (cursor && seenCursors.has(cursor))
+          throw new Error("Agent pagination did not advance");
+        if (cursor) seenCursors.add(cursor);
+      } while (cursor);
+      return [...models].sort((a, b) => a.localeCompare(b));
+    },
+  });
+  const llamaModelSuggestions = [
+    ...new Set([
+      ...(selectedBackend?.model ? [selectedBackend.model] : []),
+      ...(agent?.backend_id === backend && agent.model ? [agent.model] : []),
+      ...(llamaAgentModels.data ?? []),
+    ]),
+  ];
   const catalogModels =
     catalogSupported && !catalog.isError ? (catalog.data ?? []) : [];
   const savedBindingCanBeRetained =
@@ -1218,9 +1255,28 @@ function AgentForm({
             ))}
           </select>
         </label>
-        <label>
-          {ui.agentModel}
-          <select value={model} onChange={(e) => setModel(e.target.value)}>
+        <label htmlFor="agent-model">{ui.agentModel}</label>
+        {selectedBackend?.kind === "llamacpp" ? (
+          <>
+            <input
+              id="agent-model"
+              list="agent-model-suggestions"
+              value={model}
+              placeholder={ui.backendDefaultModel}
+              onChange={(e) => setModel(e.target.value)}
+            />
+            <datalist id="agent-model-suggestions">
+              {llamaModelSuggestions.map((modelId) => (
+                <option key={modelId} value={modelId} />
+              ))}
+            </datalist>
+          </>
+        ) : (
+          <select
+            id="agent-model"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+          >
             <option value="">{ui.backendDefaultModel}</option>
             {!catalogSupported && selectedBackend?.model && (
               <option value={selectedBackend.model}>
@@ -1247,7 +1303,7 @@ function AgentForm({
                 </option>
               )}
           </select>
-        </label>
+        )}
         {selectedCatalogModelUnavailable && (
           <p role="alert">{ui.agentModelUnavailable}</p>
         )}

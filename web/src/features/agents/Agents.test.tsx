@@ -2899,6 +2899,130 @@ it("creates an Agent with the exact selected catalog identifier", async () => {
   );
 });
 
+it("accepts llama.cpp model IDs and suggests IDs from every agent page", async () => {
+  mocks.post.mockResolvedValue({
+    data: agentFixture({
+      id: "new",
+      name: "Local model agent",
+      backend_id: "llamacpp-local",
+      model: "new-org/new-model",
+      max_steps: 100,
+    }),
+    response: { status: 201 },
+  });
+  mocks.get.mockImplementation((path: string, options) => {
+    if (path === "/backends")
+      return Promise.resolve({
+        data: {
+          backends: [
+            { id: "llamacpp-local", kind: "llamacpp", model: "default/model" },
+          ],
+        },
+      });
+    if (path === "/agents")
+      return Promise.resolve({
+        data: options?.params?.query?.cursor
+          ? {
+              items: [
+                agentFixture({
+                  id: "older",
+                  backend_id: "llamacpp-local",
+                  model: "older/model",
+                }),
+              ],
+              next_cursor: null,
+            }
+          : {
+              items: [
+                agentFixture({
+                  id: "same-backend",
+                  backend_id: "llamacpp-local",
+                  model: "saved/model",
+                }),
+                agentFixture({
+                  id: "other-backend",
+                  backend_id: "other",
+                  model: "wrong/model",
+                }),
+              ],
+              next_cursor: "older-page",
+            },
+      });
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Local model agent" },
+  });
+  const modelInput = await screen.findByLabelText("Model");
+  expect(modelInput.tagName).toBe("INPUT");
+  const suggestions = document.getElementById("agent-model-suggestions");
+  await waitFor(() =>
+    expect(suggestions?.querySelectorAll("option").length).toBe(3),
+  );
+  expect(
+    Array.from(suggestions?.querySelectorAll("option") ?? []).map((option) =>
+      option.getAttribute("value"),
+    ),
+  ).toEqual(["default/model", "older/model", "saved/model"]);
+  fireEvent.change(modelInput, { target: { value: "new-org/new-model" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: {
+        name: "Local model agent",
+        backend_id: "llamacpp-local",
+        model: "new-org/new-model",
+        system_prompt: "",
+        max_steps: 100,
+      },
+    }),
+  );
+  expect(screen.queryByDisplayValue("wrong/model")).toBeNull();
+});
+
+it("edits a llama.cpp agent with an exact user-entered model ID", async () => {
+  const existing = agentFixture({
+    id: "local-agent",
+    name: "Local agent",
+    backend_id: "llamacpp-local",
+    model: "old/model",
+  });
+  mocks.patch.mockResolvedValue({
+    data: { ...existing, model: "new/model" },
+    response: { status: 200 },
+  });
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({
+        data: { backends: [{ id: "llamacpp-local", kind: "llamacpp" }] },
+      });
+    if (path === "/agents")
+      return Promise.resolve({
+        data: { items: [existing], next_cursor: null },
+      });
+    if (path === "/agents/{agent_id}")
+      return Promise.resolve({ data: existing });
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  renderAgents();
+  await openEdit("Local agent");
+  const modelInput = screen.getByLabelText("Model");
+  expect(modelInput.tagName).toBe("INPUT");
+  fireEvent.change(modelInput, { target: { value: "new/model" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/agents/{agent_id}",
+      expect.objectContaining({
+        params: { path: { agent_id: "local-agent" } },
+        body: { model: "new/model" },
+      }),
+    ),
+  );
+});
+
 it("requires a new choice when a refreshed catalog removes the selected model", async () => {
   let refreshes = 0;
   mocks.get.mockImplementation((path: string) => {

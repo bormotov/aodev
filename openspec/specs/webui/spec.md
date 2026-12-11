@@ -129,7 +129,7 @@ The Agent form SHALL indicate when the summary is loading or unavailable and onl
 - **THEN** the affected-chat summary is absent
 
 ### Requirement: The Agent form offers models from the selected backend
-For a backend with advertised catalog support, the Agent form SHALL offer the exact identifiers returned by discovery as explicit choices, retain the backend-default choice, and show loading, empty and failure states with a refresh action. For other backends, the form SHALL retain its configured-binding choices.
+For a backend with advertised catalog support, the Agent form SHALL offer the exact identifiers returned by discovery as explicit choices, retain the backend-default choice, and show loading, empty and failure states with a refresh action. For other backends, the form SHALL retain its configured-binding choices. For a `llamacpp` backend, the form SHALL also accept a user-entered model identifier and offer distinct identifiers saved on other agents using that same backend as suggestions.
 
 #### Scenario: Select an Ollama model
 - **WHEN** a user selects a supported Ollama backend and chooses a listed model
@@ -154,6 +154,18 @@ For a backend with advertised catalog support, the Agent form SHALL offer the ex
 - **WHEN** the catalog returns no models or a request fails
 - **THEN** the form explains the state and allows a retry or saving with backend default
 - **AND** a failed fetch never exposes a stale list as fresh choices
+
+#### Scenario: Enter a llama.cpp model identifier
+
+- **WHEN** a user creates or edits an agent on a `llamacpp` backend and enters an identifier not present among the suggestions
+- **THEN** the form submits that exact identifier as the agent model
+
+#### Scenario: Suggest identifiers saved on the same backend
+
+- **WHEN** the model field is opened for a `llamacpp` backend with other agents that have explicit model identifiers
+- **THEN** the form offers each distinct identifier used by agents on that backend as a selectable suggestion
+- **AND** identifiers from other backends are not offered
+- **AND** the user can still enter an identifier absent from the suggestions
 
 ### Requirement: Agent model picker explains an unset backend default
 

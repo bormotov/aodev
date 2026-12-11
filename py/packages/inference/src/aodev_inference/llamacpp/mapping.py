@@ -25,6 +25,8 @@ from aodev_core.protocols import IdGenerator
 # inside response content when tools are advertised).
 FRAME_START = "<|tool_call>call:"
 FRAME_END = "<tool_call|>"
+JSON_FRAME_START = "<tool_call>"
+JSON_FRAME_END = "</tool_call>"
 
 # The template's string delimiter inside call arguments (`<|"|>` replaces `"`).
 FRAME_QUOTE = '<|"|>'
@@ -292,7 +294,7 @@ class ToolCallAssembler:
 
 
 class GemmaFrameDecoder:
-    """Recognizes Gemma 4 tool-call frames in streamed response content.
+    """Recognizes supported tool-call frames in streamed response content.
 
     Per the model's canonical chat template a frame is
     ``<|tool_call>call:<name>{<arguments>}<tool_call|>``, where argument
@@ -300,13 +302,14 @@ class GemmaFrameDecoder:
     delimited by ``<|"|>``). Complete frames become typed calls and never
     appear in the visible text. Possible frame prefixes and in-frame data are
     buffered across chunks; a response that ends inside a committed frame is
-    malformed.
+    malformed. Generic JSON frames use ``<tool_call>{...}</tool_call>``.
     """
 
-    def __init__(self, ids: IdGenerator) -> None:
+    def __init__(self, ids: IdGenerator, *, allow_gemma: bool = True) -> None:
         self._ids = ids
         self._pending = ""
         self._calls: list[ToolCall] = []
+        self._markers = (JSON_FRAME_START, FRAME_START) if allow_gemma else (JSON_FRAME_START,)
 
     def feed(self, text: str) -> str:
         """Consume content text and return the part safe to display now."""
@@ -314,14 +317,20 @@ class GemmaFrameDecoder:
         self._pending += text
         visible: list[str] = []
         while True:
-            start = self._pending.find(FRAME_START)
-            if start < 0:
-                hold = _hold_length(self._pending)
+            matches = []
+            for marker in self._markers:
+                end_marker = FRAME_END if marker == FRAME_START else JSON_FRAME_END
+                start = self._pending.find(marker)
+                if start >= 0:
+                    matches.append((start, marker, end_marker))
+            if not matches:
+                hold = _hold_length(self._pending, self._markers)
                 visible.append(self._pending[: len(self._pending) - hold])
                 self._pending = self._pending[len(self._pending) - hold :] if hold else ""
                 return "".join(visible)
+            start, marker, end_marker = min(matches, key=lambda match: match[0])
             visible.append(self._pending[:start])
-            end = self._pending.find(FRAME_END, start + len(FRAME_START))
+            end = self._pending.find(end_marker, start + len(marker))
             if end < 0:
                 self._pending = self._pending[start:]
                 if len(self._pending) > MAX_PENDING_FRAME_BYTES:
@@ -330,9 +339,12 @@ class GemmaFrameDecoder:
                         "tool-call frame exceeded the pending size limit",
                     )
                 return "".join(visible)
-            body = self._pending[start + len(FRAME_START) : end]
-            self._calls.append(self._decode_frame(body))
-            self._pending = self._pending[end + len(FRAME_END) :]
+            body = self._pending[start + len(marker) : end]
+            if marker == JSON_FRAME_START:
+                self._calls.append(self._decode_json_frame(body))
+            else:
+                self._calls.append(self._decode_frame(body))
+            self._pending = self._pending[end + len(end_marker) :]
 
     def complete(self) -> tuple[str, list[ToolCall]]:
         """Flush remaining text and return the decoded calls.
@@ -341,7 +353,7 @@ class GemmaFrameDecoder:
         malformed, so no call from it is dispatched.
         """
 
-        if FRAME_START in self._pending:
+        if any(marker in self._pending for marker in self._markers):
             raise BackendError(
                 BackendErrorKind.BAD_RESPONSE,
                 "response ended with an incomplete tool-call frame",
@@ -352,6 +364,28 @@ class GemmaFrameDecoder:
 
     def _decode_frame(self, body: str) -> ToolCall:
         name, arguments = _parse_frame_body(body)
+        return ToolCall(id=self._ids.new_id(), name=name, arguments=arguments)
+
+    def _decode_json_frame(self, body: str) -> ToolCall:
+        try:
+            decoded = json.loads(body)
+        except json.JSONDecodeError:
+            raise BackendError(
+                BackendErrorKind.BAD_RESPONSE,
+                "JSON tool-call frame is invalid",
+            ) from None
+        if not isinstance(decoded, Mapping):
+            raise BackendError(
+                BackendErrorKind.BAD_RESPONSE,
+                "JSON tool-call frame must be an object",
+            )
+        name = decoded.get("name")
+        if not isinstance(name, str) or not name:
+            raise BackendError(
+                BackendErrorKind.BAD_RESPONSE,
+                "JSON tool-call frame is missing its name",
+            )
+        arguments = parse_arguments(decoded.get("arguments"), "JSON tool-call frame")
         return ToolCall(id=self._ids.new_id(), name=name, arguments=arguments)
 
 
@@ -514,12 +548,12 @@ def _parse_array(text: str, index: int) -> tuple[list[Any], int]:
         )
 
 
-def _hold_length(text: str) -> int:
+def _hold_length(text: str, markers: Sequence[str]) -> int:
     """Length of the trailing suffix that could still grow into a frame marker."""
 
-    longest = min(len(text), len(FRAME_START) - 1)
+    longest = min(len(text), max(map(len, markers)) - 1)
     for keep in range(longest, 0, -1):
-        if FRAME_START.startswith(text[-keep:]):
+        if any(marker.startswith(text[-keep:]) for marker in markers):
             return keep
     return 0
 

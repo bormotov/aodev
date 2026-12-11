@@ -657,7 +657,7 @@ The v1 API SHALL advertise `agents` in `getInfo` when it supports Agent operatio
 
 ### Requirement: Agent writes validate configuration
 
-`createAgent` SHALL require a nonblank `name` and a configured `backend_id`. The API SHALL trim surrounding name whitespace. Omitted `system_prompt`, `max_steps`, and `model` SHALL default to an empty string, 100, and null. `max_steps` SHALL be a positive integer. An explicit model SHALL reference the selected backend's configured model binding or, for a backend that advertises model discovery, a model identifier in its live catalog. Agent request bodies SHALL be strict.
+`createAgent` SHALL require a nonblank `name` and a configured `backend_id`. The API SHALL trim surrounding name whitespace. Omitted `system_prompt`, `max_steps`, and `model` SHALL default to an empty string, 100, and null. `max_steps` SHALL be a positive integer. An explicit model SHALL reference the selected backend's configured model binding or, for a backend that advertises model discovery, a model identifier in its live catalog. For a `llamacpp` backend, an explicit nonblank model identifier SHALL be accepted without catalog validation. Agent request bodies SHALL be strict.
 
 #### Scenario: Invalid fields
 
@@ -683,6 +683,11 @@ The v1 API SHALL advertise `agents` in `getInfo` when it supports Agent operatio
 
 - **WHEN** a write requires catalog validation and discovery fails
 - **THEN** the API returns the documented model validation failure and leaves storage intact
+
+#### Scenario: Bind an agent-specific llama.cpp model
+
+- **WHEN** a create or patch supplies a non-null model identifier for a configured `llamacpp` backend
+- **THEN** the API stores and returns that exact identifier without contacting the model catalog
 
 #### Scenario: Default maximum steps
 

@@ -191,7 +191,7 @@ def _defaults(data_dir: Path) -> dict[str, Any]:
                 "kind": "llamacpp",
                 "model_path": None,
                 "model": None,
-                "n_ctx": 4096,
+                "n_ctx": 0,
                 "n_gpu_layers": -1,
                 "n_batch": 512,
                 "n_threads": None,

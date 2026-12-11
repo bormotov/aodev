@@ -49,6 +49,14 @@ The output should include `GPU offload: n_gpu_layers=<N>` with a non-negative la
 - An arm64-native Python is required. An x86_64 Python running under Rosetta 2 will produce a slow,
   non-Metal build even if `GGML_METAL=on` is set.
 
+## Context size
+
+By default, llama.cpp uses the context length declared in the loaded GGUF metadata
+(`n_ctx = 0`, also the behavior when `n_ctx` is omitted). Models with larger
+contexts can use substantially more RAM or VRAM and may fail to load on limited
+hardware. Set a positive `n_ctx` in `aodev.toml` to cap the context, for example
+`n_ctx = 4096`.
+
 ## Tool calling
 
 Tool calling for the `llamacpp` backend is opt-in via `supports_tools = true` in
@@ -56,7 +64,7 @@ Tool calling for the `llamacpp` backend is opt-in via `supports_tools = true` in
 the model; with it unset (the default) a request that carries tools is rejected
 before generation, and the reply is always plain assistant text.
 
-Two model reply representations are recognized:
+Three model reply representations are recognized:
 
 - **Structured tool-call deltas** — streamed call fragments carrying a provider
   `index`, with `function.name` and `function.arguments` as either a JSON object
@@ -79,14 +87,23 @@ Two model reply representations are recognized:
   (so quotes and newlines inside strings need no escaping), and objects, arrays
   and bare number/boolean/null tokens nest. A response that ends inside a frame
   is malformed and fails with `bad_response`.
+- **JSON tool-call frames** — any tool-enabled request may return content wrapped
+  in `<tool_call>...</tool_call>`. The body is a JSON object with a non-empty
+  `name` and `arguments`; arguments may be an object or a JSON-encoded object
+  string. Valid calls are removed from visible text. Invalid frames fail with
+  `bad_response` and dispatch no tool.
 
-When both representations describe the same ordered calls, the structured form
-takes precedence (it carries the provider's call ids). Outside the supported
-template or without advertised tools, marker text stays ordinary assistant
-content. Each result is returned to the model for the next completion, so a
-workspace call continues the turn to its final reply.
+  ```
+  <tool_call>{"name":"ask_user","arguments":{"questions":[]}}</tool_call>
+  ```
 
-Supported model/template combinations for frame decoding: a Gemma 4 GGUF model
+When multiple representations describe the same ordered calls, the structured form
+takes precedence (it carries the provider's call ids). Without advertised tools,
+marker text stays ordinary assistant content. Each result is returned to the
+model for the next completion, so a workspace call continues the turn to its
+final reply.
+
+Gemma frame decoding requires a Gemma 4 GGUF model
 (for example `google/gemma-4-12B-it-qat-q4_0-gguf`) using the model's embedded
 chat template (the default, `chat_format` unset), or a `chat_format` of `gemma`
 or `gemma-4`. Use the embedded template for tool round trips: llama.cpp's legacy

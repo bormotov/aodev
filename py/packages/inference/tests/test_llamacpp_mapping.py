@@ -620,6 +620,43 @@ def test_reconcile_rejects_conflicting_representations() -> None:
         reconcile_calls(structured, framed + framed)
 
 
+def test_json_tool_call_frame_decodes_object_arguments() -> None:
+    import json
+
+    text, calls = decode(
+        [
+            "before <tool_call>",
+            json.dumps({"name": "ask_user", "arguments": {"questions": []}}),
+            "</tool_call> after",
+        ]
+    )
+
+    assert text == "before  after"
+    assert [(call.name, call.arguments) for call in calls] == [("ask_user", {"questions": []})]
+
+
+def test_json_tool_call_frame_decodes_json_string_arguments() -> None:
+    import json
+
+    arguments = json.dumps({"questions": [{"text": "what tool you see?", "options": ["#0"]}]})
+    frame_text = "<tool_call>" + json.dumps({"name": "ask_user", "arguments": arguments})
+    text, calls = decode([frame_text[:13], frame_text[13:] + "</tool_call>"])
+
+    assert text == ""
+    assert calls[0].arguments == {"questions": [{"text": "what tool you see?", "options": ["#0"]}]}
+
+
+def test_malformed_json_tool_call_frame_fails_without_echoing_payload() -> None:
+    import pytest
+    from aodev_core.errors import BackendErrorKind
+
+    with pytest.raises(Exception) as excinfo:
+        decode(['<tool_call>{"name":"ask_user","arguments":"SECRET"}</tool_call>'])
+
+    assert excinfo.value.kind is BackendErrorKind.BAD_RESPONSE
+    assert "SECRET" not in str(excinfo.value)
+
+
 def test_authors_do_not_reach_the_llamacpp_payload() -> None:
     """Author identity is transcript metadata, never model input."""
 

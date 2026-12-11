@@ -50,7 +50,8 @@ options = { temperature = 0.7, num_predict = 128 }
 id = "llamacpp"
 kind = "llamacpp"
 model_path = "models/llama.gguf"
-n_ctx = 4096
+# Omit n_ctx (or set it to 0) to use the GGUF model's metadata context length.
+# Set a positive value to cap context and reduce RAM/VRAM use, for example n_ctx = 4096.
 n_gpu_layers = -1
 # llama.cpp requires a model source: set model_path to a local GGUF file or
 # model to a Hugging Face model ID. `aodev backends check` names the missing

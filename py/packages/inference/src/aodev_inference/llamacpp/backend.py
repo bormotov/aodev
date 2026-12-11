@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import stat
 from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
 from time import monotonic
 from typing import Any
 
@@ -21,7 +23,7 @@ from aodev_core.domain import (
     ToolCallChunk,
     ToolMode,
 )
-from aodev_core.error_reporting import report_backend_failure
+from aodev_core.error_reporting import report_backend_failure, safe_diagnostic
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.protocols import IdGenerator
 from aodev_core.runtime import Uuid4IdGenerator
@@ -37,11 +39,12 @@ from aodev_inference.llamacpp.mapping import (
 from aodev_inference.model_selection import model_reference
 
 # Chat templates whose model output carries Gemma 4 tool-call frames in content.
-_GEMMA_FRAME_TEMPLATES = frozenset({"gemma", "gemma-4"})
 _MODEL_SOURCE_REQUIRED = (
     "A llama.cpp backend model source is required. Set model_path to a GGUF file "
     "or model to a Hugging Face model ID in the backend configuration."
 )
+_ABSOLUTE_PATH = re.compile(r"(?<![\w.])(?:[A-Za-z]:[\\/]|/)(?:[^\s:]+[/\\])*[^\s:]*")
+_QUANT_SELECTOR = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 # llama_cpp and huggingface_hub are imported lazily inside _ensure_loaded,
 # never at module level, so that aodev-inference can be imported without
@@ -56,17 +59,34 @@ def _safe_id(model_id: str) -> str:
     return model_id.replace("/", "--")
 
 
-def _resolve_model_from_hub(model_id: str) -> str:
-    """Resolve a Hugging Face Hub model ID to a local GGUF file path.
+def _safe_load_diagnostic(error: Exception) -> str:
+    """Keep useful native load errors while removing credentials and local paths."""
 
-    First checks the local HF cache for a cached GGUF file. If not found,
-    downloads the first GGUF file found in the repo using huggingface_hub.
-    Returns the resolved local file path.
+    message = safe_diagnostic(str(error), limit=200)
+    if message is None:
+        return type(error).__name__
+    message = _ABSOLUTE_PATH.sub("<path>", message)
+    return f"{type(error).__name__}: {message}"
+
+
+def _resolve_model_from_hub(model_id: str) -> str:
+    """Resolve a Hub model selector to a local GGUF file path.
+
+    Selectors may use the llama.cpp ``repo:QUANT`` suffix to choose a specific
+    quantization. The resolver checks the local HF cache first and downloads the
+    first matching GGUF only when it is not cached.
     """
     from huggingface_hub import hf_hub_download, list_repo_files
 
+    repo_id, separator, quant = model_id.rpartition(":")
+    if separator and quant and _QUANT_SELECTOR.fullmatch(quant):
+        selector_quant = quant
+    else:
+        repo_id = model_id
+        selector_quant = None
+
     cache_dir = os.path.expanduser("~/.cache/huggingface/hub")
-    safe = _safe_id(model_id)
+    safe = _safe_id(repo_id)
     cache_model_dir = os.path.join(cache_dir, f"models--{safe}")
 
     # Check cache for GGUF files
@@ -75,28 +95,42 @@ def _resolve_model_from_hub(model_id: str) -> str:
         for snapshot in sorted(os.listdir(snapshots_dir)):
             snapshot_dir = os.path.join(snapshots_dir, snapshot)
             if os.path.isdir(snapshot_dir):
-                for f in sorted(os.listdir(snapshot_dir)):
-                    if f.endswith(".gguf"):
-                        return os.path.join(snapshot_dir, f)
+                matches = _matching_gguf_files(os.listdir(snapshot_dir), selector_quant)
+                if matches:
+                    return os.path.join(snapshot_dir, matches[0])
 
-    # Not cached - download the first GGUF file found in the repo
+    # Not cached - download the first matching GGUF file in the repo.
     try:
-        files = list_repo_files(model_id)
+        files = list_repo_files(repo_id)
     except Exception as exc:
         raise _hub_failure(exc, model_id, downloading=False) from None
 
-    gguf_files = [f for f in files if f.endswith(".gguf")]
+    gguf_files = _matching_gguf_files(files, selector_quant)
     if not gguf_files:
+        if selector_quant:
+            raise BackendError(
+                BackendErrorKind.MODEL_NOT_FOUND,
+                f"Hugging Face model {model_reference(repo_id)} has no GGUF file for "
+                f"quantization {selector_quant!r}. Choose a quantization present in the repo.",
+            )
         raise BackendError(
             BackendErrorKind.MODEL_NOT_FOUND,
-            f"Hugging Face model {model_reference(model_id)} has no GGUF files. "
+            f"Hugging Face model {model_reference(repo_id)} has no GGUF files. "
             "Choose a repository with a GGUF file or set model_path.",
         )
 
     try:
-        return hf_hub_download(repo_id=model_id, filename=gguf_files[0])
+        return hf_hub_download(repo_id=repo_id, filename=gguf_files[0])
     except Exception as exc:
         raise _hub_failure(exc, model_id, downloading=True) from None
+
+
+def _matching_gguf_files(files: Any, quant: str | None) -> list[str]:
+    gguf_files = sorted(name for name in files if name.endswith(".gguf"))
+    if quant is None:
+        return gguf_files
+    suffix = f"-{quant}.gguf".casefold()
+    return [name for name in gguf_files if name.casefold().endswith(suffix)]
 
 
 def _hub_failure(exc: Exception, model_id: str, *, downloading: bool) -> BackendError:
@@ -163,7 +197,7 @@ class LlamaCppBackend:
         backend_id: str,
         model_path: str | None = None,
         model: str | None = None,
-        n_ctx: int = 4096,
+        n_ctx: int = 0,
         n_gpu_layers: int = -1,
         n_batch: int = 512,
         n_threads: int | None = None,
@@ -193,6 +227,7 @@ class LlamaCppBackend:
         self._ids = ids or Uuid4IdGenerator()
         self._model_factory = model_factory
         self._model_obj: Any = None
+        self._loaded_model_path: str | None = None
         self._load_time_ms: int | None = None
         self._lock = asyncio.Lock()
 
@@ -210,9 +245,18 @@ class LlamaCppBackend:
             reports_usage=False,
         )
 
-    def _resolved_model_path(self) -> str:
+    def _resolved_model_path(self, model_id: str | None = None) -> str:
         """Return the local GGUF path, resolving a Hugging Face model id if needed."""
 
+        if model_id is not None:
+            try:
+                return _resolve_model_from_hub(model_id)
+            except OSError as exc:
+                raise BackendError(
+                    BackendErrorKind.LOAD_FAILED,
+                    "Cannot read the Hugging Face cache. Verify local storage and permissions.",
+                    diagnostic=type(exc).__name__,
+                ) from None
         if self._model_path is None and self._model is not None:
             try:
                 self._model_path = _resolve_model_from_hub(self._model)
@@ -229,10 +273,12 @@ class LlamaCppBackend:
             )
         return self._model_path
 
-    async def _ensure_loaded(self) -> Any:
-        if self._model_obj is not None:
+    async def _ensure_loaded(self, model_id: str | None = None) -> Any:
+        model_path = await asyncio.to_thread(self._resolved_model_path, model_id)
+        if self._model_obj is not None and self._loaded_model_path == model_path:
             return self._model_obj
-        model_path = await asyncio.to_thread(self._resolved_model_path)
+        if self._model_obj is not None:
+            await self._release_loaded_model()
         if self._model_factory is None:
             await asyncio.to_thread(_gguf_size, model_path)
 
@@ -260,19 +306,34 @@ class LlamaCppBackend:
             if self._model_factory is None:
                 await asyncio.to_thread(_gguf_size, model_path)
             reference = model_reference(os.path.basename(model_path))
+            diagnostic = _safe_load_diagnostic(exc)
             raise BackendError(
                 BackendErrorKind.LOAD_FAILED,
-                f"Failed to load llama.cpp model {reference}. Check the GGUF file and resources.",
-                diagnostic=type(exc).__name__,
+                f"Failed to load llama.cpp model {reference}. Check the GGUF file and resources. "
+                f"Diagnostic: {diagnostic}",
+                diagnostic=diagnostic,
             ) from None
+        self._loaded_model_path = model_path
         self._load_time_ms = int((monotonic() - start) * 1000)
         return self._model_obj
+
+    async def _release_loaded_model(self) -> None:
+        model = self._model_obj
+        self._model_obj = None
+        self._loaded_model_path = None
+        if model is None:
+            return
+        close = getattr(model, "close", None)
+        if not callable(close):
+            close = getattr(model, "destroy", None)
+        if callable(close):
+            await asyncio.to_thread(close)
 
     def _build_request(self, request: CompletionRequest) -> dict[str, Any]:
         messages = messages_to_llamacpp(request.messages)
         tools = tools_to_llamacpp(request.tools)
         body: dict[str, Any] = {
-            "model": self._model_path,
+            "model": request.model or self._model_path or self._model,
             "messages": messages,
             "stream": True,
             "temperature": request.temperature if request.temperature is not None else 0.7,
@@ -283,22 +344,18 @@ class LlamaCppBackend:
         return body
 
     def _frame_decoding_enabled(self, request: CompletionRequest) -> bool:
-        """Whether response content may carry Gemma 4 tool-call frames.
+        """Whether response content may carry a supported tool-call frame."""
 
-        Decoding requires a recognized Gemma template (or a Gemma 4 model
-        identity) and a request that actually advertises tools; markers outside
-        that context stay plain assistant text.
-        """
+        return bool(request.tools)
 
-        if not request.tools:
-            return False
-        if self._chat_format in _GEMMA_FRAME_TEMPLATES:
+    def _gemma_frame_decoding_enabled(self, request: CompletionRequest) -> bool:
+        if self._chat_format in {"gemma", "gemma-4"}:
             return True
-        model_ref = (self._model_path or self._model or "").lower()
+        model_ref = (request.model or self._model_path or self._model or "").lower()
         return "gemma-4" in model_ref
 
     async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
-        if not self._model_path and not self._model:
+        if request.model is None and not self._model_path and not self._model:
             raise self._failure(BackendErrorKind.MODEL_REQUIRED, _MODEL_SOURCE_REQUIRED)
         if not self._supports_tools and request.tools:
             raise self._failure(
@@ -306,14 +363,14 @@ class LlamaCppBackend:
                 "tool calling is not supported by this backend",
             )
 
+        async with self._lock:
+            async with aclosing(self._stream_locked(request)) as stream:
+                async for chunk in stream:
+                    yield chunk
+
+    async def _stream_locked(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+
         body = self._build_request(request)
-        logger.info(
-            "llamacpp stream start backend={} model={} messages={} tools={}",
-            self._backend_id,
-            self._model_path,
-            len(request.messages),
-            len(request.tools),
-        )
         logger.debug(
             "llamacpp request backend={} body={}",
             self._backend_id,
@@ -321,10 +378,17 @@ class LlamaCppBackend:
         )
         started = monotonic()
         try:
-            model = await self._ensure_loaded()
+            model = await self._ensure_loaded(request.model)
         except BackendError as exc:
             report_backend_failure(self._backend_id, "generation", exc)
             raise
+        logger.info(
+            "llamacpp stream start backend={} model={} messages={} tools={}",
+            self._backend_id,
+            os.path.basename(self._loaded_model_path or ""),
+            len(request.messages),
+            len(request.tools),
+        )
 
         queue: asyncio.Queue[Any] = asyncio.Queue()
         cancel = asyncio.Event()
@@ -345,7 +409,12 @@ class LlamaCppBackend:
                 )
                 assembler = ToolCallAssembler(self._ids)
                 decoder = (
-                    GemmaFrameDecoder(self._ids) if self._frame_decoding_enabled(request) else None
+                    GemmaFrameDecoder(
+                        self._ids,
+                        allow_gemma=self._gemma_frame_decoding_enabled(request),
+                    )
+                    if self._frame_decoding_enabled(request)
+                    else None
                 )
                 for chunk in stream:
                     if cancel.is_set():
@@ -382,7 +451,7 @@ class LlamaCppBackend:
                         _enqueue(
                             Done(
                                 finish_reason=finish_reason,
-                                model=os.path.basename(self._resolved_model_path()),
+                                model=os.path.basename(self._loaded_model_path or ""),
                             )
                         )
                         done_seen.set()
@@ -473,7 +542,8 @@ class LlamaCppBackend:
 
         if load:
             try:
-                await self._ensure_loaded()
+                async with self._lock:
+                    await self._ensure_loaded()
                 detail += f", loaded in {self._load_time_ms}ms, GPU offload: {gpu_offload}"
             except BackendError as exc:
                 report_backend_failure(self._backend_id, "model_load", exc)
@@ -482,7 +552,8 @@ class LlamaCppBackend:
         return BackendStatus(ok=True, detail=detail)
 
     async def aclose(self) -> None:
-        self._model_obj = None
+        async with self._lock:
+            await self._release_loaded_model()
 
     def _elapsed_ms(self, started: float) -> int:
         return int((monotonic() - started) * 1000)

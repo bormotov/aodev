@@ -434,7 +434,7 @@ def _builtin_configs() -> tuple[BackendConfig, ...]:
             params={
                 "model_path": None,
                 "model": None,
-                "n_ctx": 4096,
+                "n_ctx": 0,
                 "n_gpu_layers": -1,
                 "n_batch": 512,
                 "n_threads": None,

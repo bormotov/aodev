@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-DEFAULT_N_CTX = 4096
+DEFAULT_N_CTX = 0  # 0 lets llama.cpp use the context length declared by the model
 DEFAULT_N_GPU_LAYERS = -1  # -1 means offload everything to GPU
 DEFAULT_N_BATCH = 512
 DEFAULT_N_THREADS = None  # None means let llama.cpp decide
@@ -50,7 +50,7 @@ class LlamaCppParams:
         model_path = mapping.get("model_path")
         model = mapping.get("model")
 
-        n_ctx = _positive_int(mapping.get("n_ctx", DEFAULT_N_CTX), "n_ctx")
+        n_ctx = _nonnegative_int(mapping.get("n_ctx", DEFAULT_N_CTX), "n_ctx")
         n_gpu_layers = _int(mapping.get("n_gpu_layers", DEFAULT_N_GPU_LAYERS), "n_gpu_layers")
         n_batch = _positive_int(mapping.get("n_batch", DEFAULT_N_BATCH), "n_batch")
         n_threads_val = mapping.get("n_threads", DEFAULT_N_THREADS)
@@ -90,4 +90,11 @@ def _positive_int(value: Any, name: str) -> int:
     result = _int(value, name)
     if result <= 0:
         raise ValueError(f"'{name}' must be greater than zero")
+    return result
+
+
+def _nonnegative_int(value: Any, name: str) -> int:
+    result = _int(value, name)
+    if result < 0:
+        raise ValueError(f"'{name}' must be zero or greater")
     return result

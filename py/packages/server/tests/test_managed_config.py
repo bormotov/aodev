@@ -1002,7 +1002,7 @@ def test_patch_null_removal_of_a_kind_compatible_option_succeeds(tmp_path: Path)
     entry = next(e for e in restarted.get("backends") if e["id"] == "llamacpp-local")
     # The managed value is gone; the code default wins again after restart.
     assert restarted.source("backends", "llamacpp-local", "n_ctx") == "built-in default"
-    assert entry["n_ctx"] == 4096
+    assert entry["n_ctx"] == 0
 
 
 def test_rejected_and_noop_patches_preserve_file_revision_and_backups(tmp_path: Path) -> None:

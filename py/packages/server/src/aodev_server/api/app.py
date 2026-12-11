@@ -2482,22 +2482,26 @@ def create_app(
             return _agent_validation_problem(
                 request, "backend_id is not a configured backend", ["backend_id"]
             )
+        if payload.model is not None and not payload.model.strip():
+            return _agent_validation_problem(request, "model must not be blank", ["model"])
         if payload.model is not None:
             binding = backend_bindings.get(payload.backend_id)
-            if binding is None or payload.model != binding:
+            backend_kind = effective_backend_configs[payload.backend_id].kind
+            if payload.model != binding and backend_kind != "llamacpp":
                 if payload.backend_id not in catalog_backend_ids:
                     return _agent_validation_problem(
                         request,
                         "model does not match the backend's configured binding",
                         ["model"],
                     )
-                models, error = await _read_model_catalog(request, payload.backend_id)
-                if error is not None:
-                    return error
-                if payload.model not in (models or ()):
-                    return _agent_validation_problem(
-                        request, "model is not present in the backend's catalog", ["model"]
-                    )
+                else:
+                    models, error = await _read_model_catalog(request, payload.backend_id)
+                    if error is not None:
+                        return error
+                    if payload.model not in (models or ()):
+                        return _agent_validation_problem(
+                            request, "model is not present in the backend's catalog", ["model"]
+                        )
         agent = Agent(
             id=ids.new_id(),
             name=payload.name.strip(),
@@ -2614,6 +2618,12 @@ def create_app(
             patch.skill_ids
         ):
             return _agent_validation_problem(request, "skill_ids must be unique", ["skill_ids"])
+        if (
+            "model" in patch.model_fields_set
+            and patch.model is not None
+            and not patch.model.strip()
+        ):
+            return _agent_validation_problem(request, "model must not be blank", ["model"])
         try:
             resolve_attachments = await _attachment_resolver(patch)
         except InvalidSkillAttachment as exc:
@@ -2638,18 +2648,24 @@ def create_app(
             and (resulting_backend != before.backend_id or patch.model != before.model)
         )
         if changes_binding and patch.model != backend_bindings.get(resulting_backend):
-            if resulting_backend not in catalog_backend_ids:
+            if (
+                effective_backend_configs[resulting_backend].kind != "llamacpp"
+                and resulting_backend not in catalog_backend_ids
+            ):
                 return _agent_validation_problem(
                     request, "model does not match the backend's configured binding", ["model"]
                 )
-            validation_models, error = await _read_model_catalog(request, resulting_backend)
-            if error is not None:
-                return error
-            if patch.model not in (validation_models or ()):
-                return _agent_validation_problem(
-                    request, "model is not present in the backend's catalog", ["model"]
-                )
-            validation_pair = (resulting_backend, patch.model)
+            if resulting_backend in catalog_backend_ids:
+                validation_models, error = await _read_model_catalog(request, resulting_backend)
+                if error is not None:
+                    return error
+                if patch.model not in (validation_models or ()):
+                    return _agent_validation_problem(
+                        request, "model is not present in the backend's catalog", ["model"]
+                    )
+                validation_pair = (resulting_backend, patch.model)
+            elif effective_backend_configs[resulting_backend].kind == "llamacpp":
+                validation_pair = (resulting_backend, patch.model)
 
         def apply_patch(current: Agent) -> Agent:
             resulting_backend = (
@@ -2677,7 +2693,7 @@ def create_app(
                         "agent_model_binding_conflict",
                         "Agent backend or model changed during catalog validation.",
                     )
-                if patch.model not in (validation_models or ()):
+                if validation_models is not None and patch.model not in validation_models:
                     raise _AgentPatchValidationError(
                         "model", "model is not present in the backend's catalog"
                     )
@@ -2691,7 +2707,9 @@ def create_app(
                 and patch.model != before.model
             ):
                 binding = backend_bindings.get(resulting_backend)
-                if binding is None or patch.model != binding:
+                if effective_backend_configs[resulting_backend].kind != "llamacpp" and (
+                    binding is None or patch.model != binding
+                ):
                     raise _AgentPatchValidationError(
                         "model", "model does not match the backend's configured binding"
                     )

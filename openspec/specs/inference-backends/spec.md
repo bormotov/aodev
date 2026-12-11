@@ -139,7 +139,7 @@ A readiness check for an enabled Ollama, Reflection, or OpenRouter backend witho
 
 ### Requirement: Generation distinguishes a missing model choice
 
-Ollama, Reflection, and OpenRouter SHALL fail with `model_required` if both the effective turn model and backend default are absent. llama.cpp SHALL fail with `model_required` if neither backend `model_path` nor backend `model` is set. The failure SHALL identify the applicable source of the required model.
+Ollama, Reflection, and OpenRouter SHALL fail with `model_required` if both the effective turn model and backend default are absent. llama.cpp SHALL fail with `model_required` only if the effective turn model and both backend `model_path` and `model` are absent. The failure SHALL identify the applicable source of the required model.
 
 #### Scenario: Catalog backend needs a model for this turn
 
@@ -148,7 +148,7 @@ Ollama, Reflection, and OpenRouter SHALL fail with `model_required` if both the 
 
 #### Scenario: llama.cpp needs a model source
 
-- **WHEN** an enabled llama.cpp backend has neither `model_path` nor `model`
+- **WHEN** an enabled llama.cpp backend has no effective turn model, no `model_path`, and no `model`
 - **THEN** its check reports that the operator must set one of those backend options
 - **AND** generation fails with `model_required` before loading or downloading a model
 

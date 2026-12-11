@@ -1,7 +1,9 @@
 """Unit tests for the LlamaCppBackend using a fake model factory."""
 
 import asyncio
+import sys
 import threading
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,6 +19,28 @@ from aodev_core.domain import (
 from aodev_core.errors import BackendError, BackendErrorKind
 from aodev_core.protocols import IdGenerator
 from aodev_inference.llamacpp.backend import LlamaCppBackend
+
+
+@pytest.mark.parametrize("n_ctx", [0, 4096])
+async def test_llama_constructor_receives_context_setting(monkeypatch, n_ctx: int) -> None:
+    received: dict[str, Any] = {}
+
+    def fake_llama(**kwargs: Any) -> FakeModel:
+        received.update(kwargs)
+        return FakeModel(text_chunks("ok"))
+
+    monkeypatch.setitem(sys.modules, "llama_cpp", SimpleNamespace(Llama=fake_llama))
+    monkeypatch.setattr("aodev_inference.llamacpp.backend._gguf_size", lambda _: 1)
+    backend = LlamaCppBackend(backend_id="llamacpp", model_path="/models/model.gguf", n_ctx=n_ctx)
+
+    await backend._ensure_loaded()
+
+    assert received["n_ctx"] == n_ctx
+
+
+def test_backend_constructor_defaults_to_metadata_context() -> None:
+    backend = LlamaCppBackend(backend_id="llamacpp")
+    assert backend._n_ctx == 0
 
 
 class SequentialIds(IdGenerator):
@@ -110,6 +134,37 @@ async def test_tool_call_emitted_as_chunk() -> None:
     assert chunks[0].call.id == "call-1"
     assert chunks[0].call.name == "echo"
     assert chunks[0].call.arguments == {"raw": "a"}
+    assert isinstance(chunks[-1], Done)
+
+
+async def test_json_tool_call_content_frame_emitted_as_chunk() -> None:
+    import json
+
+    from aodev_core.domain import ToolSpec
+
+    model = FakeModel(
+        text_chunks(
+            "<tool_call>"
+            + json.dumps({"name": "ask_user", "arguments": {"questions": []}})
+            + "</tool_call>"
+        )
+    )
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model_path="/models/llama.gguf",
+        supports_tools=True,
+        model_factory=lambda: model,
+    )
+    request = CompletionRequest(
+        messages=text_request().messages,
+        tools=(ToolSpec(name="ask_user"),),
+    )
+
+    chunks = await collect(backend, request)
+
+    assert isinstance(chunks[0], ToolCallChunk)
+    assert chunks[0].call.name == "ask_user"
+    assert chunks[0].call.arguments == {"questions": []}
     assert isinstance(chunks[-1], Done)
 
 
@@ -246,6 +301,108 @@ async def test_aclose_releases_model() -> None:
 
     await backend.aclose()
     assert backend._model is None
+    assert model.destroyed is True
+
+
+async def test_request_model_is_used_without_a_backend_default(monkeypatch) -> None:
+    from aodev_inference.llamacpp import backend as backend_module
+
+    model = FakeModel(text_chunks("selected"))
+    resolved = []
+    monkeypatch.setattr(
+        backend_module,
+        "_resolve_model_from_hub",
+        lambda model_id: resolved.append(model_id) or f"/cache/{model_id.split('/')[-1]}.gguf",
+    )
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model_factory=lambda: model,
+    )
+    request = CompletionRequest(
+        messages=(UserMessage(id="m1", content=(TextPart("hello"),)),),
+        model="org/selected-model",
+    )
+
+    chunks = await collect(backend, request)
+
+    assert resolved == ["org/selected-model"]
+    assert model.created is True
+    assert isinstance(chunks[-1], Done)
+    assert chunks[-1].model == "selected-model.gguf"
+
+
+async def test_switching_request_models_releases_previous_native_model(monkeypatch) -> None:
+    from aodev_inference.llamacpp import backend as backend_module
+
+    models = [FakeModel(text_chunks("first")), FakeModel(text_chunks("second"))]
+    monkeypatch.setattr(
+        backend_module,
+        "_resolve_model_from_hub",
+        lambda model_id: f"/cache/{model_id.split('/')[-1]}.gguf",
+    )
+    backend = LlamaCppBackend(
+        backend_id="llamacpp",
+        model_path="/models/configured.gguf",
+        model_factory=lambda: models.pop(0),
+    )
+
+    await collect(backend, CompletionRequest(messages=text_request().messages, model="org/first"))
+    first_model = backend._model_obj
+    assert first_model is not None
+    assert first_model.destroyed is False
+
+    await collect(backend, CompletionRequest(messages=text_request().messages, model="org/second"))
+    assert first_model.destroyed is True
+    assert backend._loaded_model_path == "/cache/second.gguf"
+
+    current_model = backend._model_obj
+    await backend.aclose()
+    assert current_model is not None and current_model.destroyed is True
+
+
+async def test_model_switch_waits_until_the_current_generation_finishes(monkeypatch) -> None:
+    from aodev_inference.llamacpp import backend as backend_module
+
+    first_model = GatedFakeModel(text_chunks("first"))
+    second_model = FakeModel(text_chunks("second"))
+    created = []
+    monkeypatch.setattr(
+        backend_module,
+        "_resolve_model_from_hub",
+        lambda model_id: f"/cache/{model_id.split('/')[-1]}.gguf",
+    )
+
+    def model_factory():
+        model = (first_model, second_model)[len(created)]
+        created.append(model)
+        return model
+
+    backend = LlamaCppBackend(backend_id="llamacpp", model_factory=model_factory)
+    first_stream = backend.stream(
+        CompletionRequest(messages=text_request().messages, model="org/first")
+    )
+    first_delta = await anext(first_stream)
+    assert isinstance(first_delta, TextDelta)
+
+    second_generation = asyncio.create_task(
+        collect(
+            backend,
+            CompletionRequest(messages=text_request().messages, model="org/second"),
+        )
+    )
+    await asyncio.sleep(0.01)
+    assert created == [first_model]
+    assert first_model.destroyed is False
+
+    first_model.gate.set()
+    first_rest = [chunk async for chunk in first_stream]
+    second_chunks = await second_generation
+
+    assert isinstance(first_rest[-1], Done)
+    assert isinstance(second_chunks[-1], Done)
+    assert first_model.destroyed is True
+    assert second_model.created is True
+    await backend.aclose()
 
 
 async def test_check_reports_available_for_existing_file(tmp_path) -> None:
@@ -346,6 +503,35 @@ async def test_resolve_model_from_hub_download_on_miss(tmp_path, monkeypatch):
     assert downloaded[0][0] == "meta-llama/Llama-2-7b-chat-hf"
 
 
+async def test_resolve_model_from_hub_downloads_requested_quantization(monkeypatch) -> None:
+    from aodev_inference.llamacpp.backend import _resolve_model_from_hub
+
+    downloaded: list[tuple[str, str]] = []
+    repo_id = "ibm-granite/granite-4.0-h-350m-GGUF"
+
+    def fake_list_repo_files(requested_repo: str) -> list[str]:
+        assert requested_repo == repo_id
+        return [
+            "granite-4.0-h-350m-Q2_K.gguf",
+            "granite-4.0-h-350m-Q4_K_M.gguf",
+        ]
+
+    def fake_download(*, repo_id: str, filename: str) -> str:
+        downloaded.append((repo_id, filename))
+        return f"/downloaded/{filename}"
+
+    monkeypatch.setattr("huggingface_hub.list_repo_files", fake_list_repo_files)
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", fake_download)
+    monkeypatch.setattr(
+        "aodev_inference.llamacpp.backend.os.path.expanduser", lambda _: "/empty/hf-cache"
+    )
+
+    result = _resolve_model_from_hub(f"{repo_id}:Q4_K_M")
+
+    assert result == "/downloaded/granite-4.0-h-350m-Q4_K_M.gguf"
+    assert downloaded == [(repo_id, "granite-4.0-h-350m-Q4_K_M.gguf")]
+
+
 async def test_resolve_model_from_hub_missing_model(tmp_path, monkeypatch):
     """_resolve_model_from_hub raises ModelNotFound for missing HF model."""
     import httpx
@@ -399,7 +585,7 @@ async def test_corrupt_gguf_fails_loading_without_echoing_native_exception(tmp_p
     model_path.write_bytes(b"corrupt")
 
     def fail_load(**_kwargs):
-        raise ValueError("private path in native exception")
+        raise ValueError("cannot read /private/path/corrupt.gguf")
 
     monkeypatch.setattr("llama_cpp.Llama", fail_load)
     backend = LlamaCppBackend(backend_id="llamacpp", model_path=str(model_path))
@@ -408,6 +594,7 @@ async def test_corrupt_gguf_fails_loading_without_echoing_native_exception(tmp_p
         await collect(backend, text_request())
     assert caught.value.kind is BackendErrorKind.LOAD_FAILED
     assert "corrupt.gguf" in caught.value.detail and "private" not in caught.value.detail
+    assert "ValueError: cannot read <path>" in caught.value.detail
     full_check = await backend.check(load=True)
     assert not full_check.ok and full_check.detail == caught.value.detail
 
@@ -425,6 +612,21 @@ async def test_resolve_model_from_hub_cache_hit(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     result = _resolve_model_from_hub("meta-llama/Llama-2-7b-chat-hf")
     assert result == str(model_dir / "model.gguf")
+
+
+async def test_resolve_model_from_hub_cache_selects_requested_quantization(tmp_path, monkeypatch):
+    from aodev_inference.llamacpp.backend import _resolve_model_from_hub
+
+    cache_dir = tmp_path / ".cache" / "huggingface" / "hub"
+    model_dir = cache_dir / "models--ibm-granite--granite-4.0-h-350m-GGUF" / "snapshots" / "abc123"
+    model_dir.mkdir(parents=True)
+    for filename in ("granite-4.0-h-350m-Q2_K.gguf", "granite-4.0-h-350m-Q4_K_M.gguf"):
+        (model_dir / filename).write_bytes(b"\x00" * 100)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    result = _resolve_model_from_hub("ibm-granite/granite-4.0-h-350m-GGUF:Q4_K_M")
+
+    assert result == str(model_dir / "granite-4.0-h-350m-Q4_K_M.gguf")
 
 
 def fragmented_tool_chunks() -> list[dict[str, Any]]:

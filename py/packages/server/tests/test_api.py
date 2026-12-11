@@ -638,6 +638,56 @@ def test_agent_patch_binds_discovered_model_and_keeps_stored_model():
     assert rejected.status_code == 400 and rejected.json()["errors"] == ["model"]
 
 
+def test_llamacpp_agent_accepts_explicit_model_ids_on_create_and_patch():
+    store = InMemorySessionStore()
+    client = TestClient(
+        _build_app(
+            backends={"llamacpp-local": FakeBackend()},
+            backend_configs={"llamacpp-local": BackendConfig(id="llamacpp-local", kind="llamacpp")},
+            store=store,
+        )
+    )
+
+    created = client.post(
+        "/v1/agents",
+        json={
+            "name": "Local model",
+            "backend_id": "llamacpp-local",
+            "model": "org/first-gguf",
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["model"] == "org/first-gguf"
+
+    agent_id = created.json()["id"]
+    changed = client.patch(
+        f"/v1/agents/{agent_id}",
+        json={"model": "org/second-gguf"},
+        headers=MERGE_PATCH,
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["model"] == "org/second-gguf"
+
+    retained = client.patch(f"/v1/agents/{agent_id}", json={"max_steps": 7}, headers=MERGE_PATCH)
+    assert retained.status_code == 200, retained.text
+    assert retained.json()["model"] == "org/second-gguf"
+    assert retained.json()["max_steps"] == 7
+
+    invalid = client.post(
+        "/v1/agents",
+        json={"name": "Invalid model", "backend_id": "llamacpp-local", "model": 123},
+    )
+    assert invalid.status_code == 400
+    assert invalid.json()["errors"] == ["model"]
+
+    blank = client.post(
+        "/v1/agents",
+        json={"name": "Blank model", "backend_id": "llamacpp-local", "model": "  "},
+    )
+    assert blank.status_code == 400
+    assert blank.json()["errors"] == ["model"]
+
+
 def test_agent_patch_rejects_catalog_result_if_binding_changes_concurrently():
     store = InMemorySessionStore()
     backend = CatalogBackend(models=("selected",))
@@ -659,6 +709,42 @@ def test_agent_patch_rejects_catalog_result_if_binding_changes_concurrently():
     assert response.status_code == 409
     assert response.json()["code"] == "agent_model_binding_conflict"
     assert asyncio.run(store.get_agent(agent["id"])).model == "concurrent-change"
+
+
+def test_llamacpp_agent_patch_rejects_concurrent_backend_change():
+    store = InMemorySessionStore()
+    client = TestClient(
+        _build_app(
+            backends={"llamacpp-local": FakeBackend(), "stub": FakeBackend()},
+            backend_configs={
+                "llamacpp-local": BackendConfig(id="llamacpp-local", kind="llamacpp"),
+                "stub": BackendConfig(id="stub", kind="stub"),
+            },
+            store=store,
+        )
+    )
+    agent = client.post(
+        "/v1/agents",
+        json={"name": "Concurrent local", "backend_id": "llamacpp-local"},
+    ).json()
+    original_patch = store.patch_agent
+
+    async def change_backend_before_patch(agent_id, update, *, resolve_attachments=None):
+        current = await store.get_agent(agent_id)
+        await store.update_agent(replace(current, backend_id="stub"))
+        return await original_patch(agent_id, update, resolve_attachments=resolve_attachments)
+
+    store.patch_agent = change_backend_before_patch
+    response = client.patch(
+        f"/v1/agents/{agent['id']}",
+        json={"model": "org/model"},
+        headers=MERGE_PATCH,
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "agent_model_binding_conflict"
+    current = asyncio.run(store.get_agent(agent["id"]))
+    assert current.backend_id == "stub"
+    assert current.model is None
 
 
 def _agent_app(**overrides):

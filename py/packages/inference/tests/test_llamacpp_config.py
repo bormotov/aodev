@@ -59,9 +59,14 @@ def test_empty_model_path_is_rejected() -> None:
         LlamaCppParams.from_mapping({"model_path": ""})
 
 
-def test_n_ctx_must_be_positive_integer() -> None:
+def test_n_ctx_must_be_nonnegative_integer() -> None:
     with pytest.raises(ValueError, match="n_ctx"):
         LlamaCppParams.from_mapping({"model_path": "/models/llama.gguf", "n_ctx": -1})
+
+
+def test_n_ctx_zero_selects_model_metadata() -> None:
+    params = LlamaCppParams.from_mapping({"model_path": "/models/llama.gguf", "n_ctx": 0})
+    assert params.n_ctx == 0
 
 
 def test_n_ctx_must_not_be_bool() -> None:
