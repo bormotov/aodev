@@ -15,14 +15,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: pnpm/setup@v3
         with:
-          node-version-file: web/.node-version
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: web/package.json
+          working-directory: web
+          node-version-file: .node-version
+          install: false
       - name: Check tag version
         if: startsWith(github.ref, 'refs/tags/v')
         run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
@@ -30,7 +29,7 @@ jobs:
         run: uv sync --frozen
       - name: Build wheel
         run: uv run aodev-devtools release-wheel --output dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: aodev-wheel-candidate
           path: dist/*.whl
@@ -49,11 +48,11 @@ jobs:
             python: "3.12"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: aodev-wheel-candidate
           path: dist
@@ -65,11 +64,11 @@ jobs:
     if: always() && needs.build.result == 'success' && needs.verify.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: aodev-wheel-candidate
           path: dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: aodev-wheel-verified
           path: dist/*.whl
@@ -83,7 +82,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: aodev-wheel-candidate
           path: dist
