@@ -1,0 +1,67 @@
+name: Publish Python wheel
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check tag version
+        run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+      - name: Find successful main build for this commit
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          deadline=$((SECONDS + 1800))
+          while (( SECONDS < deadline )); do
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-wheel.yml/runs?head_sha=$GITHUB_SHA&branch=main&per_page=100")"
+            run_id="$(jq -r --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .conclusion == "success")] | sort_by(.created_at) | last | .id // empty' <<< "$runs")"
+            if [[ -n "$run_id" ]]; then
+              echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+              echo "Using successful build run $run_id for commit $GITHUB_SHA"
+              exit 0
+            fi
+
+            active_runs="$(jq -r --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .status != "completed")] | length' <<< "$runs")"
+            if (( active_runs > 0 )); then
+              echo "Build for $GITHUB_SHA is still running; waiting..."
+              sleep 20
+              continue
+            fi
+
+            completed_runs="$(jq -r --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .status == "completed")] | length' <<< "$runs")"
+            if (( completed_runs > 0 )); then
+              echo "No successful main build exists for commit $GITHUB_SHA" >&2
+              exit 1
+            fi
+
+            echo "No main build found yet for $GITHUB_SHA; waiting..."
+            sleep 20
+          done
+          echo "Timed out waiting for a successful main build for $GITHUB_SHA" >&2
+          exit 1
+      - name: Download verified wheel
+        uses: actions/download-artifact@v7
+        with:
+          name: aodev-wheel-verified
+          path: dist
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.build.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Publish verified wheel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.whl --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
