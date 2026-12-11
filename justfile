@@ -23,6 +23,10 @@ docs-memory-check:
 py-build: docs-memory
     uv build
 
+# Build and validate the single end-user release wheel.
+release-wheel:
+    uv run aodev-devtools release-wheel
+
 up *args:
     uv run aodev-devtools up {{args}}
 

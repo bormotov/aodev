@@ -168,6 +168,54 @@ def test_serve_rejects_missing_web_directory(tmp_path):
     assert "web directory" in result.stderr
 
 
+def test_packaged_web_directory_requires_index(tmp_path, monkeypatch):
+    package = tmp_path / "aodev_server"
+    package.mkdir()
+    monkeypatch.setattr(cli, "__file__", str(package / "cli.py"))
+    assert cli.packaged_web_directory() is None
+    web = package / "web"
+    web.mkdir()
+    (web / "index.html").write_text("<html></html>")
+    assert cli.packaged_web_directory() == web
+
+
+def test_packaged_web_default_is_not_persisted(tmp_path, monkeypatch):
+    class Server:
+        started = False
+
+        async def serve(self):
+            self.started = True
+            return None
+
+    packaged = tmp_path / "package-web"
+    packaged.mkdir()
+    (packaged / "index.html").write_text("<html></html>")
+    captured = []
+    monkeypatch.setattr(cli, "packaged_web_directory", lambda: packaged)
+
+    def create_app(**kwargs):
+        captured.append(kwargs["settings"])
+        return object()
+
+    monkeypatch.setattr(cli, "create_app", create_app)
+    monkeypatch.setattr(cli.uvicorn, "Server", lambda config: Server())
+    data_dir = tmp_path / "data"
+    result = runner.invoke(
+        cli.app,
+        ["serve", "--data-dir", str(data_dir), "--no-auth", "--log-file", str(tmp_path / "log")],
+    )
+    assert result.exit_code == 0, result.output
+    assert captured[0].web_dir == str(packaged)
+    assert "web_dir" not in (data_dir / "aodev.toml").read_text(encoding="utf-8")
+
+
+def test_explicit_web_directory_keeps_precedence(tmp_path):
+    explicit = tmp_path / "ui"
+    explicit.mkdir()
+    settings = cli.load_server_settings_from_toml({}, web_dir=str(explicit))
+    assert settings.web_dir == str(explicit)
+
+
 def test_serve_opens_browser_after_startup(tmp_path, monkeypatch):
     opened = []
 

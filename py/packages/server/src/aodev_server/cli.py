@@ -1218,6 +1218,12 @@ def check(
     raise typer.Exit(0)
 
 
+def packaged_web_directory() -> Path | None:
+    """Return the installed UI directory when its index is present."""
+    directory = Path(__file__).resolve().parent / "web"
+    return directory if (directory / "index.html").is_file() else None
+
+
 @app.command()
 def serve(
     host: Annotated[
@@ -1284,7 +1290,7 @@ def serve(
         )
         startup["documentation"] = None if conformance else load_built_in_documentation()
         startup["loaded"] = load_backends_from_data(configuration.values)
-        startup["settings"] = load_server_settings_from_toml(
+        settings = load_server_settings_from_toml(
             configuration.values,
             host=host,
             port=port,
@@ -1293,6 +1299,11 @@ def serve(
             db_path=db_path,
             web_dir=web_dir,
         )
+        if settings.web_dir is None:
+            packaged_web = packaged_web_directory()
+            if packaged_web is not None:
+                settings = dataclasses.replace(settings, web_dir=str(packaged_web))
+        startup["settings"] = settings
         validate_bind_address(
             startup["settings"].host,
             startup["settings"].port,

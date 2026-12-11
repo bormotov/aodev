@@ -289,7 +289,7 @@ When started in conformance mode, the server SHALL use a temporary database, ref
 - **AND** when it is `/slow` the turn stays running until cancelled
 
 ### Requirement: Optional static web hosting
-The server SHALL accept `--web-dir` and `[server] web_dir` for an optional directory of built static UI files. When configured, it SHALL serve the UI at `/` and assets outside `/v1`. CLI configuration SHALL override environment and file configuration.
+The server SHALL accept `--web-dir` and `[server] web_dir` for an optional directory of built static UI files. When an effective directory is available, it SHALL serve the UI at `/` and assets outside `/v1`. CLI configuration SHALL override environment and file configuration. In the absence of an explicit setting, the regular server command SHALL use the WebUI bundled in the installed package when present.
 
 #### Scenario: Serve an installed build
 - **WHEN** a valid web directory is configured
@@ -297,8 +297,17 @@ The server SHALL accept `--web-dir` and `[server] web_dir` for an optional direc
 - **AND** `/v1` continues to route to the API
 
 #### Scenario: Hosting is disabled
-- **WHEN** no web directory is configured
+- **WHEN** no web directory is configured and the server has no packaged WebUI available
 - **THEN** the server does not serve a UI and unmatched routes follow the routing error requirements
+
+#### Scenario: Use the packaged WebUI by default
+- **WHEN** a user runs `aodev serve` from the installed wheel without setting a web directory
+- **THEN** the server serves the packaged WebUI regardless of the working directory
+- **AND** the packaged path is not written to the user's managed configuration as an explicit setting
+
+#### Scenario: Override the packaged WebUI
+- **WHEN** the installed package contains a WebUI and the user explicitly configures a web directory
+- **THEN** the server uses the explicit directory with the existing configuration precedence and validation
 
 ### Requirement: Static hosting is confined and protected
 Static files SHALL be publicly retrievable even when API bearer authentication is enabled, SHALL be confined to the configured directory, and SHALL carry a restrictive Content-Security-Policy that supports the UI and configured API connections without inline scripts or remote images. API authentication SHALL remain unchanged.

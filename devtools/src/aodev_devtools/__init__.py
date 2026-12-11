@@ -582,6 +582,10 @@ def main(argv: list[str] | None = None) -> int:
     version_archive_parser.add_argument("--rationale", required=True)
     version_archive_parser.set_defaults(func=cmd_version_archive)
 
+    release_parser = sub.add_parser("release-wheel", help="Build the single release wheel")
+    release_parser.add_argument("--output", type=pathlib.Path)
+    release_parser.set_defaults(func=cmd_release_wheel)
+
     for command in ("up", "dev"):
         launcher = sub.add_parser(command, help=f"Launch the application ({command})")
         launcher.add_argument("--no-open", action="store_true")
@@ -608,6 +612,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 1
     return args.func(args)
+
+
+def cmd_release_wheel(args: argparse.Namespace) -> int:
+    from aodev_devtools.release_wheel import build
+
+    output = args.output or ROOT / "dist"
+    print(build(output))
+    return 0
 
 
 if __name__ == "__main__":

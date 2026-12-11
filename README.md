@@ -43,6 +43,38 @@ curl -i http://127.0.0.1:8000/v1/info
 tail -f logs/aodev.log
 ```
 
+## Install a release wheel
+
+Download the `aodev-<version>-py3-none-any.whl` asset from a GitHub Release.
+Install it into an isolated Python 3.12+ environment with either pip or uv:
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install ./aodev-<version>-py3-none-any.whl
+aodev serve
+```
+
+Or use uv:
+
+```sh
+uv venv
+uv pip install --python .venv/bin/python ./aodev-<version>-py3-none-any.whl
+.venv/bin/aodev serve
+```
+
+The installed server serves its bundled WebUI by default. On Apple Silicon,
+the normal install resolves `llama-cpp-python` from available package wheels.
+For the project's prebuilt Metal wheels or a local Metal build, follow
+[the Apple Silicon installation guide](docs/llamacpp-install.md). Its package
+index is `https://wheels.aodev.dev/simple`; with pip, pass it as
+`--extra-index-url https://wheels.aodev.dev/simple`. To add Apple
+Foundation Models support, install the `apple-fm` extra:
+
+```sh
+python -m pip install './aodev-<version>-py3-none-any.whl[apple-fm]'
+```
+
 Repeat the failing action and record the shortest sequence that triggers it,
 along with the expected and actual results.
 

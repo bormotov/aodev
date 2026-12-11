@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "add-python-wheel-release",
+  "from": "0.1.1",
+  "to": "0.2.0",
+  "level": "minor",
+  "rationale": "Adds a supported downloadable Python wheel and verified GitHub Release distribution without breaking existing interfaces.",
+  "archived_at": "2026-12-11T09:23:48.571633Z"
+}
