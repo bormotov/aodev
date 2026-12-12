@@ -222,10 +222,52 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
 
   await composer.fill("//slow");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+  const stop = page.getByRole("button", { name: "Stop" });
+  await expect(stop).toBeVisible();
+  await expect(stop.locator("svg.lucide-square")).toBeVisible();
+  for (const appearance of [
+    { width: 375, height: 800, colorScheme: "light" as const },
+    { width: 1280, height: 800, colorScheme: "dark" as const },
+  ]) {
+    await page.setViewportSize({
+      width: appearance.width,
+      height: appearance.height,
+    });
+    await page.emulateMedia({ colorScheme: appearance.colorScheme });
+    const geometry = await stop.evaluate((button) => {
+      const buttonRect = button.getBoundingClientRect();
+      const textarea = button
+        .closest(".composer-input")
+        ?.querySelector("textarea");
+      if (!textarea) throw new Error("Composer textarea not found");
+      const textareaRect = textarea.getBoundingClientRect();
+      const danger = getComputedStyle(document.documentElement)
+        .getPropertyValue("--danger")
+        .trim();
+      const colorProbe = document.createElement("span");
+      colorProbe.style.color = danger;
+      document.documentElement.append(colorProbe);
+      const dangerColor = getComputedStyle(colorProbe).color;
+      colorProbe.remove();
+      return {
+        buttonHeight: buttonRect.height,
+        textareaHeight: textareaRect.height,
+        fitsViewport: buttonRect.right <= window.innerWidth,
+        buttonColor: getComputedStyle(button).color,
+        dangerColor,
+      };
+    });
+    expect(
+      Math.abs(geometry.buttonHeight - geometry.textareaHeight),
+    ).toBeLessThanOrEqual(2);
+    expect(geometry.fitsViewport).toBe(true);
+    expect(geometry.buttonColor).toBe(geometry.dangerColor);
+  }
   await page.reload();
-  await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
-  await page.getByRole("button", { name: "Stop" }).click();
+  const reloadedStop = page.getByRole("button", { name: "Stop" });
+  await expect(reloadedStop).toBeVisible();
+  await expect(reloadedStop.locator("svg.lucide-square")).toBeVisible();
+  await reloadedStop.click();
   await expect(
     page.getByRole("paragraph").filter({ hasText: "Turn cancelled." }),
   ).toBeVisible();

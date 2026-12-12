@@ -142,6 +142,20 @@ const templateReview = {
   argument_hint: "[file]",
 };
 
+it("keeps the accessible send icon visible for empty and nonempty drafts", async () => {
+  const user = userEvent.setup();
+  renderChat();
+
+  const send = screen.getByRole("button", { name: "Send" });
+  const composer = screen.getByRole("textbox", { name: "Message" });
+  expect(send.querySelector("svg")).not.toBeNull();
+  expect(send).toBeDisabled();
+
+  await user.type(composer, "hello");
+  expect(send.querySelector("svg")).not.toBeNull();
+  expect(send).toBeEnabled();
+});
+
 it("loads and filters paginated session commands with keyboard completion", async () => {
   const get = mocks.get.getMockImplementation();
   mocks.get.mockImplementation((path, options) => {

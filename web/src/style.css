@@ -1680,8 +1680,9 @@ details[open] > .transcript-disclosure .transcript-chevron {
   display: inline-grid;
   place-items: center;
 }
-.composer-action-text {
-  padding: 0 0.85rem;
+.composer-action-danger {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 .skip-link {
   position: absolute;

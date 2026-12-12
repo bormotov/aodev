@@ -9,6 +9,7 @@ import {
   FileText,
   Lightbulb,
   PanelRight,
+  Square,
   Wrench,
 } from "lucide-react";
 import {
@@ -1850,10 +1851,11 @@ export function Chat({
             {turnId ? (
               <button
                 type="button"
-                className="composer-action composer-action-text"
+                className="composer-action composer-action-icon composer-action-danger"
                 onClick={stop}
+                aria-label={ui.stop}
               >
-                {ui.stop}
+                <Square size={14} fill="currentColor" aria-hidden="true" />
               </button>
             ) : (
               <button
@@ -1863,9 +1865,7 @@ export function Chat({
                 disabled={!input.trim() || sending}
                 aria-label={ui.send}
               >
-                {input.trim() ? (
-                  <ArrowUp size={16} strokeWidth={1.5} aria-hidden="true" />
-                ) : null}
+                <ArrowUp size={16} strokeWidth={1.5} aria-hidden="true" />
               </button>
             )}
           </div>

@@ -551,7 +551,9 @@ Enter SHALL submit nonempty composer text, Shift+Enter SHALL insert a newline, a
 - **WHEN** the conversation composer is empty
 - **THEN** the textarea occupies one line plus padding and has an accessible name
 - **AND** it grows to about eight lines as the user types, then scrolls internally
-- **AND** an accessible Send icon sits inside the control and is replaced by Stop during an active turn
+- **AND** an accessible Send icon remains visible inside the control whether or not there is a draft
+- **AND** during an active turn, the Send icon is replaced by an accessible square Stop icon
+- **AND** the Stop icon uses the same red danger color treatment as Cancel actions in settings forms
 
 #### Scenario: Reset height after sending pasted text
 - **WHEN** a user pastes and submits multi-line text and the server accepts the message or command

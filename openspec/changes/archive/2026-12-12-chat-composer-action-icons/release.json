@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "chat-composer-action-icons",
+  "from": "0.4.0",
+  "to": "0.4.1",
+  "level": "patch",
+  "rationale": "Visual fix to existing chat composer controls; no new capability or contract break.",
+  "archived_at": "2026-12-12T00:14:25.075885Z"
+}
