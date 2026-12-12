@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/session_deletion_preview.json",
+  "title": "SessionDeletionPreview",
+  "type": "object",
+  "required": [
+    "session_count",
+    "confirmation"
+  ],
+  "properties": {
+    "session_count": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Number of sessions that would be deleted, including the requested session."
+    },
+    "confirmation": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Opaque confirmation bound to the exact membership of the subtree."
+    }
+  },
+  "additionalProperties": false
+}

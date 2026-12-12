@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sqlite3
@@ -52,6 +53,7 @@ from aodev_core.domain import (
     Project,
     Session,
     SessionCompaction,
+    SessionLineage,
     SessionSummary,
     Skill,
     SkillFile,
@@ -75,6 +77,7 @@ from aodev_core.errors import (
     ProjectInUse,
     ProjectNameConflict,
     ProjectNotFound,
+    SessionBranchError,
     SessionBusy,
     SessionConflict,
     SessionNotFound,
@@ -115,6 +118,7 @@ from aodev_core.user_input import (
     UserInputRequest,
     UserInputResolutionRecord,
     UserQuestion,
+    parse_user_input_submission,
     render_user_input_answer,
     render_user_input_declined,
 )
@@ -138,7 +142,8 @@ COMPLETION_DIAGNOSTIC_SCHEMA_VERSION = 24
 KANBAN_SCHEMA_VERSION = 25
 SESSION_PANEL_SCHEMA_VERSION = 26
 OPENSPEC_SCHEMA_VERSION = 27
-SCHEMA_VERSION = OPENSPEC_SCHEMA_VERSION
+BRANCH_SCHEMA_VERSION = 28
+SCHEMA_VERSION = BRANCH_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT id, column_id, title, description, taker_kind, taker_id
@@ -153,19 +158,24 @@ _COMMAND_PROVENANCE = """
        AND invocation.user_message_id = messages.id) AS command_json
 """
 _SESSION_FEED = """
-    SELECT sequence, recorded_at, plan_id, status AS plan_status,
+    SELECT e.sequence, e.recorded_at, e.plan_id, e.status AS plan_status,
            NULL AS invocation_id, NULL AS type, NULL AS board_project_id,
-           NULL AS openspec_project_id
-    FROM change_plan_events WHERE session_id = ? AND reviewer_id = ?
+           NULL AS openspec_project_id, e.session_id AS origin_session_id
+    FROM command_ancestry AS ancestry JOIN change_plan_events AS e ON e.session_id = ancestry.id
+    WHERE reviewer_id = ? AND (ancestry.events IS NULL OR e.sequence <= ancestry.events)
     UNION ALL
-    SELECT sequence, recorded_at, NULL, NULL, invocation_id, type, NULL, NULL
-    FROM command_session_events WHERE session_id = ?
+    SELECT e.sequence, e.recorded_at, NULL, NULL, e.invocation_id, e.type, NULL, NULL, e.session_id
+    FROM command_ancestry AS ancestry
+    JOIN command_session_events AS e ON e.session_id = ancestry.id
+    WHERE ancestry.events IS NULL OR e.sequence <= ancestry.events
     UNION ALL
-    SELECT event.sequence, event.recorded_at, NULL, NULL, NULL, NULL, event.project_id, NULL
+    SELECT event.sequence, event.recorded_at, NULL, NULL, NULL, NULL,
+           event.project_id, NULL, session.id
     FROM project_board_events AS event
     JOIN sessions AS session ON session.id = ? AND session.project_id = event.project_id
     UNION ALL
-    SELECT event.sequence, event.recorded_at, NULL, NULL, NULL, NULL, NULL, event.project_id
+    SELECT event.sequence, event.recorded_at, NULL, NULL, NULL, NULL,
+           NULL, event.project_id, session.id
     FROM project_openspec_events AS event
     JOIN sessions AS session ON session.id = ? AND session.project_id = event.project_id
 """
@@ -700,7 +710,73 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             ON project_openspec_events(project_id, sequence);
         """,
     ),
+    (
+        BRANCH_SCHEMA_VERSION,
+        """
+        CREATE TABLE session_lineage (
+            session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+            parent_session_id TEXT NOT NULL REFERENCES sessions(id),
+            kind TEXT NOT NULL,
+            message_position INTEGER NOT NULL CHECK (message_position >= 0),
+            event_position INTEGER NOT NULL CHECK (event_position >= 0),
+            invocation_position INTEGER NOT NULL CHECK (invocation_position >= 0),
+            result_position INTEGER NOT NULL CHECK (result_position >= 0)
+        );
+        CREATE INDEX session_lineage_parent ON session_lineage(parent_session_id);
+        CREATE TABLE session_branch_receipts (
+            source_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            actor_kind TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            payload_hash TEXT NOT NULL,
+            branch_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+            PRIMARY KEY (source_id, actor_kind, actor_id, operation_id)
+        );
+        CREATE TABLE session_branch_dispatch (
+            turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE
+        );
+        """,
+    ),
 )
+
+# Child rows use composed sequence positions, so the same cursor works across
+# every ancestor cut and the local suffix.
+_BRANCH_HISTORY = """
+    WITH RECURSIVE ancestry(id, ceiling) AS (
+        SELECT ?, NULL
+        UNION ALL
+        SELECT edge.parent_session_id, MIN(COALESCE(ancestry.ceiling, edge.message_position),
+                                           edge.message_position)
+        FROM ancestry JOIN session_lineage AS edge ON edge.session_id = ancestry.id
+    ),
+    visible_messages AS (
+        SELECT m.* FROM ancestry JOIN messages AS m ON m.session_id = ancestry.id
+        WHERE ancestry.ceiling IS NULL OR m.seq <= ancestry.ceiling
+    )
+"""
+
+
+_BRANCH_COMMAND_HISTORY = """
+    WITH RECURSIVE command_ancestry(id, events, invocations, results) AS (
+        SELECT ?, NULL, NULL, NULL
+        UNION ALL
+        SELECT edge.parent_session_id,
+               MIN(COALESCE(parent.events, edge.event_position), edge.event_position),
+               MIN(COALESCE(parent.invocations, edge.invocation_position),
+                   edge.invocation_position),
+               MIN(COALESCE(parent.results, edge.result_position), edge.result_position)
+        FROM command_ancestry AS parent
+        JOIN session_lineage AS edge ON edge.session_id = parent.id
+    )
+"""
+
+
+def _message_history() -> str:
+    if SCHEMA_VERSION < BRANCH_SCHEMA_VERSION:
+        return "WITH visible_messages AS (SELECT * FROM messages WHERE session_id = ?) "
+    return _BRANCH_HISTORY
+
 
 _SKILL_SELECT = """
     SELECT s.id, s.name, s.description, s.body, s.project_label,
@@ -2704,11 +2780,11 @@ class SqliteSessionStore:
             agent = await self._resolve_agent(conn, agent_id)
             command = await self._command_provenance_column(conn)
             cursor = await conn.execute(
-                f"""
+                _message_history()
+                + f"""
                 SELECT id, seq, role, content_json, generation_json, tool_calls,
                        tool_call_id, created_at, author_json, {command}
-                FROM messages
-                WHERE session_id = ?
+                FROM visible_messages AS messages
                 ORDER BY seq
                 """,
                 (session_id,),
@@ -2732,7 +2808,16 @@ class SqliteSessionStore:
                 if panel_columns
                 else SessionPanel()
             )
+            edge = None
+            if SCHEMA_VERSION >= BRANCH_SCHEMA_VERSION:
+                link = await conn.execute(
+                    "SELECT parent_session_id, kind, message_position FROM session_lineage "
+                    "WHERE session_id = ?",
+                    (session_id,),
+                )
+                edge = await link.fetchone()
             return Session(
+                lineage=SessionLineage(*edge) if edge is not None else None,
                 id=row["id"],
                 agent=agent,
                 agent_id=agent_id,
@@ -2744,6 +2829,294 @@ class SqliteSessionStore:
                 compaction=compaction,
                 panel=panel,
             )
+
+    @staticmethod
+    async def _history_position(conn: aiosqlite.Connection, session_id: str) -> int:
+        if SCHEMA_VERSION < BRANCH_SCHEMA_VERSION:
+            row = await (
+                await conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) FROM messages WHERE session_id = ?", (session_id,)
+                )
+            ).fetchone()
+            return int(row[0])
+        row = await (
+            await conn.execute(
+                """
+            SELECT COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = ?),
+                (SELECT message_position FROM session_lineage WHERE session_id = ?), 0)
+            """,
+                (session_id, session_id),
+            )
+        ).fetchone()
+        return int(row[0])
+
+    async def _branch_source(self, conn: aiosqlite.Connection, source_id: str):
+        source = await (
+            await conn.execute(
+                """
+            SELECT s.*, t.id AS active_id, t.backend_id AS active_backend,
+                   c.request_id AS pending_id
+            FROM sessions AS s
+            LEFT JOIN turns AS t ON t.session_id = s.id AND t.status = 'running'
+            LEFT JOIN user_input_checkpoints AS c ON c.turn_id = t.id AND c.phase = 'pending'
+            WHERE s.id = ?
+            """,
+                (source_id,),
+            )
+        ).fetchone()
+        if source is None:
+            raise SessionNotFound(source_id)
+        position = await self._history_position(conn, source_id)
+        event = await (
+            await conn.execute(
+                """
+            SELECT MAX(COALESCE((SELECT MAX(sequence) FROM command_session_events
+                                  WHERE session_id = ?), 0),
+                       COALESCE((SELECT MAX(sequence) FROM change_plan_events
+                                  WHERE session_id = ?), 0),
+                       COALESCE((SELECT MAX(sequence) FROM command_invocations
+                                  WHERE session_id = ?), 0)),
+                   (SELECT MAX(sequence) FROM command_events WHERE session_id = ?)
+            """,
+                (source_id, source_id, source_id, source_id),
+            )
+        ).fetchone()
+        boundary = self._branch_hash(
+            (
+                source_id,
+                position,
+                tuple(event),
+                source["active_id"],
+                source["pending_id"],
+                source["compaction_boundary_id"],
+                source["updated_at"],
+            )
+        )
+        return source, position, boundary
+
+    @staticmethod
+    def _branch_hash(value: object) -> str:
+        return hashlib.sha256(
+            json.dumps(value, sort_keys=True, ensure_ascii=True).encode("ascii")
+        ).hexdigest()
+
+    async def branch_boundary(self, source_id: str) -> str:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            _, _, boundary = await self._branch_source(conn, source_id)
+            return boundary
+
+    async def admit_branch(
+        self,
+        source_id: str,
+        actor: Author,
+        payload: Mapping[str, Any],
+        *,
+        workspace_id: str | None,
+        backend_ids: frozenset[str],
+    ) -> Turn:
+        operation_id = payload["operation_id"]
+        payload_hash = self._branch_hash(dict(payload))
+        actor_scope = (source_id, actor.kind, actor.id, operation_id)
+        async with self._agent_transaction() as conn:
+            source, position, boundary = await self._branch_source(conn, source_id)
+            if source["project_id"] is not None:
+                if workspace_id is None:
+                    raise SessionNotFound(source_id)
+                await self._require_project(conn, source["project_id"], workspace_id=workspace_id)
+            receipt = await (
+                await conn.execute(
+                    """
+                SELECT turn_id, payload_hash FROM session_branch_receipts
+                WHERE source_id = ? AND actor_kind = ? AND actor_id = ? AND operation_id = ?
+                """,
+                    actor_scope,
+                )
+            ).fetchone()
+            if receipt is not None:
+                if receipt["payload_hash"] != payload_hash:
+                    raise SessionBranchError("session_branch_operation_conflict", 409)
+                row = await (
+                    await conn.execute(
+                        "SELECT * FROM turns WHERE id = ?",
+                        (receipt["turn_id"],),
+                    )
+                ).fetchone()
+                return self._row_to_turn(row)
+
+            checkpoint = None
+            if payload["kind"] == "answer":
+                row = await (
+                    await conn.execute(
+                        f"SELECT {_USER_INPUT_COLUMNS} FROM user_input_checkpoints "
+                        "WHERE session_id = ? AND turn_id = ? AND request_id = ?",
+                        (source_id, payload["turn_id"], payload["request_id"]),
+                    )
+                ).fetchone()
+                if row is not None:
+                    checkpoint = _row_to_user_input(row)
+                    if actor != checkpoint.actor:
+                        raise SessionBranchError("user_input_not_found", 404)
+                else:
+                    resolution = await (
+                        await conn.execute(
+                            """
+                            SELECT actor_kind, actor_id FROM user_input_resolutions
+                            WHERE session_id = ? AND turn_id = ? AND request_id = ?
+                            """,
+                            (source_id, payload["turn_id"], payload["request_id"]),
+                        )
+                    ).fetchone()
+                    if resolution is None or (resolution[0], resolution[1]) != (
+                        actor.kind,
+                        actor.id,
+                    ):
+                        raise SessionBranchError("user_input_not_found", 404)
+                    raise SessionBranchError("session_branch_stale", 409)
+            elif source["active_id"] is not None:
+                raise SessionBranchError("session_busy", 409)
+            if payload["expected_boundary"] != boundary:
+                raise SessionBranchError("session_branch_stale", 409)
+            if await self._compaction_reserved(conn, source_id):
+                raise SessionBranchError("session_busy", 409)
+            if payload["kind"] == "answer" and (
+                checkpoint is None
+                or checkpoint.phase is not UserInputPhase.pending
+                or checkpoint.turn_id != source["active_id"]
+                or checkpoint.history_position != position
+            ):
+                raise SessionBranchError("session_branch_stale", 409)
+
+            agent_id = source["agent_ref"]
+            agent = await self._resolve_agent(conn, agent_id)
+            if agent is None:
+                raise SessionBranchError("agent_not_found", 404)
+            backend_id = source["active_backend"] if checkpoint else agent.backend_id
+            if backend_id not in backend_ids:
+                raise SessionBranchError("backend_not_found", 404)
+            session = await self._insert_session(
+                conn, agent_id, source["title"], source["project_id"]
+            )
+            await conn.execute(
+                """
+                INSERT INTO session_lineage VALUES (?, ?, 'branch', ?,
+                    (SELECT value FROM session_event_sequence),
+                    (SELECT COALESCE(MAX(sequence), 0) FROM command_invocations),
+                    (SELECT COALESCE(MAX(sequence), 0) FROM command_events))
+                """,
+                (session.id, source_id, position),
+            )
+            await conn.execute(
+                """
+                UPDATE sessions SET compaction_summary = ?, compaction_boundary_id = ?,
+                    compaction_created_at = ?, memory_save_seq = ? WHERE id = ?
+                """,
+                (
+                    source["compaction_summary"],
+                    source["compaction_boundary_id"],
+                    source["compaction_created_at"],
+                    position,
+                    session.id,
+                ),
+            )
+            message_id = self._ids.new_id()
+            turn = Turn(
+                self._ids.new_id(),
+                session.id,
+                "running",
+                backend_id=backend_id,
+                input_message_id=message_id if checkpoint is None else None,
+                started_at=session.created_at,
+            )
+            await self._insert_turn(conn, turn)
+            if checkpoint is None:
+                message = UserMessage(
+                    id=message_id, content=(TextPart(payload["text"]),), author=actor
+                )
+                await conn.execute("INSERT INTO session_branch_dispatch VALUES (?)", (turn.id,))
+            else:
+                message = await self._copy_branch_answer(
+                    conn, checkpoint, turn, message_id, payload["answer"]
+                )
+            await self._append_messages(conn, session.id, [message], position)
+            await conn.execute(
+                "INSERT INTO session_branch_receipts VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (*actor_scope, payload_hash, session.id, turn.id),
+            )
+            return turn
+
+    async def _copy_branch_answer(
+        self,
+        conn: aiosqlite.Connection,
+        source: UserInputCheckpoint,
+        turn: Turn,
+        message_id: str,
+        payload: dict[str, Any],
+    ) -> ToolMessage:
+        answer = parse_user_input_submission(
+            source.request, {"request_id": source.request_id, "answers": payload["answers"]}
+        )
+        request = replace(source.request, id=self._ids.new_id())
+        answer = replace(answer, request_id=request.id)
+        now = self._clock.now().isoformat()
+        continuation = source.continuation
+        await conn.execute(
+            f"INSERT INTO user_input_checkpoints ({_USER_INPUT_COLUMNS}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                turn.id,
+                turn.session_id,
+                request.id,
+                source.call_id,
+                UserInputPhase.ready.value,
+                _request_to_json(request),
+                _answer_to_json(answer),
+                source.actor.kind,
+                source.actor.id,
+                source.history_position,
+                json.dumps(continuation) if continuation is not None else None,
+                now,
+                now,
+            ),
+        )
+        await conn.execute(
+            "INSERT INTO user_input_resolutions "
+            "(session_id, request_id, turn_id, actor_kind, actor_id, outcome, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                turn.session_id,
+                request.id,
+                turn.id,
+                source.actor.kind,
+                source.actor.id,
+                UserInputOutcome.answered.value,
+                now,
+            ),
+        )
+        return ToolMessage(
+            id=message_id,
+            content=(TextPart(render_user_input_answer(request, answer)),),
+            tool_call_id=source.call_id,
+            author=builtin_tool_author("ask_user"),
+        )
+
+    async def branch_dispatches(self) -> tuple[Turn, ...]:
+        async with self._connect() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT t.* FROM session_branch_dispatch AS d "
+                    "JOIN turns AS t ON t.id = d.turn_id "
+                    "WHERE t.status = 'running' ORDER BY t.started_at, t.id"
+                )
+            ).fetchall()
+            return tuple(self._row_to_turn(row) for row in rows)
+
+    async def claim_branch_dispatch(self, turn_id: str) -> bool:
+        async with self._agent_transaction() as conn:
+            result = await conn.execute(
+                "DELETE FROM session_branch_dispatch WHERE turn_id = ?", (turn_id,)
+            )
+            return result.rowcount == 1
 
     async def _resolve_agent(self, conn: aiosqlite.Connection, agent_id: str) -> AgentConfig | None:
         try:
@@ -2815,12 +3188,7 @@ class SqliteSessionStore:
         messages: Sequence[Message],
         expected_count: int | None,
     ) -> Sequence[Message]:
-        cursor = await conn.execute(
-            "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?",
-            (session_id,),
-        )
-        row = await cursor.fetchone()
-        current_count = int(row["n"]) if row is not None else 0
+        current_count = await self._history_position(conn, session_id)
         if expected_count is not None and current_count != expected_count:
             raise SessionConflict(session_id, expected_count, current_count)
         # Verify the session exists.
@@ -2830,12 +3198,7 @@ class SqliteSessionStore:
         if await self._compaction_reserved(conn, session_id):
             raise SessionConflict(session_id, current_count, current_count)
         now = self._clock.now().isoformat()
-        cursor = await conn.execute(
-            "SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE session_id = ?",
-            (session_id,),
-        )
-        row = await cursor.fetchone()
-        next_seq = int(row["m"]) if row is not None else 0
+        next_seq = current_count
         stored: list[Message] = []
         for index, message in enumerate(messages, start=1):
             if isinstance(message, SystemMessage):
@@ -2952,10 +3315,10 @@ class SqliteSessionStore:
                 raise SessionNotFound(session_id)
             params: list = [session_id]
             command = await self._command_provenance_column(conn)
-            sql = (
+            sql = _message_history() + (
                 "SELECT id, seq, role, content_json, generation_json, tool_calls, "
                 f"tool_call_id, created_at, author_json, {command} "
-                "FROM messages WHERE session_id = ?"
+                "FROM visible_messages AS messages WHERE 1 = 1"
             )
             if visible_only:
                 sql += """
@@ -3164,23 +3527,41 @@ class SqliteSessionStore:
             if await check.fetchone() is None:
                 raise SessionNotFound(session_id)
             result = await conn.execute(
-                """
-                SELECT * FROM command_invocations
-                WHERE session_id = ? AND sequence > ? ORDER BY sequence LIMIT ?
+                _BRANCH_COMMAND_HISTORY
+                + """
+                SELECT i.*, ancestry.events AS inherited_through,
+                       (SELECT MAX(e.sequence) FROM command_session_events e
+                        WHERE e.invocation_id = i.id AND e.type != 'command.invoked') AS completed
+                FROM command_ancestry AS ancestry
+                JOIN command_invocations AS i ON i.session_id = ancestry.id
+                WHERE i.sequence > ?
+                  AND (ancestry.invocations IS NULL OR i.sequence <= ancestry.invocations)
+                ORDER BY i.sequence LIMIT ?
                 """,
                 (session_id, int(cursor) if cursor is not None else 0, limit + 1),
             )
             rows = await result.fetchall()
+            items = []
+            for row in rows[:limit]:
+                invocation = self._command_invocation(row)
+                if (
+                    row["inherited_through"] is not None
+                    and row["completed"] is not None
+                    and row["completed"] > row["inherited_through"]
+                ):
+                    invocation = replace(invocation, result=None, status="running")
+                items.append(invocation)
             return Page(
-                tuple(map(self._command_invocation, rows[:limit])),
+                tuple(items),
                 str(rows[limit - 1]["sequence"]) if len(rows) > limit else None,
             )
 
     async def latest_session_feed_event(self, session_id: str, reviewer_id: str) -> int:
         async with self._connect() as conn:
             result = await conn.execute(
-                f"SELECT COALESCE(MAX(sequence), 0) FROM ({_SESSION_FEED})",
-                (session_id, reviewer_id, session_id, session_id, session_id),
+                _BRANCH_COMMAND_HISTORY
+                + f"SELECT COALESCE(MAX(sequence), 0) FROM ({_SESSION_FEED})",
+                (session_id, reviewer_id, session_id, session_id),
             )
             return int((await result.fetchone())[0])
 
@@ -3197,16 +3578,18 @@ class SqliteSessionStore:
             raise ValueError("invalid session event position or limit")
         async with self._connect() as conn:
             await conn.execute("BEGIN")
-            scope = (session_id, reviewer_id, session_id, session_id, session_id)
+            scope = (session_id, reviewer_id, session_id, session_id)
             if retained_since is not None:
                 anchor = await conn.execute(
-                    f"SELECT 1 FROM ({_SESSION_FEED}) WHERE sequence = ? AND recorded_at >= ?",
+                    _BRANCH_COMMAND_HISTORY
+                    + f"SELECT 1 FROM ({_SESSION_FEED}) WHERE sequence = ? AND recorded_at >= ?",
                     (*scope, after, _sortable_timestamp(retained_since.isoformat())),
                 )
                 if await anchor.fetchone() is None:
                     return None
             result = await conn.execute(
-                f"""
+                _BRANCH_COMMAND_HISTORY
+                + f"""
                 SELECT feed.*, plan.turn_id AS plan_turn_id, invocation.*
                 FROM ({_SESSION_FEED}) AS feed
                 LEFT JOIN change_plans AS plan ON plan.id = feed.plan_id
@@ -3222,7 +3605,7 @@ class SqliteSessionStore:
                         ChangePlanEvent(
                             row["sequence"],
                             row["plan_id"],
-                            session_id,
+                            row["origin_session_id"],
                             row["plan_turn_id"],
                             ChangePlanStatus(row["plan_status"]),
                         )
@@ -3274,9 +3657,14 @@ class SqliteSessionStore:
             if await check.fetchone() is None:
                 raise SessionNotFound(session_id)
             result = await conn.execute(
-                """
-                SELECT id, sequence, name, created_at, result_json FROM command_events
-                WHERE session_id = ? AND sequence > ? ORDER BY sequence LIMIT ?
+                _BRANCH_COMMAND_HISTORY
+                + """
+                SELECT e.id, e.sequence, e.session_id, e.name, e.created_at, e.result_json
+                FROM command_ancestry AS ancestry
+                JOIN command_events AS e ON e.session_id = ancestry.id
+                WHERE e.sequence > ?
+                  AND (ancestry.results IS NULL OR e.sequence <= ancestry.results)
+                ORDER BY e.sequence LIMIT ?
                 """,
                 (session_id, int(cursor) if cursor is not None else 0, limit + 1),
             )
@@ -3284,7 +3672,7 @@ class SqliteSessionStore:
         items = tuple(
             CommandEvent(
                 row["id"],
-                session_id,
+                row["session_id"],
                 row["name"],
                 row["created_at"],
                 CommandResult(**json.loads(row["result_json"])),
@@ -3342,14 +3730,10 @@ class SqliteSessionStore:
                     return False
                 if session_row["compaction_boundary_id"] != previous_boundary_id:
                     return False
-                cursor = await conn.execute(
-                    "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?", (session_id,)
-                )
-                row = await cursor.fetchone()
-                if int(row["n"]) != expected_message_count:
+                if (await self._history_position(conn, session_id)) != expected_message_count:
                     return False
                 cursor = await conn.execute(
-                    "SELECT 1 FROM messages WHERE session_id = ? AND id = ?",
+                    _message_history() + "SELECT 1 FROM visible_messages WHERE id = ?",
                     (session_id, boundary_message_id),
                 )
                 if await cursor.fetchone() is None:
@@ -3443,14 +3827,12 @@ class SqliteSessionStore:
                     raise SessionNotFound(session_id)
                 if session_row["compaction_boundary_id"] != reservation["previous_boundary_id"]:
                     return False
-                cursor = await conn.execute(
-                    "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?", (session_id,)
-                )
-                row = await cursor.fetchone()
-                if int(row["n"]) != int(reservation["expected_message_count"]):
+                if (await self._history_position(conn, session_id)) != int(
+                    reservation["expected_message_count"]
+                ):
                     return False
                 cursor = await conn.execute(
-                    "SELECT 1 FROM messages WHERE session_id = ? AND id = ?",
+                    _message_history() + "SELECT 1 FROM visible_messages WHERE id = ?",
                     (session_id, boundary_message_id),
                 )
                 if await cursor.fetchone() is None:
@@ -3600,6 +3982,10 @@ class SqliteSessionStore:
                     turn_id,
                 ),
             )
+            if cursor.rowcount and SCHEMA_VERSION >= BRANCH_SCHEMA_VERSION:
+                await conn.execute(
+                    "DELETE FROM session_branch_dispatch WHERE turn_id = ?", (turn_id,)
+                )
             await conn.commit()
             return cursor.rowcount > 0
 
@@ -3634,12 +4020,7 @@ class SqliteSessionStore:
                 ):
                     await conn.rollback()
                     return False
-                cursor = await conn.execute(
-                    "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?",
-                    (session_id,),
-                )
-                row = await cursor.fetchone()
-                current_count = int(row["n"]) if row is not None else 0
+                current_count = await self._history_position(conn, session_id)
                 if current_count != expected_count:
                     await conn.rollback()
                     raise SessionConflict(session_id, expected_count, current_count)
@@ -3650,12 +4031,7 @@ class SqliteSessionStore:
                 if isinstance(message, SystemMessage):
                     raise ValueError("system messages cannot be stored in sessions")
                 now = self._clock.now().isoformat()
-                cursor = await conn.execute(
-                    "SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE session_id = ?",
-                    (session_id,),
-                )
-                row = await cursor.fetchone()
-                next_seq = int(row["m"]) if row is not None else 0
+                next_seq = current_count
                 await conn.execute(
                     """
                     INSERT INTO messages
@@ -3752,23 +4128,17 @@ class SqliteSessionStore:
                     raise ValueError("user input request is already published for this turn")
                 # The waiting state is exposed only after the corresponding
                 # assistant call is committed at the guarded history position.
-                cursor = await conn.execute(
-                    "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?", (session_id,)
-                )
-                row = await cursor.fetchone()
-                if int(row["n"]) != history_position:
+                if (await self._history_position(conn, session_id)) != history_position:
                     raise ValueError("assistant call is not committed at the guarded position")
                 cursor = await conn.execute(
-                    "SELECT role, tool_calls FROM messages WHERE session_id = ? AND seq = ?",
-                    (session_id, history_position),
+                    _message_history()
+                    + "SELECT tool_calls FROM visible_messages WHERE role = 'assistant' "
+                    "ORDER BY seq DESC LIMIT 1",
+                    (session_id,),
                 )
                 row = await cursor.fetchone()
-                if (
-                    row is None
-                    or row["role"] != "assistant"
-                    or not any(
-                        call.id == call_id for call in _tool_calls_from_json(row["tool_calls"])
-                    )
+                if row is None or not any(
+                    call.id == call_id for call in _tool_calls_from_json(row["tool_calls"])
                 ):
                     raise ValueError("assistant call is not committed at the guarded position")
                 now = self._clock.now().isoformat()
@@ -3906,12 +4276,9 @@ class SqliteSessionStore:
                 turn = await cursor.fetchone()
                 if turn is None or turn["status"] != "running":
                     return None
-                cursor = await conn.execute(
-                    "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?",
-                    (checkpoint.session_id,),
-                )
-                row = await cursor.fetchone()
-                if int(row["n"]) != checkpoint.history_position:
+                if (
+                    await self._history_position(conn, checkpoint.session_id)
+                ) != checkpoint.history_position:
                     return None
                 content = content_for(checkpoint)
                 now = self._clock.now().isoformat()
@@ -4054,11 +4421,7 @@ class SqliteSessionStore:
                 if closing:
                     # Close unresolved calls in the suspended batch so a later
                     # turn receives coherent tool history.
-                    cursor = await conn.execute(
-                        "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?", (session_id,)
-                    )
-                    count_row = await cursor.fetchone()
-                    seq = int(count_row["n"])
+                    seq = await self._history_position(conn, session_id)
                     for offset, message in enumerate(closing, start=1):
                         await conn.execute(
                             """
@@ -4166,6 +4529,7 @@ class SqliteSessionStore:
                     source_kind = ?, source_id = ?
                 WHERE status = 'running'
                   AND id NOT IN (SELECT turn_id FROM user_input_checkpoints)
+                  AND id NOT IN (SELECT turn_id FROM session_branch_dispatch)
                 """,
                 (reason, detail, finished_at, source.kind, source.id),
             )
@@ -4221,9 +4585,17 @@ class SqliteSessionStore:
                     s.title,
                     s.created_at,
                     s.updated_at,
-                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
+                    COALESCE((SELECT MAX(seq) FROM messages m WHERE m.session_id = s.id),
+                             (SELECT edge.message_position FROM session_lineage edge
+                              WHERE edge.session_id = s.id), 0) AS message_count
                 FROM sessions s
             """
+            if SCHEMA_VERSION < BRANCH_SCHEMA_VERSION:
+                query = query.replace(
+                    "(SELECT edge.message_position FROM session_lineage edge\n"
+                    "                              WHERE edge.session_id = s.id)",
+                    "NULL",
+                )
             if conditions:
                 query += " WHERE " + " AND ".join(conditions)
             query += " ORDER BY s.updated_at DESC, s.id DESC LIMIT ?"
@@ -4286,13 +4658,71 @@ class SqliteSessionStore:
                 raise SessionNotFound(session_id)
             await conn.commit()
 
-    async def delete(self, session_id: str) -> None:
-        async with self._connect() as conn:
-            cursor = await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
-            if await cursor.fetchone() is None:
+    async def _deletion_members(self, conn: aiosqlite.Connection, session_id: str):
+        rows = await (
+            await conn.execute(
+                """
+            WITH RECURSIVE subtree(id, depth) AS (
+                SELECT id, 0 FROM sessions WHERE id = ?
+                UNION ALL
+                SELECT edge.session_id, tree.depth + 1
+                FROM subtree AS tree
+                JOIN session_lineage AS edge ON edge.parent_session_id = tree.id
+            )
+            SELECT tree.id, s.project_id,
+                   EXISTS(SELECT 1 FROM turns WHERE session_id = tree.id
+                          AND status = 'running') AS turning,
+                   EXISTS(SELECT 1 FROM compaction_reservations
+                          WHERE session_id = tree.id) AS compacting,
+                   EXISTS(SELECT 1 FROM command_invocations WHERE session_id = tree.id
+                          AND status = 'running') AS commanding
+            FROM subtree AS tree JOIN sessions AS s ON s.id = tree.id
+            ORDER BY tree.depth DESC, tree.id
+            """,
+                (session_id,),
+            )
+        ).fetchall()
+        if not rows:
+            raise SessionNotFound(session_id)
+        return rows
+
+    async def _check_deletion(self, conn, session_id, members, workspace_id) -> None:
+        for project_id in {row["project_id"] for row in members} - {None}:
+            if workspace_id is None:
                 raise SessionNotFound(session_id)
-            await conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-            await conn.commit()
+            await self._require_project(conn, project_id, workspace_id=workspace_id)
+        if any(row["turning"] or row["compacting"] or row["commanding"] for row in members):
+            raise SessionBranchError("session_busy", 409)
+
+    async def preview_deletion(self, session_id: str, workspace_id: str | None) -> tuple[int, str]:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            members = await self._deletion_members(conn, session_id)
+            await self._check_deletion(conn, session_id, members, workspace_id)
+            return len(members), self._branch_hash([row["id"] for row in members])
+
+    async def delete(
+        self,
+        session_id: str,
+        *,
+        confirmation: str | None = None,
+        workspace_id: str | None = None,
+        protect_busy: bool = False,
+    ) -> None:
+        async with self._agent_transaction() as conn:
+            members = await self._deletion_members(conn, session_id)
+            if confirmation is None:
+                if len(members) > 1:
+                    raise SessionBranchError("session_has_descendants", 409)
+                if protect_busy and members[0]["turning"]:
+                    raise SessionBranchError("session_busy", 409)
+            else:
+                await self._check_deletion(conn, session_id, members, workspace_id)
+                if confirmation != self._branch_hash([row["id"] for row in members]):
+                    raise SessionBranchError("session_subtree_changed", 409)
+            await conn.executemany(
+                "DELETE FROM sessions WHERE id = ?", [(row["id"],) for row in members]
+            )
 
     async def resolve_id(self, prefix: str) -> str:
         async with self._connect() as conn:

@@ -44,6 +44,7 @@ class Capability(Enum):
     change_plan_review = "change-plan-review"
     tool_call_labels = "tool-call-labels"
     session_commands = "session-commands"
+    session_branching = "session-branching"
 
 
 class Info(BaseModel):

@@ -763,6 +763,15 @@ class SessionCompaction:
 
 
 @dataclass(frozen=True, slots=True)
+class SessionLineage:
+    """Immediate parent and inclusive inherited message position."""
+
+    parent_session_id: str
+    kind: str
+    message_position: int
+
+
+@dataclass(frozen=True, slots=True)
 class Session:
     """A conversation context and its ordered history.
 
@@ -780,6 +789,7 @@ class Session:
     project_id: str | None = None
     compaction: SessionCompaction | None = None
     panel: SessionPanel = SessionPanel()
+    lineage: SessionLineage | None = None
 
 
 class MemoryMode(StrEnum):

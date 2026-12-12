@@ -84,6 +84,10 @@ export function Sessions({
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [deletionPreview, setDeletionPreview] = useState<{
+    session_count: number;
+    confirmation: string;
+  }>();
   const [deletingId, setDeletingId] = useState("");
   const workspaceId = projectWorkspaceId(connection);
   const projectChoices = useProjects(api, connection);
@@ -124,19 +128,24 @@ export function Sessions({
       setError(ui.renameError);
     }
   }
-  async function remove(id: string) {
+  async function remove(id: string, confirmation?: string) {
     setError("");
     setProblem(undefined);
     try {
       const result = await api.DELETE("/sessions/{session_id}", {
-        params: { path: { session_id: id } },
+        params: {
+          path: { session_id: id },
+          ...(confirmation ? { query: { confirmation } } : {}),
+        },
       });
       if (!result.response.ok)
-        result.response.status === 409
-          ? setError(ui.busyDelete)
-          : result.error
-            ? setProblem(result.error)
-            : setError(ui.deleteError);
+        result.error?.code === "session_subtree_changed"
+          ? setProblem(result.error)
+          : result.response.status === 409
+            ? setError(ui.busyDelete)
+            : result.error
+              ? setProblem(result.error)
+              : setError(ui.deleteError);
       else {
         if (selected === id) onSelect("");
         client.invalidateQueries({ queryKey: ["sessions"] });
@@ -145,7 +154,30 @@ export function Sessions({
       setError(ui.deleteError);
     }
   }
-  function requestDelete(id: string) {
+  async function requestDelete(id: string) {
+    setError("");
+    setProblem(undefined);
+    setDeletionPreview(undefined);
+    if (connection.capabilities.includes("session-branching")) {
+      try {
+        const result = await api.GET(
+          "/sessions/{session_id}/deletion-preview",
+          {
+            params: { path: { session_id: id } },
+          },
+        );
+        if (!result.data) {
+          if (result.response.status === 409) setError(ui.busyDelete);
+          else if (result.error) setProblem(result.error);
+          else setError(ui.deleteError);
+          return;
+        }
+        setDeletionPreview(result.data);
+      } catch {
+        setError(ui.deleteError);
+        return;
+      }
+    }
     setDeletingId(id);
     setConfirmOpen(true);
   }
@@ -340,12 +372,16 @@ export function Sessions({
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={ui.deleteConfirm}
-        description={ui.deleteConversation}
+        description={
+          deletionPreview && deletionPreview.session_count > 1
+            ? ui.deleteSessionTree(deletionPreview.session_count)
+            : ui.deleteConversation
+        }
         cancelLabel={ui.cancel}
         confirmLabel={ui.delete}
         onConfirm={() => {
           if (deletingId) {
-            remove(deletingId);
+            void remove(deletingId, deletionPreview?.confirmation);
             setDeletingId("");
           }
         }}

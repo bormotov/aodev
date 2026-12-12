@@ -46,17 +46,20 @@ export function QuestionFormCard({
   busy = false,
   error = "",
   sourceLabel,
+  branching = false,
 }: {
   request: UserInputRequest;
   drafts: Record<string, QuestionDraft>;
   onDraftChange: (questionId: string, draft: QuestionDraft) => void;
-  onSubmit: (answers: AnswerInput[]) => void;
+  onSubmit: (answers: AnswerInput[], inNewSession?: boolean) => void;
   onDismiss: () => void;
   busy?: boolean;
+  branching?: boolean;
   error?: string;
   sourceLabel?: string;
 }) {
   const [localError, setLocalError] = useState("");
+  const [branch, setBranch] = useState(false);
   const uid = useId();
   const source = sourceLine(sourceLabel);
   const message = localError || error;
@@ -68,7 +71,8 @@ export function QuestionFormCard({
       return;
     }
     setLocalError("");
-    onSubmit(submission.answers);
+    if (branching && branch) onSubmit(submission.answers, true);
+    else onSubmit(submission.answers);
   }
   return (
     <form
@@ -143,6 +147,17 @@ export function QuestionFormCard({
         );
       })}
       <div className="question-actions">
+        {branching && (
+          <label>
+            <input
+              type="checkbox"
+              checked={branch}
+              disabled={busy}
+              onChange={(event) => setBranch(event.target.checked)}
+            />
+            {ui.inNewSession}
+          </label>
+        )}
         <Button type="submit" variant="primary" disabled={busy}>
           {busy ? ui.submittingAnswers : ui.submitAnswers}
         </Button>

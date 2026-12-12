@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { resetSessions, seedSession } from "./helpers";
+import { AUTH, resetSessions, seedSession } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetSessions(request);
@@ -85,4 +85,158 @@ test("answers and dismisses structured questions from the session list", async (
   await page.reload();
   await expect(page.getByText("Dismissed", { exact: true })).toHaveCount(1);
   await expect(page.getByText("Answered", { exact: true })).toHaveCount(1);
+});
+
+test("branches an answer and keeps the source independently answerable", async ({
+  page,
+  request,
+}) => {
+  const source = await seedSession(request);
+  await page.goto("/#token=e2e-secret");
+  await page.getByRole("link", { name: /Untitled/ }).click();
+  const sourceUrl = page.url();
+  const composer = page.getByRole("textbox", { name: "Message", exact: true });
+  await composer.fill("//ask-user-batch");
+  await composer.press("Enter");
+  const form = page.getByRole("form", { name: /Questions from/ });
+  await expect(form).toBeVisible();
+  const branchOption = form.getByRole("checkbox", { name: "New session" });
+  await expect(branchOption).not.toBeChecked();
+  await form.getByRole("radio", { name: /Production/ }).check();
+  await form.getByRole("checkbox", { name: "Unit tests" }).check();
+  await branchOption.check();
+
+  const operations: string[] = [];
+  await page.route(`**/v1/sessions/${source.id}/branches`, async (route) => {
+    operations.push(route.request().postDataJSON().operation_id);
+    if (operations.length === 1) await route.abort();
+    else await route.continue();
+  });
+  const submit = form.getByRole("button", { name: "Submit answers" });
+  await submit.click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(branchOption).toBeChecked();
+  await submit.click();
+  await expect(page).not.toHaveURL(sourceUrl);
+  await expect(page.getByText("Answered", { exact: true })).toBeVisible();
+  await expect(page.getByText("Production", { exact: true })).toBeVisible();
+  expect(operations).toHaveLength(2);
+  expect(operations[0]).toBe(operations[1]);
+
+  await page.goto(sourceUrl);
+  await expect(form).toBeVisible();
+  await expect(branchOption).not.toBeChecked();
+  await form.getByRole("radio", { name: /Staging/ }).check();
+  await form.getByRole("checkbox", { name: "Integration tests" }).check();
+  await submit.click();
+  await expect(page).toHaveURL(sourceUrl);
+  await expect(page.getByText("Staging", { exact: true })).toBeVisible();
+  await expect(composer).toBeEnabled();
+});
+
+test("branches a composer reply and confirms only the previewed subtree", async ({
+  page,
+  request,
+}) => {
+  const source = await seedSession(request);
+  const path = `/v1/sessions/${source.id}`;
+  await page.goto("/#token=e2e-secret");
+  await page.locator(`a[href="#/sessions/${source.id}"]`).click();
+  const sourceUrl = page.url();
+  const composer = page.getByRole("textbox", { name: "Message", exact: true });
+  const branchOption = page.getByRole("checkbox", { name: "New session" });
+  await expect(branchOption).not.toBeChecked();
+  const backendSelector = page.getByRole("button", {
+    name: /: Session default$/,
+  });
+  const backendBox = await backendSelector.boundingBox();
+  const checkboxBox = await branchOption.boundingBox();
+  expect(backendBox).not.toBeNull();
+  expect(checkboxBox).not.toBeNull();
+  if (backendBox && checkboxBox) {
+    expect(checkboxBox.x).toBeGreaterThan(backendBox.x + backendBox.width);
+    expect(checkboxBox.y + checkboxBox.height / 2).toBeGreaterThan(
+      backendBox.y,
+    );
+    expect(checkboxBox.y + checkboxBox.height / 2).toBeLessThan(
+      backendBox.y + backendBox.height,
+    );
+  }
+  await composer.fill("Shared context");
+  await composer.press("Enter");
+  await expect(page.getByText("Assistant reply completed.")).toBeVisible();
+  await expect(page).toHaveURL(sourceUrl);
+
+  await branchOption.check();
+  await composer.fill("Only in this branch");
+  await composer.press("Enter");
+  await expect(page).not.toHaveURL(sourceUrl);
+  await expect(
+    page.getByText("Only in this branch", { exact: true }).first(),
+  ).toBeVisible();
+  await expect(composer).toBeEnabled();
+
+  await page.goto(sourceUrl);
+  async function preview(total: number) {
+    await page
+      .getByRole("button", { name: "More actions", exact: true })
+      .click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
+    const dialog = page.getByRole("dialog", { name: "Delete this session?" });
+    await expect(dialog).toContainText(`(${total} sessions)`);
+    return dialog;
+  }
+  const declined = await preview(2);
+  await declined.getByRole("button", { name: "Cancel" }).click();
+  await expect(declined).not.toBeVisible();
+  expect((await request.get(path, { headers: AUTH })).status()).toBe(200);
+
+  const stale = await preview(2);
+  const detail = await request.get(path, { headers: AUTH });
+  const newBranch = await request.post(`${path}/branches`, {
+    headers: AUTH,
+    data: {
+      kind: "text",
+      operation_id: "later-branch",
+      expected_boundary: (await detail.json()).branch_boundary,
+      text: "Another branch",
+    },
+  });
+  expect(newBranch.status()).toBe(202);
+  const { session, turn } = await newBranch.json();
+  await expect
+    .poll(async () => {
+      const result = await request.get(
+        `/v1/sessions/${session.id}/turns/${turn.id}`,
+        {
+          headers: AUTH,
+        },
+      );
+      return (await result.json()).status;
+    })
+    .toBe("finished");
+  await stale.getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText("Session subtree changed")).toBeVisible();
+  expect((await request.get(path, { headers: AUTH })).status()).toBe(200);
+
+  const refreshed = await preview(3);
+  await refreshed.getByRole("button", { name: "Delete" }).click();
+  await expect
+    .poll(async () => (await request.get(path, { headers: AUTH })).status())
+    .toBe(404);
+
+  const leaf = await seedSession(request);
+  await page.goto(`/#/sessions/${leaf.id}`);
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  const leafDialog = page.getByRole("dialog", { name: "Delete this session?" });
+  await expect(leafDialog).toContainText("This will remove the conversation.");
+  await leafDialog.getByRole("button", { name: "Delete" }).click();
+  await expect
+    .poll(async () =>
+      (
+        await request.get(`/v1/sessions/${leaf.id}`, { headers: AUTH })
+      ).status(),
+    )
+    .toBe(404);
 });

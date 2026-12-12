@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "branch-session-on-input",
+  "from": "1.0.0",
+  "to": "1.1.0",
+  "level": "minor",
+  "rationale": "Adds optional session branching on text and structured answers, with confirmation for deleting a session subtree.",
+  "archived_at": "2026-12-12T22:29:36.683213Z"
+}

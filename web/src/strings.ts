@@ -699,6 +699,10 @@ export const text = {
   copied: "Copied",
   cancel: "Cancel",
   deleteConversation: "This will remove the conversation.",
+  inNewSession: "New session",
+  deleteSessionTree: (count: number) =>
+    `This will remove this conversation and its branches (${count} sessions).`,
+  branchError: "Could not start a new session.",
   // Structured questions from an agent (user-input capability).
   waitingForUser: "Waiting for your answer…",
   waitingForUserLabel: "waiting for answer",

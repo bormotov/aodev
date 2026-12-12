@@ -11,8 +11,8 @@ blocking the turn.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass, field, replace
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -35,6 +35,7 @@ from aodev_core.domain import (
     Session,
     SkillContext,
     TextPart,
+    ToolCall,
     ToolMessage,
     ToolMode,
     Turn,
@@ -83,7 +84,7 @@ from aodev_core.user_input import (
     UserInputPhase,
     ask_user_available,
 )
-from aodev_store import StubMemory
+from aodev_store import SqliteSessionStore, StubMemory
 from loguru import logger
 
 from aodev_server.api.mappers import event_from_core, turn_to_dto, user_input_request_to_json
@@ -119,6 +120,7 @@ from aodev_server.skill_discovery import (
     resolve_skill_context,
 )
 from aodev_server.tools import CombinedToolRegistry
+from aodev_server.workspace import Workspace
 
 AGENT_ID = "agent-1"
 AGENT_NAME = "aodev"
@@ -330,6 +332,9 @@ class TurnRunner:
             source=runtime_author("turn-runner"),
         )
         await self._recover_waits()
+        if isinstance(self._store, SqliteSessionStore) and self._store is self._turn_store:
+            for turn in await self._store.branch_dispatches():
+                await self.activate_branch(turn)
         self._janitor = asyncio.create_task(self._janitor_loop())
         self._closed = False
 
@@ -379,6 +384,10 @@ class TurnRunner:
                 # Preserve the durable user-input continuation: the turn stays
                 # running with its wait so it survives the restart.
                 continue
+            if isinstance(self._store, SqliteSessionStore) and any(
+                turn.id == state.turn.id for turn in await self._store.branch_dispatches()
+            ):
+                continue
             await self._fail(
                 state,
                 TurnFailureReason.SERVER_SHUTDOWN,
@@ -419,14 +428,7 @@ class TurnRunner:
                 state.log.mark_lost_below(mark)
             self._active_by_session[checkpoint.session_id] = checkpoint.turn_id
             if checkpoint.phase is UserInputPhase.ready:
-                claimed = await user_input.claim_user_input(checkpoint.turn_id)
-                if claimed is None:
-                    continue
-                resume_steps = None
-                if claimed.continuation:
-                    value = claimed.continuation.get("steps_consumed")
-                    resume_steps = value if isinstance(value, int) else None
-                await self._resume_turn(checkpoint.session_id, checkpoint.turn_id, resume_steps)
+                await self._claim_and_resume(user_input, checkpoint.session_id, checkpoint.turn_id)
 
     # -- turn operations -------------------------------------------------
 
@@ -556,6 +558,49 @@ class TurnRunner:
             task = asyncio.create_task(self._run_turn(state, session, agent, stored_user, backend))
             state.task = task
             return turn
+
+    @property
+    def branch_backend_ids(self) -> frozenset[str]:
+        return frozenset(self._backends)
+
+    async def activate_branch(self, turn: Turn) -> None:
+        """Schedule an admitted branch once, including after startup recovery."""
+        store = self._store
+        if turn.status != "running" or not isinstance(store, SqliteSessionStore):
+            return
+        async with self._lock:
+            if turn.id in self._turns or self._closed:
+                return
+            session = await store.get(turn.session_id)
+            state = _TurnState(turn=turn, log=TurnEventLog())
+            self._turns[turn.id] = state
+            self._active_by_session[session.id] = turn.id
+            if turn.input_message_id is None:
+                state.task = asyncio.create_task(self._claim_and_resume(store, session.id, turn.id))
+            else:
+                message = next(m for m in session.messages if m.id == turn.input_message_id)
+                agent = _agent_for(session, turn.backend_id, None)
+                backend = self._backends.get(agent.backend_id)
+                if backend is not None:
+                    state.task = asyncio.create_task(
+                        self._run_turn(
+                            state,
+                            session,
+                            agent,
+                            message,
+                            backend,
+                            claim=lambda: store.claim_branch_dispatch(turn.id),
+                        )
+                    )
+                else:
+                    state.task = asyncio.create_task(
+                        self._fail(
+                            state,
+                            TurnFailureReason.BACKEND_ERROR,
+                            "The branch backend is unavailable.",
+                            source=runtime_author("turn-runner"),
+                        )
+                    )
 
     async def get_turn(self, turn_id: str) -> Turn | None:
         state = self._turns.get(turn_id)
@@ -716,6 +761,9 @@ class TurnRunner:
         user_message: Message | None,
         backend: InferenceBackend,
         resume_steps: int | None = None,
+        resume_calls: tuple[ToolCall, ...] = (),
+        resume_directory: str | None = None,
+        claim: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         reporting_context = server_error_context(
             session_id=session.id,
@@ -728,18 +776,34 @@ class TurnRunner:
             context = await session_skill_context(
                 self._store, session, self._skill_context, workspace_roots
             )
+            workspace = None
             if self._tools is not None:
                 tools = self._tools
             else:
-                # Each turn gets independent directory state seeded from its
-                # resolved project, when that directory is inside the tool root.
+                if (
+                    self._workspace_root is not None
+                    and backend.capabilities.tool_mode is not ToolMode.none
+                ):
+                    workspace = Workspace(
+                        self._workspace_root, resume_directory or context.project_root
+                    )
+                if resume_directory is not None and (
+                    workspace is None or workspace.absolute_cwd != Path(resume_directory)
+                ):
+                    await self._fail(
+                        state,
+                        TurnFailureReason.TOOL_ERROR,
+                        "The turn's saved working directory is unavailable.",
+                        source=runtime_author("turn-runner"),
+                    )
+                    return
                 tools = build_tools(
                     backend,
                     self._workspace_root,
                     self._exec_enabled,
                     self._edit_enabled,
                     self._write_enabled,
-                    initial_directory=context.project_root,
+                    workspace=workspace,
                 )
             agent, tools = await resolve_turn_capabilities(
                 agent,
@@ -794,6 +858,10 @@ class TurnRunner:
                 repetition_repeat_count=self._repetition_repeat_count,
                 sensitive_tools=sensitive_tools,
             )
+            if claim is not None:
+                if not await claim():
+                    return
+                claim = None
             terminal_event = None
             async for core_event in loop.run(
                 agent,
@@ -802,6 +870,7 @@ class TurnRunner:
                 already_persisted=True,
                 turn_id=state.turn.id,
                 resume_steps=resume_steps,
+                resume_calls=resume_calls,
                 human_input=_HUMAN_INPUT,
             ):
                 if state.terminal:
@@ -819,7 +888,7 @@ class TurnRunner:
                     # running (session reserved) without a terminal event.
                     # Wait discovery is store-backed, independent of this
                     # event buffer.
-                    await self._publish_checkpoint(state, core_event)
+                    await self._publish_checkpoint(state, core_event, workspace)
                     if state.terminal:
                         return
                     state.event_count += 1
@@ -901,6 +970,8 @@ class TurnRunner:
                             backend,
                         )
         except asyncio.CancelledError:
+            if self._closed and claim is not None:
+                return
             await self._cancelled(state)
             return
         except BackendError as exc:
@@ -1214,7 +1285,9 @@ class TurnRunner:
             self._input_locks[turn_id] = lock
         return lock
 
-    async def _publish_checkpoint(self, state: _TurnState, event: TurnSuspended) -> None:
+    async def _publish_checkpoint(
+        self, state: _TurnState, event: TurnSuspended, workspace: Workspace | None
+    ) -> None:
         """Persist the pending checkpoint after a committed tool boundary.
 
         The waiting state is store-backed so wait discovery is independent of
@@ -1240,7 +1313,9 @@ class TurnRunner:
                 actor=local_human_author(),
                 history_position=event.history_position,
                 continuation={
-                    "version": 1,
+                    "version": 2,
+                    "remaining_calls": [asdict(call) for call in event.remaining_calls],
+                    "working_directory": str(workspace.absolute_cwd) if workspace else None,
                     "steps_consumed": event.steps_consumed,
                     "max_steps": event.max_steps,
                 },
@@ -1266,7 +1341,10 @@ class TurnRunner:
         user_input = self._user_input_store()
         if user_input is None:
             return None
-        return await user_input.get_user_input(turn.id)
+        checkpoint = await user_input.get_user_input(turn.id)
+        if checkpoint is None or checkpoint.phase is not UserInputPhase.pending:
+            return None
+        return checkpoint
 
     async def submit_user_input(
         self,
@@ -1371,15 +1449,6 @@ class TurnRunner:
         self, user_input: UserInputStore, session_id: str, turn_id: str
     ) -> None:
         """Consume the ready continuation once and schedule the resumed turn."""
-        checkpoint = await user_input.claim_user_input(turn_id)
-        resume_steps: int | None = None
-        if checkpoint is not None and checkpoint.continuation is not None:
-            value = checkpoint.continuation.get("steps_consumed")
-            resume_steps = value if isinstance(value, int) else None
-        await self._resume_turn(session_id, turn_id, resume_steps)
-
-    async def _resume_turn(self, session_id: str, turn_id: str, resume_steps: int | None) -> None:
-        """Relaunch the loop for the same turn, restoring its step budget."""
         state = self._turns.get(turn_id)
         if state is None or state.terminal:
             return
@@ -1387,9 +1456,38 @@ class TurnRunner:
         agent = _agent_for(session, state.turn.backend_id, None)
         backend = self._backends.get(agent.backend_id)
         if backend is None:
+            await self._fail(
+                state,
+                TurnFailureReason.BACKEND_ERROR,
+                "The suspended turn's backend is unavailable.",
+                source=runtime_author("turn-runner"),
+            )
             return
+        checkpoint = await user_input.get_user_input(turn_id)
+        if checkpoint is None or checkpoint.phase is not UserInputPhase.ready:
+            return
+
+        async def claim() -> bool:
+            return await user_input.claim_user_input(turn_id) is not None
+
+        continuation = checkpoint.continuation or {}
+        steps = continuation.get("steps_consumed")
+        limit = continuation.get("max_steps")
+        if isinstance(limit, int) and limit > 0:
+            agent = replace(agent, max_steps=limit)
+        calls = tuple(ToolCall(**call) for call in continuation.get("remaining_calls", ()))
         state.task = asyncio.create_task(
-            self._run_turn(state, session, agent, None, backend, resume_steps=resume_steps)
+            self._run_turn(
+                state,
+                session,
+                agent,
+                None,
+                backend,
+                resume_steps=steps if isinstance(steps, int) else None,
+                resume_calls=calls,
+                resume_directory=continuation.get("working_directory"),
+                claim=claim,
+            )
         )
 
     async def cancel_user_input(
@@ -1412,17 +1510,20 @@ class TurnRunner:
         async with self._input_lock(turn_id):
             checkpoint = await user_input.get_user_input(turn_id)
             closing: list[ToolMessage] = []
-            if checkpoint is not None and checkpoint.phase is UserInputPhase.pending:
-                # Only an unresolved wait closes the suspended call; a ready
-                # checkpoint already carries its resolution result for that call.
-                closing.append(
+            if checkpoint is not None:
+                queue = (checkpoint.continuation or {}).get("remaining_calls", ())
+                unresolved = [call["id"] for call in queue]
+                if checkpoint.phase is UserInputPhase.pending:
+                    unresolved.insert(0, checkpoint.call_id)
+                closing = [
                     ToolMessage(
                         id=self._ids.new_id(),
                         content=(TextPart("[tool error] Cancelled while waiting for user input."),),
-                        tool_call_id=checkpoint.call_id,
+                        tool_call_id=call_id,
                         author=client_executor_author(),
                     )
-                )
+                    for call_id in unresolved
+                ]
             cancelled = await user_input.cancel_user_input(
                 turn_id,
                 finished_at=finished_at,

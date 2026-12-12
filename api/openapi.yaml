@@ -2807,11 +2807,22 @@ paths:
       summary: Delete a session
       description: |
         Deletes a session and its messages. Returns 204 on success.
-        Fails with 409 session_busy while a turn is running.
+        Fails with 409 session_busy while a turn is running. With
+        session-branching, a session with descendants requires the confirmation
+        returned by previewSessionDeletion. The server checks access, current
+        membership, and whether any member is busy before deleting the entire
+        subtree atomically. Independent project resources and memory are preserved.
       security:
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/sessionId'
+        - name: confirmation
+          in: query
+          description: Optional subtree confirmation from previewSessionDeletion. Supplying it explicitly requests recursive deletion.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
       responses:
         '204':
           description: Session deleted
@@ -2822,7 +2833,91 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Session busy (a turn is running)
+          description: A member is busy (session_busy), confirmation is required (session_has_descendants), or membership changed (session_subtree_changed).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}/deletion-preview:
+    get:
+      tags: [sessions]
+      operationId: previewSessionDeletion
+      summary: Preview recursive session deletion
+      description: Available with session-branching. Returns the current subtree size and a membership-bound confirmation for an accessible, eligible subtree.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+      responses:
+        '200':
+          description: Eligible subtree including the requested session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionDeletionPreview'
+        '404':
+          description: Session not found or the complete subtree is unavailable to the caller.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: A subtree member is busy (session_busy).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}/branches:
+    post:
+      tags: [sessions]
+      operationId: branchSessionOnInput
+      summary: Start a branch with interactive input
+      description: |
+        Available with session-branching. An idle source accepts literal text.
+        A paused source accepts a complete answer from the intended user to its
+        current request. Both require the current branch_boundary from getSession
+        and keep the source unchanged. Creation and acceptance commit together.
+        An authorized retry with the same actor, source, operation_id and payload
+        returns the same branch and turn, even after the source advances.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionBranchInput'
+      responses:
+        '202':
+          description: Accepted branch and its first turn.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionBranchReceipt'
+        '400':
+          description: Invalid request or answer (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Source, required resource, or visible input request unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Source busy (session_busy), input boundary no longer current (session_branch_stale), or operation ID reused with another payload (session_branch_operation_conflict).
           content:
             application/problem+json:
               schema:
@@ -6077,6 +6172,10 @@ components:
             - memory_read_only
             - session_busy
             - session_conflict
+            - session_branch_stale
+            - session_branch_operation_conflict
+            - session_has_descendants
+            - session_subtree_changed
             - events_expired
             - internal_error
             - not_found
@@ -6714,6 +6813,108 @@ components:
           description: Stored project membership, or null. Present when projects is advertised.
         panel:
           $ref: '#/components/schemas/SessionPanel'
+        branch_boundary:
+          $ref: '#/components/schemas/SessionBranchBoundary'
+        lineage:
+          $ref: '#/components/schemas/SessionLineage'
+      additionalProperties: false
+
+    SessionBranchBoundary:
+      type: string
+      minLength: 1
+      maxLength: 256
+      description: Opaque current input boundary, present with session-branching. It may change whenever the current input point changes.
+
+    SessionLineage:
+      type: object
+      description: Immutable immediate parent and inherited prefix. Present on branches.
+      required: [parent_session_id, kind, message_position]
+      properties:
+        parent_session_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        kind:
+          type: string
+          description: Extensible relation kind. Interactive branches use branch.
+        message_position:
+          type: integer
+          minimum: 0
+          description: Inclusive position in the parent's composed history, with zero designating the empty prefix.
+      additionalProperties: false
+
+    SessionBranchInput:
+      oneOf:
+        - $ref: '#/components/schemas/SessionBranchTextInput'
+        - $ref: '#/components/schemas/SessionBranchAnswerInput'
+      discriminator:
+        propertyName: kind
+        mapping:
+          text: '#/components/schemas/SessionBranchTextInput'
+          answer: '#/components/schemas/SessionBranchAnswerInput'
+
+    SessionBranchTextInput:
+      type: object
+      required: [kind, operation_id, expected_boundary, text]
+      properties:
+        kind:
+          type: string
+          const: text
+        operation_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        expected_boundary:
+          $ref: '#/components/schemas/SessionBranchBoundary'
+        text:
+          type: string
+          minLength: 1
+          pattern: \S
+      additionalProperties: false
+
+    SessionBranchAnswerInput:
+      type: object
+      required: [kind, operation_id, expected_boundary, turn_id, request_id, answer]
+      properties:
+        kind:
+          type: string
+          const: answer
+        operation_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        expected_boundary:
+          $ref: '#/components/schemas/SessionBranchBoundary'
+        turn_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        request_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        answer:
+          $ref: '#/components/schemas/UserInputAnswer'
+      additionalProperties: false
+
+    SessionBranchReceipt:
+      type: object
+      required: [session, turn]
+      properties:
+        session:
+          $ref: '#/components/schemas/Session'
+        turn:
+          $ref: '#/components/schemas/Turn'
+      additionalProperties: false
+
+    SessionDeletionPreview:
+      type: object
+      required: [session_count, confirmation]
+      properties:
+        session_count:
+          type: integer
+          minimum: 1
+          description: Number of sessions that would be deleted, including the requested session.
+        confirmation:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Opaque confirmation bound to the exact membership of the subtree.
       additionalProperties: false
 
     SessionPanel:
@@ -7355,7 +7556,7 @@ components:
           description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, tool-call-labels, session-commands]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, tool-call-labels, session-commands, session-branching]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]

@@ -58,7 +58,8 @@
           "change-plans",
           "change-plan-review",
           "tool-call-labels",
-          "session-commands"
+          "session-commands",
+          "session-branching"
         ]
       },
       "uniqueItems": true

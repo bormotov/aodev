@@ -217,6 +217,8 @@ def session_to_dto(
         "message_count": summary.message_count,
         "participants": participants_from_session(session),
     }
+    if session.lineage is not None:
+        fields["lineage"] = asdict(session.lineage)
     if waiting_for_user is not None:
         fields["waiting_for_user"] = waiting_for_user
     if include_panel:

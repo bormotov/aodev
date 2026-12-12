@@ -176,6 +176,18 @@
           "type": "object",
           "required": false,
           "description": "Stored session panel state. Present when session-panel is advertised."
+        },
+        {
+          "name": "branch_boundary",
+          "type": "string",
+          "required": false,
+          "description": "Opaque current input boundary, present with session-branching. It may change whenever the current input point changes."
+        },
+        {
+          "name": "lineage",
+          "type": "session_lineage.json",
+          "required": false,
+          "description": ""
         }
       ],
       "relationships": [
@@ -458,7 +470,8 @@
         "change-plans",
         "change-plan-review",
         "tool-call-labels",
-        "session-commands"
+        "session-commands",
+        "session-branching"
       ]
     }
   },

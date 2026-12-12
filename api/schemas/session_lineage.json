@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/session_lineage.json",
+  "title": "SessionLineage",
+  "type": "object",
+  "description": "Immutable immediate parent and inherited prefix. Present on branches.",
+  "required": [
+    "parent_session_id",
+    "kind",
+    "message_position"
+  ],
+  "properties": {
+    "parent_session_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "kind": {
+      "type": "string",
+      "description": "Extensible relation kind. Interactive branches use branch."
+    },
+    "message_position": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Inclusive position in the parent's composed history, with zero designating the empty prefix."
+    }
+  },
+  "additionalProperties": false
+}

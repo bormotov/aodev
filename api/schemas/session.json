@@ -133,6 +133,15 @@
         }
       },
       "additionalProperties": false
+    },
+    "branch_boundary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Opaque current input boundary, present with session-branching. It may change whenever the current input point changes."
+    },
+    "lineage": {
+      "$ref": "https://aodev.dev/schemas/session_lineage.json"
     }
   },
   "additionalProperties": false,

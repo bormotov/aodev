@@ -354,6 +354,11 @@ Rules for changing the API contract:
   The flag changes and the project-scoped event commit together; observed changes record one event
   each. To roll back, stop the service and restore the verified `<database>.bak-26` with version 26
   code. The restore discards later session, project and OpenSpec event writes.
+- Session schema version 28 adds immutable branch ancestry with fixed message and command
+  boundaries, operation receipts and pending text dispatches. Existing sessions remain roots.
+  Structured-input checkpoints retain queued calls and the original step budget. To roll back,
+  stop the service and restore the verified `<database>.bak-27` with version 27 code.
+  The restore discards later session writes.
 - Workspace tools: with a valid `[workspace] root`, tool-capable regular turns receive `pwd` plus
   `cd`, `ls`, `grep`, `read`, and `cat`. Each turn starts in its stored project's available directory
   when it resolves inside the configured tool root, otherwise at the root. Relative paths resolve

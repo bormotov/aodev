@@ -18,6 +18,23 @@ class Panel(BaseModel):
     )
 
 
+class SessionLineage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    parent_session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    kind: str = Field(..., description="Extensible relation kind. Interactive branches use branch.")
+    message_position: int = Field(
+        ...,
+        description=(
+            "Inclusive position in the parent"
+            "'s composed history, with zero d"
+            "esignating the empty prefix."
+        ),
+        ge=0,
+    )
+
+
 class Participant(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -130,3 +147,15 @@ class Session(BaseModel):
     panel: Panel | None = Field(
         None, description=("Stored session panel state. Present when session-panel is advertised.")
     )
+    branch_boundary: str | None = Field(
+        None,
+        description=(
+            "Opaque current input boundary, p"
+            "resent with session-branching. I"
+            "t may change whenever the curren"
+            "t input point changes."
+        ),
+        max_length=256,
+        min_length=1,
+    )
+    lineage: SessionLineage | None = None

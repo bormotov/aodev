@@ -1167,18 +1167,15 @@ class InMemorySessionStore:
             raise ValueError("user input request is already published for this turn")
         record = self._sessions.get(session_id)
         messages = record.messages if record is not None else ()
-        last = (
-            messages[history_position - 1]
-            if history_position > 0 and len(messages) == history_position
-            else None
+        latest_assistant = next(
+            (message for message in reversed(messages) if isinstance(message, AssistantMessage)),
+            None,
         )
         if (
-            last is None
-            or not isinstance(last, AssistantMessage)
-            or not any(call.id == call_id for call in last.tool_calls)
+            len(messages) != history_position
+            or latest_assistant is None
+            or not any(call.id == call_id for call in latest_assistant.tool_calls)
         ):
-            # The waiting state is exposed only after the corresponding
-            # assistant call is committed at the guarded history position.
             raise ValueError("assistant call is not committed at the guarded position")
         now = self._clock.now().isoformat()
         checkpoint = UserInputCheckpoint(

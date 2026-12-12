@@ -73,6 +73,13 @@ import { useUserInput } from "./useUserInput";
 
 type Message = components["schemas"]["Message"];
 type Author = components["schemas"]["Author"];
+type BranchInput = components["schemas"]["SessionBranchInput"];
+type BranchDraft =
+  | Pick<Extract<BranchInput, { kind: "text" }>, "kind" | "text">
+  | Pick<
+      Extract<BranchInput, { kind: "answer" }>,
+      "kind" | "turn_id" | "request_id" | "answer"
+    >;
 
 /**
  * The local viewer's identity. The server owns author assignment, so this only
@@ -1025,6 +1032,11 @@ export function Chat({
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
   const [sending, setSending] = useState(false);
+  const [newSession, setNewSession] = useState(false);
+  const branchRetry = useRef<{ key: string; body: BranchInput } | undefined>(
+    undefined,
+  );
+  const branching = connection.capabilities.includes("session-branching");
   const sendingRef = useRef(false);
   const composerEnabled = !turnId && !sending;
   const contentRef = useRef<HTMLDivElement>(null);
@@ -1067,6 +1079,10 @@ export function Chat({
   const detailsCloseRef = useRef<HTMLButtonElement>(null);
   const moreActionsRef = useRef<HTMLButtonElement>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [deletionPreview, setDeletionPreview] = useState<{
+    session_count: number;
+    confirmation: string;
+  }>();
   const titleEditor = useRef<{ startEditing: () => void } | null>(null);
   const session = useQuery({
     queryKey: ["session", sessionId],
@@ -1237,19 +1253,24 @@ export function Chat({
     onUserInputEvent,
     discoverUserInput,
   ]);
-  async function removeSession(id: string) {
+  async function removeSession(id: string, confirmation?: string) {
     setError("");
     setProblem(undefined);
     try {
       const result = await api.DELETE("/sessions/{session_id}", {
-        params: { path: { session_id: id } },
+        params: {
+          path: { session_id: id },
+          ...(confirmation ? { query: { confirmation } } : {}),
+        },
       });
       if (!result.response.ok)
-        result.response.status === 409
-          ? setError(ui.busyDelete)
-          : result.error
-            ? setProblem(result.error)
-            : setError(ui.deleteError);
+        result.error?.code === "session_subtree_changed"
+          ? setProblem(result.error)
+          : result.response.status === 409
+            ? setError(ui.busyDelete)
+            : result.error
+              ? setProblem(result.error)
+              : setError(ui.deleteError);
       else {
         cache.invalidateQueries({ queryKey: ["sessions"] });
       }
@@ -1257,7 +1278,30 @@ export function Chat({
       setError(ui.deleteError);
     }
   }
-  function requestDelete() {
+  async function requestDelete(id: string = sessionId) {
+    setError("");
+    setProblem(undefined);
+    setDeletionPreview(undefined);
+    if (connection.capabilities.includes("session-branching")) {
+      try {
+        const result = await api.GET(
+          "/sessions/{session_id}/deletion-preview",
+          {
+            params: { path: { session_id: id } },
+          },
+        );
+        if (!result.data) {
+          if (result.response.status === 409) setError(ui.busyDelete);
+          else if (result.error) setProblem(result.error);
+          else setError(ui.deleteError);
+          return;
+        }
+        setDeletionPreview(result.data);
+      } catch {
+        setError(ui.deleteError);
+        return;
+      }
+    }
     setConfirmOpen(true);
   }
   async function copySessionId(id: string) {
@@ -1268,9 +1312,66 @@ export function Chat({
       /* Clipboard access is optional; the ID remains visible in Details. */
     }
   }
+  async function submitBranch(input: BranchDraft) {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    setProblem(undefined);
+    setError("");
+    try {
+      const key = JSON.stringify(input);
+      let attempt = branchRetry.current;
+      if (attempt?.key !== key) {
+        const current =
+          input.kind === "answer"
+            ? (await session.refetch()).data
+            : session.data;
+        if (!current?.branch_boundary) {
+          setError(ui.branchError);
+          return;
+        }
+        attempt = {
+          key,
+          body: {
+            ...input,
+            operation_id: Array.from(
+              crypto.getRandomValues(new Uint8Array(16)),
+              (byte) => byte.toString(16).padStart(2, "0"),
+            ).join(""),
+            expected_boundary: current.branch_boundary,
+          },
+        };
+        branchRetry.current = attempt;
+      }
+      const result = await api.POST("/sessions/{session_id}/branches", {
+        params: { path: { session_id: sessionId } },
+        body: attempt.body,
+      });
+      if (result.data) {
+        branchRetry.current = undefined;
+        void cache.invalidateQueries({ queryKey: ["sessions"] });
+        pushRoute({ name: "session", sessionId: result.data.session.id });
+      } else if (result.error) {
+        if (result.error.code === "session_branch_stale") {
+          branchRetry.current = undefined;
+          void session.refetch();
+        }
+        setProblem(result.error);
+      } else setError(ui.branchError);
+    } catch {
+      setError(ui.uncertain);
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }
   async function send(textOverride?: string) {
     const text = textOverride ?? input;
     if (!text.trim() || turnId || sendingRef.current) return;
+    if (branching && newSession && textOverride === undefined) {
+      await submitBranch({ kind: "text", text });
+      return;
+    }
     sendingRef.current = true;
     setSending(true);
     setAnnouncement("");
@@ -1549,12 +1650,23 @@ export function Chat({
   }, [entries]);
   const interactiveNode = interactiveRequest ? (
     <QuestionFormCard
+      key={interactiveRequest.id}
       request={interactiveRequest}
       drafts={userInput.drafts}
+      branching={branching}
       onDraftChange={userInput.setDraft}
-      onSubmit={(answers) => void userInput.submit(interactiveRequest, answers)}
+      onSubmit={(answers, inNewSession) => {
+        if (inNewSession) {
+          void submitBranch({
+            kind: "answer",
+            turn_id: interactiveRequest.turn_id,
+            request_id: interactiveRequest.id,
+            answer: { answers },
+          });
+        } else void userInput.submit(interactiveRequest, answers);
+      }}
       onDismiss={() => void userInput.dismiss(interactiveRequest)}
-      busy={userInput.busy}
+      busy={userInput.busy || sending}
       error={userInput.error}
       sourceLabel={agentLabel || undefined}
     />
@@ -1767,12 +1879,16 @@ export function Chat({
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={ui.deleteConfirm}
-        description={ui.deleteConversation}
+        description={
+          deletionPreview && deletionPreview.session_count > 1
+            ? ui.deleteSessionTree(deletionPreview.session_count)
+            : ui.deleteConversation
+        }
         cancelLabel={ui.cancel}
         confirmLabel={ui.delete}
         onConfirm={() => {
           if (sessionData) {
-            removeSession(sessionData.id);
+            void removeSession(sessionData.id, deletionPreview?.confirmation);
             setConfirmOpen(false);
           }
         }}
@@ -1898,6 +2014,17 @@ export function Chat({
                 scroll.following ? ui.chatAutoScrollOn : ui.chatAutoScrollPaused
               }
             />
+            {branching && !turnId && (
+              <label className="composer-new-session">
+                <input
+                  type="checkbox"
+                  checked={newSession}
+                  disabled={!composerEnabled}
+                  onChange={(event) => setNewSession(event.target.checked)}
+                />
+                {ui.inNewSession}
+              </label>
+            )}
           </div>
         </div>
       }

@@ -1854,8 +1854,7 @@ async def test_eligible_turn_suspends_at_ask_user_and_resumes() -> None:
     call_user = ToolCall(id="call-2", name=ASK_USER_TOOL_NAME, arguments=ASK_USER_QUESTIONS)
     call_c = ToolCall(id="call-3", name="echo", arguments={"raw": "c"})
     backend = ScriptedBackend(
-        Completion(tool_calls=(call_a, call_user)),
-        Completion(tool_calls=(call_c,)),
+        Completion(tool_calls=(call_a, call_user, call_c)),
         Completion(content=(TextPart("done"),)),
     )
     adapter = _AnsweringAdapter()
@@ -1890,8 +1889,7 @@ async def test_eligible_turn_suspends_at_ask_user_and_resumes() -> None:
     assert suspended.steps_consumed == 3
     assert suspended.history_position == 3
     assert suspended.max_steps == agent.max_steps
-    # ask_user is the last call in this batch, so nothing remains to complete.
-    assert suspended.remaining_calls == ()
+    assert suspended.remaining_calls == (call_c,)
 
     # The earlier call executed once; no wait was created.
     assert adapter.requests == []
@@ -1917,14 +1915,13 @@ async def test_eligible_turn_suspends_at_ask_user_and_resumes() -> None:
             turn_id=turn_id,
             human_input=adapter,
             resume_steps=suspended.steps_consumed,
+            resume_calls=suspended.remaining_calls,
         )
     ]
 
     assert [type(event) for event in second] == [
         TurnStarted,
         MemoryRecalled,
-        ModelRequested,
-        ModelResponded,
         ToolCalled,
         ToolReturned,
         ModelRequested,

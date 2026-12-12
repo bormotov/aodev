@@ -1218,7 +1218,11 @@ export interface paths {
         /**
          * Delete a session
          * @description Deletes a session and its messages. Returns 204 on success.
-         *     Fails with 409 session_busy while a turn is running.
+         *     Fails with 409 session_busy while a turn is running. With
+         *     session-branching, a session with descendants requires the confirmation
+         *     returned by previewSessionDeletion. The server checks access, current
+         *     membership, and whether any member is busy before deleting the entire
+         *     subtree atomically. Independent project resources and memory are preserved.
          */
         delete: operations["deleteSession"];
         options?: never;
@@ -1230,6 +1234,51 @@ export interface paths {
          *     A `title` of `null` clears the title.
          */
         patch: operations["updateSession"];
+        trace?: never;
+    };
+    "/sessions/{session_id}/deletion-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview recursive session deletion
+         * @description Available with session-branching. Returns the current subtree size and a membership-bound confirmation for an accessible, eligible subtree.
+         */
+        get: operations["previewSessionDeletion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a branch with interactive input
+         * @description Available with session-branching. An idle source accepts literal text.
+         *     A paused source accepts a complete answer from the intended user to its
+         *     current request. Both require the current branch_boundary from getSession
+         *     and keep the source unchanged. Creation and acceptance commit together.
+         *     An authorized retry with the same actor, source, operation_id and payload
+         *     returns the same branch and turn, even after the source advances.
+         */
+        post: operations["branchSessionOnInput"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/sessions/{session_id}/messages": {
@@ -2442,7 +2491,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_read_only" | "session_busy" | "session_conflict" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_read_only" | "session_busy" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
             /** @description Active turn blocking session admission, when known. */
             active_turn_id?: string;
             /** @description Optional list of offending field names or locations when validation fails. */
@@ -2715,6 +2764,51 @@ export interface components {
             /** @description Stored project membership, or null. Present when projects is advertised. */
             project_id?: string | null;
             panel?: components["schemas"]["SessionPanel"];
+            branch_boundary?: components["schemas"]["SessionBranchBoundary"];
+            lineage?: components["schemas"]["SessionLineage"];
+        };
+        /** @description Opaque current input boundary, present with session-branching. It may change whenever the current input point changes. */
+        SessionBranchBoundary: string;
+        /** @description Immutable immediate parent and inherited prefix. Present on branches. */
+        SessionLineage: {
+            parent_session_id: string;
+            /** @description Extensible relation kind. Interactive branches use branch. */
+            kind: string;
+            /** @description Inclusive position in the parent's composed history, with zero designating the empty prefix. */
+            message_position: number;
+        };
+        SessionBranchInput: components["schemas"]["SessionBranchTextInput"] | components["schemas"]["SessionBranchAnswerInput"];
+        SessionBranchTextInput: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "text";
+            operation_id: string;
+            expected_boundary: components["schemas"]["SessionBranchBoundary"];
+            text: string;
+        };
+        SessionBranchAnswerInput: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "answer";
+            operation_id: string;
+            expected_boundary: components["schemas"]["SessionBranchBoundary"];
+            turn_id: string;
+            request_id: string;
+            answer: components["schemas"]["UserInputAnswer"];
+        };
+        SessionBranchReceipt: {
+            session: components["schemas"]["Session"];
+            turn: components["schemas"]["Turn"];
+        };
+        SessionDeletionPreview: {
+            /** @description Number of sessions that would be deleted, including the requested session. */
+            session_count: number;
+            /** @description Opaque confirmation bound to the exact membership of the subtree. */
+            confirmation: string;
         };
         /** @description Stored session panel state. Present when session-panel is advertised. */
         SessionPanel: {
@@ -3009,7 +3103,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "tool-call-labels" | "session-commands")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "tool-call-labels" | "session-commands" | "session-branching")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -6766,7 +6860,10 @@ export interface operations {
     };
     deleteSession: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional subtree confirmation from previewSessionDeletion. Supplying it explicitly requests recursive deletion. */
+                confirmation?: string;
+            };
             header?: never;
             path: {
                 /** @description Opaque session identifier. */
@@ -6792,7 +6889,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Session busy (a turn is running) */
+            /** @description A member is busy (session_busy), confirmation is required (session_has_descendants), or membership changed (session_subtree_changed). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6843,6 +6940,110 @@ export interface operations {
             };
             /** @description Session not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    previewSessionDeletion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Eligible subtree including the requested session. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionDeletionPreview"];
+                };
+            };
+            /** @description Session not found or the complete subtree is unavailable to the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A subtree member is busy (session_busy). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    branchSessionOnInput: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionBranchInput"];
+            };
+        };
+        responses: {
+            /** @description Accepted branch and its first turn. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionBranchReceipt"];
+                };
+            };
+            /** @description Invalid request or answer (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Source, required resource, or visible input request unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Source busy (session_busy), input boundary no longer current (session_branch_stale), or operation ID reused with another payload (session_branch_operation_conflict). */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

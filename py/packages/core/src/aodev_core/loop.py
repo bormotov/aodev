@@ -273,6 +273,7 @@ class AgentLoop:
         user_input: str | None = None,
         human_input: HumanInputAdapter | None = None,
         resume_steps: int | None = None,
+        resume_calls: tuple[ToolCall, ...] = (),
     ) -> AsyncIterator[AgentEvent]:
         """Run one turn and emit its events, ending with exactly one terminal event.
 
@@ -290,6 +291,7 @@ class AgentLoop:
         tool boundary: the committed answer has already been recorded as a tool
         result in the session history, so the loop restores ``steps`` from the
         suspension point and the turn keeps its remaining step budget and id.
+        The queued sibling calls in ``resume_calls`` run before the next model call.
         """
 
         resolved_turn_id = turn_id or self._ids.new_id()
@@ -502,7 +504,126 @@ class AgentLoop:
             # the session history, so restore the step budget from the
             # suspension point; the turn id carries over.
             steps = resume_steps
+        pending_calls = resume_calls
+        labeled_calls = self._labeled_calls(
+            resume_calls, skill_loader, memory_tools, ask_user_tool, allowed
+        )
         while True:
+            labeled_by_id = {call.id: call for call in labeled_calls}
+            for index, call in enumerate(pending_calls):
+                if steps >= agent.max_steps:
+                    yield self._failure(
+                        log,
+                        TurnFailureReason.MAX_STEPS_EXCEEDED,
+                        f"reached max_steps={agent.max_steps}",
+                        source=author,
+                    )
+                    return
+                steps += 1
+                log.info("tool step step={}", steps)
+                try:
+                    resolved = self._resolve_tool(
+                        call, skill_loader, memory_tools, ask_user_tool, allowed
+                    )
+                except Exception as exc:
+                    resolved = exc
+                tool_author = None if isinstance(resolved, Exception) else resolved[1]
+                labeled_call = labeled_by_id.get(call.id) or self._scrub_call(call)
+                yield ToolCalled(call=labeled_call, author=author, tool_author=tool_author)
+                log.info("tool called name={} call_id={}", call.name, call.id)
+
+                # Eligible ``ask_user``: suspend at the committed tool boundary
+                # instead of executing, so the runner can persist the checkpoint
+                # and resume the same turn when the user answers. A malformed
+                # payload reports a tool error and creates no pending request.
+                if not isinstance(resolved, Exception) and isinstance(resolved[0], AskUserTool):
+                    try:
+                        request = build_user_input_request(
+                            call.arguments, request_id=self._ids.new_id(), ids=self._ids
+                        )
+                    except ValueError as exc:
+                        resolved = exc
+                    else:
+                        yield TurnSuspended(
+                            turn_id=resolved_turn_id,
+                            session_id=session_id,
+                            call_id=call.id,
+                            request=request,
+                            history_position=expected_count,
+                            steps_consumed=steps,
+                            max_steps=agent.max_steps,
+                            remaining_calls=pending_calls[index + 1 :],
+                        )
+                        log.info("turn suspended call={}", call.id)
+                        return
+
+                failure_detail = None
+                result_author = tool_author
+                try:
+                    if isinstance(resolved, Exception):
+                        raise resolved
+                    tool, _ = resolved
+                    result = await tool.invoke(call)
+                except Exception as exc:
+                    failure_detail = _failure_detail(exc)
+                    result_author = client_executor_author()
+                    result = tool_failure_result(call, exc, result_author)
+                tool_messages = [
+                    ToolMessage(
+                        id=self._ids.new_id(),
+                        content=(TextPart(result.content),),
+                        tool_call_id=result.tool_call_id,
+                        author=result_author,
+                    )
+                ]
+                if failure_detail is not None:
+                    # The full batch is already in history. Close every pending call
+                    # in the same append before the turn stops.
+                    tool_messages.extend(
+                        ToolMessage(
+                            id=self._ids.new_id(),
+                            content=(
+                                TextPart("[tool error] Skipped after an earlier tool failure."),
+                            ),
+                            tool_call_id=skipped.id,
+                            author=result_author,
+                        )
+                        for skipped in pending_calls[index + 1 :]
+                    )
+                try:
+                    stored_tool = await self._sessions.append(
+                        session_id, tool_messages, expected_count=expected_count
+                    )
+                except SessionConflict as exc:
+                    yield self._failure(
+                        log,
+                        TurnFailureReason.SESSION_CONFLICT,
+                        _failure_detail(exc),
+                        source=runtime_author("session-store"),
+                    )
+                    return
+                except StorageError as exc:
+                    _report(exc)
+                    yield self._failure(
+                        log,
+                        TurnFailureReason.STORAGE_ERROR,
+                        _failure_detail(exc),
+                        source=runtime_author("session-store"),
+                    )
+                    return
+                yield ToolReturned(result=result, message=stored_tool[0])
+                log.info("tool returned name={} call_id={}", call.name, call.id)
+                if failure_detail is not None:
+                    yield self._failure(
+                        log,
+                        TurnFailureReason.TOOL_ERROR,
+                        failure_detail,
+                        source=tool_author or runtime_author("tool-registry"),
+                    )
+                    return
+                messages.append(stored_tool[0])
+                expected_count += 1
+
             if steps >= agent.max_steps:
                 yield self._failure(
                     log,
@@ -710,123 +831,7 @@ class AgentLoop:
                 log.info("turn finished steps={}", steps)
                 return
 
-            labeled_by_id = {call.id: call for call in labeled_calls}
-            for index, call in enumerate(completion.tool_calls):
-                if steps >= agent.max_steps:
-                    yield self._failure(
-                        log,
-                        TurnFailureReason.MAX_STEPS_EXCEEDED,
-                        f"reached max_steps={agent.max_steps}",
-                        source=author,
-                    )
-                    return
-                steps += 1
-                log.info("tool step step={}", steps)
-                try:
-                    resolved = self._resolve_tool(
-                        call, skill_loader, memory_tools, ask_user_tool, allowed
-                    )
-                except Exception as exc:
-                    resolved = exc
-                tool_author = None if isinstance(resolved, Exception) else resolved[1]
-                labeled_call = labeled_by_id.get(call.id) or self._scrub_call(call)
-                yield ToolCalled(call=labeled_call, author=author, tool_author=tool_author)
-                log.info("tool called name={} call_id={}", call.name, call.id)
-
-                # Eligible ``ask_user``: suspend at the committed tool boundary
-                # instead of executing, so the runner can persist the checkpoint
-                # and resume the same turn when the user answers. A malformed
-                # payload reports a tool error and creates no pending request.
-                if not isinstance(resolved, Exception) and isinstance(resolved[0], AskUserTool):
-                    try:
-                        request = build_user_input_request(
-                            call.arguments, request_id=self._ids.new_id(), ids=self._ids
-                        )
-                    except ValueError as exc:
-                        resolved = exc
-                    else:
-                        yield TurnSuspended(
-                            turn_id=resolved_turn_id,
-                            session_id=session_id,
-                            call_id=call.id,
-                            request=request,
-                            history_position=expected_count,
-                            steps_consumed=steps,
-                            max_steps=agent.max_steps,
-                            remaining_calls=tuple(
-                                labeled_by_id.get(remaining.id, self._scrub_call(remaining))
-                                for remaining in completion.tool_calls[index + 1 :]
-                            ),
-                        )
-                        log.info("turn suspended call={}", call.id)
-                        return
-
-                failure_detail = None
-                result_author = tool_author
-                try:
-                    if isinstance(resolved, Exception):
-                        raise resolved
-                    tool, _ = resolved
-                    result = await tool.invoke(call)
-                except Exception as exc:
-                    failure_detail = _failure_detail(exc)
-                    result_author = client_executor_author()
-                    result = tool_failure_result(call, exc, result_author)
-                tool_messages = [
-                    ToolMessage(
-                        id=self._ids.new_id(),
-                        content=(TextPart(result.content),),
-                        tool_call_id=result.tool_call_id,
-                        author=result_author,
-                    )
-                ]
-                if failure_detail is not None:
-                    # The full batch is already in history. Close every pending call
-                    # in the same append before the turn stops.
-                    tool_messages.extend(
-                        ToolMessage(
-                            id=self._ids.new_id(),
-                            content=(
-                                TextPart("[tool error] Skipped after an earlier tool failure."),
-                            ),
-                            tool_call_id=skipped.id,
-                            author=result_author,
-                        )
-                        for skipped in completion.tool_calls[index + 1 :]
-                    )
-                try:
-                    stored_tool = await self._sessions.append(
-                        session_id, tool_messages, expected_count=expected_count
-                    )
-                except SessionConflict as exc:
-                    yield self._failure(
-                        log,
-                        TurnFailureReason.SESSION_CONFLICT,
-                        _failure_detail(exc),
-                        source=runtime_author("session-store"),
-                    )
-                    return
-                except StorageError as exc:
-                    _report(exc)
-                    yield self._failure(
-                        log,
-                        TurnFailureReason.STORAGE_ERROR,
-                        _failure_detail(exc),
-                        source=runtime_author("session-store"),
-                    )
-                    return
-                yield ToolReturned(result=result, message=stored_tool[0])
-                log.info("tool returned name={} call_id={}", call.name, call.id)
-                if failure_detail is not None:
-                    yield self._failure(
-                        log,
-                        TurnFailureReason.TOOL_ERROR,
-                        failure_detail,
-                        source=tool_author or runtime_author("tool-registry"),
-                    )
-                    return
-                messages.append(stored_tool[0])
-                expected_count += 1
+            pending_calls = tuple(completion.tool_calls)
 
     async def _run_native_turn(
         self,

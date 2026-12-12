@@ -3,6 +3,14 @@
 The tests use `CONFORMANCE_BASE_URL` with the `/v1` suffix and send
 `CONFORMANCE_TOKEN` as a bearer token when supplied.
 
+## Session branching fixture
+
+Run the branching checks against a durable deployment advertising
+`session-branching`. The deterministic backend accepts `/ask-user-batch`,
+which calls `echo`, pauses on a two-question `ask_user` form, and has a
+second `echo` call queued for after the answer. Both sessions must inherit
+the first result and execute their own remaining call.
+
 ## Configured Projects fixture
 
 Run the Projects tests against a regular server with an active workspace and an

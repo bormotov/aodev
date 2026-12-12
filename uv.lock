@@ -19,7 +19,6 @@ members = [
     "aodev-server",
     "aodev-store",
     "aodev-workspace",
-    "workspace",
 ]
 
 [[package]]
@@ -81,7 +80,7 @@ requires-dist = [
 
 [[package]]
 name = "aodev-core"
-version = "0.4.1"
+version = "1.1.0"
 source = { editable = "py/packages/core" }
 dependencies = [
     { name = "loguru" },
@@ -119,7 +118,7 @@ requires-dist = [
 
 [[package]]
 name = "aodev-inference"
-version = "0.4.1"
+version = "1.1.0"
 source = { editable = "py/packages/inference" }
 dependencies = [
     { name = "aodev-core" },
@@ -145,7 +144,7 @@ provides-extras = ["apple-fm"]
 
 [[package]]
 name = "aodev-server"
-version = "0.4.1"
+version = "1.1.0"
 source = { editable = "py/packages/server" }
 dependencies = [
     { name = "aodev-core" },
@@ -178,7 +177,7 @@ requires-dist = [
 
 [[package]]
 name = "aodev-store"
-version = "0.4.1"
+version = "1.1.0"
 source = { editable = "py/packages/store" }
 dependencies = [
     { name = "aiosqlite" },
@@ -1705,8 +1704,3 @@ sdist = { url = "https://files.pythonhosted.org/packages/1a/e4/f0f252c65f9bf7c40
 wheels = [
     { url = "https://files.pythonhosted.org/packages/bd/df/5593480bc1e932eeae28e4fa182ab68174edd0d77409ced3b6491d02d1d5/win32_setctime-1.2.1-py3-none-any.whl", hash = "sha256:a9edc685b35414bec69392c866ed82456ad125ac4a6a4b703ec1d8b462d4f477", size = 4215, upload-time = "2026-10-25T18:21:30.939Z" },
 ]
-
-[[package]]
-name = "workspace"
-version = "0.1.0"
-source = { editable = "workspace" }

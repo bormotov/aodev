@@ -57,3 +57,15 @@ Use backend IDs as labels where the API supplies those IDs. Leave participant na
 
 - Run `just web-shots` to capture deterministic review screenshots into the git-ignored `web/screenshots/`. The fixtures include conversation, empty chat, System, the session panel with its Board and OpenSpec tabs at standard and narrow widths, OpenSpec change detail, and Skills management, Agent selection and editing, and current attached Skills across blue, brown and sand palettes in both themes. The script fixes the browser clock, locale and time zone so the images are reproducible.
 - Inspect the relevant light and dark screenshots after visual changes to check information placement, spacing, density and contrast at a glance.
+
+
+## Conversation branches
+
+Select **New session** on the right side of the composer footer to send a reply in a branch.
+The same option is available when submitting a complete question form. The
+new session opens after the server accepts the input. You can return to the
+source session to send another reply or answer the original question.
+
+When you delete a session with branches, the confirmation shows how many
+sessions will be removed. If the subtree changes before deletion, open the
+confirmation again to review the current count.

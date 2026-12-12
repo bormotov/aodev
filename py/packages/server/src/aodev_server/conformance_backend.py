@@ -56,6 +56,7 @@ TOOL_PREFIX = "/tool "
 FAIL_MESSAGE = "/fail"
 SLOW_MESSAGE = "/slow"
 ASK_USER_MESSAGE = "/ask-user"
+ASK_USER_BATCH_MESSAGE = "/ask-user-batch"
 REPEAT_MESSAGE = "/repeat"
 TRANSCRIPT_FIXTURE_MESSAGE = "/transcript-fixture"
 TRANSCRIPT_FIXTURE_CALL_ID = "conformance-transcript-1"
@@ -218,7 +219,9 @@ class ConformanceBackend:
             yield _done()
             return
 
-        if text == ASK_USER_MESSAGE:
+        if text in {ASK_USER_MESSAGE, ASK_USER_BATCH_MESSAGE}:
+            if text == ASK_USER_BATCH_MESSAGE:
+                yield ToolCallChunk(ToolCall("ask-batch-before", "echo", {"raw": "before"}))
             # Deterministic structured input request; the turn finishes once
             # the request is answered or dismissed and the loop re-enters here
             # with the committed tool result as the last message.
@@ -229,6 +232,8 @@ class ConformanceBackend:
                     arguments={"questions": ASK_USER_QUESTIONS},
                 )
             )
+            if text == ASK_USER_BATCH_MESSAGE:
+                yield ToolCallChunk(ToolCall("ask-batch-after", "echo", {"raw": "after"}))
             yield _done()
             return
 

@@ -1,0 +1,146 @@
+"""HTTP conformance for the optional session-branching capability."""
+
+from collections.abc import Iterator
+from uuid import uuid4
+
+import httpx
+import pytest
+from conftest import auth_headers
+from test_user_input import (
+    _messages,
+    answer_request,
+    assert_json,
+    assert_problem,
+    create_session,
+    mixed_answer,
+    open_stream,
+    pending_items,
+    read_until,
+    read_until_terminal,
+    session_detail,
+)
+
+
+@pytest.fixture
+def branch_api(base_url: str) -> Iterator[httpx.Client]:
+    with httpx.Client(base_url=base_url, headers=auth_headers(), timeout=10) as client:
+        info = assert_json(client.get("/info"), 200, "info")
+        if "session-branching" not in info["capabilities"]:
+            pytest.skip("implementation does not advertise session-branching")
+        yield client
+
+
+def submit(client, source, payload):
+    return client.post(f"/sessions/{source['id']}/branches", json=payload)
+
+
+def finish(client, session, turn):
+    with open_stream(client, session, turn["id"]) as records:
+        assert read_until_terminal(records)[-1]["event"] == "turn.finished"
+
+
+def test_text_branch_retry_and_protected_deletion(branch_api):
+    client = branch_api
+    source = create_session(client)
+    original = assert_json(
+        client.post(f"/sessions/{source['id']}/turns", json={"text": "Original context"}),
+        202,
+        "turn",
+    )
+    finish(client, source, original)
+    prefix = _messages(client, source)
+    body = {
+        "kind": "text",
+        "operation_id": uuid4().hex,
+        "expected_boundary": session_detail(client, source)["branch_boundary"],
+        "text": "Explore B",
+    }
+    receipt = assert_json(submit(client, source, body), 202, "session_branch_receipt")
+    child = receipt["session"]
+    finish(client, child, receipt["turn"])
+    assert child["lineage"]["parent_session_id"] == source["id"]
+    assert _messages(client, child)[: len(prefix)] == prefix
+    assert _messages(client, source) == prefix
+
+    later = assert_json(
+        client.post(f"/sessions/{source['id']}/turns", json={"text": "Explore A"}),
+        202,
+        "turn",
+    )
+    finish(client, source, later)
+    retry = assert_json(submit(client, source, body), 202, "session_branch_receipt")
+    assert retry["session"]["id"] == child["id"]
+    assert retry["turn"]["id"] == receipt["turn"]["id"]
+    assert_problem(
+        submit(client, source, {**body, "text": "Other text"}),
+        409,
+        "session_branch_operation_conflict",
+    )
+    assert_problem(
+        submit(client, source, {**body, "operation_id": uuid4().hex}), 409, "session_branch_stale"
+    )
+
+    path = f"/sessions/{source['id']}"
+    assert_problem(client.delete(path), 409, "session_has_descendants")
+    preview = assert_json(client.get(path + "/deletion-preview"), 200, "session_deletion_preview")
+    assert preview["session_count"] == 2
+    assert client.delete(path, params={"confirmation": preview["confirmation"]}).status_code == 204
+    for session in (source, child):
+        assert client.get(f"/sessions/{session['id']}").status_code == 404
+
+
+def test_branch_preserves_answer_and_unfinished_batch(branch_api):
+    client = branch_api
+    source = create_session(client)
+    turn = assert_json(
+        client.post(f"/sessions/{source['id']}/turns", json={"text": "/ask-user-batch"}),
+        202,
+        "turn",
+    )
+    with open_stream(client, source, turn["id"]) as records:
+        request = read_until(records, "user_input.requested")[-1]["data"]["request"]
+    prefix = _messages(client, source)
+    body = {
+        "kind": "answer",
+        "operation_id": uuid4().hex,
+        "expected_boundary": session_detail(client, source)["branch_boundary"],
+        "turn_id": turn["id"],
+        "request_id": request["id"],
+        "answer": mixed_answer(request),
+    }
+    if auth_headers():
+        anonymous = client.post(
+            f"/sessions/{source['id']}/branches",
+            json=body,
+            headers={"Authorization": ""},
+        )
+        assert anonymous.status_code == 401, anonymous.text
+    foreign = {**body, "request_id": "foreign"}
+    assert_problem(submit(client, source, foreign), 404, "user_input_not_found")
+    invalid = {**body, "answer": {"answers": body["answer"]["answers"][:1]}}
+    assert_problem(submit(client, source, invalid), 400, "validation_error")
+    receipt = assert_json(submit(client, source, body), 202, "session_branch_receipt")
+    child = receipt["session"]
+    finish(client, child, receipt["turn"])
+    assert pending_items(client, source) == [request]
+    assert _messages(client, source) == prefix
+
+    alternate = {
+        "answers": [
+            {"question_id": question["id"], "text": "Different source answer"}
+            for question in request["questions"]
+        ]
+    }
+    answer_request(client, source, request, alternate)
+    finish(client, source, turn)
+    assert_problem(
+        submit(client, source, {**body, "operation_id": uuid4().hex}), 409, "session_branch_stale"
+    )
+
+    source_messages = _messages(client, source)
+    child_messages = _messages(client, child)
+    assert child_messages[: len(prefix)] == source_messages[: len(prefix)] == prefix
+    for messages in (source_messages, child_messages):
+        results = [m["tool_call_id"] for m in messages if m["role"] == "tool"]
+        assert results == ["ask-batch-before", "conformance-ask-1", "ask-batch-after"]
+    assert source_messages[len(prefix)]["content"] != child_messages[len(prefix)]["content"]

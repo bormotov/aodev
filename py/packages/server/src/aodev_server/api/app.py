@@ -75,6 +75,7 @@ from aodev_core.errors import (
     ProjectNameConflict,
     ProjectNotFound,
     ProjectWorkspaceMismatch,
+    SessionBranchError,
     SessionBusy,
     SessionConflict,
     SessionNotFound,
@@ -170,6 +171,7 @@ from aodev_server.api.models.project_board_card_create import ProjectBoardCardCr
 from aodev_server.api.models.project_board_column_patch import ProjectBoardColumnPatch
 from aodev_server.api.models.project_create import ProjectCreate
 from aodev_server.api.models.project_patch import ProjectPatch
+from aodev_server.api.models.session_branch_input import SessionBranchInput
 from aodev_server.api.models.skill_create import SkillCreate
 from aodev_server.api.models.skill_install_confirm import SkillInstallConfirm
 from aodev_server.api.models.skill_install_preview import (
@@ -899,6 +901,7 @@ def create_app(
     agents_supported = isinstance(store, AgentStore)
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
     user_input_supported = isinstance(store, UserInputStore)
+    branch_store = store if isinstance(store, SqliteSessionStore) and store is turn_store else None
     integrations = integrations if skills_supported and integrations and integrations.ids else None
     memory_service = MemoryService(
         memory_obj if memory_obj is not None else StubMemory(),
@@ -1018,6 +1021,8 @@ def create_app(
             capabilities.append("memory-scope-filter")
         if user_input_supported:
             capabilities.append("user-input")
+        if branch_store is not None:
+            capabilities.append("session-branching")
         if isinstance(store, InterruptionStore):
             capabilities.append("stream-repetition-detection")
         if plan_store is not None:
@@ -3370,21 +3375,7 @@ def create_app(
                 code="agent_archived",
                 detail=f"Agent {exc.agent_id!r} is archived.",
             )
-        summary = SessionSummary(
-            id=session.id,
-            agent_id=session.agent_id or "",
-            title=session.title,
-            created_at=session.created_at or "",
-            updated_at=session.updated_at or "",
-            message_count=len(session.messages),
-        )
-        payload = session_to_json(
-            session,
-            summary,
-            include_project_id=projects_supported,
-            include_panel=session_panel_supported,
-            waiting_for_user=await _waiting_for_user(session.id),
-        )
+        payload = await _session_detail(session)
         headers = {"location": f"/v1/sessions/{session.id}"}
         return _json_response(request, payload, status=201, headers=headers)
 
@@ -3412,17 +3403,7 @@ def create_app(
         items = []
         for summary in page.items:
             session = await store.get(summary.id)
-            active = await runner.active_turn_for_session(session.id)
-            items.append(
-                session_to_json(
-                    session,
-                    summary,
-                    active_turn_id=active.id if active else None,
-                    include_project_id=projects_supported,
-                    include_panel=session_panel_supported,
-                    waiting_for_user=await _waiting_for_user(session.id),
-                )
-            )
+            items.append(await _session_detail(session))
         return _json_response(request, {"items": items, "next_cursor": page.cursor})
 
     async def get_session(request: Request) -> Response:
@@ -3438,6 +3419,9 @@ def create_app(
                 code="session_not_found",
                 detail=f"No session exists with id {session_id!r}.",
             )
+        return _json_response(request, await _session_detail(session))
+
+    async def _session_detail(session: Session) -> dict:
         summary = SessionSummary(
             id=session.id,
             agent_id=session.agent.id if session.agent else "",
@@ -3446,17 +3430,62 @@ def create_app(
             updated_at=session.updated_at or "",
             message_count=len(session.messages),
         )
-        active = await runner.active_turn_for_session(session_id)
+        active = await runner.active_turn_for_session(session.id)
+        detail = session_to_json(
+            session,
+            summary,
+            active_turn_id=active.id if active else None,
+            include_project_id=projects_supported,
+            include_panel=session_panel_supported,
+            waiting_for_user=await _waiting_for_user(session.id),
+        )
+        if branch_store is not None:
+            detail["branch_boundary"] = await branch_store.branch_boundary(session.id)
+        return detail
+
+    async def branch_session(request: Request) -> Response:
+        assert branch_store is not None
+        session_id = request.path_params["session_id"]
+        try:
+            payload = await request.json()
+            SessionBranchInput.model_validate(payload, strict=True)
+            if payload["kind"] == "text" and not payload["text"].strip():
+                raise ValueError("text must not be blank")
+        except (ValueError, TypeError):
+            return _user_input_validation_problem(request, "invalid branch input")
+        try:
+            turn = await branch_store.admit_branch(
+                session_id,
+                _viewer_author(),
+                payload,
+                workspace_id=active_workspace_id,
+                backend_ids=runner.branch_backend_ids,
+            )
+        except (SessionNotFound, ProjectNotFound):
+            return _session_not_found_problem(request, session_id)
+        except SessionBranchError as exc:
+            return _branch_problem(request, exc)
+        except ValueError as exc:
+            return _user_input_validation_problem(request, str(exc))
+        await runner.activate_branch(turn)
+        session = await branch_store.get(turn.session_id)
         return _json_response(
             request,
-            session_to_json(
-                session,
-                summary,
-                active_turn_id=active.id if active else None,
-                include_project_id=projects_supported,
-                include_panel=session_panel_supported,
-                waiting_for_user=await _waiting_for_user(session_id),
-            ),
+            {
+                "session": await _session_detail(session),
+                "turn": turn_to_dto(turn).model_dump(mode="json", exclude_none=True),
+            },
+            status=202,
+        )
+
+    def _branch_problem(request: Request, exc: SessionBranchError) -> JSONResponse:
+        title = exc.code.replace("_", " ").capitalize()
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/" + exc.code.replace("_", "-"),
+            title=title,
+            status=exc.status,
+            code=exc.code,
         )
 
     async def update_session(request: Request) -> Response:
@@ -3512,26 +3541,7 @@ def create_app(
                 detail=f"No session exists with id {session_id!r}.",
             )
         session = await store.get(session_id)
-        summary = SessionSummary(
-            id=session.id,
-            agent_id=session.agent.id if session.agent else "",
-            title=session.title,
-            created_at=session.created_at or "",
-            updated_at=session.updated_at or "",
-            message_count=len(session.messages),
-        )
-        active = await runner.active_turn_for_session(session_id)
-        return _json_response(
-            request,
-            session_to_json(
-                session,
-                summary,
-                active_turn_id=active.id if active else None,
-                include_project_id=projects_supported,
-                include_panel=session_panel_supported,
-                waiting_for_user=await _waiting_for_user(session_id),
-            ),
-        )
+        return _json_response(request, await _session_detail(session))
 
     async def delete_session(request: Request) -> Response:
         session_id = request.path_params["session_id"]
@@ -3547,8 +3557,19 @@ def create_app(
                 errors=["turn_id"],
             )
         try:
-            await store.delete(session_id)
-        except SessionNotFound:
+            confirmation = request.query_params.get("confirmation")
+            if branch_store is None:
+                await store.delete(session_id)
+            else:
+                await branch_store.delete(
+                    session_id,
+                    confirmation=confirmation,
+                    workspace_id=active_workspace_id,
+                    protect_busy=True,
+                )
+        except SessionBranchError as exc:
+            return _branch_problem(request, exc)
+        except (SessionNotFound, ProjectNotFound):
             return _problem_response(
                 request,
                 typ="https://aodev.dev/problems/session-not-found",
@@ -3558,6 +3579,19 @@ def create_app(
                 detail=f"No session exists with id {session_id!r}.",
             )
         return Response(status_code=204, headers={"x-request-id": _request_id(request)})
+
+    async def preview_session_deletion(request: Request) -> Response:
+        assert branch_store is not None
+        session_id = request.path_params["session_id"]
+        try:
+            count, confirmation = await branch_store.preview_deletion(
+                session_id, active_workspace_id
+            )
+        except (SessionNotFound, ProjectNotFound):
+            return _session_not_found_problem(request, session_id)
+        except SessionBranchError as exc:
+            return _branch_problem(request, exc)
+        return _json_response(request, {"session_count": count, "confirmation": confirmation})
 
     # -- session commands -------------------------------------------------
 
@@ -4616,6 +4650,18 @@ def create_app(
             methods=["POST"],
         ),
     ]
+    if branch_store is not None:
+        routes.extend(
+            (
+                Route("/v1/sessions/{session_id}/branches", branch_session, methods=["POST"]),
+                Route(
+                    "/v1/sessions/{session_id}/deletion-preview",
+                    preview_session_deletion,
+                    methods=["GET"],
+                ),
+            )
+        )
+
     if session_commands_supported:
         routes.extend(
             [

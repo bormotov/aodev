@@ -159,6 +159,8 @@ def build_tools(
     edit_enabled: bool = False,
     write_enabled: bool = False,
     initial_directory: Path | str | None = None,
+    *,
+    workspace: Workspace | None = None,
 ) -> CoreToolRegistry:
     """Build the tool registry for one turn, keyed by the backend's tool mode.
 
@@ -175,7 +177,7 @@ def build_tools(
 
     tools: list[Tool] = [EchoTool()]
     if workspace_root is not None:
-        workspace = Workspace(workspace_root, initial_directory)
+        workspace = workspace or Workspace(workspace_root, initial_directory)
         tools.extend(
             [
                 PwdTool(workspace),

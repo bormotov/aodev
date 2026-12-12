@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/session_branch_input.json",
+  "title": "SessionBranchInput",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "kind",
+        "operation_id",
+        "expected_boundary",
+        "text"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "text"
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "expected_boundary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Opaque current input boundary, present with session-branching. It may change whenever the current input point changes."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "kind",
+        "operation_id",
+        "expected_boundary",
+        "turn_id",
+        "request_id",
+        "answer"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "answer"
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "expected_boundary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Opaque current input boundary, present with session-branching. It may change whenever the current input point changes."
+        },
+        "turn_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "answer": {
+          "$ref": "https://aodev.dev/schemas/user_input_answer.json"
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/session_branch_receipt.json",
+  "title": "SessionBranchReceipt",
+  "type": "object",
+  "required": [
+    "session",
+    "turn"
+  ],
+  "properties": {
+    "session": {
+      "$ref": "https://aodev.dev/schemas/session.json"
+    },
+    "turn": {
+      "$ref": "https://aodev.dev/schemas/turn.json"
+    }
+  },
+  "additionalProperties": false
+}

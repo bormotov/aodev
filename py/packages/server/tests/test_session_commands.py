@@ -388,3 +388,41 @@ async def test_search_provider_is_checked_after_authorization(tmp_path):
     assert isinstance(unavailable, CommandEvent)
     assert unavailable.result.code == "unavailable"
     assert (await store.get(session.id)).messages == ()
+
+
+async def test_branch_command_history_rechecks_resource_access(tmp_path):
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    source = await store.create(AgentConfig("agent", "Agent"))
+    result = CommandResult("ok", "Memory result", {"hits": ["private"]}, resource="memory")
+    event = CommandEvent("search-before", source.id, "search", "2026-12-12T20:00:00Z", result)
+    await store.append_command_event(event)
+    branch = await store.admit_branch(
+        source.id,
+        ACTOR,
+        {
+            "kind": "text",
+            "operation_id": "continue",
+            "expected_boundary": await store.branch_boundary(source.id),
+            "text": "continue",
+        },
+        workspace_id=None,
+        backend_ids=frozenset({"stub"}),
+    )
+    memory_readers = {ACTOR}
+
+    async def can_read(actor, session, resource):
+        return actor in memory_readers and resource == "memory"
+
+    runner = _build_runner(store=store)
+    commands = runner.session_commands(tmp_path, allow_session, can_read_resource=can_read)
+    try:
+        assert (await commands.history(branch.session_id, ACTOR)).items == (event,)
+        memory_readers.clear()
+        inherited = (await commands.history(branch.session_id, ACTOR)).items[0]
+        assert inherited.id == event.id
+        assert inherited.result == CommandResult("forbidden", "Command result is unavailable.")
+        invocation = (await commands.invocations(branch.session_id, ACTOR)).items[0]
+        assert invocation.id == event.id
+        assert invocation.result == inherited.result
+    finally:
+        await runner.shutdown(1)

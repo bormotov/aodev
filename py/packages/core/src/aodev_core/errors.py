@@ -198,6 +198,15 @@ class SessionConflict(RuntimeError):
         )
 
 
+class SessionBranchError(RuntimeError):
+    """An input branch or protected deletion could not be admitted."""
+
+    def __init__(self, code: str, status: int) -> None:
+        self.code = code
+        self.status = status
+        super().__init__(code)
+
+
 class SessionBusy(RuntimeError):
     """A turn or compaction already reserves this session."""
 
