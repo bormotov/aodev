@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "platform-native-user-directories",
+  "from": "0.4.1",
+  "to": "1.0.0",
+  "level": "major",
+  "rationale": "Change default per-user configuration, database, log, and cache locations to platform conventions; explicit overrides remain available.",
+  "archived_at": "2026-12-12T15:41:20.407628Z"
+}

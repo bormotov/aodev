@@ -23,6 +23,7 @@ from typing import Any
 from aodev_core.error_reporting import report_server_error
 from aodev_core.logging import DEFAULT_LOG_FILE, DEFAULT_LOG_LEVEL, setup_logging
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES
+from aodev_core.paths import UserDirectories, user_directories
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from loguru import logger
 
@@ -752,10 +753,7 @@ def resolve_and_save_configuration(
     environ = inputs.get("environ")
     env = os.environ if environ is None else environ
     cwd = Path(inputs.get("cwd") or Path.cwd())
-    selected = Path(data_dir or env.get("AODEV_DATA_DIR") or "data")
-    if not selected.is_absolute():
-        selected = cwd / selected
-    path = selected / "aodev.toml"
+    _, path = _bootstrap_paths(data_dir, env, cwd)
     if no_save:
         resolved = resolve_configuration(**inputs)
         if validate is not None:
@@ -793,11 +791,7 @@ def resolve_configuration(
     """
     env = os.environ if environ is None else environ
     base = Path(cwd) if cwd is not None else Path.cwd()
-    selected_data_dir = data_dir or env.get("AODEV_DATA_DIR") or "data"
-    selected_data_dir = Path(selected_data_dir)
-    if not selected_data_dir.is_absolute():
-        selected_data_dir = base / selected_data_dir
-    managed_path = selected_data_dir / "aodev.toml"
+    selected_data_dir, managed_path = _bootstrap_paths(data_dir, env, base)
     defaults = _defaults(selected_data_dir)
     values = defaults.copy()
     # Copy nested defaults before merging.
@@ -973,6 +967,23 @@ def resolve_configuration(
         process_overrides,
         tuple(deduped.values()),
     )
+
+
+def _bootstrap_paths(
+    data_dir: str | Path | None,
+    environ: Mapping[str, str],
+    cwd: Path,
+) -> tuple[Path, Path]:
+    """Resolve data and managed config locations before reading config layers."""
+
+    override = data_dir or environ.get("AODEV_DATA_DIR")
+    if override:
+        selected = Path(override)
+        if not selected.is_absolute():
+            selected = cwd / selected
+        return selected, selected / "aodev.toml"
+    directories: UserDirectories = user_directories()
+    return directories.data, directories.config / "aodev.toml"
 
 
 def _merge_validated_file(

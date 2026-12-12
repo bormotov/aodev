@@ -202,8 +202,8 @@ app.add_typer(hf_cache_app, name="hf")
 
 @cache_app.command()
 def list(
-    log_file: LogFile = DEFAULT_LOG_FILE,
-    log_level: LogLevel = DEFAULT_LOG_LEVEL,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
     verbose: Verbose = False,
 ) -> None:
     """List models in the Hugging Face Hub cache."""

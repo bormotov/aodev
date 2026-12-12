@@ -48,7 +48,7 @@ accumulate instead of being truncated, and MUST create the parent directory when
 
 ### Requirement: Defaults, environment and options have a fixed precedence
 
-The log file SHALL default to `logs/aodev.log` and the level to `INFO`. Logging settings SHALL use the managed configuration source order, including the persisted `[logging]` settings and the existing `AODEV_LOG_FILE` and `AODEV_LOG_LEVEL` environment overrides.
+The log file SHALL default to `aodev.log` in the platform's user state/log directory and the level to `INFO`. Logging settings SHALL use the managed configuration source order, including the persisted `[logging]` settings and the existing `AODEV_LOG_FILE` and `AODEV_LOG_LEVEL` environment overrides.
 
 #### Scenario: Option beats environment
 

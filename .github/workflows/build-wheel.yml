@@ -54,9 +54,30 @@ jobs:
       - name: Install and smoke test wheel
         run: python scripts/smoke_release_wheel.py dist/*.whl
 
+  verify-windows-paths:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v7
+        with:
+          name: aodev-wheel-candidate
+          path: dist
+      - name: Install only the wheel and path dependency
+        shell: pwsh
+        run: |
+          python -m pip install "platformdirs>=4.14.5"
+          $wheel = Get-ChildItem dist\*.whl | Select-Object -First 1
+          python -m pip install --no-deps $wheel.FullName
+      - name: Check installed wheel path resolution only
+        run: python scripts/check_wheel_paths_windows.py
+
   retain:
-    needs: [build, verify]
-    if: always() && needs.build.result == 'success' && needs.verify.result == 'success'
+    needs: [build, verify, verify-windows-paths]
+    if: always() && needs.build.result == 'success' && needs.verify.result == 'success' && needs['verify-windows-paths'].result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v7

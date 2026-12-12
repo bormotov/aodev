@@ -380,15 +380,19 @@ def _file_write_access_issue(value: str, *, parent_required: bool) -> str | None
                 "check its file permissions"
             )
         parent = target.parent
-        if (parent_required or not exists) and not parent.is_dir():
+        checked_parent = parent
+        if parent_required and not parent.is_dir():
             return (
                 f"parent directory does not exist: {str(parent.absolute())!r} "
                 f"(configured file: {display!r}); create the directory"
             )
-        if (parent_required or not exists) and not os.access(parent, os.W_OK | os.X_OK):
+        if not parent_required and not parent.is_dir():
+            while not checked_parent.is_dir() and checked_parent != checked_parent.parent:
+                checked_parent = checked_parent.parent
+        if (parent_required or not exists) and not os.access(checked_parent, os.W_OK | os.X_OK):
             return (
                 f"parent directory is not writable/searchable by the service account: "
-                f"{str(parent.absolute())!r} (configured file: {display!r}); check its "
+                f"{str(checked_parent.absolute())!r} (configured file: {display!r}); check its "
                 "directory permissions"
             )
     except OSError as exc:

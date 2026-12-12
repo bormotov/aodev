@@ -2,6 +2,39 @@
 
 Agent platform exposed as an HTTP API.
 
+## Getting Started
+
+Download `aodev-<version>-py3-none-any.whl` from a GitHub Release and install
+it with Python 3.12 or newer. On Linux and macOS:
+
+```sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install ./aodev-<version>-py3-none-any.whl
+aodev serve
+```
+
+The first regular server start creates the managed config, session database,
+memory database, and log in the platform's user directories. On Linux the
+defaults are under `~/.config/aodev`, `~/.local/share/aodev`, and
+`~/.local/state/aodev`; on macOS they are under
+`~/Library/Application Support/aodev` and `~/Library/Logs/aodev`.
+
+The Windows wheel directory resolver maps paths under `%APPDATA%` and
+`%LOCALAPPDATA%`, but **Aodev's Windows CLI/server runtime is not implemented
+yet**. The PowerShell command below installs the wheel only; it does not mean
+that `aodev serve` is supported on Windows:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .\aodev-<version>-py3-none-any.whl
+```
+
+See [Data directories](docs/data-directories.md) for all platform paths,
+overrides, and instructions for existing installations. `aodev serve` serves
+the bundled WebUI by default. For Apple Silicon model options, see the
+[installation guide](docs/llamacpp-install.md).
+
 Run these workflows from the repository root. For Python, install `uv` and
 `just`, then run `just sync`. For the WebUI, also install the Node version in
 `web/.node-version` and the pnpm version in `web/package.json`.
@@ -36,47 +69,11 @@ See [AGENTS.md](AGENTS.md) for the repository layout.
 
 For a WebUI problem, run `just web-install` on a fresh clone, then `just dev`.
 For an API-only problem, run `just serve`. With the server running, check the
-API and watch its logs in a second terminal:
+API and find its log in the [platform log directory](docs/data-directories.md):
 
 ```sh
 curl -i http://127.0.0.1:8000/v1/info
-tail -f logs/aodev.log
 ```
-
-## Install a release wheel
-
-Download the `aodev-<version>-py3-none-any.whl` asset from a GitHub Release.
-Install it into an isolated Python 3.12+ environment with either pip or uv:
-
-```sh
-python -m venv .venv
-. .venv/bin/activate
-python -m pip install ./aodev-<version>-py3-none-any.whl
-aodev serve
-```
-
-Or use uv:
-
-```sh
-uv venv
-uv pip install --python .venv/bin/python ./aodev-<version>-py3-none-any.whl
-.venv/bin/aodev serve
-```
-
-The installed server serves its bundled WebUI by default. On Apple Silicon,
-the normal install resolves `llama-cpp-python` from available package wheels.
-For the project's prebuilt Metal wheels or a local Metal build, follow
-[the Apple Silicon installation guide](docs/llamacpp-install.md). Its package
-index is `https://wheels.aodev.dev/simple`; with pip, pass it as
-`--extra-index-url https://wheels.aodev.dev/simple`. To add Apple
-Foundation Models support, install the `apple-fm` extra:
-
-```sh
-python -m pip install './aodev-<version>-py3-none-any.whl[apple-fm]'
-```
-
-Repeat the failing action and record the shortest sequence that triggers it,
-along with the expected and actual results.
 
 ## Fix a bug
 
@@ -119,9 +116,12 @@ patch for fixes or work without a new public capability.
 
 ## Connect to your own environment
 
-The server manages data/aodev.toml by default (select the directory with
---data-dir or AODEV_DATA_DIR). Seed it from docs/aodev.example.toml by passing
-that file explicitly. Configuration layers apply in this order: built-in
+The server manages `aodev.toml` in the platform's user configuration directory
+by default; session and memory databases use the user data directory, and logs
+use the state/log directory. See [Data directories](docs/data-directories.md)
+for exact paths and overrides. `--data-dir` or `AODEV_DATA_DIR` selects the
+legacy unified directory layout. Seed settings from `docs/aodev.example.toml`
+by passing that file explicitly. Configuration layers apply in this order: built-in
 defaults, the managed file, repeated --config files from left to right,
 environment variables, then command-line options. Backend entries merge by id.
 

@@ -1,6 +1,6 @@
 [project]
 name = "aodev-core"
-version = "0.4.1"
+version = "1.0.0"
 description = "Add your description here"
 authors = [
     { name = "bormotov", email = "bormotov@gmail.com" }
@@ -8,6 +8,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "loguru>=0.7.3",
+    "platformdirs>=4.14.5",
 ]
 
 [build-system]

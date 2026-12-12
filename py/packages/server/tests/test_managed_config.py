@@ -6,6 +6,7 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
+from aodev_core.paths import UserDirectories
 from aodev_server.backends import default_registry
 from aodev_server.config import ConfigError, load_backends_from_data
 from aodev_server.config_snapshot import capture_config_snapshot_from_text
@@ -31,6 +32,22 @@ from aodev_server.system_config import build_system_config, project_pending_conf
 from loguru import logger
 
 
+@pytest.fixture(autouse=True)
+def _isolate_user_directories(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import aodev_server.managed_config as managed_config
+
+    directories = UserDirectories(
+        config=tmp_path / "user-config" / "aodev",
+        data=tmp_path / "user-data" / "aodev",
+        state=tmp_path / "user-state" / "aodev",
+        logs=tmp_path / "user-state" / "aodev",
+        cache=tmp_path / "user-cache" / "aodev",
+    )
+    directories.logs.mkdir(parents=True)
+    monkeypatch.setattr(managed_config, "user_directories", lambda: directories)
+    monkeypatch.setattr(managed_config, "DEFAULT_LOG_FILE", directories.logs / "aodev.log")
+
+
 def test_data_directory_precedence_and_default_database(tmp_path: Path) -> None:
     resolved = resolve_configuration(
         data_dir="cli-data",
@@ -43,6 +60,31 @@ def test_data_directory_precedence_and_default_database(tmp_path: Path) -> None:
     assert "path" not in resolved.file_values["storage"]
     env_only = resolve_configuration(environ={"AODEV_DATA_DIR": "env-data"}, cwd=tmp_path)
     assert env_only.data_dir == tmp_path / "env-data"
+    assert env_only.managed_path == tmp_path / "env-data" / "aodev.toml"
+
+
+def test_platform_config_and_data_directories_are_independent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import aodev_server.managed_config as managed_config
+
+    directories = UserDirectories(
+        config=tmp_path / "config" / "aodev",
+        data=tmp_path / "share" / "aodev",
+        state=tmp_path / "state" / "aodev",
+        logs=tmp_path / "state" / "aodev",
+        cache=tmp_path / "cache" / "aodev",
+    )
+    monkeypatch.setattr(managed_config, "user_directories", lambda: directories)
+
+    first = resolve_configuration(environ={}, cwd=tmp_path / "one")
+    second = resolve_configuration(environ={}, cwd=tmp_path / "two")
+
+    assert first.data_dir == directories.data
+    assert first.managed_path == directories.config / "aodev.toml"
+    assert first.default_db_path == directories.data / "aodev.db"
+    assert first.get("memory", "path") == str(directories.data / "memory.db")
+    assert (first.managed_path, first.data_dir) == (second.managed_path, second.data_dir)
 
 
 @pytest.mark.parametrize("value", ["-1", "1.5", "true"])
@@ -179,6 +221,14 @@ def test_file_destination_errors_name_path_and_required_access(
         validate_file_options({section: {option: str(destination)}})
     assert str(destination) in str(error.value)
     assert "readable and writable" in str(error.value)
+
+
+def test_log_destination_can_create_missing_platform_parent(tmp_path: Path) -> None:
+    destination = tmp_path / "new" / "nested" / "aodev.log"
+
+    validate_file_options({"logging": {"file": str(destination)}})
+
+    assert not destination.parent.exists()
 
 
 def test_false_and_empty_values_override(tmp_path: Path) -> None:

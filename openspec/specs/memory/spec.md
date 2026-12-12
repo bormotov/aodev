@@ -99,7 +99,7 @@ The harness SHALL load detection rules from data that can be extended without de
 
 ### Requirement: Regular runtimes use durable full-text memory
 
-Regular CLI and server turns SHALL share SQLite memory at the effective `memory.path` startup setting, defaulting to `memory.db` in the resolved data directory. The session database SHALL be a separate file. Search SHALL match indexed entry text and interpret input as plain text. Empty, punctuation-only, and no-match searches SHALL return no results.
+Regular CLI and server turns SHALL share SQLite memory at the effective `memory.path` startup setting, defaulting to `memory.db` in the platform's user data directory, or in the explicitly selected data directory when one is active. The session database SHALL be a separate file. Search SHALL match indexed entry text and interpret input as plain text. Empty, punctuation-only, and no-match searches SHALL return no results.
 
 #### Scenario: An entry survives a restart and is indexed
 

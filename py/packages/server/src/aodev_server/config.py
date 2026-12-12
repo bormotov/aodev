@@ -19,6 +19,7 @@ from aodev_core.domain import (
     ToolMode,
 )
 from aodev_core.errors import BackendError, BackendErrorKind
+from aodev_core.paths import user_directories
 from aodev_core.protocols import InferenceBackend
 from loguru import logger
 
@@ -28,7 +29,7 @@ from aodev_server.local_token import ensure_token, token_path
 
 DEFAULT_CONFIG_PATH = Path("aodev.toml")
 DEFAULT_BACKEND_ID = "stub"
-DEFAULT_DB_PATH = Path("data/aodev.db")
+DEFAULT_DB_PATH = user_directories().data / "aodev.db"
 _CONFIG_DISABLED_REASON = "backend disabled by configuration"
 
 # Default bind is loopback only; a non-loopback bind requires a token.
@@ -139,8 +140,7 @@ def resolve_db_path(option: str | Path | None, config: str | Path | None = None)
     """Resolve the session database path.
 
     Precedence: the explicit option, then ``AODEV_DB``, then ``[storage] path``
-    in the configuration file, then the default ``data/aodev.db`` relative to
-    the working directory.
+    in the configuration file, then the platform's user data directory.
     """
 
     if option is not None:

@@ -12,7 +12,9 @@ from pathlib import Path
 
 from loguru import logger
 
-DEFAULT_LOG_FILE = Path("logs/aodev.log")
+from aodev_core.paths import user_directories
+
+DEFAULT_LOG_FILE = user_directories().logs / "aodev.log"
 DEFAULT_LOG_LEVEL = "INFO"
 LOG_FORMAT = (
     "{time:YYYY-MM-DD HH:mm:ss.SSS} | {level} | "

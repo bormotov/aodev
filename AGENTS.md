@@ -139,10 +139,10 @@ Rules for changing the API contract:
   model and makes a later Rust port mechanical.
 - Memory uses an asynchronous add, get, search, update, delete and list interface in core. Regular
   CLI and server turns share SQLite FTS5 memory at the effective `[memory] path`, which defaults to
-  `<data-dir>/memory.db` independently of session database overrides. Set an absolute file path
-  distinct from the session database or override it with `AODEV_MEMORY_PATH`. Managed changes apply
-  at restart and leave the previous database file in place. Records carry scope, source agent and
-  session IDs when known, and metadata.
+  `memory.db` in the platform user-data directory (or the selected `--data-dir`), independently of
+  session database overrides. Set an absolute file path distinct from the session database or
+  override it with `AODEV_MEMORY_PATH`. Managed changes apply at restart and leave the previous
+  database file in place. Records carry scope, source agent and session IDs when known, and metadata.
   Internal session writes default to the stored project or to system scope for projectless sessions.
   The runtime defaults to a contextual memory digest for every session, including system entries,
   matching workspace and project entries, and independently matching agent or user entries. It
@@ -176,15 +176,16 @@ Rules for changing the API contract:
   level, console, colorize)` is the only place that configures sinks; each entry point calls it once
   at startup, and calling it again replaces the previous configuration. Library modules only do
   `from loguru import logger` and never add, remove or configure sinks. The file sink appends to
-  `logs/aodev.log` at `INFO` by default; `AODEV_LOG_FILE` and `AODEV_LOG_LEVEL` override the defaults,
-  and command-line options override the environment. Nothing is written to stdout, and a stderr sink
-  exists only when verbose output is requested. The console sink colors `DEBUG`/`INFO` cyan, `WARNING`
-  yellow and `ERROR`/`CRITICAL` red when stderr is a terminal; `NO_COLOR` disables that, and the file
-  sink is always plain with no ANSI escapes. `INFO` and above carry ids, counts, steps, durations and
-  outcomes only, with sanitized values allowed in configuration audit records. Disk Skill discovery
-  additionally emits one `INFO` record per valid candidate with its full canonical absolute path,
-  ID, normalized name, scope origin and source layout; it excludes descriptions, bodies and raw
-  frontmatter. Message, prompt and tool-argument text is `DEBUG`-only.
+  `aodev.log` in the platform user state/log directory at `INFO` by default; `AODEV_LOG_FILE` and
+  `AODEV_LOG_LEVEL` override the defaults, and command-line options override the environment.
+  Nothing is written to stdout, and a stderr sink exists only when verbose output is requested. The
+  console sink colors `DEBUG`/`INFO` cyan, `WARNING` yellow and `ERROR`/`CRITICAL` red when stderr is
+  a terminal; `NO_COLOR` disables that, and the file sink is always plain with no ANSI escapes.
+  `INFO` and above carry ids, counts, steps, durations and outcomes only, with sanitized values
+  allowed in configuration audit records. Disk Skill discovery additionally emits one `INFO` record
+  per valid candidate with its full canonical absolute path, ID, normalized name, scope origin and
+  source layout; it excludes descriptions, bodies and raw frontmatter. Message, prompt and tool-
+  argument text is `DEBUG`-only.
 - Server error reporting: once the HTTP server configures logging, every failed operation produces
   exactly one single-line `ERROR` record through those sinks. A record identifies `component`,
   `operation`, the safe failure `kind` or HTTP `status`, and applicable backend, request, session
@@ -208,10 +209,13 @@ Rules for changing the API contract:
   display are cyan and failure details are red. Color is applied only to interactive streams and is
   disabled by `NO_COLOR`, so piped or redirected output stays plain. There is no `--color`/`--no-color`
   option. `AODEV_LOG_FILE` and `AODEV_LOG_LEVEL` are the environment fallbacks.
-- Configuration layers apply in order: code defaults, <data-dir>/aodev.toml, each repeatable
-  --config PATH file from left to right, AODEV_* environment overrides, then CLI options. The data
-  directory comes from --data-dir, AODEV_DATA_DIR, or ./data. The default session database is
-  aodev.db, and the default memory database is memory.db.
+- Configuration layers apply in order: code defaults, the platform user-config `aodev.toml`, each
+  repeatable `--config PATH` file from left to right, `AODEV_*` environment overrides, then CLI
+  options. The data directory comes from `--data-dir`, `AODEV_DATA_DIR`, or the platform user-data
+  directory. The managed config defaults to the platform user-config directory; when `--data-dir` or
+  `AODEV_DATA_DIR` is supplied, config and databases use that unified directory. The default session
+  database is `aodev.db` and the default memory database is `memory.db`. See
+  `docs/data-directories.md` for platform paths and migration details.
   Regular aodev serve validates and saves file-layer settings to the managed TOML with numbered
   prior-version backups (ten retained); an identical restart writes nothing. Use --config-no-save for
   one-off inputs. Conformance mode and the read-only CLI paths (run, chat, sessions, ...) resolve

@@ -4,7 +4,8 @@ import subprocess
 import sys
 
 import pytest
-from aodev_core.logging import setup_logging
+from aodev_core.logging import DEFAULT_LOG_FILE, setup_logging
+from aodev_core.paths import user_directories
 from loguru import logger
 
 
@@ -23,6 +24,10 @@ def reset_logger():
 
 def read(path) -> str:
     return path.read_text(encoding="utf-8")
+
+
+def test_default_log_file_uses_platform_log_directory() -> None:
+    assert DEFAULT_LOG_FILE == user_directories().logs / "aodev.log"
 
 
 def test_repeated_setup_replaces_the_previous_configuration(tmp_path) -> None:

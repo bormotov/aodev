@@ -85,10 +85,14 @@ version = "0.4.1"
 source = { editable = "py/packages/core" }
 dependencies = [
     { name = "loguru" },
+    { name = "platformdirs" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "loguru", specifier = ">=0.7.3" }]
+requires-dist = [
+    { name = "loguru", specifier = ">=0.7.3" },
+    { name = "platformdirs", specifier = ">=4.14.5" },
+]
 
 [[package]]
 name = "aodev-devtools"

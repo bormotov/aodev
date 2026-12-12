@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import aodev_server.managed_config as managed_config
 import pytest
 from aodev_core.authors import agent_author
 from aodev_core.domain import (
@@ -21,6 +22,7 @@ from aodev_core.domain import (
     ToolCall,
 )
 from aodev_core.events import ModelDelta, TurnFailed, TurnFailureReason, TurnFinished, TurnStarted
+from aodev_core.paths import UserDirectories
 from aodev_inference import StubInferenceBackend
 from aodev_server import cli
 from aodev_server.config import ConfigError, LoadedBackends
@@ -33,6 +35,27 @@ from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
 runner = CliRunner()
+
+
+@pytest.fixture
+def platform_dirs(tmp_path: Path) -> UserDirectories:
+    return UserDirectories(
+        config=tmp_path / "user-config" / "aodev",
+        data=tmp_path / "user-data" / "aodev",
+        state=tmp_path / "user-state" / "aodev",
+        logs=tmp_path / "user-state" / "aodev",
+        cache=tmp_path / "user-cache" / "aodev",
+    )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_cli_platform_dirs(
+    platform_dirs: UserDirectories, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform_dirs.logs.mkdir(parents=True)
+    monkeypatch.setattr(managed_config, "user_directories", lambda: platform_dirs)
+    monkeypatch.setattr(managed_config, "DEFAULT_LOG_FILE", platform_dirs.logs / "aodev.log")
+    monkeypatch.setattr(cli, "DEFAULT_LOG_FILE", platform_dirs.logs / "aodev.log")
 
 
 def test_token_command_persists_and_rotates(tmp_path, monkeypatch):
@@ -324,7 +347,7 @@ def test_serve_saves_managed_config_and_no_save_skips_it(tmp_path, monkeypatch):
             assert "Managed by aodev" in managed.read_text(encoding="utf-8")
 
 
-def test_argument_free_serve_uses_default_data_layout(tmp_path, monkeypatch):
+def test_argument_free_serve_uses_platform_data_layout(tmp_path, monkeypatch, platform_dirs):
     class Server:
         started = False
 
@@ -340,9 +363,32 @@ def test_argument_free_serve_uses_default_data_layout(tmp_path, monkeypatch):
     result = runner.invoke(cli.app, ["serve"])
 
     assert result.exit_code == 0, result.output
-    managed = tmp_path / "data" / "aodev.toml"
+    managed = platform_dirs.config / "aodev.toml"
     assert managed.exists()
     assert 'id = "stub"' in managed.read_text(encoding="utf-8")
+    assert (platform_dirs.data / "memory.db").exists()
+    assert not (tmp_path / "data").exists()
+
+
+def test_default_database_is_shared_across_working_directories(
+    tmp_path, monkeypatch, platform_dirs
+):
+    first_dir = tmp_path / "first"
+    second_dir = tmp_path / "second"
+    first_dir.mkdir()
+    second_dir.mkdir()
+
+    monkeypatch.chdir(first_dir)
+    first = runner.invoke(cli.app, ["db", "info"])
+    monkeypatch.chdir(second_dir)
+    second = runner.invoke(cli.app, ["sessions", "list"])
+
+    assert first.exit_code == 0, first.output
+    assert f"database: {platform_dirs.data / 'aodev.db'}" in first.stdout
+    assert second.exit_code == 0, second.output
+    assert (platform_dirs.data / "aodev.db").is_file()
+    assert not (first_dir / "data").exists()
+    assert not (second_dir / "data").exists()
 
 
 def test_layered_restart_persists_file_values_but_not_port_override(tmp_path, monkeypatch):
