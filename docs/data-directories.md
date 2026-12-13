@@ -55,6 +55,14 @@ aodev serve --data-dir ./data --log-file ./logs/aodev.log
 
 For the data directory alone, `AODEV_DATA_DIR=./data` is an environment alternative. The log still needs `--log-file ./logs/aodev.log` or `AODEV_LOG_FILE=./logs/aodev.log`.
 
+### Backend failure history
+
+Session database version 30 records the completion order and visible message anchor of backend
+failures. Starting the service against a version 29 database saves a verified
+`<session-db>.bak-29` before migrating. To roll back, stop the service and restore that backup
+with the version 29 code. The restore discards session writes made after the upgrade. If the
+installation upgraded from an earlier version, restore the backup and code for that version.
+
 ### Delegated assignments
 
 Session database version 29 stores worker assignments and their pending outcomes with the

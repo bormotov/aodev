@@ -54,6 +54,7 @@ from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
     Author,
+    BackendErrorHistoryEntry,
     CommandDisplay,
     MemorySaveActivity,
     Message,
@@ -133,6 +134,13 @@ from aodev_core.user_input import (
 )
 from loguru import logger
 
+from aodev_store.backend_error_history import (
+    decode_failure_cursor,
+    encode_failure_cursor,
+    failure_key,
+    history_entry,
+    legacy_failure_timestamp,
+)
 from aodev_store.message_codec import (
     author_to_json,
     generation_to_json,
@@ -153,7 +161,8 @@ SESSION_PANEL_SCHEMA_VERSION = 26
 OPENSPEC_SCHEMA_VERSION = 27
 BRANCH_SCHEMA_VERSION = 28
 DELEGATION_SCHEMA_VERSION = 29
-SCHEMA_VERSION = DELEGATION_SCHEMA_VERSION
+BACKEND_ERROR_HISTORY_SCHEMA_VERSION = 30
+SCHEMA_VERSION = BACKEND_ERROR_HISTORY_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT id, column_id, title, description, taker_kind, taker_id
@@ -790,6 +799,15 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         );
         """,
     ),
+    (
+        BACKEND_ERROR_HISTORY_SCHEMA_VERSION,
+        """
+        ALTER TABLE turns ADD COLUMN backend_error_sequence INTEGER;
+        ALTER TABLE turns ADD COLUMN after_message_id TEXT;
+        CREATE INDEX turns_backend_error_history
+            ON turns(session_id, status, reason, backend_error_sequence, finished_at, id);
+        """,
+    ),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -821,6 +839,40 @@ _BRANCH_COMMAND_HISTORY = """
         FROM command_ancestry AS parent
         JOIN session_lineage AS edge ON edge.session_id = parent.id
     )
+"""
+
+
+_MESSAGE_IS_VISIBLE = """
+(
+    role != 'assistant'
+    OR EXISTS (
+        SELECT 1 FROM json_each(content_json) AS part
+        WHERE COALESCE(json_extract(part.value, '$.type'), '')
+            NOT IN ('text', 'reasoning')
+            OR length(trim(
+                COALESCE(json_extract(part.value, '$.text'), ''),
+                char(9) || char(10) || char(11) || char(12) || char(13) || ' '
+            )) > 0
+    )
+    OR json_array_length(COALESCE(tool_calls, '[]')) > 0
+    OR COALESCE(json_extract(generation_json, '$.usage.prompt_tokens'), 0) > 0
+    OR COALESCE(
+        json_extract(generation_json, '$.usage.completion_tokens'), 0
+    ) > 0
+    OR (
+        NULLIF(
+            trim(
+                json_extract(generation_json, '$.finish_reason'),
+                char(9) || char(10) || char(11) || char(12) || char(13) || ' '
+            ),
+            ''
+        ) IS NOT NULL
+        AND trim(
+            json_extract(generation_json, '$.finish_reason'),
+            char(9) || char(10) || char(11) || char(12) || char(13) || ' '
+        ) != 'stop'
+    )
+)
 """
 
 
@@ -3728,38 +3780,7 @@ class SqliteSessionStore:
                 "FROM visible_messages AS messages WHERE 1 = 1"
             )
             if visible_only:
-                sql += """
-                    AND (
-                        role != 'assistant'
-                        OR EXISTS (
-                            SELECT 1 FROM json_each(content_json) AS part
-                            WHERE COALESCE(json_extract(part.value, '$.type'), '')
-                                NOT IN ('text', 'reasoning')
-                                OR length(trim(
-                                    COALESCE(json_extract(part.value, '$.text'), ''),
-                                    char(9) || char(10) || char(11) || char(12) || char(13) || ' '
-                                )) > 0
-                        )
-                        OR json_array_length(COALESCE(tool_calls, '[]')) > 0
-                        OR COALESCE(json_extract(generation_json, '$.usage.prompt_tokens'), 0) > 0
-                        OR COALESCE(
-                            json_extract(generation_json, '$.usage.completion_tokens'), 0
-                        ) > 0
-                        OR (
-                            NULLIF(
-                                trim(
-                                    json_extract(generation_json, '$.finish_reason'),
-                                    char(9) || char(10) || char(11) || char(12) || char(13) || ' '
-                                ),
-                                ''
-                            ) IS NOT NULL
-                            AND trim(
-                                json_extract(generation_json, '$.finish_reason'),
-                                char(9) || char(10) || char(11) || char(12) || char(13) || ' '
-                            ) != 'stop'
-                        )
-                    )
-                """
+                sql += " AND " + _MESSAGE_IS_VISIBLE
             if cursor is not None:
                 sql += " AND seq > ?"
                 params.append(int(cursor))
@@ -4376,6 +4397,13 @@ class SqliteSessionStore:
         assignment_disposition: AssignmentDisposition | None = None,
     ) -> bool:
         source = source if status == "failed" else None
+        record_backend_error = (
+            SCHEMA_VERSION >= BACKEND_ERROR_HISTORY_SCHEMA_VERSION
+            and status == "failed"
+            and reason == "backend_error"
+        )
+        if record_backend_error and finished_at is None:
+            finished_at = self._clock.now().isoformat()
         async with self._agent_transaction() as conn:
             row = await (
                 await conn.execute(
@@ -4399,6 +4427,8 @@ class SqliteSessionStore:
             ).fetchone()
             if row is None:
                 return False
+            if record_backend_error:
+                await self._place_backend_error(conn, row["session_id"], turn_id)
             if SCHEMA_VERSION >= BRANCH_SCHEMA_VERSION:
                 await conn.execute(
                     "DELETE FROM session_branch_dispatch WHERE turn_id = ?", (turn_id,)
@@ -4419,6 +4449,86 @@ class SqliteSessionStore:
                         conn, row["session_id"], assignment_disposition
                     )
             return True
+
+    async def _place_backend_error(
+        self, conn: aiosqlite.Connection, session_id: str, turn_id: str
+    ) -> None:
+        sequence = await self._next_session_event(conn)
+        await conn.execute(
+            _message_history()
+            + f"""
+            UPDATE turns
+            SET backend_error_sequence = ?, after_message_id = (
+                SELECT id FROM visible_messages
+                WHERE {_MESSAGE_IS_VISIBLE} ORDER BY seq DESC LIMIT 1
+            )
+            WHERE id = ?
+            """,
+            (session_id, sequence, turn_id),
+        )
+
+    async def list_backend_errors(
+        self, session_id: str, limit: int, cursor: str | None = None
+    ) -> Page[BackendErrorHistoryEntry]:
+        if limit < 1:
+            raise ValueError("backend error history limit must be positive")
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            check = await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+            if await check.fetchone() is None:
+                raise SessionNotFound(session_id)
+            sequence, finished_at, turn_id = decode_failure_cursor(session_id, cursor)
+
+            rows = []
+            if sequence <= 0:
+                await conn.create_function(
+                    "legacy_failure_timestamp", 1, legacy_failure_timestamp, deterministic=True
+                )
+                legacy = await conn.execute(
+                    _message_history()
+                    + f"""
+                    SELECT turns.*, (
+                        SELECT id FROM visible_messages WHERE id = turns.input_message_id
+                          AND {_MESSAGE_IS_VISIBLE}
+                        LIMIT 1
+                    ) AS placement
+                    FROM turns
+                    WHERE session_id = ? AND status = 'failed' AND reason = 'backend_error'
+                      AND backend_error_sequence IS NULL
+                      AND (legacy_failure_timestamp(finished_at), id) > (?, ?)
+                    ORDER BY legacy_failure_timestamp(finished_at), id
+                    LIMIT ?
+                    """,
+                    (session_id, session_id, finished_at, turn_id, limit + 1),
+                )
+                rows.extend(await legacy.fetchall())
+            if len(rows) <= limit:
+                recorded = await conn.execute(
+                    _BRANCH_COMMAND_HISTORY
+                    + """
+                    SELECT t.*, t.after_message_id AS placement
+                    FROM command_ancestry AS ancestry
+                    JOIN turns AS t ON t.session_id = ancestry.id
+                    WHERE t.status = 'failed' AND t.reason = 'backend_error'
+                      AND t.backend_error_sequence > ?
+                      AND (ancestry.events IS NULL OR t.backend_error_sequence <= ancestry.events)
+                    ORDER BY t.backend_error_sequence
+                    LIMIT ?
+                    """,
+                    (session_id, max(sequence, 0), limit + 1 - len(rows)),
+                )
+                rows.extend(await recorded.fetchall())
+
+        turns = [(self._row_to_turn(row), row) for row in rows[:limit]]
+        next_cursor = None
+        if len(rows) > limit:
+            turn, row = turns[-1]
+            next_cursor = encode_failure_cursor(
+                session_id, failure_key(turn, row["backend_error_sequence"])
+            )
+        return Page(
+            tuple(history_entry(turn, row["placement"]) for turn, row in turns), next_cursor
+        )
 
     async def finalize_interruption(
         self,
@@ -4975,13 +5085,18 @@ class SqliteSessionStore:
                   AND id NOT IN (SELECT turn_id FROM user_input_checkpoints)
                   AND id NOT IN (SELECT turn_id FROM session_branch_dispatch)
                   {exclusion}
-                RETURNING session_id
+                RETURNING id, session_id
                 """,
                     (reason, detail, finished_at, source.kind, source.id),
                 )
             ).fetchall()
-            if delegation:
-                for row in rows:
+            for row in rows:
+                if (
+                    SCHEMA_VERSION >= BACKEND_ERROR_HISTORY_SCHEMA_VERSION
+                    and reason == "backend_error"
+                ):
+                    await self._place_backend_error(conn, row["session_id"], row["id"])
+                if delegation:
                     await self._terminalize_assignment(
                         conn,
                         row["session_id"],
@@ -5190,9 +5305,9 @@ class SqliteSessionStore:
                 await self._check_deletion(conn, session_id, members, workspace_id)
                 if confirmation != self._branch_hash([row["id"] for row in members]):
                     raise SessionBranchError("session_subtree_changed", 409)
-            await conn.executemany(
-                "DELETE FROM sessions WHERE id = ?", [(row["id"],) for row in members]
-            )
+            ids = [(row["id"],) for row in members]
+            await conn.executemany("DELETE FROM sessions WHERE id = ?", ids)
+            await conn.executemany("DELETE FROM turns WHERE session_id = ?", ids)
 
     async def resolve_id(self, prefix: str) -> str:
         async with self._connect() as conn:

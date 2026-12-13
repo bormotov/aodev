@@ -46,6 +46,7 @@ class Capability(Enum):
     session_commands = "session-commands"
     session_branching = "session-branching"
     subagent_delegation = "subagent-delegation"
+    session_backend_errors = "session-backend-errors"
 
 
 class Info(BaseModel):

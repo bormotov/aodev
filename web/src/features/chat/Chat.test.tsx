@@ -8,12 +8,20 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import example from "../../../../api/examples/message.example.json";
 import { Chat, ConversationDetails } from "./Chat";
 import type { Event } from "./turnReducer";
+
+type BackendErrorQueryOptions = {
+  params?: {
+    path: { session_id: string };
+    query?: { cursor?: string; limit?: number };
+  };
+};
 
 const mocks = vi.hoisted(() => ({
   createApi: vi.fn(),
@@ -141,6 +149,290 @@ const templateReview = {
   description: "Review a file",
   argument_hint: "[file]",
 };
+
+it("loads every backend error page only for capable, scoped sessions", async () => {
+  const capableConnection = {
+    ...connection,
+    capabilities: ["sessions", "session-backend-errors"],
+  };
+  const calls: { session: string; cursor?: string }[] = [];
+  mocks.get.mockImplementation(
+    async (path: string, options: BackendErrorQueryOptions) => {
+      if (path.endsWith("/backend-errors")) {
+        const session = options.params?.path.session_id;
+        const cursor = options.params?.query?.cursor;
+        if (!session)
+          throw new Error("Missing session ID for backend error history");
+        calls.push({ session, cursor });
+        return {
+          data: {
+            items: [],
+            next_cursor: !cursor && session === "s1" ? "page-2" : null,
+          },
+        };
+      }
+      return { data: { items: [example], next_cursor: null } };
+    },
+  );
+  const { rerenderChat } = renderChat(capableConnection);
+  await waitFor(() =>
+    expect(calls).toEqual([
+      { session: "s1", cursor: undefined },
+      { session: "s1", cursor: "page-2" },
+    ]),
+  );
+  rerenderChat("s2");
+  await waitFor(() =>
+    expect(calls.at(-1)).toEqual({ session: "s2", cursor: undefined }),
+  );
+
+  cleanup();
+  vi.clearAllMocks();
+  mocks.get.mockImplementation(async (path: string) =>
+    path.endsWith("/messages")
+      ? { data: { items: [example], next_cursor: null } }
+      : { data: { id: "s1", title: "", active_turn_id: null } },
+  );
+  renderChat(connection);
+  await screen.findByText("Hello, how are you?");
+  expect(mocks.get).not.toHaveBeenCalledWith(
+    "/sessions/{session_id}/backend-errors",
+    expect.anything(),
+  );
+});
+
+it("keeps histories scoped during session changes and retries a failed read", async () => {
+  const capableConnection = {
+    ...connection,
+    capabilities: ["sessions", "session-backend-errors"],
+  };
+  let releaseFirst!: (result: unknown) => void;
+  const firstPage = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  let secondSessionReads = 0;
+  const failure = (turn_id: string, detail: string) => ({
+    turn_id,
+    reason: "backend_error",
+    detail,
+    finished_at: "2026-12-13T10:00:00Z",
+    after_message_id: example.id,
+  });
+  mocks.get.mockImplementation(
+    async (path: string, options: BackendErrorQueryOptions) => {
+      if (path.endsWith("/backend-errors")) {
+        const session = options.params?.path.session_id;
+        if (session === "s1") return firstPage;
+        secondSessionReads += 1;
+        if (secondSessionReads === 1)
+          return { data: undefined, response: { ok: false, status: 503 } };
+        return {
+          data: {
+            items: [failure("turn-s2", "Session two failure")],
+            next_cursor: null,
+          },
+        };
+      }
+      if (path.endsWith("/messages"))
+        return { data: { items: [example], next_cursor: null } };
+      if (path === "/sessions/{session_id}")
+        return {
+          data: {
+            id: options.params?.path.session_id ?? "s2",
+            title: "",
+            active_turn_id: null,
+          },
+        };
+      return { data: { backends: [{ id: "stub" }] } };
+    },
+  );
+
+  const { rerenderChat } = renderChat(capableConnection);
+  rerenderChat("s2");
+  const historyAlert = await screen.findByText(
+    "Could not load backend errors.",
+  );
+  fireEvent.click(
+    within(historyAlert.parentElement as HTMLElement).getByRole("button"),
+  );
+  expect(await screen.findByText("Session two failure")).toBeInTheDocument();
+
+  await act(async () => {
+    releaseFirst({
+      data: {
+        items: [failure("turn-s1", "Stale session one failure")],
+        next_cursor: null,
+      },
+    });
+  });
+  expect(
+    screen.queryByText("Stale session one failure"),
+  ).not.toBeInTheDocument();
+  expect(screen.getByText("Session two failure")).toBeInTheDocument();
+});
+
+it("renders repeated historical failures at their message boundary and labels unknown positions", async () => {
+  const capableConnection = {
+    ...connection,
+    capabilities: ["sessions", "session-backend-errors"],
+  };
+  const nextMessage = {
+    ...example,
+    id: "answer",
+    role: "assistant",
+    content: [{ type: "text", text: "Later successful reply" }],
+  };
+  const history = [
+    {
+      turn_id: "failed-one",
+      reason: "backend_error",
+      detail: "Same safe detail",
+      finished_at: "2026-12-13T10:00:00Z",
+      after_message_id: example.id,
+    },
+    {
+      turn_id: "failed-two",
+      reason: "backend_error",
+      detail: "Same safe detail",
+      finished_at: "2026-12-13T10:01:00Z",
+      after_message_id: example.id,
+    },
+    {
+      turn_id: "legacy-unplaced",
+      reason: "backend_error",
+      detail: "Legacy safe detail",
+      finished_at: "2026-12-13T10:02:00Z",
+      after_message_id: null,
+    },
+  ];
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path.endsWith("/backend-errors"))
+      return { data: { items: history, next_cursor: null } };
+    if (path.endsWith("/messages"))
+      return { data: { items: [example, nextMessage], next_cursor: null } };
+    if (path === "/sessions/{session_id}")
+      return { data: { id: "s1", title: "", active_turn_id: null } };
+    return { data: { backends: [] } };
+  });
+
+  renderChat(capableConnection);
+  await screen.findByText("Later successful reply");
+  const errors = await screen.findAllByRole("alert");
+  expect(errors).toHaveLength(3);
+  expect(screen.getAllByText("Same safe detail")).toHaveLength(2);
+  const inputRow = screen.getByText("Hello, how are you?").closest("article");
+  const answerRow = screen
+    .getByText("Later successful reply")
+    .closest("article");
+  if (!inputRow) throw new Error("Missing first message row");
+  if (!answerRow) throw new Error("Missing later reply row");
+  const [firstError, secondError, unplacedError] = errors;
+  if (!firstError || !secondError || !unplacedError)
+    throw new Error("Missing historical backend error rows");
+  expect(
+    inputRow.compareDocumentPosition(firstError) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    secondError.compareDocumentPosition(answerRow) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(unplacedError.textContent).toContain("Position unknown.");
+  expect(unplacedError.querySelector("time")?.dateTime).toBe(
+    "2026-12-13T10:02:00Z",
+  );
+});
+
+it("reconciles a live failure with history once across remount and a later success", async () => {
+  const capableConnection = {
+    ...connection,
+    capabilities: ["sessions", "session-backend-errors"],
+  };
+  const failure = {
+    turn_id: "turn-live",
+    reason: "backend_error",
+    detail: "The inference backend could not complete the request.",
+    finished_at: "2026-12-13T10:00:00Z",
+    after_message_id: example.id,
+    error_kind: "server_error",
+    source: { kind: "agent", id: "agent-1" },
+  };
+  const reply = {
+    ...example,
+    id: "later-reply",
+    role: "assistant",
+    content: [{ type: "text", text: "Recovered after retry" }],
+  };
+  let finished = false;
+  let historyReads = 0;
+  let onFrame: ((frame: { id: string; data: string }) => boolean) | undefined;
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path.endsWith("/backend-errors")) {
+      historyReads += 1;
+      return {
+        data: { items: historyReads === 1 ? [] : [failure], next_cursor: null },
+      };
+    }
+    if (path.endsWith("/messages"))
+      return {
+        data: {
+          items: [example, ...(finished ? [reply] : [])],
+          next_cursor: null,
+        },
+      };
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "",
+          active_turn_id: finished ? null : "turn-live",
+        },
+      };
+    return { data: { backends: [] } };
+  });
+  mocks.stream.mockImplementation(
+    async (options: { onFrame: NonNullable<typeof onFrame> }) => {
+      onFrame = options.onFrame;
+    },
+  );
+
+  const firstView = renderChat(capableConnection);
+  await waitFor(() => expect(onFrame).toBeDefined());
+  await act(async () => {
+    onFrame?.({
+      id: "1",
+      data: JSON.stringify({
+        type: "turn.failed",
+        turn: {
+          id: "turn-live",
+          session_id: "s1",
+          status: "failed",
+          reason: "backend_error",
+          detail: "Unsafe live provider detail",
+          error_kind: "server_error",
+          finished_at: failure.finished_at,
+          user_message_id: example.id,
+          source: failure.source,
+          started_at: "2026-12-13T09:59:00Z",
+        },
+      }),
+    });
+  });
+  expect(await screen.findByText(failure.detail)).toBeInTheDocument();
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  expect(
+    screen.queryByText("Unsafe live provider detail"),
+  ).not.toBeInTheDocument();
+  finished = true;
+  await waitFor(() => expect(historyReads).toBeGreaterThan(1));
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+
+  firstView.unmount();
+  renderChat(capableConnection);
+  expect(await screen.findByText("Recovered after retry")).toBeInTheDocument();
+  await screen.findByText(failure.detail);
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+});
 
 it("keeps the accessible send icon visible for empty and nonempty drafts", async () => {
   const user = userEvent.setup();
@@ -1833,7 +2125,7 @@ it("polls and refreshes when replay events have expired", async () => {
   );
   renderChat();
   expect((await screen.findByRole("alert")).textContent).toContain(
-    "backend_error",
+    "The inference backend could not complete the request.",
   );
   expect(
     mocks.get.mock.calls.some(([path]) => path.endsWith("/{turn_id}")),

@@ -25,7 +25,7 @@ async def test_command_history_migrates_replays_and_is_deleted_with_session(tmp_
         await store.aclose()
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 29
+    assert await store.schema_version() == 30
     assert (await store.list_command_events(session.id, 1)).items == ()
     events = (
         CommandEvent("z-event", session.id, "help", "2026-12-05", CommandResult("ok", "Commands")),

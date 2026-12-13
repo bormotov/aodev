@@ -1328,7 +1328,9 @@ async def test_disk_skill_is_turn_scoped_and_reloaded_on_next_turn(tmp_path, mon
     with monkeypatch.context() as previous:
         if migrated:
             previous.setattr(sqlite_store, "SCHEMA_VERSION", 9)
-            previous.setattr(sqlite_store, "MIGRATIONS", sqlite_store.MIGRATIONS[:-1])
+            previous.setattr(
+                sqlite_store, "MIGRATIONS", tuple(m for m in sqlite_store.MIGRATIONS if m[0] <= 9)
+            )
             agent = await initial.create_agent(
                 Agent("disk-agent", "Disk agent", skill_names=("guide",))
             )

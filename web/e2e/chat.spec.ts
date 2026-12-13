@@ -217,7 +217,9 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
   await composer.fill("//fail");
   await page.keyboard.press("Enter");
   await expect(
-    page.getByRole("alert").filter({ hasText: "backend_error" }),
+    page.getByRole("alert").filter({
+      hasText: "The inference backend could not complete the request.",
+    }),
   ).toBeVisible();
 
   await composer.fill("//slow");
@@ -283,6 +285,63 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
   await page.getByRole("menuitem", { name: "Delete" }).click();
   await page.getByRole("button", { name: "Delete" }).click();
   await expect(page.getByText("No sessions yet.")).toBeVisible();
+});
+
+test("keeps each failed attempt inline after retry, success, and reload", async ({
+  page,
+  request,
+}) => {
+  await seedSession(request);
+  await page.goto("/#token=e2e-secret");
+  const composer = page.getByLabel("Message", { exact: true });
+  await expect(composer).toBeVisible();
+
+  for (const expectedCount of [1, 2]) {
+    await composer.fill("//fail");
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByRole("alert").filter({
+        hasText: "The inference backend could not complete the request.",
+      }),
+    ).toHaveCount(expectedCount);
+    await expect(composer).toBeEnabled();
+  }
+
+  await composer.fill("retry succeeds");
+  await page.keyboard.press("Enter");
+  const reply = page
+    .locator("article")
+    .filter({ hasText: "retry succeeds" })
+    .last();
+  await expect(reply).toBeVisible();
+  await expect(composer).toBeEnabled({ timeout: 15_000 });
+  await expect(
+    page.getByRole("alert").filter({
+      hasText: "The inference backend could not complete the request.",
+    }),
+  ).toHaveCount(2);
+
+  await page.reload();
+  const restoredReply = page
+    .locator("article")
+    .filter({ hasText: "retry succeeds" })
+    .last();
+  const failures = page.getByRole("alert").filter({
+    hasText: "The inference backend could not complete the request.",
+  });
+  await expect(restoredReply).toBeVisible();
+  await expect(failures).toHaveCount(2);
+  const failureBeforeReply = await failures
+    .nth(1)
+    .evaluate(
+      (node, target) =>
+        Boolean(
+          node.compareDocumentPosition(target) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ),
+      await restoredReply.elementHandle(),
+    );
+  expect(failureBeforeReply).toBe(true);
 });
 
 test("manages an agent and refreshes settings on existing sessions", async ({

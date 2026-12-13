@@ -484,7 +484,8 @@
         "tool-call-labels",
         "session-commands",
         "session-branching",
-        "subagent-delegation"
+        "subagent-delegation",
+        "session-backend-errors"
       ]
     }
   },

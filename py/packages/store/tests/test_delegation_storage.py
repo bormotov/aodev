@@ -23,7 +23,9 @@ async def test_upgrade_preserves_existing_branches(tmp_path, monkeypatch):
     path = tmp_path / "sessions.db"
     with monkeypatch.context() as old:
         old.setattr(sqlite_store, "SCHEMA_VERSION", 28)
-        old.setattr(sqlite_store, "MIGRATIONS", sqlite_store.MIGRATIONS[:-1])
+        old.setattr(
+            sqlite_store, "MIGRATIONS", tuple(m for m in sqlite_store.MIGRATIONS if m[0] <= 28)
+        )
         store = SqliteSessionStore(path)
         root = await store.create(AgentConfig("architect", "Architect"))
         branch = await store.admit_branch(
@@ -40,7 +42,7 @@ async def test_upgrade_preserves_existing_branches(tmp_path, monkeypatch):
         )
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 29
+    assert await store.schema_version() == 30
     child = await store.get(branch.session_id)
     assert child.lineage.parent_session_id == root.id
     assert child.assignment is None

@@ -1007,6 +1007,111 @@ async def test_turn_finish_on_terminal_is_noop(turn_store: TurnStore) -> None:
     assert not await turn_store.finish_turn("turn-1", status="failed")
 
 
+async def test_backend_error_history_captures_last_visible_message(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    session = await _create(session_store)
+    source = Author(kind="agent", id=AGENT.id)
+    await session_store.admit_turn(
+        Turn("failed-turn", session.id, "running", input_message_id="input"),
+        UserMessage("input", (TextPart("input"),)),
+        expected_count=0,
+    )
+    await session_store.append(
+        session.id,
+        [
+            ToolMessage("result", "call", (TextPart("result"),)),
+            AssistantMessage("hidden", (), generation=GenerationInfo("stub", finish_reason="stop")),
+        ],
+    )
+    assert await session_store.finish_turn(
+        "failed-turn",
+        status="failed",
+        reason="backend_error",
+        error_kind="server_error",
+        detail="failure",
+        finished_at="2026-11-11T15:35:01Z",
+        source=source,
+    )
+    await session_store.append(session.id, [UserMessage("later", (TextPart("retry"),))])
+    page = await session_store.list_backend_errors(session.id, 1)
+    (failure,) = page.items
+    assert page.cursor is None
+    assert failure.turn_id == "failed-turn"
+    assert failure.after_message_id == "result"
+    assert failure.finished_at == "2026-11-11T15:35:01Z"
+    assert failure.error_kind == "server_error"
+    assert failure.stored_detail == "failure"
+    assert failure.source == source
+    assert [m.id for m in (await session_store.get(session.id)).messages] == [
+        "input",
+        "result",
+        "hidden",
+        "later",
+    ]
+    visible = await session_store.list_messages(session.id, 10, visible_only=True)
+    assert [m.id for m in visible.items] == ["input", "result", "later"]
+
+
+async def test_backend_error_history_excludes_turn_when_cancellation_wins(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    session = await _create(session_store)
+    await session_store.create_turn(Turn("racing-turn", session.id, "running"))
+    cancelled = asyncio.Event()
+
+    async def cancel() -> bool:
+        result = await session_store.finish_turn("racing-turn", status="cancelled")
+        cancelled.set()
+        return result
+
+    async def fail() -> bool:
+        await cancelled.wait()
+        return await session_store.finish_turn(
+            "racing-turn", status="failed", reason="backend_error"
+        )
+
+    assert await asyncio.gather(cancel(), fail()) == [True, False]
+    assert (await session_store.list_backend_errors(session.id, 1)).items == ()
+
+
+async def test_backend_error_history_pages_by_completion_and_deletes_with_session(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    session = await _create(session_store)
+    other = await _create(session_store)
+    for turn_id, status, reason, finished_at in (
+        ("first", "failed", "backend_error", "2026-11-11T15:35:05Z"),
+        ("tool", "failed", "tool_error", "2026-11-11T15:35:04Z"),
+        ("success", "finished", None, "2026-11-11T15:35:03Z"),
+        ("second", "failed", "backend_error", "2026-11-11T15:35:02Z"),
+    ):
+        await session_store.create_turn(Turn(turn_id, session.id, "running"))
+        assert await session_store.finish_turn(
+            turn_id, status=status, reason=reason, finished_at=finished_at
+        )
+
+    first_page = await session_store.list_backend_errors(session.id, 1)
+    assert [(entry.turn_id, entry.after_message_id) for entry in first_page.items] == [
+        ("first", None)
+    ]
+    assert first_page.cursor is not None
+    for invalid in ("not-a-cursor", first_page.cursor + "="):
+        with pytest.raises(ValueError, match="invalid backend error history cursor"):
+            await session_store.list_backend_errors(session.id, 1, invalid)
+    with pytest.raises(ValueError, match="invalid backend error history cursor"):
+        await session_store.list_backend_errors(other.id, 1, first_page.cursor)
+    second_page = await session_store.list_backend_errors(session.id, 1, first_page.cursor)
+    assert [entry.turn_id for entry in second_page.items] == ["second"]
+    assert second_page.cursor is None
+
+    await session_store.delete(session.id)
+    assert await session_store.get_turn("first") is None
+    assert await session_store.get_turn("second") is None
+    with pytest.raises(SessionNotFound):
+        await session_store.list_backend_errors(session.id, 1)
+
+
 async def test_active_turn_for_session(turn_store: TurnStore) -> None:
     session = "session-1"
     turn = Turn(

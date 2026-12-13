@@ -1608,6 +1608,14 @@ details[open] > .transcript-disclosure .transcript-chevron {
   color: var(--danger);
   font-size: var(--text-secondary);
 }
+.backend-error-row {
+  margin: var(--space-2) 0;
+  color: var(--danger);
+  font-size: var(--text-secondary);
+}
+.backend-error-position {
+  color: var(--muted);
+}
 .question-list {
   display: flex;
   flex-direction: column;

@@ -21,6 +21,7 @@ from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
     Author,
+    BackendErrorHistoryEntry,
     MemorySaveActivity,
     Message,
     Page,
@@ -68,6 +69,12 @@ from aodev_core.user_input import (
     render_user_input_declined,
 )
 
+from aodev_store.backend_error_history import (
+    decode_failure_cursor,
+    encode_failure_cursor,
+    failure_key,
+    history_entry,
+)
 from aodev_store.message_codec import message_is_visible, stored_message
 
 
@@ -113,6 +120,7 @@ class InMemorySessionStore:
         self._inline_successors: dict[str, str] = {}
         self._sessions: dict[str, _Record] = {}
         self._turns: dict[str, Turn] = {}
+        self._backend_error_placements: dict[str, tuple[int, str | None]] = {}
         self._command_events: dict[str, list[CommandEvent]] = {}
         self._command_event_ids: set[str] = set()
         self._command_invocations: dict[str, CommandInvocation] = {}
@@ -1046,7 +1054,10 @@ class InMemorySessionStore:
         turn = self._turns.get(turn_id)
         if turn is None or turn.status != "running":
             return False
-        self._turns[turn_id] = Turn(
+        backend_error = status == "failed" and reason == "backend_error"
+        if backend_error and finished_at is None:
+            finished_at = self._clock.now().isoformat()
+        updated = Turn(
             id=turn.id,
             session_id=turn.session_id,
             status=status,
@@ -1059,10 +1070,63 @@ class InMemorySessionStore:
             finished_at=finished_at,
             source=source if status == "failed" else None,
         )
+        if backend_error:
+            record = self._sessions.get(turn.session_id)
+            anchor = (
+                next(
+                    (
+                        message.id
+                        for message in reversed(record.messages)
+                        if message_is_visible(message)
+                    ),
+                    None,
+                )
+                if record is not None
+                else None
+            )
+            self._session_event_sequence += 1
+            self._backend_error_placements[turn_id] = self._session_event_sequence, anchor
+        self._turns[turn_id] = updated
         return True
 
     async def get_turn(self, turn_id: str) -> Turn | None:
         return self._turns.get(turn_id)
+
+    async def list_backend_errors(
+        self, session_id: str, limit: int, cursor: str | None = None
+    ) -> Page[BackendErrorHistoryEntry]:
+        self._ensure_open()
+        record = self._sessions.get(session_id)
+        if record is None:
+            raise SessionNotFound(session_id)
+        if limit < 1:
+            raise ValueError("backend error history limit must be positive")
+        after = decode_failure_cursor(session_id, cursor)
+        visible_ids = {message.id for message in record.messages if message_is_visible(message)}
+        entries = []
+        for turn in self._turns.values():
+            if (
+                turn.session_id != session_id
+                or turn.status != "failed"
+                or turn.reason != "backend_error"
+            ):
+                continue
+            placement = self._backend_error_placements.get(turn.id)
+            if placement is None:
+                sequence = None
+                anchor = turn.input_message_id if turn.input_message_id in visible_ids else None
+            else:
+                sequence, anchor = placement
+            key = failure_key(turn, sequence)
+            if key > after:
+                entries.append((key, history_entry(turn, anchor)))
+        entries.sort(key=lambda entry: entry[0])
+        return Page(
+            tuple(entry for _, entry in entries[:limit]),
+            encode_failure_cursor(session_id, entries[limit - 1][0])
+            if len(entries) > limit
+            else None,
+        )
 
     async def finalize_interruption(
         self,
@@ -1126,20 +1190,14 @@ class InMemorySessionStore:
             # Durably suspended turns stay active: they wait for an answer or
             # hold one until execution resumes.
             if turn.status == "running" and turn_id not in self._user_input:
-                self._turns[turn_id] = Turn(
-                    id=turn.id,
-                    session_id=turn.session_id,
+                marked += await self.finish_turn(
+                    turn_id,
                     status="failed",
                     reason=reason,
-                    error_kind=None,
                     detail=detail,
-                    backend_id=turn.backend_id,
-                    input_message_id=turn.input_message_id,
-                    started_at=turn.started_at,
                     finished_at=finished_at,
                     source=source,
                 )
-                marked += 1
         return marked
 
     # -- UserInputStore ----------------------------------------------------
@@ -1499,6 +1557,10 @@ class InMemorySessionStore:
             if key[0] != session_id
         }
         session_turns = {turn.id for turn in self._turns.values() if turn.session_id == session_id}
+        for turn_id in session_turns:
+            del self._turns[turn_id]
+            self._backend_error_placements.pop(turn_id, None)
+            self._user_input.pop(turn_id, None)
         self._user_input_event_marks = {
             turn_id: mark
             for turn_id, mark in self._user_input_event_marks.items()

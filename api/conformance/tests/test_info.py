@@ -58,6 +58,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "projects",
         "project-kanban-board",
         "session-panel",
+        "session-backend-errors",
         "openspec",
         "project-skill-catalog",
         "openrouter-backend",

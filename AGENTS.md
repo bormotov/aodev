@@ -365,6 +365,11 @@ Rules for changing the API contract:
   and restore the verified `<database>.bak-28` with version 28 code, or use the backup and code
   for the original version when upgrading from an earlier schema. The restore discards later
   session writes.
+- Session schema version 30 adds completion ordering and message placement for backend failures.
+  Existing failures keep their original turn data and use the visible input as a placement fallback.
+  To roll back, stop the service and restore the verified `<database>.bak-29` with version 29 code,
+  or use the backup and code for the original version when upgrading from an earlier schema.
+  The restore discards later session writes.
 - Workspace tools: with a valid `[workspace] root`, tool-capable regular turns receive `pwd` plus
   `cd`, `ls`, `grep`, `read`, and `cat`. Each turn starts in its stored project's available directory
   when it resolves inside the configured tool root, otherwise at the root. Relative paths resolve

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
+import httpx
 import jsonschema
 import pytest
 from conftest import auth_headers
 
 
 def _post(base_url: str, path: str, json: dict) -> dict:
-    import httpx
-
     headers = auth_headers()
     response = httpx.post(f"{base_url}{path}", json=json, headers=headers, timeout=10.0)
     assert response.status_code in (200, 201, 202), response.text
@@ -17,8 +18,6 @@ def _post(base_url: str, path: str, json: dict) -> dict:
 
 
 def _get(base_url: str, path: str) -> dict:
-    import httpx
-
     headers = auth_headers()
     response = httpx.get(f"{base_url}{path}", headers=headers, timeout=10.0)
     assert response.status_code == 200, response.text
@@ -42,8 +41,6 @@ SESSION_SCHEMA = _load_schema("session.json")
 
 def _terminal_event(base_url: str, session_id: str, turn_id: str) -> dict:
     import json
-
-    import httpx
 
     response = httpx.get(
         f"{base_url}/sessions/{session_id}/turns/{turn_id}/events",
@@ -97,6 +94,94 @@ def _create_session(base_url: str) -> dict:
     )
 
 
+@pytest.fixture
+def backend_error_session(base_url: str) -> str:
+    if "session-backend-errors" not in _get(base_url, "/info")["capabilities"]:
+        pytest.skip("requires session-backend-errors")
+    if not any(item["id"] == "conformance" for item in _get(base_url, "/backends")["backends"]):
+        pytest.skip("requires deterministic conformance backend")
+    return f"/sessions/{_create_session(base_url)['id']}"
+
+
+def test_list_session_backend_errors(base_url: str, backend_error_session: str) -> None:
+    """listSessionBackendErrors pages only committed backend failures."""
+    session = backend_error_session
+    session_id = session.rsplit("/", 1)[1]
+    failed = []
+    inputs = []
+    for prompt, status in (
+        ("/fail", "failed"),
+        ("/slow", "cancelled"),
+        ("hello", "finished"),
+        ("/fail", "failed"),
+    ):
+        turn = _post(base_url, f"{session}/turns", {"text": prompt})
+        turn_path = f"{session}/turns/{turn['id']}"
+        inputs.append(turn["user_message_id"])
+        if status == "cancelled":
+            _post(base_url, f"{turn_path}/cancel", {})
+        assert _terminal_event(base_url, session_id, turn["id"])["type"] == f"turn.{status}"
+        if status == "failed":
+            failed.append(_get(base_url, turn_path))
+
+    messages = _get(base_url, f"{session}/messages")
+    assert [message["role"] for message in messages["items"]] == [
+        "user",
+        "user",
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert [item["id"] for item in messages["items"] if item["role"] == "user"] == inputs
+
+    path = f"{session}/backend-errors?limit=1"
+    first = _get(base_url, path)
+    assert first["next_cursor"]
+    second = _get(base_url, f"{path}&cursor={first['next_cursor']}")
+    assert second["next_cursor"] is None
+    for page, stored in zip((first, second), failed, strict=True):
+        (item,) = page["items"]
+        assert item["turn_id"] == stored["id"]
+        assert item["reason"] == stored["reason"] == "backend_error"
+        assert item["after_message_id"] == stored["user_message_id"]
+        for key in ("finished_at", "error_kind", "source"):
+            if key == "finished_at":
+                actual_finished_at = datetime.fromisoformat(item[key].replace("Z", "+00:00"))
+                stored_finished_at = datetime.fromisoformat(
+                    stored[key].replace("Z", "+00:00")
+                )
+                assert actual_finished_at == stored_finished_at
+            else:
+                assert item.get(key) == stored.get(key)
+        assert item["detail"] == "The inference backend could not complete the request."
+        assert item["detail"] != stored["detail"]
+    assert _get(base_url, f"{session}/messages") == messages
+
+    other_id = _create_session(base_url)["id"]
+    assert _get(base_url, f"/sessions/{other_id}/backend-errors") == {
+        "items": [],
+        "next_cursor": None,
+    }
+
+
+def test_session_backend_error_history_access(base_url: str, backend_error_session: str) -> None:
+    session = backend_error_session
+    turn = _post(base_url, f"{session}/turns", {"text": "/fail"})
+    assert _terminal_event(base_url, session.rsplit("/", 1)[1], turn["id"])["type"] == "turn.failed"
+    unknown = "/sessions/unknown-backend-error-history"
+    for path, headers, status in (
+        (unknown, auth_headers(), 404),
+        (session, {"Authorization": "Bearer invalid-backend-history-token"}, 401),
+    ):
+        if status == 401 and not auth_headers():
+            continue
+        messages = httpx.get(f"{base_url}{path}/messages", headers=headers, timeout=10)
+        errors = httpx.get(f"{base_url}{path}/backend-errors", headers=headers, timeout=10)
+        assert errors.status_code == messages.status_code == status
+        assert errors.json()["code"] == messages.json()["code"]
+        assert "items" not in errors.json()
+
+
 def test_full_turn_event_order_and_persisted_messages(base_url: str) -> None:
     """createTurn -> 202, events streamed in order, messages persisted."""
     session = _create_session(base_url)
@@ -136,8 +221,6 @@ def test_busy_session_409(base_url: str) -> None:
     """createTurn on a session with an active turn returns 409 session_busy."""
     session = _create_session(base_url)
     _post(base_url, f"/sessions/{session['id']}/turns", {"text": "/slow"})
-
-    import httpx
 
     headers = auth_headers()
     response = httpx.post(

@@ -101,6 +101,7 @@ from aodev_core.memory import (
 from aodev_core.openspec import OpenSpecProbe, OpenSpecSessionEvent
 from aodev_core.protocols import (
     AgentStore,
+    BackendErrorHistoryStore,
     BackendModelCatalog,
     ChangePlanStore,
     DocumentationSource,
@@ -965,6 +966,7 @@ def create_app(
     )
     plan_store = store if plan_service is not None and isinstance(store, ChangePlanStore) else None
     session_commands_supported = isinstance(store, CommandHistoryStore)
+    backend_error_history_supported = isinstance(store, BackendErrorHistoryStore)
     plan_cursor = ChangePlanPageCursor()
     catalog_backend_ids = {
         backend_id
@@ -1036,6 +1038,8 @@ def create_app(
             capabilities.extend(("change-plans", "change-plan-review"))
         if session_commands_supported:
             capabilities.append("session-commands")
+        if backend_error_history_supported:
+            capabilities.append("session-backend-errors")
         return capabilities
 
     system_information_factory = None
@@ -4474,6 +4478,86 @@ def create_app(
         ]
         return _json_response(request, {"items": items, "next_cursor": page.cursor})
 
+    async def list_session_backend_errors(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        if not backend_error_history_supported:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/not-found",
+                title="Not found",
+                status=404,
+                code="not_found",
+            )
+        try:
+            limit = int(request.query_params.get("limit", "50"))
+        except ValueError:
+            return _agent_validation_problem(request, "limit must be an integer", ["limit"])
+        if not 1 <= limit <= 200:
+            return _agent_validation_problem(
+                request, "limit must be between 1 and 200", ["limit"]
+            )
+        cursor = request.query_params.get("cursor")
+        if cursor is not None and (
+            len(cursor) > 1024 or re.fullmatch(r"[A-Za-z0-9_-]+", cursor) is None
+        ):
+            return _agent_validation_problem(request, "invalid cursor", ["cursor"])
+        try:
+            session = await store.get(session_id)
+            if not await _can_access_session(_viewer_author(), session):
+                return _problem_response(
+                    request,
+                    typ="https://aodev.dev/problems/session-not-found",
+                    title="Session not found",
+                    status=404,
+                    code="session_not_found",
+                )
+            page = await store.list_backend_errors(session_id, limit, cursor)
+        except SessionNotFound:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/session-not-found",
+                title="Session not found",
+                status=404,
+                code="session_not_found",
+            )
+        except ValueError:
+            return _agent_validation_problem(request, "invalid cursor", ["cursor"])
+
+        safe_details = {
+            "unavailable": "The inference backend is unavailable.",
+            "timeout": "The inference backend request timed out.",
+            "model_required": "The selected inference backend requires a model.",
+            "model_not_found": "The selected model was not found.",
+            "rejected": "The inference backend rejected the request.",
+            "server_error": "The inference backend could not complete the request.",
+            "bad_response": "The inference backend returned an invalid response.",
+            "load_failed": "The inference backend could not load the model.",
+            "context_length_exceeded": "The request exceeded the model context limit.",
+            "rate_limited": "The inference backend rate limit was reached.",
+            "refused": "The inference backend refused the request.",
+            "unsupported_language": "The inference backend does not support this request.",
+        }
+        return _json_response(
+            request,
+            {
+                "items": [
+                    {
+                        "turn_id": item.turn_id,
+                        "reason": "backend_error",
+                        "detail": safe_details.get(
+                            item.error_kind, "The inference backend could not complete the request."
+                        ),
+                        "finished_at": item.finished_at,
+                        "after_message_id": item.after_message_id,
+                        **({"error_kind": item.error_kind} if item.error_kind else {}),
+                        **({"source": asdict(item.source)} if item.source else {}),
+                    }
+                    for item in page.items
+                ],
+                "next_cursor": page.cursor,
+            },
+        )
+
     async def create_turn(request: Request) -> Response:
         if (blocked := await _reject_worker_input(request)) is not None:
             return blocked
@@ -4737,6 +4821,11 @@ def create_app(
             methods=["POST"],
         ),
         Route("/v1/sessions/{session_id}/messages", list_messages, methods=["GET"]),
+        Route(
+            "/v1/sessions/{session_id}/backend-errors",
+            list_session_backend_errors,
+            methods=["GET"],
+        ),
         Route("/v1/sessions/{session_id}/turns", create_turn, methods=["POST"]),
         Route("/v1/sessions/{session_id}/turns/{turn_id}", get_turn, methods=["GET"]),
         Route(

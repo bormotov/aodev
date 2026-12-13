@@ -1333,6 +1333,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/backend-errors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List backend failures in a session
+         * @description Available with session-backend-errors. Uses the same session and inherited
+         *     history authorization as listMessages. Returns only failed turns with
+         *     reason backend_error, one entry per turn. Legacy failures without a
+         *     recorded sequence appear first in finish time and turn ID order and are
+         *     visible only in their owning session. New failures follow in stable
+         *     completion order, including failures in any authorized inherited prefix.
+         *     Cursors are opaque and bound to the requested session.
+         *     Each entry is placed after the last visible message at failure time.
+         *     Legacy entries use the visible input message when available. A null
+         *     anchor means the position is unknown. This history is independent of
+         *     message pagination and event retention.
+         */
+        get: operations["listSessionBackendErrors"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/commands": {
         parameters: {
             query?: never;
@@ -3032,6 +3062,27 @@ export interface components {
             user_message_id?: string | null;
             overrides?: components["schemas"]["TurnOverrides"];
         };
+        SessionBackendError: {
+            turn_id: components["schemas"]["Turn"]["id"];
+            /** @constant */
+            reason: "backend_error";
+            /**
+             * @description Bounded, safe human-readable explanation. Uses a fallback when the
+             *     stored detail cannot be safely reused. Never includes credentials,
+             *     raw provider payloads, prompts or tool arguments.
+             */
+            detail: string;
+            /**
+             * Format: date-time
+             * @description Turn finish time, RFC 3339 UTC, or null if absent on a legacy turn.
+             */
+            finished_at: string | null;
+            /** @description Visible message after which this failure appears, or null. */
+            after_message_id: string | null;
+            /** @description Backend error kind from the turn when available. */
+            error_kind?: string;
+            source?: components["schemas"]["Author"];
+        };
         TurnOverrides: {
             /** @description Backend id for this turn only. */
             backend_id?: string | null;
@@ -3163,7 +3214,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -7185,6 +7236,84 @@ export interface operations {
                 };
             };
             /** @description Session not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listSessionBackendErrors: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor for the next page. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of backend failures. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "turn_id": "turn-3d8e",
+                     *           "reason": "backend_error",
+                     *           "detail": "The inference backend could not complete the request.",
+                     *           "finished_at": "2026-11-11T15:35:01Z",
+                     *           "after_message_id": "msg-1",
+                     *           "error_kind": "unavailable",
+                     *           "source": {
+                     *             "kind": "agent",
+                     *             "id": "agent-1"
+                     *           }
+                     *         }
+                     *       ],
+                     *       "next_cursor": null
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["SessionBackendError"][];
+                        /** @description Opaque cursor for the next page, null at the end. */
+                        next_cursor: string | null;
+                    };
+                };
+            };
+            /** @description Invalid limit or cursor (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Session or required inherited history unavailable. */
             404: {
                 headers: {
                     [name: string]: unknown;

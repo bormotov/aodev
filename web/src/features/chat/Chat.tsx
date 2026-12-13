@@ -73,6 +73,8 @@ import { useUserInput } from "./useUserInput";
 
 type Message = components["schemas"]["Message"];
 type Author = components["schemas"]["Author"];
+type BackendFailure = components["schemas"]["SessionBackendError"];
+type Turn = components["schemas"]["Turn"];
 type BranchInput = components["schemas"]["SessionBranchInput"];
 type BranchDraft =
   | Pick<Extract<BranchInput, { kind: "text" }>, "kind" | "text">
@@ -89,6 +91,63 @@ const VIEWER: Author = { kind: "human", id: "local-human" };
 
 function authorsEqual(a?: Author, b?: Author): boolean {
   return Boolean(a && b && a.kind === b.kind && a.id === b.id);
+}
+
+function safeBackendFailure(turn: Turn): BackendFailure | undefined {
+  if (turn.reason !== "backend_error") return undefined;
+  const details: Record<string, string> = {
+    unavailable: "The inference backend is unavailable.",
+    timeout: "The inference backend request timed out.",
+    model_required: "The selected inference backend requires a model.",
+    model_not_found: "The selected model was not found.",
+    rejected: "The inference backend rejected the request.",
+    server_error: "The inference backend could not complete the request.",
+    bad_response: "The inference backend returned an invalid response.",
+    load_failed: "The inference backend could not load the model.",
+    context_length_exceeded: "The request exceeded the model context limit.",
+    rate_limited: "The inference backend rate limit was reached.",
+    refused: "The inference backend refused the request.",
+    unsupported_language:
+      "The inference backend does not support this request.",
+  };
+  return {
+    turn_id: turn.id,
+    reason: "backend_error",
+    detail:
+      (turn.error_kind && details[turn.error_kind]) ||
+      "The inference backend could not complete the request.",
+    finished_at: turn.finished_at ?? null,
+    after_message_id: turn.user_message_id ?? null,
+    ...(turn.error_kind ? { error_kind: turn.error_kind } : {}),
+    ...(turn.source ? { source: turn.source } : {}),
+  };
+}
+
+function BackendErrorRow({
+  failure,
+  unknownPosition = false,
+}: {
+  failure: BackendFailure;
+  unknownPosition?: boolean;
+}) {
+  return (
+    <p className="backend-error-row" role="alert">
+      <strong>{ui.backendError}:</strong> {failure.detail}
+      {unknownPosition && (
+        <span className="backend-error-position">
+          {` ${ui.backendErrorPositionUnknown}`}
+          {failure.finished_at && (
+            <>
+              {" "}
+              <time dateTime={failure.finished_at}>
+                {new Date(failure.finished_at).toLocaleString()}
+              </time>
+            </>
+          )}
+        </span>
+      )}
+    </p>
+  );
 }
 
 type ContentBlock =
@@ -1028,6 +1087,30 @@ export function Chat({
   const [backend, setBackend] = useState("");
   const [turnId, setTurnId] = useState("");
   const [draft, setDraft] = useState<TurnState>(emptyTurn);
+  const backendErrorCapability = connection.capabilities.includes(
+    "session-backend-errors",
+  );
+  const failureScope = `${connection.baseUrl}/${sessionId}`;
+  const [liveFailureState, setLiveFailureState] = useState<{
+    scope: string;
+    items: Record<string, BackendFailure>;
+  }>({ scope: failureScope, items: {} });
+  const liveFailures =
+    liveFailureState.scope === failureScope ? liveFailureState.items : {};
+  const rememberLiveFailure = useCallback(
+    (turn: Turn) => {
+      const failure = safeBackendFailure(turn);
+      if (!failure) return;
+      setLiveFailureState((old) => ({
+        scope: failureScope,
+        items: {
+          ...(old.scope === failureScope ? old.items : {}),
+          [failure.turn_id]: failure,
+        },
+      }));
+    },
+    [failureScope],
+  );
   const [pending, setPending] = useState<Message | null>(null);
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
@@ -1132,6 +1215,40 @@ export function Chat({
       return all;
     },
   });
+  const backendErrors = useQuery({
+    queryKey: ["backend-errors", connection.baseUrl, sessionId],
+    enabled: backendErrorCapability,
+    queryFn: async () => {
+      const all: BackendFailure[] = [];
+      let cursor: string | undefined;
+      do {
+        const r = await api.GET("/sessions/{session_id}/backend-errors", {
+          params: {
+            path: { session_id: sessionId },
+            query: cursor ? { limit: 200, cursor } : { limit: 200 },
+          },
+        });
+        if (!r.data) throw new Error(ui.loadBackendErrorsError);
+        all.push(...r.data.items);
+        cursor = r.data.next_cursor || undefined;
+      } while (cursor);
+      return all;
+    },
+  });
+  useEffect(() => {
+    const covered = backendErrors.data;
+    if (!covered) return;
+    const ids = new Set(covered.map((failure) => failure.turn_id));
+    setLiveFailureState((old) => {
+      if (old.scope !== failureScope) return old;
+      const remaining = Object.fromEntries(
+        Object.entries(old.items).filter(([id]) => !ids.has(id)),
+      );
+      return Object.keys(remaining).length === Object.keys(old.items).length
+        ? old
+        : { ...old, items: remaining };
+    });
+  }, [backendErrors.data, failureScope]);
   const backends = useQuery({
     queryKey: ["backends", connection.baseUrl],
     queryFn: async () => {
@@ -1175,6 +1292,9 @@ export function Chat({
     async function finish(outcome: string) {
       await Promise.all([
         cache.invalidateQueries({ queryKey: ["messages", sessionId] }),
+        cache.invalidateQueries({
+          queryKey: ["backend-errors", connection.baseUrl, sessionId],
+        }),
         cache.invalidateQueries({ queryKey: ["session", sessionId] }),
         cache.invalidateQueries({ queryKey: ["sessions"] }),
       ]);
@@ -1193,6 +1313,7 @@ export function Chat({
             { params: { path } },
           );
           if (result.data && result.data.status !== "running") {
+            rememberLiveFailure(result.data);
             setDraft((old) => ({ ...old, terminal: result.data }));
             await finish(result.data.status);
             return;
@@ -1225,6 +1346,8 @@ export function Chat({
         const event = JSON.parse(frame.data) as Event;
         setError("");
         onUserInputEvent(event);
+        if (event.type === "turn.failed" && event.turn)
+          rememberLiveFailure(event.turn);
         setDraft((old) => reduceTurn(old, Number(frame.id), event));
         const terminal = [
           "turn.finished",
@@ -1245,6 +1368,9 @@ export function Chat({
         // the stream without the expired cursor so replay rebuilds the draft.
         await Promise.all([
           cache.invalidateQueries({ queryKey: ["messages", sessionId] }),
+          cache.invalidateQueries({
+            queryKey: ["backend-errors", connection.baseUrl, sessionId],
+          }),
           cache.invalidateQueries({ queryKey: ["session", sessionId] }),
           discoverUserInput(),
         ]);
@@ -1266,6 +1392,7 @@ export function Chat({
     cache,
     connection.baseUrl,
     connection.token,
+    rememberLiveFailure,
     onUnauthorized,
     userInputEnabled,
     onUserInputEvent,
@@ -1672,6 +1799,26 @@ export function Chat({
       ),
     [messages.data, pending, draft, turnId, waitingForUser],
   );
+  const backendFailureEntries = useMemo(() => {
+    const combined = new Map<string, BackendFailure>();
+    for (const failure of backendErrors.data ?? [])
+      combined.set(failure.turn_id, failure);
+    for (const failure of Object.values(liveFailures))
+      if (!combined.has(failure.turn_id))
+        combined.set(failure.turn_id, failure);
+    return [...combined.values()];
+  }, [backendErrors.data, liveFailures]);
+  const errorsAfterMessage = new Map<string, BackendFailure[]>();
+  const unplacedErrors: BackendFailure[] = [];
+  const visibleMessageIds = new Set(entries.map(({ message }) => message.id));
+  for (const failure of backendFailureEntries) {
+    const anchor = failure.after_message_id;
+    if (anchor && visibleMessageIds.has(anchor)) {
+      const anchored = errorsAfterMessage.get(anchor) ?? [];
+      anchored.push(failure);
+      errorsAfterMessage.set(anchor, anchored);
+    } else unplacedErrors.push(failure);
+  }
   const { questionPlan, resultCallLabels } = useMemo(() => {
     const callPrefixes = new Map<string, string>();
     const resultCallLabels = new Map<string, string>();
@@ -2192,6 +2339,14 @@ export function Chat({
             </button>
           </p>
         )}
+        {backendErrorCapability && backendErrors.isError && (
+          <p role="alert">
+            {ui.loadBackendErrorsError}{" "}
+            <button type="button" onClick={() => void backendErrors.refetch()}>
+              {ui.retry}
+            </button>
+          </p>
+        )}
         {messages.isPending ? (
           <p>{ui.loadingMessages}</p>
         ) : entries.length === 0 && systemCommands.length === 0 ? (
@@ -2245,16 +2400,27 @@ export function Chat({
                     : undefined
                 }
               />
+              {errorsAfterMessage.get(message.id)?.map((failure) => (
+                <BackendErrorRow key={failure.turn_id} failure={failure} />
+              ))}
               {dividerAfterRow}
             </Fragment>
           );
         })}
+        {unplacedErrors.map((failure) => (
+          <BackendErrorRow
+            key={failure.turn_id}
+            failure={failure}
+            unknownPosition
+          />
+        ))}
         {!placement && interactiveNode}
-        {draft.terminal?.status === "failed" && (
-          <p role="alert">
-            {draft.terminal.reason}: {draft.terminal.detail}
-          </p>
-        )}
+        {draft.terminal?.status === "failed" &&
+          draft.terminal.reason !== "backend_error" && (
+            <p role="alert">
+              {draft.terminal.reason}: {draft.terminal.detail}
+            </p>
+          )}
         {draft.terminal?.status === "cancelled" && <p>{ui.cancelled}</p>}
         {sessionData && supportsChangePlanReview(connection) && (
           <SessionChangePlans

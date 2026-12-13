@@ -1072,3 +1072,18 @@ class Turn:
     started_at: str | None = None
     finished_at: str | None = None
     source: Author | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BackendErrorHistoryEntry:
+    """A failed backend turn and its placement in visible message history.
+
+    Stored detail is internal and requires sanitization before public use.
+    """
+
+    turn_id: str
+    finished_at: str | None
+    after_message_id: str | None
+    error_kind: str | None
+    stored_detail: str | None
+    source: Author | None

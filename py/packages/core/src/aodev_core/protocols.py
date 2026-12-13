@@ -16,6 +16,7 @@ from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
     Author,
+    BackendErrorHistoryEntry,
     BackendStatus,
     Capabilities,
     CompletionChunk,
@@ -576,6 +577,18 @@ class TurnStore(Protocol):
 
         Terminal turns are unchanged, and durably suspended turns — waiting for
         an answer or holding one until resumption — remain active."""
+        ...
+
+
+@runtime_checkable
+class BackendErrorHistoryStore(Protocol):
+    async def list_backend_errors(
+        self, session_id: str, limit: int, cursor: str | None = None
+    ) -> Page[BackendErrorHistoryEntry]:
+        """Page backend failures in completion order, with legacy rows first.
+
+        Raises SessionNotFound for unknown sessions and ValueError for invalid cursors.
+        """
         ...
 
 

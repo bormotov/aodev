@@ -1174,6 +1174,7 @@ def test_get_info(client_and_store):
         "skill-installation",
         "stream-repetition-detection",
         "session-commands",
+        "session-backend-errors",
         "user-input",
     }
     assert body["active_workspace_id"] is None
@@ -1612,6 +1613,91 @@ def test_list_messages_filters_before_limit_and_preserves_ids(client_and_store):
     response = client.get("/v1/sessions/no-such-session/messages")
     assert response.status_code == 404
     assert response.json()["code"] == "session_not_found"
+
+
+def test_session_backend_error_history_is_paginated_and_safe():
+    secret = "provider credential must stay private"
+    store = InMemorySessionStore()
+    app = _build_app(backends={"stub": FakeBackend(error=RuntimeError(secret))}, store=store)
+    with TestClient(app) as client:
+        session_id = _create_session(client)
+        assert "session-backend-errors" in client.get("/v1/info").json()["capabilities"]
+        turn = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "fail"}).json()
+        events = client.get(f"/v1/sessions/{session_id}/turns/{turn['id']}/events").text
+        assert '"type":"turn.failed"' in events
+
+        stored = asyncio.run(store.get_turn(turn["id"]))
+        assert stored is not None
+        store._turns[stored.id] = replace(stored, source=None)
+
+        before = client.get(f"/v1/sessions/{session_id}/messages").json()
+        page = client.get(f"/v1/sessions/{session_id}/backend-errors?limit=1")
+        assert page.status_code == 200
+        (item,) = page.json()["items"]
+        assert item["turn_id"] == turn["id"]
+        assert item["reason"] == "backend_error"
+        assert item["detail"]
+        assert secret not in page.text
+        assert "source" not in item
+        assert item["after_message_id"] == turn["user_message_id"]
+        assert client.get(f"/v1/sessions/{session_id}/messages").json() == before
+        assert (
+            client.get(f"/v1/sessions/{session_id}/backend-errors?cursor=bad.cursor").status_code
+            == 400
+        )
+        missing = client.get("/v1/sessions/no-such-session/backend-errors")
+        assert missing.status_code == 404
+        assert missing.json()["code"] == "session_not_found"
+
+
+def test_session_backend_error_history_survives_restart_and_stays_out_of_prompts(tmp_path):
+    database = tmp_path / "sessions.db"
+    private_detail = "private provider diagnostic"
+    first_app = _build_app(
+        backends={
+            "stub": FakeBackend(error=BackendError(BackendErrorKind.SERVER_ERROR, private_detail))
+        },
+        store=SqliteSessionStore(database),
+        settings=_settings(event_retention_seconds=0),
+    )
+    with TestClient(first_app) as client:
+        session_id = _create_session(client)
+        turn = client.post(
+            f"/v1/sessions/{session_id}/turns", json={"text": "first attempt"}
+        ).json()
+        event_response = client.get(f"/v1/sessions/{session_id}/turns/{turn['id']}/events")
+        assert event_response.status_code == 200
+        last_event_id = max(
+            int(line[4:]) for line in event_response.text.splitlines() if line.startswith("id: ")
+        )
+        before_restart = client.get(f"/v1/sessions/{session_id}/messages").json()
+
+    class InspectingBackend(FakeBackend):
+        def __init__(self):
+            super().__init__(completions=[Completion(content="recovered")])
+            self.requests = []
+
+        async def stream(self, request):
+            self.requests.append(request)
+            async for chunk in super().stream(request):
+                yield chunk
+
+    backend = InspectingBackend()
+    second_app = _build_app(backends={"stub": backend}, store=SqliteSessionStore(database))
+    with TestClient(second_app) as client:
+        assert last_event_id > 0
+        assert client.get(f"/v1/sessions/{session_id}/turns/{turn['id']}").status_code == 404
+        (failure,) = client.get(f"/v1/sessions/{session_id}/backend-errors").json()["items"]
+        assert failure["turn_id"] == turn["id"]
+        assert failure["detail"] == "The inference backend could not complete the request."
+        assert private_detail not in client.get(f"/v1/sessions/{session_id}/backend-errors").text
+        assert client.get(f"/v1/sessions/{session_id}/messages").json() == before_restart
+
+        later = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "retry"}).json()
+        response = client.get(f"/v1/sessions/{session_id}/turns/{later['id']}/events")
+        assert "turn.finished" in response.text
+        prompt = [message.text for message in backend.requests[0].messages]
+        assert not any(private_detail in text for text in prompt)
 
 
 def test_list_messages_resolves_old_load_skill_labels_without_rewriting(tmp_path):
