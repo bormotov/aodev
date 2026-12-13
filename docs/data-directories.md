@@ -54,3 +54,19 @@ aodev serve --data-dir ./data --log-file ./logs/aodev.log
 ```
 
 For the data directory alone, `AODEV_DATA_DIR=./data` is an environment alternative. The log still needs `--log-file ./logs/aodev.log` or `AODEV_LOG_FILE=./logs/aodev.log`.
+
+### Delegated assignments
+
+Session database version 29 stores worker assignments and their pending outcomes with the
+session history. Starting the service against a version 28 database saves a verified
+`<session-db>.bak-28` before migrating. To roll back, stop the service and restore that
+backup with the version 28 code. The restore discards session writes made after the
+upgrade. If the installation upgraded from an earlier version, restore the backup and
+code for that version.
+
+In the WebUI, open a worker session to see its assignment status and follow the link to
+its parent. Stop cancels that assignment even between turns. Descendant assignments
+continue and can be stopped from their own sessions. If a deletion is blocked, follow
+the links to the active workers, stop the assignments there, and request a new deletion
+preview. A worker that finishes after its parent assignment stops still delivers its
+result to the parent's transcript.

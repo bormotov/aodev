@@ -30,6 +30,7 @@ from aodev_core.command_history import (
     CommandResult,
     CommandSessionEvent,
 )
+from aodev_core.delegation import DelegationExecutor, DelegationSettings
 from aodev_core.domain import (
     Agent,
     AssistantMessage,
@@ -351,6 +352,7 @@ def _problem_response(
     headers: Mapping[str, str] | None = None,
     errors: list[str] | None = None,
     active_turn_id: str | None = None,
+    blocking_session_ids: tuple[str, ...] = (),
 ) -> JSONResponse:
     if status >= 500 and not getattr(request.state, "aodev_error_reported", False):
         _report_request_error(
@@ -369,6 +371,7 @@ def _problem_response(
         detail=detail,
         instance=str(request.url.path),
         active_turn_id=active_turn_id,
+        blocking_session_ids=blocking_session_ids,
     )
     if errors is not None:
         body.errors = errors
@@ -837,6 +840,7 @@ def create_app(
     skill_workspace_roots: tuple[Path, ...] = (),
     change_plan_settings: ChangePlanSettings | None = None,
     change_plans_enabled: bool = True,
+    subagent_delegation_enabled: bool = True,
     built_in_skill_roots: tuple[Path, ...] = (),
     user_input_guide_enabled: bool = True,
     exec_enabled: bool = False,
@@ -902,6 +906,7 @@ def create_app(
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
     user_input_supported = isinstance(store, UserInputStore)
     branch_store = store if isinstance(store, SqliteSessionStore) and store is turn_store else None
+    delegation_supported = subagent_delegation_enabled and branch_store is not None
     integrations = integrations if skills_supported and integrations and integrations.ids else None
     memory_service = MemoryService(
         memory_obj if memory_obj is not None else StubMemory(),
@@ -1023,6 +1028,8 @@ def create_app(
             capabilities.append("user-input")
         if branch_store is not None:
             capabilities.append("session-branching")
+        if delegation_supported:
+            capabilities.append("subagent-delegation")
         if isinstance(store, InterruptionStore):
             capabilities.append("stream-repetition-detection")
         if plan_store is not None:
@@ -1066,6 +1073,7 @@ def create_app(
         skill_workspace_roots=skill_workspace_roots,
         change_plan_settings=change_plan_settings,
         change_plans_enabled=False,
+        delegation_launch_enabled=delegation_supported,
         change_plan_service=plan_service,
         backend_models=backend_bindings,
         built_in_skill_roots=built_in_skill_roots,
@@ -1914,8 +1922,46 @@ def create_app(
             )
         return None
 
+    async def _delegation_update(
+        request: Request,
+        payload: AgentCreate | AgentPatch,
+        agent_id: str,
+    ) -> tuple[dict[str, object], JSONResponse | None]:
+        if "delegation" not in payload.model_fields_set:
+            return {}, None
+        if not delegation_supported or payload.delegation is None:
+            return {}, _agent_validation_problem(
+                request, "delegation requires subagent-delegation and an object", ["delegation"]
+            )
+        settings = payload.delegation
+        updates = settings.model_dump(exclude_unset=True)
+        try:
+            if "executors" in updates and settings.executors is not None:
+                updates["executors"] = tuple(
+                    DelegationExecutor(item.id, item.description.strip())
+                    for item in settings.executors
+                )
+            if any(value is None for value in updates.values()):
+                raise ValueError("delegation settings must not be null")
+            checked = DelegationSettings(**updates)
+            for executor in checked.executors:
+                if executor.id == agent_id:
+                    continue
+                target = await store.get_agent(executor.id)
+                if target.archived or not target.is_eligible_in_workspace(active_workspace_id):
+                    raise AgentNotFound(executor.id)
+        except AgentNotFound:
+            return {}, _agent_validation_problem(
+                request, "delegation executor is unavailable", ["delegation.executors"]
+            )
+        except ValueError as exc:
+            return {}, _agent_validation_problem(request, str(exc), ["delegation"])
+        return updates, None
+
     async def _agent_json(agents: tuple[Agent, ...]) -> list[dict[str, object]]:
         exclude = {"skill_refs"}
+        if not delegation_supported:
+            exclude.add("delegation")
         if not memory_save_supported:
             exclude.add("memory_save_on_events")
         if not system_information_supported:
@@ -2507,8 +2553,12 @@ def create_app(
                         return _agent_validation_problem(
                             request, "model is not present in the backend's catalog", ["model"]
                         )
+        agent_id = ids.new_id()
+        delegation, error = await _delegation_update(request, payload, agent_id)
+        if error is not None:
+            return error
         agent = Agent(
-            id=ids.new_id(),
+            id=agent_id,
             name=payload.name.strip(),
             backend_id=payload.backend_id,
             model=payload.model,
@@ -2520,6 +2570,7 @@ def create_app(
             memory_tools=tuple(item.value for item in (payload.memory_tools or ())),
             memory_save_on_events=payload.memory_save_on_events,
             system_information_enabled=payload.system_information_enabled is True,
+            delegation=DelegationSettings(**delegation),
         )
         try:
             if resolve_attachments is None:
@@ -2607,6 +2658,9 @@ def create_app(
         if (error := validate_memory_save_override(request, patch)) is not None:
             return error
         if (error := validate_system_information_override(request, patch)) is not None:
+            return error
+        delegation, error = await _delegation_update(request, patch, agent_id)
+        if error is not None:
             return error
         for field in (
             "name",
@@ -2737,6 +2791,8 @@ def create_app(
                 updates["system_information_enabled"] = patch.system_information_enabled
             if patch.memory_tools is not None:
                 updates["memory_tools"] = tuple(item.value for item in patch.memory_tools)
+            if delegation:
+                updates["delegation"] = replace(current.delegation, **delegation)
             if patch.skill_ids is not None:
                 current = replace_managed_attachments(
                     current, tuple(item.root for item in patch.skill_ids)
@@ -3439,11 +3495,36 @@ def create_app(
             include_panel=session_panel_supported,
             waiting_for_user=await _waiting_for_user(session.id),
         )
-        if branch_store is not None:
+        if branch_store is not None and session.assignment is None:
             detail["branch_boundary"] = await branch_store.branch_boundary(session.id)
         return detail
 
+    async def _reject_worker_input(request: Request) -> JSONResponse | None:
+        if branch_store is None:
+            return None
+        session_id = request.path_params["session_id"]
+        if await branch_store.assignment_for_session(session_id) is None:
+            return None
+        return _branch_problem(request, SessionBranchError("delegated_session_read_only", 409))
+
+    async def stop_delegated_assignment(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        try:
+            session = await store.get(session_id)
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        if session.assignment is None or not await _can_access_session(_viewer_author(), session):
+            return _session_not_found_problem(request, session_id)
+        outcome = await runner.stop_assignment(session_id)
+        if outcome is None:
+            return _session_not_found_problem(request, session_id)
+        return _json_response(
+            request, {key: value for key, value in asdict(outcome).items() if value is not None}
+        )
+
     async def branch_session(request: Request) -> Response:
+        if (blocked := await _reject_worker_input(request)) is not None:
+            return blocked
         assert branch_store is not None
         session_id = request.path_params["session_id"]
         try:
@@ -3486,9 +3567,12 @@ def create_app(
             title=title,
             status=exc.status,
             code=exc.code,
+            blocking_session_ids=exc.blocking_session_ids,
         )
 
     async def update_session(request: Request) -> Response:
+        if (blocked := await _reject_worker_input(request)) is not None:
+            return blocked
         session_id = request.path_params["session_id"]
         try:
             body = await request.json()
@@ -3695,6 +3779,8 @@ def create_app(
         return _json_response(request, {"items": items, "next_cursor": next_cursor})
 
     async def invoke_session_command(request: Request) -> Response:
+        if (blocked := await _reject_worker_input(request)) is not None:
+            return blocked
         assert commands is not None
         session_id = request.path_params["session_id"]
         if _OPAQUE_ID.fullmatch(session_id) is None:
@@ -3789,6 +3875,8 @@ def create_app(
         return _json_response(request, {"items": items, "next_cursor": page.cursor})
 
     async def submit_session_input(request: Request) -> Response:
+        if (blocked := await _reject_worker_input(request)) is not None:
+            return blocked
         assert commands is not None
         session_id = request.path_params["session_id"]
         if _OPAQUE_ID.fullmatch(session_id) is None:
@@ -4238,6 +4326,8 @@ def create_app(
         return _json_response(request, {"items": items})
 
     async def answer_user_input(request: Request) -> Response:
+        if (blocked := await _reject_worker_input(request)) is not None:
+            return blocked
         session_id = request.path_params["session_id"]
         request_id = request.path_params["request_id"]
         try:
@@ -4275,6 +4365,8 @@ def create_app(
         )
 
     async def dismiss_user_input(request: Request) -> Response:
+        if (blocked := await _reject_worker_input(request)) is not None:
+            return blocked
         session_id = request.path_params["session_id"]
         request_id = request.path_params["request_id"]
         try:
@@ -4383,6 +4475,8 @@ def create_app(
         return _json_response(request, {"items": items, "next_cursor": page.cursor})
 
     async def create_turn(request: Request) -> Response:
+        if (blocked := await _reject_worker_input(request)) is not None:
+            return blocked
         session_id = request.path_params["session_id"]
         try:
             body = await request.json()
@@ -4508,7 +4602,13 @@ def create_app(
 
     async def cancel_turn(request: Request) -> Response:
         turn_id = request.path_params["turn_id"]
-        turn = await runner.cancel_turn(turn_id)
+        current = await runner.get_turn(turn_id)
+        if current is not None and current.session_id == request.path_params["session_id"]:
+            if (blocked := await _reject_worker_input(request)) is not None:
+                return blocked
+            turn = await runner.cancel_turn(turn_id)
+        else:
+            turn = None
         if turn is None:
             return _problem_response(
                 request,
@@ -4659,6 +4759,15 @@ def create_app(
                     preview_session_deletion,
                     methods=["GET"],
                 ),
+            )
+        )
+
+    if delegation_supported:
+        routes.append(
+            Route(
+                "/v1/sessions/{session_id}/assignment/stop",
+                stop_delegated_assignment,
+                methods=["POST"],
             )
         )
 

@@ -2,24 +2,22 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
-from pathlib import Path
 from uuid import uuid4
 
 import httpx
-import jsonschema
 import pytest
 from conftest import auth_headers
+from test_user_input import SCHEMAS as SCHEMAS
+from test_user_input import validator
 
-SCHEMAS = Path(__file__).resolve().parents[2] / "schemas"
 MERGE_PATCH = {"Content-Type": "application/merge-patch+json"}
 
 
 def assert_json(response: httpx.Response, status: int, schema: str) -> dict:
     assert response.status_code == status, response.text
     body = response.json()
-    jsonschema.validate(body, json.loads((SCHEMAS / f"{schema}.json").read_text()))
+    validator(schema).validate(body)
     return body
 
 
@@ -279,7 +277,7 @@ def test_existing_sessions_resolve_live_agent_configuration(
     assert sessions.status_code == 200, sessions.text
     assert {item["id"] for item in sessions.json()["items"]} == {first["id"], second["id"]}
     for item in sessions.json()["items"]:
-        jsonschema.validate(item, json.loads((SCHEMAS / "session.json").read_text()))
+        validator("session").validate(item)
         assert item["agent_id"] == agent_id
 
     assert_problem(client.post("/sessions", json={"agent_id": agent_id}), 409, "agent_archived")

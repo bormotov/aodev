@@ -60,7 +60,10 @@
       "description": "Requires skill-references. Replaces the full ordered attachment list. Built-in references use /!/<encoded-name> when built-in-skills is advertised. Use one attachment field per request."
     },
     "memory_save_on_events": {
-      "type": ["boolean", "null"],
+      "type": [
+        "boolean",
+        "null"
+      ],
       "description": "Requires agent-memory-save-events. Null inherits the system default. Omission preserves the override."
     },
     "system_information_enabled": {
@@ -90,6 +93,10 @@
         "pattern": "^[A-Za-z0-9_-]{1,128}$"
       },
       "description": "Requires integrations. Omission preserves the selection. An empty array clears it."
+    },
+    "delegation": {
+      "$ref": "https://aodev.dev/schemas/delegation_settings.json",
+      "description": "Requires subagent-delegation. Omitted settings are preserved."
     }
   },
   "additionalProperties": false,

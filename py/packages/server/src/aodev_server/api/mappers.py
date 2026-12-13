@@ -129,6 +129,7 @@ def agent_to_dto(agent: Agent) -> agent_models.Agent:
         memory_tools=list(agent.memory_tools),
         memory_save_on_events=agent.memory_save_on_events,
         system_information_enabled=agent.system_information_enabled,
+        delegation=agent_models.DelegationSettings.model_validate(asdict(agent.delegation)),
     )
 
 
@@ -219,6 +220,10 @@ def session_to_dto(
     }
     if session.lineage is not None:
         fields["lineage"] = asdict(session.lineage)
+    if session.assignment is not None:
+        fields["assignment"] = {
+            key: value for key, value in asdict(session.assignment).items() if value is not None
+        }
     if waiting_for_user is not None:
         fields["waiting_for_user"] = waiting_for_user
     if include_panel:
@@ -317,6 +322,8 @@ def message_to_dto(
         data["created_at"] = message.created_at
     if include_command and isinstance(message, UserMessage) and message.command is not None:
         data["command"] = asdict(message.command)
+    if isinstance(message, UserMessage) and message.delegation is not None:
+        data["delegation"] = asdict(message.delegation)
     if isinstance(message, AssistantMessage):
         data["tool_calls"] = [asdict(call) for call in message.tool_calls]
         if message.generation:
@@ -387,6 +394,7 @@ def problem_dto(
     instance: str | None = None,
     errors: list[str] | None = None,
     active_turn_id: str | None = None,
+    blocking_session_ids: tuple[str, ...] = (),
 ) -> problem_models.Problem:
     return problem_models.Problem(
         type=typ,
@@ -397,6 +405,10 @@ def problem_dto(
         instance=instance,
         errors=errors,
         active_turn_id=active_turn_id,
+        blocking_session_ids=[
+            problem_models.BlockingSessionId(session_id) for session_id in blocking_session_ids
+        ]
+        or None,
     )
 
 

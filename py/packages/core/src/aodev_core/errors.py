@@ -201,9 +201,12 @@ class SessionConflict(RuntimeError):
 class SessionBranchError(RuntimeError):
     """An input branch or protected deletion could not be admitted."""
 
-    def __init__(self, code: str, status: int) -> None:
+    def __init__(
+        self, code: str, status: int, *, blocking_session_ids: tuple[str, ...] = ()
+    ) -> None:
         self.code = code
         self.status = status
+        self.blocking_session_ids = blocking_session_ids
         super().__init__(code)
 
 

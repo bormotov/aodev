@@ -22,6 +22,7 @@ real model, matching the profile documented in ``api/CONVENTIONS.md``:
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 
 from aodev_core.authors import builtin_tool_author
@@ -58,6 +59,7 @@ SLOW_MESSAGE = "/slow"
 ASK_USER_MESSAGE = "/ask-user"
 ASK_USER_BATCH_MESSAGE = "/ask-user-batch"
 REPEAT_MESSAGE = "/repeat"
+DELEGATION_FIXTURE_PREFIX = "/delegation-fixture "
 TRANSCRIPT_FIXTURE_MESSAGE = "/transcript-fixture"
 TRANSCRIPT_FIXTURE_CALL_ID = "conformance-transcript-1"
 TRANSCRIPT_FIXTURE_FIRST_FRAGMENT = "First paragraph assembled from two fragments"
@@ -107,6 +109,37 @@ _STUB_MODEL = "stub-1"
 _STUB_USAGE = Usage(prompt_tokens=12, completion_tokens=24)
 
 
+def _delegation_fixture_calls(text: str, request: CompletionRequest) -> tuple[ToolCall, ...]:
+    if not text.startswith(DELEGATION_FIXTURE_PREFIX):
+        return ()
+    try:
+        commands = json.loads(text.removeprefix(DELEGATION_FIXTURE_PREFIX))
+    except ValueError:
+        return ()
+    supported = {tool.name for tool in request.tools} & {
+        "ask_user",
+        "delegate_task",
+        "finish_assignment",
+        "yield_assignment",
+    }
+    if not isinstance(commands, list) or not all(
+        isinstance(command, dict)
+        and isinstance(command.get("name"), str)
+        and command["name"] in supported
+        and isinstance(command.get("arguments"), dict)
+        for command in commands
+    ):
+        return ()
+    return tuple(
+        ToolCall(
+            id=f"delegation-fixture-{index}",
+            name=command["name"],
+            arguments=command["arguments"],
+        )
+        for index, command in enumerate(commands)
+    )
+
+
 def _done() -> Done:
     """Terminate a stream with stable generation metadata."""
     return Done(model=_STUB_MODEL, finish_reason="stop", usage=_STUB_USAGE)
@@ -140,6 +173,13 @@ class ConformanceBackend:
             return
 
         text = last.text
+
+        calls = _delegation_fixture_calls(text, request)
+        if calls:
+            for call in calls:
+                yield ToolCallChunk(call)
+            yield _done()
+            return
 
         if text == "/history-metadata":
             # Empty completion with only ordinary/internal generation metadata.

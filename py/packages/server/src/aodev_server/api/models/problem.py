@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 
 class Code(Enum):
@@ -71,6 +71,12 @@ class Code(Enum):
     change_plan_not_found = "change_plan_not_found"
     change_plan_not_pending = "change_plan_not_pending"
     command_not_found = "command_not_found"
+    session_active_assignments = "session_active_assignments"
+    delegated_session_read_only = "delegated_session_read_only"
+
+
+class BlockingSessionId(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
 class Problem(BaseModel):
@@ -104,4 +110,7 @@ class Problem(BaseModel):
         None,
         description=("Active turn blocking session admission, when known."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    blocking_session_ids: list[BlockingSessionId] | None = Field(
+        None, description=("Accessible active assignment sessions blocking deletion.")
     )

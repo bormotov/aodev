@@ -11,7 +11,15 @@ class SessionLineage(BaseModel):
         extra="forbid",
     )
     parent_session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    kind: str = Field(..., description="Extensible relation kind. Interactive branches use branch.")
+    kind: str = Field(
+        ...,
+        description=(
+            "Interactive branches use branch."
+            " Worker sessions use delegation "
+            "and have an empty inherited pref"
+            "ix."
+        ),
+    )
     message_position: int = Field(
         ...,
         description=(

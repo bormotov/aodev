@@ -39,6 +39,8 @@ export default defineConfig({
       AODEV_E2E_COMMANDS: "1",
       AODEV_E2E_PROJECTS: "1",
       AODEV_CONFORMANCE_OPENSPEC: "1",
+      AODEV_CONFORMANCE_DELEGATION:
+        process.env.AODEV_CONFORMANCE_DELEGATION ?? "0",
     },
   },
 });

@@ -26,6 +26,10 @@ and opaque entries. The launcher orchestrates the startup and the restart
 outside the HTTP tests; raw preservation of the opaque values is verified in
 the Python server tests.
 
+With ``CONFORMANCE_TOKEN`` set, ``AODEV_CONFORMANCE_DELEGATION=1`` enables the
+durable delegation fixture on the authenticated conformance server. The same
+flag enables the delegation Playwright spec.
+
 Exits with the conformance suite's exit code.
 """
 
@@ -606,6 +610,7 @@ def _serve_authenticated() -> None:
             store, IntegrationCredentials(Path(data_dir) / "conformance.db.integration-key")
         ),
         change_plan_settings=change_plan_settings,
+        subagent_delegation_enabled=os.environ.get("AODEV_CONFORMANCE_DELEGATION") == "1",
         workspace_root=workspace_root,
         memory_obj=memory,
         memory_tools_enabled=False,

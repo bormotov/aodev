@@ -26,7 +26,15 @@ class SessionLineage(BaseModel):
         extra="forbid",
     )
     parent_session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    kind: str = Field(..., description="Extensible relation kind. Interactive branches use branch.")
+    kind: str = Field(
+        ...,
+        description=(
+            "Interactive branches use branch."
+            " Worker sessions use delegation "
+            "and have an empty inherited pref"
+            "ix."
+        ),
+    )
     message_position: int = Field(
         ...,
         description=(
@@ -35,6 +43,29 @@ class SessionLineage(BaseModel):
             "esignating the empty prefix."
         ),
         ge=0,
+    )
+
+
+class Status(Enum):
+    active = "active"
+    completed = "completed"
+    failed = "failed"
+    cancelled = "cancelled"
+
+
+class DelegatedAssignment(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    parent_session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    child_session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    executor_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    status: Status
+    depth: int = Field(..., ge=1)
+    result: str | None = Field(None, description="Present for completed assignments.", min_length=1)
+    reason: str | None = Field(
+        None, description=("Safe reason present for failed or cancelled assignments."), min_length=1
     )
 
 
@@ -82,7 +113,7 @@ class Skill(BaseModel):
     provenance: Provenance | None = None
 
 
-class Status(Enum):
+class Status1(Enum):
     running = "running"
     finished = "finished"
     failed = "failed"
@@ -337,6 +368,7 @@ class Session(BaseModel):
         min_length=1,
     )
     lineage: SessionLineage | None = None
+    assignment: DelegatedAssignment | None = None
 
 
 class Turn(BaseModel):
@@ -349,7 +381,7 @@ class Turn(BaseModel):
         description=("Id of the session this turn belongs to."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
-    status: Status = Field(
+    status: Status1 = Field(
         ..., description=("Turn status. Exactly one terminal status when not running.")
     )
     reason: str | None = Field(
@@ -462,6 +494,14 @@ class UserMessage(BaseModel):
     created_at: AwareDatetime | None = None
     author: Author
     command: CommandProvenance | None = None
+    delegation: DelegatedAssignment | None = Field(
+        None,
+        description=(
+            "Assignment launch or terminal ou"
+            "tcome, authored by the launching"
+            " agent or executor respectively."
+        ),
+    )
 
 
 class AssistantMessage(BaseModel):

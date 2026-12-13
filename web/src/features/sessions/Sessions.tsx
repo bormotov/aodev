@@ -139,7 +139,8 @@ export function Sessions({
         },
       });
       if (!result.response.ok)
-        result.error?.code === "session_subtree_changed"
+        result.error?.code === "session_subtree_changed" ||
+        result.error?.code === "session_active_assignments"
           ? setProblem(result.error)
           : result.response.status === 409
             ? setError(ui.busyDelete)
@@ -167,7 +168,9 @@ export function Sessions({
           },
         );
         if (!result.data) {
-          if (result.response.status === 409) setError(ui.busyDelete);
+          if (result.error?.code === "session_active_assignments")
+            setProblem(result.error);
+          else if (result.response.status === 409) setError(ui.busyDelete);
           else if (result.error) setProblem(result.error);
           else setError(ui.deleteError);
           return;
@@ -246,9 +249,11 @@ export function Sessions({
             </button>
           </Menu.Trigger>
           <Menu.Content>
-            <Menu.Item onSelect={() => rename(item.id, item.title)}>
-              {ui.rename}
-            </Menu.Item>
+            {!item.assignment && (
+              <Menu.Item onSelect={() => rename(item.id, item.title)}>
+                {ui.rename}
+              </Menu.Item>
+            )}
             <Menu.Item onSelect={() => requestDelete(item.id)}>
               {ui.delete}
             </Menu.Item>

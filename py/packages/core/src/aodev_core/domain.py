@@ -13,6 +13,7 @@ from dataclasses import InitVar, dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
+from aodev_core.delegation import AssignmentDisposition, DelegatedAssignment, DelegationSettings
 from aodev_core.errors import ProjectWorkspaceMismatch
 from aodev_core.session_panel import SessionPanel
 from aodev_core.skill_refs import SkillAttachment, legacy_attachments
@@ -202,6 +203,7 @@ class UserMessage(_MessageText):
     author: Author | None = None
     allow_unknown: InitVar[bool] = False
     command: CommandProvenance | None = None
+    delegation: DelegatedAssignment | None = None
     role: Literal["user"] = field(default="user", init=False)
 
     def __post_init__(self, allow_unknown: bool) -> None:
@@ -289,6 +291,7 @@ class ToolResult:
     tool_call_id: str
     content: str
     author: Author | None = None
+    assignment_disposition: AssignmentDisposition | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -541,6 +544,7 @@ class AgentConfig:
     system_information_enabled: bool = False
     change_plans_enabled: bool = False
     capability_ceiling: tuple[str, ...] | None = None
+    delegation: DelegationSettings = DelegationSettings()
 
     def __post_init__(self) -> None:
         _validate_integration_ids(self.integration_ids)
@@ -596,6 +600,7 @@ class Agent:
     system_information_enabled: bool = False
     change_plans_enabled: bool = False
     capability_ceiling: tuple[str, ...] | None = None
+    delegation: DelegationSettings = DelegationSettings()
 
     def is_eligible_in_workspace(self, workspace_id: str | None) -> bool:
         return self.workspace_id is None or self.workspace_id == workspace_id
@@ -680,6 +685,7 @@ class Agent:
             system_information_enabled=snapshot.system_information_enabled,
             change_plans_enabled=snapshot.change_plans_enabled,
             capability_ceiling=snapshot.capability_ceiling,
+            delegation=snapshot.delegation,
         )
 
     def snapshot(
@@ -705,6 +711,7 @@ class Agent:
             system_information_enabled=self.system_information_enabled,
             change_plans_enabled=self.change_plans_enabled,
             capability_ceiling=self.capability_ceiling,
+            delegation=self.delegation,
         )
 
 
@@ -790,6 +797,7 @@ class Session:
     compaction: SessionCompaction | None = None
     panel: SessionPanel = SessionPanel()
     lineage: SessionLineage | None = None
+    assignment: DelegatedAssignment | None = None
 
 
 class MemoryMode(StrEnum):

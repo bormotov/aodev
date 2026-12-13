@@ -2,26 +2,23 @@
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Iterator
 from datetime import datetime
-from pathlib import Path
 from uuid import uuid4
 
 import httpx
-import jsonschema
 import pytest
 from conftest import auth_headers
+from test_user_input import validator
 
-SCHEMAS = Path(__file__).resolve().parents[2] / "schemas"
 MERGE_PATCH = {"Content-Type": "application/merge-patch+json"}
 
 
 def assert_json(response: httpx.Response, status: int, schema: str) -> dict:
     assert response.status_code == status, response.text
     body = response.json()
-    jsonschema.validate(body, json.loads((SCHEMAS / f"{schema}.json").read_text()))
+    validator(schema).validate(body)
     return body
 
 
@@ -220,7 +217,7 @@ def list_project_sessions(
         params["agent_id"] = agent_id
     items: list[dict] = []
     cursors: set[str] = set()
-    schema = json.loads((SCHEMAS / "session.json").read_text())
+    schema = validator("session")
     while True:
         response = client.get("/sessions", params=params)
         assert response.status_code == 200, response.text
@@ -228,7 +225,7 @@ def list_project_sessions(
         assert set(page) == {"items", "next_cursor"}
         assert isinstance(page["items"], list) and len(page["items"]) <= 1
         for session in page["items"]:
-            jsonschema.validate(session, schema)
+            schema.validate(session)
             assert session["project_id"] == project_id
             items.append(session)
         cursor = page["next_cursor"]

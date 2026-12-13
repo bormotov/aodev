@@ -3,7 +3,7 @@
   "$id": "https://aodev.dev/schemas/session_lineage.json",
   "title": "SessionLineage",
   "type": "object",
-  "description": "Immutable immediate parent and inherited prefix. Present on branches.",
+  "description": "Immutable immediate parent and inherited prefix. Present on linked sessions.",
   "required": [
     "parent_session_id",
     "kind",
@@ -16,7 +16,7 @@
     },
     "kind": {
       "type": "string",
-      "description": "Extensible relation kind. Interactive branches use branch."
+      "description": "Interactive branches use branch. Worker sessions use delegation and have an empty inherited prefix."
     },
     "message_position": {
       "type": "integer",

@@ -43,7 +43,7 @@ async def test_compaction_migration_preserves_history_and_backup(tmp_path, monke
         await store.aclose()
 
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == 28
+    assert await upgraded.schema_version() == 29
     reopened = await upgraded.get(session.id)
     assert [message.id for message in reopened.messages] == ["one", "two"]
     assert reopened.compaction is None

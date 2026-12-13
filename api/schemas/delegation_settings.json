@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/delegation_settings.json",
+  "title": "DelegationSettings",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "executors": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "https://aodev.dev/schemas/delegation_executor.json"
+      },
+      "default": []
+    },
+    "max_active": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 3
+    },
+    "max_depth": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 2
+    }
+  },
+  "additionalProperties": false
+}

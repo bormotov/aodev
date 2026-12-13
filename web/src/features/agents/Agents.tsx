@@ -32,6 +32,7 @@ import { BackendsLayout } from "../system/BackendsLayout";
 import { fetchAffectedChats } from "./affectedChats";
 
 type Agent = components["schemas"]["Agent"];
+type DelegationSettings = components["schemas"]["DelegationSettings"];
 type SkillPage = components["schemas"]["SkillPage"];
 type DiskSkillPage = components["schemas"]["DiskSkillPage"];
 type SkillCatalogPage = components["schemas"]["SkillCatalogPage"];
@@ -301,6 +302,10 @@ export function Agents({
   if (creating) {
     detailContent = (
       <AgentForm
+        executors={items}
+        loadMoreExecutors={
+          agents.hasNextPage ? () => void agents.fetchNextPage() : undefined
+        }
         key="new"
         agent={null}
         backends={backends.data ?? []}
@@ -330,6 +335,10 @@ export function Agents({
   } else if (selectedAgent) {
     detailContent = (
       <AgentForm
+        executors={items}
+        loadMoreExecutors={
+          agents.hasNextPage ? () => void agents.fetchNextPage() : undefined
+        }
         key={`${selectedAgent.id}:${connection.baseUrl}:${workspaceId}`}
         agent={selectedAgent}
         backends={backends.data ?? []}
@@ -587,6 +596,8 @@ function AgentForm({
   onClose,
   onArchive,
   onSaved,
+  executors,
+  loadMoreExecutors,
 }: {
   agent: Agent | null;
   backends: components["schemas"]["Backend"][];
@@ -595,6 +606,8 @@ function AgentForm({
   onClose: () => void;
   onArchive?: () => void;
   onSaved: (agent: Agent) => void;
+  executors: readonly Agent[];
+  loadMoreExecutors?: () => void;
 }) {
   const [name, setName] = useState(agent?.name ?? "");
   const [backend, setBackend] = useState(
@@ -606,6 +619,27 @@ function AgentForm({
   const scopeSupported = connection.capabilities.includes("agent-scope");
   const workspaceId = connection.active_workspace_id ?? null;
   const creating = agent === null;
+  const delegationSupported = connection.capabilities.includes(
+    "subagent-delegation",
+  );
+  const initialDelegation = {
+    max_active: agent?.delegation?.max_active ?? 3,
+    max_depth: agent?.delegation?.max_depth ?? 2,
+    executors: agent?.delegation?.executors ?? [],
+  };
+  const [delegation, setDelegation] =
+    useState<Required<DelegationSettings>>(initialDelegation);
+  const delegationChanged =
+    delegationSupported &&
+    JSON.stringify(delegation) !== JSON.stringify(initialDelegation);
+  const eligibleExecutors = executors.filter(
+    (executor) =>
+      !executor.archived &&
+      (!executor.workspace_id || executor.workspace_id === workspaceId),
+  );
+  const availableExecutors = eligibleExecutors.filter(
+    (executor) => !delegation.executors.some(({ id }) => id === executor.id),
+  );
   const [scope, setScope] = useState<"global" | "workspace">(
     agent?.workspace_id ? "workspace" : "global",
   );
@@ -1106,6 +1140,7 @@ function AgentForm({
         scope !== (agent.workspace_id ? "workspace" : "global")) ||
       (skillsSupported && skillsChanged) ||
       (integrationsSupported && integrationsChanged) ||
+      delegationChanged ||
       (memoryToolsSupported && memoryToolsChanged) ||
       (systemInformationSupported &&
         systemInformation !== (agent.system_information_enabled ?? false)));
@@ -1127,6 +1162,7 @@ function AgentForm({
           model: model || null,
           system_prompt: prompt,
           max_steps: steps,
+          ...(delegationChanged ? { delegation } : {}),
           ...(scopeSupported && scope === "workspace" && workspaceId
             ? { workspace_id: workspaceId }
             : {}),
@@ -1155,6 +1191,19 @@ function AgentForm({
           body.model = model || null;
         if (prompt !== agent.system_prompt) body.system_prompt = prompt;
         if (steps !== agent.max_steps) body.max_steps = steps;
+        if (delegationChanged)
+          body.delegation = {
+            ...(delegation.max_active !== initialDelegation.max_active
+              ? { max_active: delegation.max_active }
+              : {}),
+            ...(delegation.max_depth !== initialDelegation.max_depth
+              ? { max_depth: delegation.max_depth }
+              : {}),
+            ...(JSON.stringify(delegation.executors) !==
+            JSON.stringify(initialDelegation.executors)
+              ? { executors: delegation.executors }
+              : {}),
+          };
         if (
           scopeSupported &&
           scope !== (agent.workspace_id ? "workspace" : "global")
@@ -1677,6 +1726,110 @@ function AgentForm({
             onChange={(e) => setSteps(Number(e.target.value))}
           />
         </label>
+        {delegationSupported && (
+          <fieldset>
+            <legend>{ui.agentDelegation}</legend>
+            <label>
+              {ui.delegationMaxActive}
+              <input
+                type="number"
+                min="0"
+                step="1"
+                required
+                value={delegation.max_active}
+                onChange={(event) =>
+                  setDelegation({
+                    ...delegation,
+                    max_active: event.target.valueAsNumber,
+                  })
+                }
+              />
+            </label>
+            <label>
+              {ui.delegationMaxDepth}
+              <input
+                type="number"
+                min="0"
+                step="1"
+                required
+                value={delegation.max_depth}
+                onChange={(event) =>
+                  setDelegation({
+                    ...delegation,
+                    max_depth: event.target.valueAsNumber,
+                  })
+                }
+              />
+            </label>
+            {delegation.executors.map((executor) => (
+              <div key={executor.id}>
+                <label>
+                  {ui.delegationGuidance(
+                    eligibleExecutors.find(({ id }) => id === executor.id)
+                      ?.name ?? executor.id,
+                  )}
+                  <input
+                    required
+                    maxLength={256}
+                    pattern={".*\\S.*"}
+                    value={executor.description}
+                    onChange={(event) =>
+                      setDelegation({
+                        ...delegation,
+                        executors: delegation.executors.map((entry) =>
+                          entry.id === executor.id
+                            ? { ...entry, description: event.target.value }
+                            : entry,
+                        ),
+                      })
+                    }
+                  />
+                </label>
+                <Button
+                  type="button"
+                  onClick={() =>
+                    setDelegation({
+                      ...delegation,
+                      executors: delegation.executors.filter(
+                        ({ id }) => id !== executor.id,
+                      ),
+                    })
+                  }
+                >
+                  {ui.delegationRemoveExecutor}
+                </Button>
+              </div>
+            ))}
+            <label>
+              {ui.delegationAddExecutor}
+              <select
+                value=""
+                onChange={(event) => {
+                  if (event.target.value)
+                    setDelegation({
+                      ...delegation,
+                      executors: [
+                        ...delegation.executors,
+                        { id: event.target.value, description: "" },
+                      ],
+                    });
+                }}
+              >
+                <option value="">{ui.delegationChooseExecutor}</option>
+                {availableExecutors.map((executor) => (
+                  <option key={executor.id} value={executor.id}>
+                    {executor.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {loadMoreExecutors && (
+              <Button type="button" onClick={loadMoreExecutors}>
+                {ui.loadMore}
+              </Button>
+            )}
+          </fieldset>
+        )}
         {agent && (
           <section className="affected-chats" aria-live="polite">
             <h3>{ui.affectedChats}</h3>

@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from aodev_core.authors import (
+    HUMAN_KIND,
     agent_author,
     builtin_tool_author,
     client_executor_author,
@@ -26,6 +27,7 @@ from aodev_core.authors import (
 from aodev_core.change_plans import PendingChangePlan
 from aodev_core.command_history import CommandInvocationStore, TurnAdmissionStore
 from aodev_core.compaction import CompactionStore
+from aodev_core.delegation import AssignmentDisposition, DelegatedAssignment, DelegationExecutor
 from aodev_core.domain import (
     AgentConfig,
     Author,
@@ -108,6 +110,7 @@ from aodev_server.projects import (
     session_skill_context,
 )
 from aodev_server.runtime.command_workers import CommandWorkers
+from aodev_server.runtime.delegation_tools import DelegateTask, FinishAssignment, YieldAssignment
 from aodev_server.runtime.session_commands import (
     ResourceAccess,
     SessionAccess,
@@ -247,6 +250,7 @@ class TurnRunner:
         skill_workspace_roots: tuple[Path, ...] = (),
         change_plan_settings: ChangePlanSettings | None = None,
         change_plans_enabled: bool = True,
+        delegation_launch_enabled: bool = True,
         change_plan_service: ChangePlanService | None = None,
         backend_models: Mapping[str, str | None] | None = None,
         built_in_skill_roots: tuple[Path, ...] = (),
@@ -265,6 +269,7 @@ class TurnRunner:
         self._store = store
         self._user_input_guide_enabled = user_input_guide_enabled
         self._turn_store = turn_store
+        self._delegation_launch_enabled = delegation_launch_enabled
         self._backends = backends
         self._tools = tools
         self._integrations = integrations
@@ -311,6 +316,8 @@ class TurnRunner:
         self._input_locks: dict[str, asyncio.Lock] = {}
         self._lock = asyncio.Lock()
         self._janitor: asyncio.Task | None = None
+        self._delegation_dispatcher: asyncio.Task | None = None
+        self._delegation_wakeup = asyncio.Event()
         self._closed = False
         self._memory_saves: dict[str, asyncio.Task] = {}
         self._pending_memory_saves: dict[str, tuple[MemorySaveRequest, InferenceBackend]] = {}
@@ -337,6 +344,12 @@ class TurnRunner:
                 await self.activate_branch(turn)
         self._janitor = asyncio.create_task(self._janitor_loop())
         self._closed = False
+        if isinstance(self._store, SqliteSessionStore) and self._store is self._turn_store:
+            for turn in await self._store.delegation_dispatches():
+                await self._activate_admitted_turn(turn, delegation=True)
+            self._delegation_dispatcher = asyncio.create_task(
+                self._dispatch_delegation(self._store)
+            )
 
     async def shutdown(self, grace_seconds: float) -> None:
         """Refuse new turns, cancel running ones within grace, mark server_shutdown.
@@ -345,6 +358,9 @@ class TurnRunner:
         waits survive the restart); only running turns without one are failed.
         """
         self._closed = True
+        if self._delegation_dispatcher is not None:
+            self._delegation_dispatcher.cancel()
+            await asyncio.gather(self._delegation_dispatcher, return_exceptions=True)
         if self._janitor is not None:
             self._janitor.cancel()
             try:
@@ -385,7 +401,11 @@ class TurnRunner:
                 # running with its wait so it survives the restart.
                 continue
             if isinstance(self._store, SqliteSessionStore) and any(
-                turn.id == state.turn.id for turn in await self._store.branch_dispatches()
+                turn.id == state.turn.id
+                for turn in (
+                    *await self._store.branch_dispatches(),
+                    *await self._store.delegation_dispatches(),
+                )
             ):
                 continue
             await self._fail(
@@ -565,12 +585,19 @@ class TurnRunner:
 
     async def activate_branch(self, turn: Turn) -> None:
         """Schedule an admitted branch once, including after startup recovery."""
+        await self._activate_admitted_turn(turn, delegation=False)
+
+    async def _activate_admitted_turn(self, turn: Turn, *, delegation: bool) -> None:
         store = self._store
         if turn.status != "running" or not isinstance(store, SqliteSessionStore):
             return
         async with self._lock:
             if turn.id in self._turns or self._closed:
                 return
+            if delegation:
+                stored = await store.get_turn(turn.id)
+                if stored is None or stored.status != "running":
+                    return
             session = await store.get(turn.session_id)
             state = _TurnState(turn=turn, log=TurnEventLog())
             self._turns[turn.id] = state
@@ -582,6 +609,11 @@ class TurnRunner:
                 agent = _agent_for(session, turn.backend_id, None)
                 backend = self._backends.get(agent.backend_id)
                 if backend is not None:
+                    claim = (
+                        store.claim_delegation_dispatch
+                        if delegation
+                        else store.claim_branch_dispatch
+                    )
                     state.task = asyncio.create_task(
                         self._run_turn(
                             state,
@@ -589,7 +621,7 @@ class TurnRunner:
                             agent,
                             message,
                             backend,
-                            claim=lambda: store.claim_branch_dispatch(turn.id),
+                            claim=lambda: claim(turn.id),
                         )
                     )
                 else:
@@ -597,10 +629,90 @@ class TurnRunner:
                         self._fail(
                             state,
                             TurnFailureReason.BACKEND_ERROR,
-                            "The branch backend is unavailable.",
+                            "The selected backend is unavailable.",
                             source=runtime_author("turn-runner"),
                         )
                     )
+
+    async def _delegation_launcher(self, turn: Turn, agent: AgentConfig) -> DelegateTask | None:
+        store = self._store
+        if (
+            not self._delegation_launch_enabled
+            or not isinstance(store, SqliteSessionStore)
+            or store is not self._turn_store
+        ):
+            return None
+        workspace_id = self._skill_context.workspace_id
+        eligible: list[DelegationExecutor] = []
+        for item in agent.delegation.executors:
+            try:
+                executor = await store.get_agent(item.id)
+            except AgentNotFound:
+                continue
+            if (
+                not executor.archived
+                and executor.is_eligible_in_workspace(workspace_id)
+                and executor.backend_id in self._backends
+            ):
+                eligible.append(item)
+        if not eligible:
+            return None
+
+        async def launch(call_id: str, executor_id: str, task: str) -> DelegatedAssignment:
+            assignment, child = await store.admit_delegation(
+                turn,
+                agent.id,
+                call_id,
+                executor_id,
+                task,
+                workspace_id=workspace_id,
+                backend_ids=self.branch_backend_ids,
+            )
+            if child is not None:
+                await self._activate_admitted_turn(child, delegation=True)
+            return assignment
+
+        return DelegateTask(tuple(eligible), launch)
+
+    async def stop_assignment(self, session_id: str) -> DelegatedAssignment | None:
+        store = self._store
+        if not isinstance(store, SqliteSessionStore) or store is not self._turn_store:
+            return None
+        outcome, stopped = await store.stop_delegation(session_id)
+        self._delegation_wakeup.set()
+        if stopped is not None and (state := self._turns.get(stopped.id)) is not None:
+            await self._finalize_state(
+                state,
+                status=stopped.status,
+                reason=None,
+                error_kind=None,
+                detail=None,
+                finished_at=stopped.finished_at,
+                source=None,
+            )
+            await self._publish_cancellation(state)
+            if state.task is not None:
+                state.task.cancel()
+        return outcome
+
+    async def _dispatch_delegation(self, store: SqliteSessionStore) -> None:
+        while not self._closed:
+            self._delegation_wakeup.clear()
+            try:
+                for turn in await store.delegation_dispatches():
+                    await self._activate_admitted_turn(turn, delegation=True)
+                for session_id in await store.pending_delegation_parents():
+                    turn = await store.admit_delegation_result(
+                        session_id, backend_ids=self.branch_backend_ids
+                    )
+                    if turn is not None:
+                        await self._activate_admitted_turn(turn, delegation=True)
+            except Exception as exc:
+                report_server_error("runtime", "dispatch_delegation", error=exc)
+            try:
+                await asyncio.wait_for(self._delegation_wakeup.wait(), timeout=1)
+            except TimeoutError:
+                pass
 
     async def get_turn(self, turn_id: str) -> Turn | None:
         state = self._turns.get(turn_id)
@@ -773,6 +885,7 @@ class TurnRunner:
         reporting_context.__enter__()
         try:
             workspace_roots = await self._plan_workspace_roots()
+            human_input = None if session.assignment is not None else _HUMAN_INPUT
             context = await session_skill_context(
                 self._store, session, self._skill_context, workspace_roots
             )
@@ -819,7 +932,7 @@ class TurnRunner:
                 ask_user_eligible=(
                     self._user_input_guide_enabled
                     and self._user_input_store() is not None
-                    and ask_user_available(_HUMAN_INPUT, backend.capabilities.tool_mode)
+                    and ask_user_available(human_input, backend.capabilities.tool_mode)
                 ),
                 system_information_eligible=(
                     self._system_information_factory is not None
@@ -844,6 +957,22 @@ class TurnRunner:
             if submit_tool is not None:
                 tools = CombinedToolRegistry(tools, (submit_tool,))
                 sensitive_tools = frozenset({SUBMIT_CHANGE_PLAN_TOOL})
+            if backend.capabilities.tool_mode is not ToolMode.none:
+                launcher = await self._delegation_launcher(state.turn, agent)
+                if launcher is not None:
+                    tools = CombinedToolRegistry(tools, (launcher,))
+            assignment_can_wait = None
+            if session.assignment is not None and isinstance(self._store, SqliteSessionStore):
+                store = self._store
+
+                async def has_outstanding() -> bool:
+                    return await store.has_outstanding_delegation(session.id)
+
+                assignment_can_wait = has_outstanding
+                if backend.capabilities.tool_mode is not ToolMode.none:
+                    tools = CombinedToolRegistry(
+                        tools, (FinishAssignment(), YieldAssignment(has_outstanding))
+                    )
             loop = AgentLoop(
                 backend=backend,
                 sessions=self._store,
@@ -863,6 +992,7 @@ class TurnRunner:
                     return
                 claim = None
             terminal_event = None
+            disposition = None
             async for core_event in loop.run(
                 agent,
                 session.id,
@@ -871,7 +1001,8 @@ class TurnRunner:
                 turn_id=state.turn.id,
                 resume_steps=resume_steps,
                 resume_calls=resume_calls,
-                human_input=_HUMAN_INPUT,
+                human_input=human_input,
+                assignment_can_wait=assignment_can_wait,
             ):
                 if state.terminal:
                     return
@@ -908,6 +1039,8 @@ class TurnRunner:
                     terminal_event = core_event
                     break
                 await state.log.append(event_from_core(core_event, state.turn.id, agent=agent))
+                if isinstance(core_event, ToolReturned):
+                    disposition = core_event.result.assignment_disposition
                 state.event_count += 1
                 if isinstance(core_event, ToolReturned) and self._openspec_observer is not None:
                     try:
@@ -925,7 +1058,9 @@ class TurnRunner:
                     return
             finished_at = self._clock.now().isoformat()
             if isinstance(terminal_event, TurnFinished):
-                finalized = await self._finish(state, "finished", None, None, finished_at)
+                finalized = await self._finish(
+                    state, "finished", None, None, finished_at, assignment_disposition=disposition
+                )
             elif isinstance(terminal_event, TurnFailed):
                 finalized = await self._finish(
                     state,
@@ -961,7 +1096,9 @@ class TurnRunner:
                                 through_message_id=final_message_id,
                                 user_id=(
                                     user_message.author.id
-                                    if user_message.author is not None
+                                    if user_message is not None
+                                    and user_message.author is not None
+                                    and user_message.author.kind == HUMAN_KIND
                                     else None
                                 ),
                                 workspace_id=self._skill_context.workspace_id,
@@ -1049,6 +1186,13 @@ class TurnRunner:
         """
         service = self._change_plan_service
         if service is None or not agent.change_plans_enabled:
+            return None
+        if (
+            isinstance(user_message, UserMessage)
+            and user_message.delegation is not None
+            and user_message.author is not None
+            and user_message.author.kind != HUMAN_KIND
+        ):
             return None
         if backend.capabilities.tool_mode in (None, ToolMode.none):
             return None
@@ -1195,11 +1339,18 @@ class TurnRunner:
         *,
         detail: str | None = None,
         source: Author | None = None,
+        assignment_disposition: AssignmentDisposition | None = None,
     ) -> bool:
         if state.terminal:
             # A committed interruption always completes its published pair.
             await self._publish_interruption_pair(state)
             return False
+        worker_options = (
+            {"assignment_disposition": assignment_disposition}
+            if isinstance(self._turn_store, SqliteSessionStore)
+            and assignment_disposition is not None
+            else {}
+        )
         ok = await self._turn_store.finish_turn(
             state.turn.id,
             status=status,
@@ -1208,6 +1359,7 @@ class TurnRunner:
             detail=detail,
             finished_at=finished_at,
             source=source,
+            **worker_options,
         )
         if not ok:
             # The store already recorded a competing outcome. When it is the
@@ -1269,6 +1421,7 @@ class TurnRunner:
         async with self._lock:
             if self._active_by_session.get(state.turn.session_id) == state.turn.id:
                 del self._active_by_session[state.turn.session_id]
+        self._delegation_wakeup.set()
 
     # -- user input (durable waits) ---------------------------------------
 
@@ -1695,6 +1848,9 @@ class TurnRunner:
         )
         if not finalized:
             return
+        await self._publish_cancellation(state)
+
+    async def _publish_cancellation(self, state: _TurnState) -> None:
         turn = turn_to_dto(state.turn)
         event_turn = event_models.Turn.model_validate(turn.model_dump(mode="json"))
         await state.log.append(

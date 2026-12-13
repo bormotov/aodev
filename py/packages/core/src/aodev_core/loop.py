@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import replace
 from datetime import datetime
@@ -12,6 +12,7 @@ from datetime import datetime
 from loguru import logger
 
 from aodev_core.authors import (
+    HUMAN_KIND,
     agent_author,
     builtin_tool_author,
     client_executor_author,
@@ -33,6 +34,7 @@ from aodev_core.domain import (
     Message,
     ReasoningDelta,
     ReasoningPart,
+    Session,
     SystemMessage,
     TextDelta,
     TextPart,
@@ -274,6 +276,7 @@ class AgentLoop:
         human_input: HumanInputAdapter | None = None,
         resume_steps: int | None = None,
         resume_calls: tuple[ToolCall, ...] = (),
+        assignment_can_wait: Callable[[], Awaitable[bool]] | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Run one turn and emit its events, ending with exactly one terminal event.
 
@@ -347,21 +350,7 @@ class AgentLoop:
         # Retain tool-call linkage in the prompt while deferring historical
         # payloads that could contain previously authorized inspection state.
         full_history = session.messages
-        projected_history = project_session_messages(full_history, session.compaction)
-        messages: list[Message] = [
-            replace(
-                message,
-                content=(
-                    TextPart("[Skill body omitted. Call load_skill to reload.]")
-                    if message.author == LOAD_SKILL_AUTHOR
-                    else TextPart(SYSTEM_INFORMATION_PLACEHOLDER),
-                ),
-            )
-            if isinstance(message, ToolMessage)
-            and message.author in {LOAD_SKILL_AUTHOR, *SYSTEM_INFORMATION_AUTHORS}
-            else message
-            for message in projected_history
-        ]
+        messages = self._project_history(session)
         expected_count = len(full_history)
         if not already_persisted:
             try:
@@ -390,7 +379,9 @@ class AgentLoop:
 
         user_id = (
             user_message.author.id
-            if user_message is not None and user_message.author is not None
+            if user_message is not None
+            and user_message.author is not None
+            and user_message.author.kind == HUMAN_KIND
             else None
         )
         try:
@@ -508,6 +499,13 @@ class AgentLoop:
         labeled_calls = self._labeled_calls(
             resume_calls, skill_loader, memory_tools, ask_user_tool, allowed
         )
+        disposition_prompt = (
+            "Use finish_assignment to provide the result or a failure reason. "
+            "Use yield_assignment only while waiting for work you delegated."
+        )
+        if assignment_can_wait is not None:
+            system_prompt = f"{system_prompt}\n\n{disposition_prompt}".strip()
+        retry_prompt = f"{system_prompt}\nThe assignment still needs an explicit disposition."
         while True:
             labeled_by_id = {call.id: call for call in labeled_calls}
             for index, call in enumerate(pending_calls):
@@ -576,14 +574,18 @@ class AgentLoop:
                         author=result_author,
                     )
                 ]
-                if failure_detail is not None:
+                if failure_detail is not None or result.assignment_disposition is not None:
                     # The full batch is already in history. Close every pending call
                     # in the same append before the turn stops.
                     tool_messages.extend(
                         ToolMessage(
                             id=self._ids.new_id(),
                             content=(
-                                TextPart("[tool error] Skipped after an earlier tool failure."),
+                                TextPart(
+                                    "[tool error] Skipped after an earlier tool failure."
+                                    if failure_detail is not None
+                                    else "Skipped after the assignment disposition."
+                                ),
                             ),
                             tool_call_id=skipped.id,
                             author=result_author,
@@ -613,6 +615,9 @@ class AgentLoop:
                     return
                 yield ToolReturned(result=result, message=stored_tool[0])
                 log.info("tool returned name={} call_id={}", call.name, call.id)
+                if result.assignment_disposition is not None:
+                    yield TurnFinished(message=stored_tool[0])
+                    return
                 if failure_detail is not None:
                     yield self._failure(
                         log,
@@ -650,6 +655,8 @@ class AgentLoop:
 
             started = self._clock.now()
             if native:
+                retry = False
+                disposed = False
                 async for event in self._run_native_turn(
                     log=log,
                     agent=agent,
@@ -666,7 +673,25 @@ class AgentLoop:
                     expected_count=expected_count,
                     allowed=allowed,
                 ):
+                    if isinstance(event, ToolReturned):
+                        steps += 1
+                        disposed = event.result.assignment_disposition is not None
+                    if (
+                        isinstance(event, TurnFinished)
+                        and assignment_can_wait is not None
+                        and not disposed
+                        and not await assignment_can_wait()
+                    ):
+                        retry = True
+                        continue
                     yield event
+                if retry:
+                    latest = await self._sessions.get(session_id)
+                    expected_count = len(latest.messages)
+                    messages = self._project_history(latest)
+                    system_prompt = retry_prompt
+                    pending_calls = ()
+                    continue
                 return
 
             accumulator = CompletionAccumulator()
@@ -827,6 +852,10 @@ class AgentLoop:
             )
 
             if not completion.tool_calls:
+                if assignment_can_wait is not None and not await assignment_can_wait():
+                    system_prompt = retry_prompt
+                    pending_calls = ()
+                    continue
                 yield TurnFinished(message=stored_assistant)
                 log.info("turn finished steps={}", steps)
                 return
@@ -1014,6 +1043,11 @@ class AgentLoop:
                         expected_count += 1
                         yield ToolReturned(result=result, message=stored_tool[0])
                         log.info("tool returned name={} call_id={}", call.name, call.id)
+                        if result.assignment_disposition is not None:
+                            executor.abort("assignment disposition received")
+                            await chunks.aclose()
+                            yield TurnFinished(message=stored_tool[0])
+                            return
                 finally:
                     # Release callbacks blocked in the SDK worker before the
                     # backend stream is torn down (its cleanup joins that worker).
@@ -1132,6 +1166,23 @@ class AgentLoop:
             return registry.get(call.name), registry.author_for(call.name)
         except ToolNotFound as exc:
             return exc
+
+    @staticmethod
+    def _project_history(session: Session) -> list[Message]:
+        return [
+            replace(
+                message,
+                content=(
+                    TextPart("[Skill body omitted. Call load_skill to reload.]")
+                    if message.author == LOAD_SKILL_AUTHOR
+                    else TextPart(SYSTEM_INFORMATION_PLACEHOLDER),
+                ),
+            )
+            if isinstance(message, ToolMessage)
+            and message.author in {LOAD_SKILL_AUTHOR, *SYSTEM_INFORMATION_AUTHORS}
+            else message
+            for message in project_session_messages(session.messages, session.compaction)
+        ]
 
     def _build_prompt(
         self,

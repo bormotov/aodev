@@ -142,6 +142,9 @@
     },
     "lineage": {
       "$ref": "https://aodev.dev/schemas/session_lineage.json"
+    },
+    "assignment": {
+      "$ref": "https://aodev.dev/schemas/delegated_assignment.json"
     }
   },
   "additionalProperties": false,

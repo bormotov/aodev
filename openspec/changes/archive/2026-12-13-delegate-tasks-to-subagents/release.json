@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "delegate-tasks-to-subagents",
+  "from": "1.1.0",
+  "to": "1.2.0",
+  "level": "minor",
+  "rationale": "Adds backward-compatible agent delegation, assignment result delivery, and user controls.",
+  "archived_at": "2026-12-13T11:41:48.368395Z"
+}

@@ -41,6 +41,14 @@ from aodev_core.command_history import (
     SessionFeedEvent,
     command_status,
 )
+from aodev_core.delegation import (
+    AssignmentDisposition,
+    AssignmentOutcome,
+    AssignmentStatus,
+    DelegatedAssignment,
+    DelegationExecutor,
+    DelegationSettings,
+)
 from aodev_core.domain import (
     Agent,
     AgentConfig,
@@ -85,6 +93,7 @@ from aodev_core.errors import (
     SkillNameConflict,
     SkillNotFound,
     StorageError,
+    ToolArgumentError,
 )
 from aodev_core.integrations import IntegrationSettings
 from aodev_core.kanban import (
@@ -143,7 +152,8 @@ KANBAN_SCHEMA_VERSION = 25
 SESSION_PANEL_SCHEMA_VERSION = 26
 OPENSPEC_SCHEMA_VERSION = 27
 BRANCH_SCHEMA_VERSION = 28
-SCHEMA_VERSION = BRANCH_SCHEMA_VERSION
+DELEGATION_SCHEMA_VERSION = 29
+SCHEMA_VERSION = DELEGATION_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT id, column_id, title, description, taker_kind, taker_id
@@ -738,6 +748,48 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         );
         """,
     ),
+    (
+        DELEGATION_SCHEMA_VERSION,
+        """
+        ALTER TABLE messages ADD COLUMN delegation_json TEXT
+            CHECK (delegation_json IS NULL OR (role = 'user' AND json_valid(delegation_json)));
+        CREATE TABLE delegated_assignments (
+            id TEXT PRIMARY KEY,
+            child_session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+            parent_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            executor_id TEXT NOT NULL REFERENCES agents(id),
+            depth INTEGER NOT NULL CHECK (depth >= 1),
+            depth_ceiling INTEGER NOT NULL CHECK (depth_ceiling >= depth),
+            status TEXT NOT NULL CHECK (status IN ('active', 'completed', 'failed', 'cancelled')),
+            result TEXT,
+            reason TEXT,
+            CHECK ((status = 'completed') = (result IS NOT NULL)),
+            CHECK ((status IN ('failed', 'cancelled')) = (reason IS NOT NULL))
+        );
+        CREATE INDEX delegated_assignments_parent_status
+            ON delegated_assignments(parent_session_id, status);
+        CREATE TABLE delegation_launch_receipts (
+            launch_turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+            launch_call_id TEXT NOT NULL,
+            launch_hash TEXT NOT NULL,
+            first_turn_id TEXT NOT NULL,
+            assignment_json TEXT NOT NULL CHECK (json_valid(assignment_json)),
+            PRIMARY KEY (launch_turn_id, launch_call_id)
+        );
+        CREATE TABLE delegation_results (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            parent_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            assignment_id TEXT NOT NULL UNIQUE,
+            outcome_json TEXT NOT NULL CHECK (json_valid(outcome_json)),
+            delivered_at TEXT
+        );
+        CREATE INDEX delegation_results_pending
+            ON delegation_results(parent_session_id, sequence) WHERE delivered_at IS NULL;
+        CREATE TABLE delegation_turn_dispatch (
+            turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE
+        );
+        """,
+    ),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -819,6 +871,8 @@ def _agent_to_json(agent: Agent | AgentConfig) -> str:
         data["change_plans_enabled"] = True
     if agent.capability_ceiling is not None:
         data["capability_ceiling"] = list(agent.capability_ceiling)
+    if agent.delegation != DelegationSettings():
+        data["delegation"] = asdict(agent.delegation)
     if isinstance(agent, AgentConfig):
         data["skill_names"] = list(agent.skill_names)
         if agent.skills:
@@ -842,7 +896,13 @@ def _agent_from_json(text: str | None) -> AgentConfig | None:
     ceiling = data.get("capability_ceiling")
     if ceiling is not None and not isinstance(ceiling, list):
         raise StorageError("invalid stored agent capability ceiling")
+    delegation = data.get("delegation", {})
     return AgentConfig(
+        delegation=DelegationSettings(
+            executors=tuple(DelegationExecutor(**item) for item in delegation.get("executors", ())),
+            max_active=delegation.get("max_active", 3),
+            max_depth=delegation.get("max_depth", 2),
+        ),
         id=agent_id,
         name=data.get("name", ""),
         system_prompt=data.get("system_prompt", ""),
@@ -2778,12 +2838,12 @@ class SqliteSessionStore:
                 raise SessionNotFound(session_id)
             agent_id = row["agent_ref"]
             agent = await self._resolve_agent(conn, agent_id)
-            command = await self._command_provenance_column(conn)
+            metadata = await self._message_metadata_columns(conn)
             cursor = await conn.execute(
                 _message_history()
                 + f"""
                 SELECT id, seq, role, content_json, generation_json, tool_calls,
-                       tool_call_id, created_at, author_json, {command}
+                       tool_call_id, created_at, author_json, {metadata}
                 FROM visible_messages AS messages
                 ORDER BY seq
                 """,
@@ -2818,6 +2878,11 @@ class SqliteSessionStore:
                 edge = await link.fetchone()
             return Session(
                 lineage=SessionLineage(*edge) if edge is not None else None,
+                assignment=await self._assignment_for(conn, session_id)
+                if SCHEMA_VERSION >= DELEGATION_SCHEMA_VERSION
+                and edge
+                and edge["kind"] == "delegation"
+                else None,
                 id=row["id"],
                 agent=agent,
                 agent_id=agent_id,
@@ -2829,6 +2894,28 @@ class SqliteSessionStore:
                 compaction=compaction,
                 panel=panel,
             )
+
+    @staticmethod
+    async def _assignment_for(
+        conn: aiosqlite.Connection, child_session_id: str
+    ) -> DelegatedAssignment | None:
+        if SCHEMA_VERSION < DELEGATION_SCHEMA_VERSION:
+            return None
+        row = await (
+            await conn.execute(
+                """
+                SELECT id, child_session_id, parent_session_id, executor_id, depth,
+                       status, result, reason
+                FROM delegated_assignments WHERE child_session_id = ?
+                """,
+                (child_session_id,),
+            )
+        ).fetchone()
+        return DelegatedAssignment.from_record(dict(row)) if row is not None else None
+
+    async def assignment_for_session(self, session_id: str) -> DelegatedAssignment | None:
+        async with self._connect() as conn:
+            return await self._assignment_for(conn, session_id)
 
     @staticmethod
     async def _history_position(conn: aiosqlite.Connection, session_id: str) -> int:
@@ -2924,6 +3011,8 @@ class SqliteSessionStore:
                 if workspace_id is None:
                     raise SessionNotFound(source_id)
                 await self._require_project(conn, source["project_id"], workspace_id=workspace_id)
+            if await self._assignment_for(conn, source_id) is not None:
+                raise SessionBranchError("delegated_session_read_only", 409)
             receipt = await (
                 await conn.execute(
                     """
@@ -3118,6 +3207,319 @@ class SqliteSessionStore:
             )
             return result.rowcount == 1
 
+    async def admit_delegation(
+        self,
+        parent_turn: Turn,
+        launcher_id: str,
+        call_id: str,
+        executor_id: str,
+        task: str,
+        *,
+        workspace_id: str | None,
+        backend_ids: frozenset[str],
+    ) -> tuple[DelegatedAssignment, Turn | None]:
+        fingerprint = self._branch_hash([executor_id, task])
+        async with self._agent_transaction() as conn:
+            receipt = await (
+                await conn.execute(
+                    """
+                    SELECT launch_hash, assignment_json, first_turn_id
+                    FROM delegation_launch_receipts WHERE launch_turn_id = ? AND launch_call_id = ?
+                    """,
+                    (parent_turn.id, call_id),
+                )
+            ).fetchone()
+            if receipt is not None:
+                if receipt["launch_hash"] != fingerprint:
+                    raise ToolArgumentError(
+                        "delegation invocation already used with different arguments"
+                    )
+                assignment = DelegatedAssignment.from_record(json.loads(receipt["assignment_json"]))
+                turn = await (
+                    await conn.execute(
+                        "SELECT * FROM turns WHERE id = ?", (receipt["first_turn_id"],)
+                    )
+                ).fetchone()
+                return assignment, self._row_to_turn(turn) if turn is not None else None
+
+            parent = await (
+                await conn.execute(
+                    """
+                    SELECT s.project_id, s.agent_ref, a.depth, a.depth_ceiling, a.status
+                    FROM sessions AS s JOIN turns AS t ON t.session_id = s.id
+                    LEFT JOIN delegated_assignments AS a ON a.child_session_id = s.id
+                    WHERE s.id = ? AND t.id = ? AND t.status = 'running'
+                    """,
+                    (parent_turn.session_id, parent_turn.id),
+                )
+            ).fetchone()
+            if (
+                parent is None
+                or parent["agent_ref"] != launcher_id
+                or parent["status"] not in (None, "active")
+            ):
+                raise ToolArgumentError("the launching turn or assignment is no longer active")
+            try:
+                launcher = await self._require_agent(conn, launcher_id)
+                executor = await self._require_agent(conn, executor_id)
+                if parent["project_id"] is not None:
+                    if workspace_id is None:
+                        raise ProjectNotFound(parent["project_id"])
+                    await self._require_project(
+                        conn, parent["project_id"], workspace_id=workspace_id
+                    )
+            except (AgentNotFound, ProjectNotFound):
+                raise ToolArgumentError("the requested executor is unavailable") from None
+            if (
+                launcher.archived
+                or executor.archived
+                or not launcher.is_eligible_in_workspace(workspace_id)
+                or not executor.is_eligible_in_workspace(workspace_id)
+                or executor.backend_id not in backend_ids
+                or executor_id not in {item.id for item in launcher.delegation.executors}
+            ):
+                raise ToolArgumentError("the requested executor is unavailable")
+            settings = launcher.delegation
+            depth = (parent["depth"] or 0) + 1
+            inherited_ceiling = parent["depth_ceiling"] or _SQLITE_MAX_INTEGER
+            ceiling = min(settings.max_depth, inherited_ceiling)
+            if depth > ceiling:
+                raise ToolArgumentError(f"delegation depth {depth} exceeds the limit of {ceiling}")
+            count = (
+                await (
+                    await conn.execute(
+                        "SELECT COUNT(*) FROM delegated_assignments "
+                        "WHERE parent_session_id = ? AND status = 'active'",
+                        (parent_turn.session_id,),
+                    )
+                ).fetchone()
+            )[0]
+            if count >= settings.max_active:
+                raise ToolArgumentError(
+                    f"{count} active assignments, limit {settings.max_active}. Wait for a result."
+                )
+
+            child = await self._insert_session(
+                conn, executor_id, f"Assignment for {executor.name}", parent["project_id"]
+            )
+            await conn.execute(
+                "INSERT INTO session_lineage VALUES (?, ?, 'delegation', 0, 0, 0, 0)",
+                (child.id, parent_turn.session_id),
+            )
+            assignment = DelegatedAssignment(
+                self._ids.new_id(), parent_turn.session_id, child.id, executor_id, depth
+            )
+            message = UserMessage(
+                id=self._ids.new_id(),
+                content=(TextPart(task),),
+                author=agent_author(launcher_id),
+                delegation=assignment,
+            )
+            turn = Turn(
+                self._ids.new_id(),
+                child.id,
+                "running",
+                backend_id=executor.backend_id,
+                input_message_id=message.id,
+                started_at=child.created_at,
+            )
+            await self._append_messages(conn, child.id, [message], 0)
+            await self._insert_turn(conn, turn)
+            await conn.execute(
+                """
+                INSERT INTO delegated_assignments
+                (id, child_session_id, parent_session_id, executor_id, depth, depth_ceiling, status)
+                VALUES (?, ?, ?, ?, ?, ?, 'active')
+                """,
+                (assignment.id, child.id, parent_turn.session_id, executor_id, depth, ceiling),
+            )
+            await conn.execute(
+                "INSERT INTO delegation_launch_receipts VALUES (?, ?, ?, ?, ?)",
+                (parent_turn.id, call_id, fingerprint, turn.id, json.dumps(asdict(assignment))),
+            )
+            await conn.execute("INSERT INTO delegation_turn_dispatch VALUES (?)", (turn.id,))
+            return assignment, turn
+
+    async def claim_delegation_dispatch(self, turn_id: str) -> bool:
+        async with self._agent_transaction() as conn:
+            claimed = await conn.execute(
+                "DELETE FROM delegation_turn_dispatch WHERE turn_id = ?", (turn_id,)
+            )
+            return claimed.rowcount == 1
+
+    async def delegation_dispatches(self) -> tuple[Turn, ...]:
+        async with self._connect() as conn:
+            rows = await (
+                await conn.execute(
+                    """
+                    SELECT t.* FROM delegation_turn_dispatch AS d
+                    JOIN turns AS t ON t.id = d.turn_id
+                    WHERE t.status = 'running' ORDER BY t.started_at, t.id
+                    """
+                )
+            ).fetchall()
+            return tuple(self._row_to_turn(row) for row in rows)
+
+    async def has_outstanding_delegation(self, session_id: str) -> bool:
+        async with self._connect() as conn:
+            row = await (
+                await conn.execute(
+                    """
+                    SELECT EXISTS(SELECT 1 FROM delegated_assignments
+                        WHERE parent_session_id = ? AND status = 'active')
+                    OR EXISTS(SELECT 1 FROM delegation_results
+                        WHERE parent_session_id = ? AND delivered_at IS NULL)
+                    """,
+                    (session_id, session_id),
+                )
+            ).fetchone()
+            return bool(row[0])
+
+    @staticmethod
+    async def _next_delegation_result(
+        conn: aiosqlite.Connection, session_id: str
+    ) -> AssignmentOutcome | None:
+        row = await (
+            await conn.execute(
+                """
+                SELECT sequence, outcome_json FROM delegation_results
+                WHERE parent_session_id = ? AND delivered_at IS NULL
+                ORDER BY sequence LIMIT 1
+                """,
+                (session_id,),
+            )
+        ).fetchone()
+        if row is None:
+            return None
+        return AssignmentOutcome(
+            DelegatedAssignment.from_record(json.loads(row["outcome_json"])), row["sequence"]
+        )
+
+    async def pending_delegation_parents(self) -> tuple[str, ...]:
+        async with self._connect() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT parent_session_id FROM delegation_results WHERE delivered_at IS NULL "
+                    "GROUP BY parent_session_id ORDER BY MIN(sequence)"
+                )
+            ).fetchall()
+            return tuple(row["parent_session_id"] for row in rows)
+
+    async def admit_delegation_result(
+        self, session_id: str, *, backend_ids: frozenset[str]
+    ) -> Turn | None:
+        async with self._agent_transaction() as conn:
+            envelope = await self._next_delegation_result(conn, session_id)
+            if envelope is None:
+                return None
+            row = await (
+                await conn.execute(
+                    """
+                    SELECT s.agent_ref, worker.status, EXISTS (
+                        SELECT 1 FROM turns WHERE session_id = s.id AND status = 'running'
+                    ) AS busy
+                    FROM sessions AS s
+                    LEFT JOIN delegated_assignments AS worker ON worker.child_session_id = s.id
+                    WHERE s.id = ?
+                    """,
+                    (session_id,),
+                )
+            ).fetchone()
+            if row is None or row["busy"] or await self._compaction_reserved(conn, session_id):
+                return None
+            transcript_only = row["status"] not in (None, "active")
+            agent = None if transcript_only else await self._resolve_agent(conn, row["agent_ref"])
+            if not transcript_only and (agent is None or agent.backend_id not in backend_ids):
+                return None
+            outcome = envelope.assignment
+            message = UserMessage(
+                id=self._ids.new_id(),
+                content=(
+                    TextPart(
+                        f"Assignment {outcome.id} ({outcome.child_session_id}) "
+                        f"{outcome.status.value}.\n"
+                        f"{outcome.result or outcome.reason}"
+                    ),
+                ),
+                author=agent_author(outcome.executor_id),
+                delegation=outcome,
+            )
+            now = self._clock.now().isoformat()
+            await self._append_messages(conn, session_id, [message], None)
+            await conn.execute(
+                "UPDATE delegation_results SET delivered_at = ? WHERE sequence = ?",
+                (now, envelope.sequence),
+            )
+            if agent is None:
+                return None
+            turn = Turn(
+                self._ids.new_id(),
+                session_id,
+                "running",
+                backend_id=agent.backend_id,
+                input_message_id=message.id,
+                started_at=now,
+            )
+            await self._insert_turn(conn, turn)
+            await conn.execute("INSERT INTO delegation_turn_dispatch VALUES (?)", (turn.id,))
+            return turn
+
+    async def _terminalize_assignment(
+        self, conn: aiosqlite.Connection, session_id: str, disposition: AssignmentDisposition
+    ) -> DelegatedAssignment | None:
+        assignment = await self._assignment_for(conn, session_id)
+        if (
+            assignment is None
+            or assignment.status is not AssignmentStatus.active
+            or disposition.status is None
+        ):
+            return assignment
+        outcome = replace(
+            assignment,
+            status=disposition.status,
+            result=disposition.result,
+            reason=disposition.reason,
+        )
+        await conn.execute(
+            "UPDATE delegated_assignments SET status = ?, result = ?, reason = ? WHERE id = ?",
+            (outcome.status.value, outcome.result, outcome.reason, outcome.id),
+        )
+        await conn.execute(
+            """
+            INSERT INTO delegation_results (parent_session_id, assignment_id, outcome_json)
+            VALUES (?, ?, ?)
+            """,
+            (outcome.parent_session_id, outcome.id, json.dumps(asdict(outcome))),
+        )
+        return outcome
+
+    async def stop_delegation(
+        self, session_id: str
+    ) -> tuple[DelegatedAssignment | None, Turn | None]:
+        async with self._agent_transaction() as conn:
+            outcome = await self._terminalize_assignment(
+                conn,
+                session_id,
+                AssignmentDisposition(AssignmentStatus.cancelled, reason="Stopped by a user."),
+            )
+            if outcome is None or outcome.status is not AssignmentStatus.cancelled:
+                return outcome, None
+            row = await (
+                await conn.execute(
+                    """
+                    UPDATE turns SET status = 'cancelled', finished_at = ?
+                    WHERE session_id = ? AND status = 'running' RETURNING *
+                    """,
+                    (self._clock.now().isoformat(), session_id),
+                )
+            ).fetchone()
+            if row is None:
+                return outcome, None
+            await conn.execute(
+                "DELETE FROM delegation_turn_dispatch WHERE turn_id = ?", (row["id"],)
+            )
+            return outcome, self._row_to_turn(row)
+
     async def _resolve_agent(self, conn: aiosqlite.Connection, agent_id: str) -> AgentConfig | None:
         try:
             agent = await self._require_agent(conn, agent_id)
@@ -3226,6 +3628,11 @@ class SqliteSessionStore:
                     author_to_json(message.author),
                 ),
             )
+            if isinstance(message, UserMessage) and message.delegation is not None:
+                await conn.execute(
+                    "UPDATE messages SET delegation_json = ? WHERE session_id = ? AND seq = ?",
+                    (json.dumps(asdict(message.delegation)), session_id, seq),
+                )
             stored.append(stored_message(message, now))
         await conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
         return stored
@@ -3314,10 +3721,10 @@ class SqliteSessionStore:
             if await check.fetchone() is None:
                 raise SessionNotFound(session_id)
             params: list = [session_id]
-            command = await self._command_provenance_column(conn)
+            metadata = await self._message_metadata_columns(conn)
             sql = _message_history() + (
                 "SELECT id, seq, role, content_json, generation_json, tool_calls, "
-                f"tool_call_id, created_at, author_json, {command} "
+                f"tool_call_id, created_at, author_json, {metadata} "
                 "FROM visible_messages AS messages WHERE 1 = 1"
             )
             if visible_only:
@@ -3366,10 +3773,15 @@ class SqliteSessionStore:
             next_cursor = str(rows[limit - 1]["seq"])
         return Page(items=messages, cursor=next_cursor)
 
-    async def _command_provenance_column(self, conn: aiosqlite.Connection) -> str:
-        if await self._has_table(conn, "command_invocations"):
-            return _COMMAND_PROVENANCE
-        return "NULL AS command_json"
+    async def _message_metadata_columns(self, conn: aiosqlite.Connection) -> str:
+        command = (
+            _COMMAND_PROVENANCE
+            if await self._has_table(conn, "command_invocations")
+            else "NULL AS command_json"
+        )
+        if SCHEMA_VERSION >= DELEGATION_SCHEMA_VERSION:
+            return f"{command}, delegation_json"
+        return command
 
     async def begin_command_invocation(self, invocation: CommandInvocation, owner: str) -> None:
         async with self._agent_transaction() as conn:
@@ -3961,33 +4373,52 @@ class SqliteSessionStore:
         detail: str | None = None,
         finished_at: str | None = None,
         source: Author | None = None,
+        assignment_disposition: AssignmentDisposition | None = None,
     ) -> bool:
         source = source if status == "failed" else None
-        async with self._connect() as conn:
-            cursor = await conn.execute(
-                """
+        async with self._agent_transaction() as conn:
+            row = await (
+                await conn.execute(
+                    """
                 UPDATE turns
                 SET status = ?, reason = ?, error_kind = ?, detail = ?,
                     finished_at = ?, source_kind = ?, source_id = ?
-                WHERE id = ? AND status = 'running'
+                WHERE id = ? AND status = 'running' RETURNING session_id
                 """,
-                (
-                    status,
-                    reason,
-                    error_kind,
-                    detail,
-                    finished_at,
-                    source.kind if source else None,
-                    source.id if source else None,
-                    turn_id,
-                ),
-            )
-            if cursor.rowcount and SCHEMA_VERSION >= BRANCH_SCHEMA_VERSION:
+                    (
+                        status,
+                        reason,
+                        error_kind,
+                        detail,
+                        finished_at,
+                        source.kind if source else None,
+                        source.id if source else None,
+                        turn_id,
+                    ),
+                )
+            ).fetchone()
+            if row is None:
+                return False
+            if SCHEMA_VERSION >= BRANCH_SCHEMA_VERSION:
                 await conn.execute(
                     "DELETE FROM session_branch_dispatch WHERE turn_id = ?", (turn_id,)
                 )
-            await conn.commit()
-            return cursor.rowcount > 0
+            if SCHEMA_VERSION >= DELEGATION_SCHEMA_VERSION:
+                await conn.execute(
+                    "DELETE FROM delegation_turn_dispatch WHERE turn_id = ?", (turn_id,)
+                )
+                if status in {"failed", "cancelled"}:
+                    assignment_disposition = AssignmentDisposition(
+                        AssignmentStatus.failed
+                        if status == "failed"
+                        else AssignmentStatus.cancelled,
+                        reason=f"Worker turn ended with {reason or status}.",
+                    )
+                if assignment_disposition is not None:
+                    await self._terminalize_assignment(
+                        conn, row["session_id"], assignment_disposition
+                    )
+            return True
 
     async def finalize_interruption(
         self,
@@ -4074,6 +4505,14 @@ class SqliteSessionStore:
                 await conn.execute(
                     "UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id)
                 )
+                if SCHEMA_VERSION >= DELEGATION_SCHEMA_VERSION:
+                    await self._terminalize_assignment(
+                        conn,
+                        session_id,
+                        AssignmentDisposition(
+                            AssignmentStatus.failed, reason="Worker generation was interrupted."
+                        ),
+                    )
                 await conn.commit()
                 return True
             except BaseException:
@@ -4521,20 +4960,37 @@ class SqliteSessionStore:
         finished_at: str,
         source: Author,
     ) -> int:
-        async with self._connect() as conn:
-            cursor = await conn.execute(
-                """
+        async with self._agent_transaction() as conn:
+            delegation = SCHEMA_VERSION >= DELEGATION_SCHEMA_VERSION
+            exclusion = (
+                "AND id NOT IN (SELECT turn_id FROM delegation_turn_dispatch)" if delegation else ""
+            )
+            rows = await (
+                await conn.execute(
+                    f"""
                 UPDATE turns
                 SET status = 'failed', reason = ?, detail = ?, finished_at = ?,
                     source_kind = ?, source_id = ?
                 WHERE status = 'running'
                   AND id NOT IN (SELECT turn_id FROM user_input_checkpoints)
                   AND id NOT IN (SELECT turn_id FROM session_branch_dispatch)
+                  {exclusion}
+                RETURNING session_id
                 """,
-                (reason, detail, finished_at, source.kind, source.id),
-            )
-            await conn.commit()
-            return cursor.rowcount or 0
+                    (reason, detail, finished_at, source.kind, source.id),
+                )
+            ).fetchall()
+            if delegation:
+                for row in rows:
+                    await self._terminalize_assignment(
+                        conn,
+                        row["session_id"],
+                        AssignmentDisposition(
+                            AssignmentStatus.failed,
+                            reason="Worker execution was interrupted by a service restart.",
+                        ),
+                    )
+            return len(rows)
 
     @staticmethod
     def _row_to_turn(row) -> Turn:
@@ -4659,9 +5115,15 @@ class SqliteSessionStore:
             await conn.commit()
 
     async def _deletion_members(self, conn: aiosqlite.Connection, session_id: str):
+        assignment = (
+            "EXISTS(SELECT 1 FROM delegated_assignments WHERE child_session_id = tree.id "
+            "AND status = 'active')"
+            if SCHEMA_VERSION >= DELEGATION_SCHEMA_VERSION
+            else "0"
+        )
         rows = await (
             await conn.execute(
-                """
+                f"""
             WITH RECURSIVE subtree(id, depth) AS (
                 SELECT id, 0 FROM sessions WHERE id = ?
                 UNION ALL
@@ -4670,6 +5132,7 @@ class SqliteSessionStore:
                 JOIN session_lineage AS edge ON edge.parent_session_id = tree.id
             )
             SELECT tree.id, s.project_id,
+                   {assignment} AS delegating,
                    EXISTS(SELECT 1 FROM turns WHERE session_id = tree.id
                           AND status = 'running') AS turning,
                    EXISTS(SELECT 1 FROM compaction_reservations
@@ -4691,6 +5154,11 @@ class SqliteSessionStore:
             if workspace_id is None:
                 raise SessionNotFound(session_id)
             await self._require_project(conn, project_id, workspace_id=workspace_id)
+        blockers = tuple(row["id"] for row in members if row["delegating"])
+        if blockers:
+            raise SessionBranchError(
+                "session_active_assignments", 409, blocking_session_ids=blockers
+            )
         if any(row["turning"] or row["compacting"] or row["commanding"] for row in members):
             raise SessionBranchError("session_busy", 409)
 
@@ -4712,6 +5180,8 @@ class SqliteSessionStore:
         async with self._agent_transaction() as conn:
             members = await self._deletion_members(conn, session_id)
             if confirmation is None:
+                if any(row["delegating"] for row in members):
+                    await self._check_deletion(conn, session_id, members, workspace_id)
                 if len(members) > 1:
                     raise SessionBranchError("session_has_descendants", 409)
                 if protect_busy and members[0]["turning"]:

@@ -74,7 +74,10 @@
       "description": "Ordered logical Skill attachments. Built-in references use /!/<encoded-name>. Present when skill-references is advertised."
     },
     "memory_save_on_events": {
-      "type": ["boolean", "null"],
+      "type": [
+        "boolean",
+        "null"
+      ],
       "description": "Agent override for event-triggered memory saving. Null inherits the system default. Present when agent-memory-save-events is advertised."
     },
     "system_information_enabled": {
@@ -104,6 +107,10 @@
         "pattern": "^[A-Za-z0-9_-]{1,128}$"
       },
       "description": "Ordered selected integration IDs. Present when integrations is advertised."
+    },
+    "delegation": {
+      "$ref": "https://aodev.dev/schemas/delegation_settings.json",
+      "description": "Effective settings for subagent-delegation."
     }
   },
   "additionalProperties": false,

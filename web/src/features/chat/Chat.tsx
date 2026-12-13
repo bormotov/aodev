@@ -33,7 +33,7 @@ import { MarkdownText } from "../../components/MarkdownText";
 import { ConfirmDialog, Menu } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { ToolResultContent } from "../../components/ToolResultContent";
-import { IconButton, StatusDot } from "../../components/ui";
+import { Button, IconButton, StatusDot } from "../../components/ui";
 import { text as ui } from "../../strings";
 import {
   changePlanScope,
@@ -1033,10 +1033,14 @@ export function Chat({
   const [problem, setProblem] = useState<Problem>();
   const [sending, setSending] = useState(false);
   const [newSession, setNewSession] = useState(false);
+  const [stoppingAssignment, setStoppingAssignment] = useState(false);
   const branchRetry = useRef<{ key: string; body: BranchInput } | undefined>(
     undefined,
   );
   const branching = connection.capabilities.includes("session-branching");
+  const delegationSupported = connection.capabilities.includes(
+    "subagent-delegation",
+  );
   const sendingRef = useRef(false);
   const composerEnabled = !turnId && !sending;
   const contentRef = useRef<HTMLDivElement>(null);
@@ -1086,6 +1090,7 @@ export function Chat({
   const titleEditor = useRef<{ startEditing: () => void } | null>(null);
   const session = useQuery({
     queryKey: ["session", sessionId],
+    refetchInterval: delegationSupported ? 1500 : false,
     queryFn: async () => {
       const r = await api.GET("/sessions/{session_id}", {
         params: { path: { session_id: sessionId } },
@@ -1094,6 +1099,19 @@ export function Chat({
       return r.data;
     },
   });
+  const assignment = session.data?.assignment;
+  const previousMessageCount = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const count = session.data?.message_count;
+    if (
+      delegationSupported &&
+      count !== previousMessageCount.current &&
+      count !== undefined
+    ) {
+      void cache.invalidateQueries({ queryKey: ["messages", sessionId] });
+    }
+    previousMessageCount.current = count;
+  }, [cache, delegationSupported, session.data?.message_count, sessionId]);
   const project = useProject(api, connection, session.data?.project_id ?? null);
   const messages = useQuery({
     queryKey: ["messages", sessionId],
@@ -1125,7 +1143,7 @@ export function Chat({
   const userInput = useUserInput({
     api,
     sessionId,
-    enabled: userInputEnabled,
+    enabled: userInputEnabled && !assignment,
     turnId,
   });
   // Stable callbacks, safe to depend on from the stream effect below.
@@ -1264,7 +1282,8 @@ export function Chat({
         },
       });
       if (!result.response.ok)
-        result.error?.code === "session_subtree_changed"
+        result.error?.code === "session_subtree_changed" ||
+        result.error?.code === "session_active_assignments"
           ? setProblem(result.error)
           : result.response.status === 409
             ? setError(ui.busyDelete)
@@ -1291,7 +1310,9 @@ export function Chat({
           },
         );
         if (!result.data) {
-          if (result.response.status === 409) setError(ui.busyDelete);
+          if (result.error?.code === "session_active_assignments")
+            setProblem(result.error);
+          else if (result.response.status === 409) setError(ui.busyDelete);
           else if (result.error) setProblem(result.error);
           else setError(ui.deleteError);
           return;
@@ -1458,6 +1479,29 @@ export function Chat({
       }
     }
   }
+  async function stopAssignment() {
+    if (stoppingAssignment) return;
+    setStoppingAssignment(true);
+    setError("");
+    setProblem(undefined);
+    try {
+      const result = await api.POST("/sessions/{session_id}/assignment/stop", {
+        params: { path: { session_id: sessionId } },
+      });
+      if (!result.data) {
+        result.error ? setProblem(result.error) : setError(ui.stopError);
+        return;
+      }
+      await Promise.all([
+        cache.invalidateQueries({ queryKey: ["session", sessionId] }),
+        cache.invalidateQueries({ queryKey: ["sessions"] }),
+      ]);
+    } catch {
+      setError(ui.stopNetwork);
+    } finally {
+      setStoppingAssignment(false);
+    }
+  }
   const systemCommands = sessionCommands.invocations
     .filter((entry) => entry.kind === "system")
     .sort((a, b) => compareAdmissionTime(a.created_at, b.created_at));
@@ -1504,7 +1548,8 @@ export function Chat({
         onUnauthorized,
       }
     : null;
-  const panelTabs = panelContext ? availablePanelTabs(panelContext) : [];
+  const panelTabs =
+    panelContext && !assignment ? availablePanelTabs(panelContext) : [];
   const routePanelAvailable = Boolean(
     panelTab && panelContext && panelTabAvailable(panelTab, panelContext),
   );
@@ -1767,6 +1812,31 @@ export function Chat({
   }
   const headerActions = (
     <div className="page-actions">
+      {sessionData?.lineage && (
+        <a
+          className="chip"
+          href={routeHref({
+            name: "session",
+            sessionId: sessionData.lineage.parent_session_id,
+          })}
+        >
+          {ui.parentSession}
+        </a>
+      )}
+      {assignment && (
+        <output className="chip">
+          {ui.assignmentStatus[assignment.status]}
+        </output>
+      )}
+      {assignment?.status === "active" && (
+        <Button
+          type="button"
+          disabled={stoppingAssignment}
+          onClick={() => void stopAssignment()}
+        >
+          {ui.stopAssignment}
+        </Button>
+      )}
       {agentLabel && (
         <span className="chip agent-chip" title={`${ui.agent}: ${agentLabel}`}>
           {agentLabel}
@@ -1831,9 +1901,11 @@ export function Chat({
             }
           }}
         >
-          <Menu.Item onSelect={() => titleEditor.current?.startEditing()}>
-            {ui.rename}
-          </Menu.Item>
+          {!assignment && (
+            <Menu.Item onSelect={() => titleEditor.current?.startEditing()}>
+              {ui.rename}
+            </Menu.Item>
+          )}
           {sessionData && (
             <Menu.Item onSelect={() => void copySessionId(sessionData.id)}>
               {ui.copySessionId}
@@ -1898,15 +1970,19 @@ export function Chat({
   return (
     <Page
       title={
-        <EditableTitle
-          ref={titleEditor}
-          session={sessionData}
-          api={api}
-          client={cache}
-          onSave={() => {
-            /* Title saved by the editor; header derives from session query. */
-          }}
-        />
+        assignment ? (
+          sessionData?.title || ui.delegatedAssignment
+        ) : (
+          <EditableTitle
+            ref={titleEditor}
+            session={sessionData}
+            api={api}
+            client={cache}
+            onSave={() => {
+              /* Title saved by the editor; header derives from session query. */
+            }}
+          />
+        )
       }
       actions={headerActions}
       panel={
@@ -1924,109 +2000,118 @@ export function Chat({
       contentLabel={ui.chatTranscript}
       className={scroll.following ? "chat-page chat-following" : "chat-page"}
       footer={
-        <div className="composer">
-          {!scroll.following && (
-            <IconButton
-              ref={jumpButtonRef}
-              className="chat-jump-down"
-              label={
-                scroll.dividerVisited ? ui.jumpToChatEnd : ui.jumpToNewMessages
-              }
-              onClick={() => scroll.jumpToLatest(dividerRef.current)}
-            >
-              <ArrowDown size={18} aria-hidden="true" />
-            </IconButton>
-          )}
-          <div className="composer-input">
-            {commandPicker.menu}
-            <textarea
-              {...commandPicker.inputProps}
-              ref={composerRef}
-              rows={1}
-              data-autofocus
-              aria-label={ui.message}
-              value={input}
-              disabled={!composerEnabled}
-              onChange={(e) => {
-                commandPicker.onEdit();
-                setInput(e.target.value);
-              }}
-              onKeyDown={(e) => {
-                commandPicker.onKeyDown(e);
-                if (
-                  !e.defaultPrevented &&
-                  e.key === "Enter" &&
-                  !e.shiftKey &&
-                  !e.nativeEvent.isComposing
-                ) {
-                  e.preventDefault();
-                  void send();
+        assignment || (delegationSupported && !sessionData) ? undefined : (
+          <div className="composer">
+            {!scroll.following && (
+              <IconButton
+                ref={jumpButtonRef}
+                className="chat-jump-down"
+                label={
+                  scroll.dividerVisited
+                    ? ui.jumpToChatEnd
+                    : ui.jumpToNewMessages
                 }
-              }}
-            />
-            {turnId ? (
-              <button
-                type="button"
-                className="composer-action composer-action-icon composer-action-danger"
-                onClick={stop}
-                aria-label={ui.stop}
+                onClick={() => scroll.jumpToLatest(dividerRef.current)}
               >
-                <Square size={14} fill="currentColor" aria-hidden="true" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="composer-action composer-action-icon"
-                onClick={() => void send()}
-                disabled={!input.trim() || sending}
-                aria-label={ui.send}
-              >
-                <ArrowUp size={16} strokeWidth={1.5} aria-hidden="true" />
-              </button>
+                <ArrowDown size={18} aria-hidden="true" />
+              </IconButton>
             )}
-          </div>
-          <div className="composer-chip">
-            <Menu.Root>
-              <Menu.Trigger asChild>
+            <div className="composer-input">
+              {commandPicker.menu}
+              <textarea
+                {...commandPicker.inputProps}
+                ref={composerRef}
+                rows={1}
+                data-autofocus
+                aria-label={ui.message}
+                value={input}
+                disabled={!composerEnabled}
+                onChange={(e) => {
+                  commandPicker.onEdit();
+                  setInput(e.target.value);
+                }}
+                onKeyDown={(e) => {
+                  commandPicker.onKeyDown(e);
+                  if (
+                    !e.defaultPrevented &&
+                    e.key === "Enter" &&
+                    !e.shiftKey &&
+                    !e.nativeEvent.isComposing
+                  ) {
+                    e.preventDefault();
+                    void send();
+                  }
+                }}
+              />
+              {turnId ? (
                 <button
                   type="button"
-                  className="chip"
-                  aria-label={`${ui.turnBackend}: ${backend || ui.sessionDefault}`}
+                  className="composer-action composer-action-icon composer-action-danger"
+                  onClick={stop}
+                  aria-label={ui.stop}
                 >
-                  {backend || ui.sessionDefault}
+                  <Square size={14} fill="currentColor" aria-hidden="true" />
                 </button>
-              </Menu.Trigger>
-              <Menu.Content>
-                <Menu.Item onSelect={() => setBackend("")}>
-                  {ui.sessionDefault}
-                </Menu.Item>
-                {backends.data?.map((item) => (
-                  <Menu.Item key={item.id} onSelect={() => setBackend(item.id)}>
-                    {item.id}
+              ) : (
+                <button
+                  type="button"
+                  className="composer-action composer-action-icon"
+                  onClick={() => void send()}
+                  disabled={!input.trim() || sending}
+                  aria-label={ui.send}
+                >
+                  <ArrowUp size={16} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            <div className="composer-chip">
+              <Menu.Root>
+                <Menu.Trigger asChild>
+                  <button
+                    type="button"
+                    className="chip"
+                    aria-label={`${ui.turnBackend}: ${backend || ui.sessionDefault}`}
+                  >
+                    {backend || ui.sessionDefault}
+                  </button>
+                </Menu.Trigger>
+                <Menu.Content>
+                  <Menu.Item onSelect={() => setBackend("")}>
+                    {ui.sessionDefault}
                   </Menu.Item>
-                ))}
-              </Menu.Content>
-            </Menu.Root>
-            <StatusDot
-              className="chat-follow-status"
-              status={scroll.following ? "ok" : "unknown"}
-              label={
-                scroll.following ? ui.chatAutoScrollOn : ui.chatAutoScrollPaused
-              }
-            />
-            {branching && !turnId && (
-              <label className="composer-new-session">
-                <input
-                  type="checkbox"
-                  checked={newSession}
-                  disabled={!composerEnabled}
-                  onChange={(event) => setNewSession(event.target.checked)}
-                />
-                {ui.inNewSession}
-              </label>
-            )}
+                  {backends.data?.map((item) => (
+                    <Menu.Item
+                      key={item.id}
+                      onSelect={() => setBackend(item.id)}
+                    >
+                      {item.id}
+                    </Menu.Item>
+                  ))}
+                </Menu.Content>
+              </Menu.Root>
+              <StatusDot
+                className="chat-follow-status"
+                status={scroll.following ? "ok" : "unknown"}
+                label={
+                  scroll.following
+                    ? ui.chatAutoScrollOn
+                    : ui.chatAutoScrollPaused
+                }
+              />
+              {branching && !turnId && (
+                <label className="composer-new-session">
+                  <input
+                    type="checkbox"
+                    checked={newSession}
+                    disabled={!composerEnabled}
+                    onChange={(event) => setNewSession(event.target.checked)}
+                  />
+                  {ui.inNewSession}
+                </label>
+              )}
+            </div>
           </div>
-        </div>
+        )
       }
     >
       <span className="sr-only" aria-live="polite">
@@ -2128,6 +2213,18 @@ export function Chat({
           const { message, showHeading, thinkingActive } = entry;
           return (
             <Fragment key={message.id}>
+              {message.role === "user" &&
+                message.delegation &&
+                message.delegation.child_session_id !== sessionId && (
+                  <a
+                    href={routeHref({
+                      name: "session",
+                      sessionId: message.delegation.child_session_id,
+                    })}
+                  >
+                    {ui.openAssignment}
+                  </a>
+                )}
               <TranscriptMessage
                 message={message}
                 questions={questionPlan.byMessage.get(message.id)}

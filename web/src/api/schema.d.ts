@@ -1210,7 +1210,7 @@ export interface paths {
         };
         /**
          * Get a session
-         * @description Returns the session summary including active_turn_id (or null).
+         * @description Returns the session summary including active_turn_id (or null) and assignment state for delegated sessions.
          */
         get: operations["getSession"];
         put?: never;
@@ -1222,7 +1222,8 @@ export interface paths {
          *     session-branching, a session with descendants requires the confirmation
          *     returned by previewSessionDeletion. The server checks access, current
          *     membership, and whether any member is busy before deleting the entire
-         *     subtree atomically. Independent project resources and memory are preserved.
+         *     subtree atomically. Active assignments block deletion even between turns.
+         *     Independent project resources and memory are preserved.
          */
         delete: operations["deleteSession"];
         options?: never;
@@ -1250,6 +1251,29 @@ export interface paths {
         get: operations["previewSessionDeletion"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/assignment/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a delegated assignment
+         * @description Available with subagent-delegation. Authorized callers can stop an
+         *     assignment through its worker session even between turns. Returns the
+         *     recorded terminal state on retry or when a different outcome won the
+         *     race. Previously launched descendants continue independently.
+         */
+        post: operations["stopDelegatedAssignment"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2401,8 +2425,22 @@ export interface components {
             memory_save_on_events?: boolean | null;
             /** @description Whether the read-only, session-scoped system information tools are enabled. Present when agent-system-information is advertised. */
             system_information_enabled?: boolean;
+            /** @description Effective settings for subagent-delegation. */
+            delegation?: components["schemas"]["DelegationSettings"];
             /** @description Ordered selected integration IDs. Present when integrations is advertised. */
             integration_ids?: string[];
+        };
+        DelegationExecutor: {
+            id: string;
+            description: string;
+        };
+        DelegationSettings: {
+            /** @description Allowed executor definitions. Each ID may appear once. Defaults to an empty list. */
+            executors?: components["schemas"]["DelegationExecutor"][];
+            /** @description Maximum simultaneous direct assignments. Defaults to 3. */
+            max_active?: number;
+            /** @description Maximum absolute delegation depth. Defaults to 2. */
+            max_depth?: number;
         };
         AgentCreate: {
             /** @description Display name. Surrounding whitespace is trimmed on writes. */
@@ -2436,6 +2474,8 @@ export interface components {
             memory_save_on_events?: boolean | null;
             /** @description Requires agent-system-information. Omission defaults to false. */
             system_information_enabled?: boolean;
+            /** @description Requires subagent-delegation. Omitted settings use defaults. */
+            delegation?: components["schemas"]["DelegationSettings"];
             /** @description Requires integrations. Omission defaults to an empty array. */
             integration_ids?: string[];
         };
@@ -2462,6 +2502,8 @@ export interface components {
             memory_save_on_events?: boolean | null;
             /** @description Requires agent-system-information. Omission preserves the setting. Null is rejected. */
             system_information_enabled?: boolean;
+            /** @description Requires subagent-delegation. Omitted settings are preserved. */
+            delegation?: components["schemas"]["DelegationSettings"];
             /** @description Requires integrations. Omission preserves the selection. An empty array clears it. */
             integration_ids?: string[];
         };
@@ -2491,7 +2533,9 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_read_only" | "session_busy" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_read_only" | "session_busy" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
+            /** @description Accessible active assignment sessions blocking deletion. */
+            blocking_session_ids?: string[];
             /** @description Active turn blocking session admission, when known. */
             active_turn_id?: string;
             /** @description Optional list of offending field names or locations when validation fails. */
@@ -2766,13 +2810,27 @@ export interface components {
             panel?: components["schemas"]["SessionPanel"];
             branch_boundary?: components["schemas"]["SessionBranchBoundary"];
             lineage?: components["schemas"]["SessionLineage"];
+            assignment?: components["schemas"]["DelegatedAssignment"];
+        };
+        DelegatedAssignment: {
+            id: string;
+            parent_session_id: string;
+            child_session_id: string;
+            executor_id: string;
+            /** @enum {string} */
+            status: "active" | "completed" | "failed" | "cancelled";
+            depth: number;
+            /** @description Present for completed assignments. */
+            result?: string;
+            /** @description Safe reason present for failed or cancelled assignments. */
+            reason?: string;
         };
         /** @description Opaque current input boundary, present with session-branching. It may change whenever the current input point changes. */
         SessionBranchBoundary: string;
-        /** @description Immutable immediate parent and inherited prefix. Present on branches. */
+        /** @description Immutable immediate parent and inherited prefix. Present on linked sessions. */
         SessionLineage: {
             parent_session_id: string;
-            /** @description Extensible relation kind. Interactive branches use branch. */
+            /** @description Interactive branches use branch. Worker sessions use delegation and have an empty inherited prefix. */
             kind: string;
             /** @description Inclusive position in the parent's composed history, with zero designating the empty prefix. */
             message_position: number;
@@ -2874,6 +2932,8 @@ export interface components {
         };
         UserMessage: {
             command?: components["schemas"]["CommandProvenance"];
+            /** @description Assignment launch or terminal outcome, authored by the launching agent or executor respectively. */
+            delegation?: components["schemas"]["DelegatedAssignment"];
             author: components["schemas"]["Author"];
             id: string;
             /**
@@ -3102,8 +3162,8 @@ export interface components {
             version: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "tool-call-labels" | "session-commands" | "session-branching")[];
+            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -6889,7 +6949,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A member is busy (session_busy), confirmation is required (session_has_descendants), or membership changed (session_subtree_changed). */
+            /** @description A member is busy (session_busy), confirmation is required (session_has_descendants), membership changed (session_subtree_changed), or an active assignment blocks deletion (session_active_assignments). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6947,6 +7007,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Delegated sessions are read-only (delegated_session_read_only). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     previewSessionDeletion: {
@@ -6979,8 +7048,40 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A subtree member is busy (session_busy). */
+            /** @description A subtree member is busy (session_busy) or an active assignment blocks deletion (session_active_assignments). */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    stopDelegatedAssignment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The terminal assignment. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DelegatedAssignment"];
+                };
+            };
+            /** @description Assignment not found or unavailable to the caller. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7042,7 +7143,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Source busy (session_busy), input boundary no longer current (session_branch_stale), or operation ID reused with another payload (session_branch_operation_conflict). */
+            /** @description Source busy (session_busy), input boundary no longer current (session_branch_stale), operation ID reused with another payload (session_branch_operation_conflict), or source is a delegated session (delegated_session_read_only). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7203,7 +7304,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Session busy (session_busy) or concurrent write (session_conflict). */
+            /** @description Session busy (session_busy) or concurrent write (session_conflict). Delegated sessions reject interactive input (delegated_session_read_only). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7329,7 +7430,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Session busy (session_busy) or concurrent write (session_conflict). */
+            /** @description Session busy (session_busy) or concurrent write (session_conflict). Delegated sessions reject interactive input (delegated_session_read_only). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7400,7 +7501,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Session busy (a turn is already running) */
+            /** @description Session busy (a turn is already running). Delegated sessions reject interactive input (delegated_session_read_only). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7537,6 +7638,15 @@ export interface operations {
             };
             /** @description Session or turn not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Delegated sessions are read-only (delegated_session_read_only). */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7698,7 +7808,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Request no longer pending (user_input_not_pending) */
+            /** @description Request no longer pending (user_input_not_pending). Delegated sessions reject interactive input (delegated_session_read_only). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7757,7 +7867,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Request no longer pending (user_input_not_pending) */
+            /** @description Request no longer pending (user_input_not_pending). Delegated sessions reject interactive input (delegated_session_read_only). */
             409: {
                 headers: {
                     [name: string]: unknown;

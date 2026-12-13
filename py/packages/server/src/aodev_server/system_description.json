@@ -87,6 +87,12 @@
           "type": "array",
           "required": false,
           "description": "Ordered selected integration IDs. Present when integrations is advertised."
+        },
+        {
+          "name": "delegation",
+          "type": "delegation_settings.json",
+          "required": false,
+          "description": "Effective settings for subagent-delegation."
         }
       ],
       "relationships": [
@@ -186,6 +192,12 @@
         {
           "name": "lineage",
           "type": "session_lineage.json",
+          "required": false,
+          "description": ""
+        },
+        {
+          "name": "assignment",
+          "type": "delegated_assignment.json",
           "required": false,
           "description": ""
         }
@@ -471,7 +483,8 @@
         "change-plan-review",
         "tool-call-labels",
         "session-commands",
-        "session-branching"
+        "session-branching",
+        "subagent-delegation"
       ]
     }
   },

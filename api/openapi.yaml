@@ -2736,7 +2736,7 @@ paths:
       tags: [sessions]
       operationId: getSession
       summary: Get a session
-      description: Returns the session summary including active_turn_id (or null).
+      description: Returns the session summary including active_turn_id (or null) and assignment state for delegated sessions.
       security:
         - bearerAuth: []
       parameters:
@@ -2800,6 +2800,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '409':
+          description: Delegated sessions are read-only (delegated_session_read_only).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 
     delete:
       tags: [sessions]
@@ -2811,7 +2817,8 @@ paths:
         session-branching, a session with descendants requires the confirmation
         returned by previewSessionDeletion. The server checks access, current
         membership, and whether any member is busy before deleting the entire
-        subtree atomically. Independent project resources and memory are preserved.
+        subtree atomically. Active assignments block deletion even between turns.
+        Independent project resources and memory are preserved.
       security:
         - bearerAuth: []
       parameters:
@@ -2833,7 +2840,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: A member is busy (session_busy), confirmation is required (session_has_descendants), or membership changed (session_subtree_changed).
+          description: A member is busy (session_busy), confirmation is required (session_has_descendants), membership changed (session_subtree_changed), or an active assignment blocks deletion (session_active_assignments).
           content:
             application/problem+json:
               schema:
@@ -2863,7 +2870,35 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: A subtree member is busy (session_busy).
+          description: A subtree member is busy (session_busy) or an active assignment blocks deletion (session_active_assignments).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}/assignment/stop:
+    post:
+      tags: [sessions]
+      operationId: stopDelegatedAssignment
+      summary: Stop a delegated assignment
+      description: |
+        Available with subagent-delegation. Authorized callers can stop an
+        assignment through its worker session even between turns. Returns the
+        recorded terminal state on retry or when a different outcome won the
+        race. Previously launched descendants continue independently.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+      responses:
+        '200':
+          description: The terminal assignment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DelegatedAssignment'
+        '404':
+          description: Assignment not found or unavailable to the caller.
           content:
             application/problem+json:
               schema:
@@ -2917,7 +2952,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Source busy (session_busy), input boundary no longer current (session_branch_stale), or operation ID reused with another payload (session_branch_operation_conflict).
+          description: Source busy (session_busy), input boundary no longer current (session_branch_stale), operation ID reused with another payload (session_branch_operation_conflict), or source is a delegated session (delegated_session_read_only).
           content:
             application/problem+json:
               schema:
@@ -3055,7 +3090,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Session busy (session_busy) or concurrent write (session_conflict).
+          description: Session busy (session_busy) or concurrent write (session_conflict). Delegated sessions reject interactive input (delegated_session_read_only).
           content:
             application/problem+json:
               schema:
@@ -3171,7 +3206,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Session busy (session_busy) or concurrent write (session_conflict).
+          description: Session busy (session_busy) or concurrent write (session_conflict). Delegated sessions reject interactive input (delegated_session_read_only).
           content:
             application/problem+json:
               schema:
@@ -3248,7 +3283,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Session busy (a turn is already running)
+          description: Session busy (a turn is already running). Delegated sessions reject interactive input (delegated_session_read_only).
           content:
             application/problem+json:
               schema:
@@ -3425,6 +3460,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '409':
+          description: Delegated sessions are read-only (delegated_session_read_only).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 
   /sessions/{session_id}/user-input:
     get:
@@ -3537,7 +3578,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Request no longer pending (user_input_not_pending)
+          description: Request no longer pending (user_input_not_pending). Delegated sessions reject interactive input (delegated_session_read_only).
           content:
             application/problem+json:
               schema:
@@ -3583,7 +3624,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Request no longer pending (user_input_not_pending)
+          description: Request no longer pending (user_input_not_pending). Delegated sessions reject interactive input (delegated_session_read_only).
           content:
             application/problem+json:
               schema:
@@ -5951,6 +5992,9 @@ components:
         system_information_enabled:
           type: boolean
           description: Whether the read-only, session-scoped system information tools are enabled. Present when agent-system-information is advertised.
+        delegation:
+          $ref: '#/components/schemas/DelegationSettings'
+          description: Effective settings for subagent-delegation.
         integration_ids:
           type: array
           uniqueItems: true
@@ -5958,6 +6002,36 @@ components:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,128}$
           description: Ordered selected integration IDs. Present when integrations is advertised.
+      additionalProperties: false
+    DelegationExecutor:
+      type: object
+      required: [id, description]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        description:
+          type: string
+          pattern: \S
+          maxLength: 256
+      additionalProperties: false
+    DelegationSettings:
+      type: object
+      properties:
+        executors:
+          type: array
+          uniqueItems: true
+          description: Allowed executor definitions. Each ID may appear once. Defaults to an empty list.
+          items:
+            $ref: '#/components/schemas/DelegationExecutor'
+        max_active:
+          type: integer
+          minimum: 0
+          description: Maximum simultaneous direct assignments. Defaults to 3.
+        max_depth:
+          type: integer
+          minimum: 0
+          description: Maximum absolute delegation depth. Defaults to 2.
       additionalProperties: false
     AgentCreate:
       type: object
@@ -6022,6 +6096,9 @@ components:
         system_information_enabled:
           type: boolean
           description: Requires agent-system-information. Omission defaults to false.
+        delegation:
+          $ref: '#/components/schemas/DelegationSettings'
+          description: Requires subagent-delegation. Omitted settings use defaults.
         integration_ids:
           type: array
           uniqueItems: true
@@ -6089,6 +6166,9 @@ components:
         system_information_enabled:
           type: boolean
           description: Requires agent-system-information. Omission preserves the setting. Null is rejected.
+        delegation:
+          $ref: '#/components/schemas/DelegationSettings'
+          description: Requires subagent-delegation. Omitted settings are preserved.
         integration_ids:
           type: array
           uniqueItems: true
@@ -6176,6 +6256,8 @@ components:
             - session_branch_operation_conflict
             - session_has_descendants
             - session_subtree_changed
+            - session_active_assignments
+            - delegated_session_read_only
             - events_expired
             - internal_error
             - not_found
@@ -6198,6 +6280,13 @@ components:
             - change_plan_not_found
             - change_plan_not_pending
             - command_not_found
+        blocking_session_ids:
+          type: array
+          uniqueItems: true
+          description: Accessible active assignment sessions blocking deletion.
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
         active_turn_id:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
@@ -6817,6 +6906,40 @@ components:
           $ref: '#/components/schemas/SessionBranchBoundary'
         lineage:
           $ref: '#/components/schemas/SessionLineage'
+        assignment:
+          $ref: '#/components/schemas/DelegatedAssignment'
+      additionalProperties: false
+
+    DelegatedAssignment:
+      type: object
+      required: [id, parent_session_id, child_session_id, executor_id, status, depth]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        parent_session_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        child_session_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        executor_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        status:
+          type: string
+          enum: [active, completed, failed, cancelled]
+        depth:
+          type: integer
+          minimum: 1
+        result:
+          type: string
+          minLength: 1
+          description: Present for completed assignments.
+        reason:
+          type: string
+          minLength: 1
+          description: Safe reason present for failed or cancelled assignments.
       additionalProperties: false
 
     SessionBranchBoundary:
@@ -6827,7 +6950,7 @@ components:
 
     SessionLineage:
       type: object
-      description: Immutable immediate parent and inherited prefix. Present on branches.
+      description: Immutable immediate parent and inherited prefix. Present on linked sessions.
       required: [parent_session_id, kind, message_position]
       properties:
         parent_session_id:
@@ -6835,7 +6958,7 @@ components:
           pattern: ^[A-Za-z0-9_-]{1,128}$
         kind:
           type: string
-          description: Extensible relation kind. Interactive branches use branch.
+          description: Interactive branches use branch. Worker sessions use delegation and have an empty inherited prefix.
         message_position:
           type: integer
           minimum: 0
@@ -7076,6 +7199,9 @@ components:
       properties:
         command:
           $ref: '#/components/schemas/CommandProvenance'
+        delegation:
+          $ref: '#/components/schemas/DelegatedAssignment'
+          description: Assignment launch or terminal outcome, authored by the launching agent or executor respectively.
         author:
           $ref: '#/components/schemas/Author'
         id:
@@ -7553,10 +7679,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages.
+          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, tool-call-labels, session-commands, session-branching]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, tool-call-labels, session-commands, session-branching, subagent-delegation]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]

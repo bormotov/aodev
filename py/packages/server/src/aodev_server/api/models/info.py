@@ -45,6 +45,7 @@ class Capability(Enum):
     tool_call_labels = "tool-call-labels"
     session_commands = "session-commands"
     session_branching = "session-branching"
+    subagent_delegation = "subagent-delegation"
 
 
 class Info(BaseModel):
@@ -104,7 +105,10 @@ class Info(BaseModel):
             "els attaches a short harness-res"
             "olved display label to tool call"
             "s and persists it with assistant"
-            " messages."
+            " messages. Subagent-delegation e"
+            "nables durable worker assignment"
+            "s, individual parent deliveries "
+            "and assignment-level stop."
         ),
     )
     active_workspace_id: str | None = Field(

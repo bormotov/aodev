@@ -28,6 +28,23 @@ class IntegrationId(RootModel[str]):
     root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
+class DelegationExecutor(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    description: str = Field(..., max_length=256, pattern="\\S")
+
+
+class DelegationSettings(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    executors: list[DelegationExecutor] | None = Field([], validate_default=True)
+    max_active: int | None = Field(3, ge=0)
+    max_depth: int | None = Field(2, ge=0)
+
+
 class Agent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -92,4 +109,7 @@ class Agent(BaseModel):
     integration_ids: list[IntegrationId] | None = Field(
         None,
         description=("Ordered selected integration IDs. Present when integrations is advertised."),
+    )
+    delegation: DelegationSettings | None = Field(
+        None, description=("Effective settings for subagent-delegation.")
     )

@@ -241,6 +241,10 @@
         },
         "command": {
           "$ref": "https://aodev.dev/schemas/command_provenance.json"
+        },
+        "delegation": {
+          "$ref": "https://aodev.dev/schemas/delegated_assignment.json",
+          "description": "Assignment launch or terminal outcome, authored by the launching agent or executor respectively."
         }
       },
       "additionalProperties": false

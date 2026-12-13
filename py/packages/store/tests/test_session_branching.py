@@ -32,7 +32,7 @@ async def text_branch(store, source_id, operation, *, boundary=None):
 
 async def test_upgrade_from_27_and_restore_verified_backup(tmp_path, monkeypatch):
     path = tmp_path / "sessions.db"
-    migrations = sqlite_store.MIGRATIONS[:-1]
+    migrations = tuple(entry for entry in sqlite_store.MIGRATIONS if entry[0] <= 27)
     with monkeypatch.context() as old:
         old.setattr(sqlite_store, "SCHEMA_VERSION", 27)
         old.setattr(sqlite_store, "MIGRATIONS", migrations)
@@ -41,7 +41,7 @@ async def test_upgrade_from_27_and_restore_verified_backup(tmp_path, monkeypatch
         await store.append(source.id, [UserMessage("before", (TextPart("before"),))])
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 28
+    assert await store.schema_version() == 29
     assert (await store.get(source.id)).lineage is None
     child = await text_branch(store, source.id, "after")
     backup = path.with_suffix(".db.bak-27")

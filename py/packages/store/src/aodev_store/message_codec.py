@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, replace
 
+from aodev_core.delegation import DelegatedAssignment
 from aodev_core.domain import (
     AssistantMessage,
     Author,
@@ -120,7 +121,14 @@ def row_to_message(row) -> Message:
                     tuple(display["default_positions"]),
                 )
             provenance = CommandProvenance(**data)
-        return UserMessage(**kwargs, command=provenance)
+        delegation = row["delegation_json"] if "delegation_json" in row.keys() else None
+        return UserMessage(
+            **kwargs,
+            command=provenance,
+            delegation=DelegatedAssignment.from_record(json.loads(delegation))
+            if delegation
+            else None,
+        )
     if row["role"] == "assistant":
         calls = tuple(
             ToolCall(

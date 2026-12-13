@@ -1,6 +1,6 @@
 [project]
 name = "aodev-store"
-version = "1.1.0"
+version = "1.2.0"
 description = "Add your description here"
 authors = [
     { name = "bormotov", email = "bormotov@gmail.com" }

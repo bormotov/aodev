@@ -98,7 +98,9 @@
         "user_input_not_pending",
         "change_plan_not_found",
         "change_plan_not_pending",
-        "command_not_found"
+        "command_not_found",
+        "session_active_assignments",
+        "delegated_session_read_only"
       ]
     },
     "errors": {
@@ -112,6 +114,15 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{1,128}$",
       "description": "Active turn blocking session admission, when known."
+    },
+    "blocking_session_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "description": "Accessible active assignment sessions blocking deletion."
     }
   },
   "additionalProperties": false
