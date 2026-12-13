@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -691,12 +692,40 @@ it("omits the agent name when no participant matches the session agent", async (
 it("shows a running indicator for a session with an active turn", async () => {
   mocks.get.mockImplementation(async () => ({
     data: {
-      items: [{ ...session, id: "running", active_turn_id: "t1" }],
+      items: [
+        {
+          ...session,
+          id: "running",
+          title: "Running parent",
+          active_turn_id: "t1",
+        },
+        {
+          ...session,
+          id: "running-untitled-child",
+          title: "",
+          active_turn_id: "t2",
+          lineage: { parent_session_id: "running" },
+        },
+      ],
       next_cursor: null,
     },
   }));
   renderSessions();
-  expect(await screen.findByText(ui.running)).toBeTruthy();
+  await screen.findByRole("link", { name: /Running parent/ });
+  const link = screen.getByRole("link", { name: /Running parent/ });
+  const heading = link.querySelector(".session-row-heading");
+  expect(heading?.firstElementChild?.classList.contains("running")).toBe(true);
+  expect(link.getAttribute("aria-label")).toMatch(/running/);
+  expect(link.querySelector(".session-meta .running")).toBeNull();
+  const child = await screen.findByRole("link", {
+    name: /Untitled.*running/i,
+  });
+  expect(child.getAttribute("href")).toBe("#/sessions/running-untitled-child");
+  expect(
+    child.querySelector(".session-row-heading")?.firstElementChild?.classList.contains(
+      "running",
+    ),
+  ).toBe(true);
 });
 
 it("shows a waiting label in the activity position and the row name", async () => {
@@ -887,9 +916,23 @@ it("keeps each failed read's dot independent of the others", async () => {
     </QueryClientProvider>,
   );
   await screen.findByText(ui.projectsLoadError);
-  expect(screen.getByText(ui.projectsLoadErrorStatus)).toBeVisible();
-  expect(screen.getByText(ui.loadSessionsErrorStatus)).toBeVisible();
-  expect(screen.getByText(ui.pendingChangePlansErrorStatus)).toBeVisible();
+  for (const [message, status] of [
+    [ui.projectsLoadError, ui.projectsLoadErrorStatus],
+    [ui.loadSessionsError, ui.loadSessionsErrorStatus],
+    [ui.loadPendingChangePlansError, ui.pendingChangePlansErrorStatus],
+  ]) {
+    const alert = screen
+      .getAllByRole("alert")
+      .find((candidate) => candidate.textContent?.includes(message));
+    expect(alert).toBeTruthy();
+    if (!alert) throw new Error(`Missing alert: ${message}`);
+    expect(alert.firstElementChild?.classList.contains("status-dot-error")).toBe(
+      true,
+    );
+    expect(screen.getByText(status)).toBeVisible();
+    expect(alert.textContent).toContain(message);
+    expect(alert.querySelector("button")?.textContent).toBe(ui.retry);
+  }
 
   // Recover the projects read before retrying so its dot is removed
   // independently of the still-failing sessions and plans reads.
@@ -909,4 +952,45 @@ it("keeps each failed read's dot independent of the others", async () => {
   );
   expect(screen.getByText(ui.loadSessionsErrorStatus)).toBeVisible();
   expect(screen.getByText(ui.pendingChangePlansErrorStatus)).toBeVisible();
+
+  // Recover the sessions read on its own; the pending-plan check still fails.
+  mocks.get.mockImplementation(async (path) => {
+    if (path === "/backends")
+      return { data: { backends: [{ id: "stub", kind: "stub" }] } };
+    if (path === "/workspaces/{workspace_id}/projects")
+      return { data: { items: [], next_cursor: null } };
+    if (path === "/sessions")
+      return { data: { items: [], next_cursor: null } };
+    if (path === "/change-plans")
+      return { response: { ok: false, status: 500 } };
+    return { data: { items: [], next_cursor: null } };
+  });
+  const sessionsAlert = screen
+    .getAllByRole("alert")
+    .find((alert) => alert.textContent?.includes(ui.loadSessionsError));
+  if (!sessionsAlert) throw new Error("Missing sessions alert");
+  await user.click(within(sessionsAlert).getByRole("button", { name: ui.retry }));
+  await waitFor(() =>
+    expect(screen.queryByText(ui.loadSessionsErrorStatus)).toBeNull(),
+  );
+  expect(screen.getByText(ui.pendingChangePlansErrorStatus)).toBeVisible();
+
+  // Recover the pending-plan check independently as well.
+  mocks.get.mockImplementation(async (path) => {
+    if (path === "/backends")
+      return { data: { backends: [{ id: "stub", kind: "stub" }] } };
+    if (path === "/workspaces/{workspace_id}/projects" || path === "/sessions")
+      return { data: { items: [], next_cursor: null } };
+    if (path === "/change-plans")
+      return { data: { items: [], next_cursor: null } };
+    return { data: { items: [], next_cursor: null } };
+  });
+  const plansAlert = screen
+    .getAllByRole("alert")
+    .find((alert) => alert.textContent?.includes(ui.loadPendingChangePlansError));
+  if (!plansAlert) throw new Error("Missing pending-plans alert");
+  await user.click(within(plansAlert).getByRole("button", { name: ui.retry }));
+  await waitFor(() =>
+    expect(screen.queryByText(ui.pendingChangePlansErrorStatus)).toBeNull(),
+  );
 });

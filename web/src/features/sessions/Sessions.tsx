@@ -34,6 +34,7 @@ function sessionAccessibleName(
     title: string;
     message_count: number;
     updated_at: string;
+    active_turn_id?: string | null;
     waiting_for_user?: boolean;
   },
   hasPendingPlan: boolean,
@@ -46,6 +47,7 @@ function sessionAccessibleName(
     ? ui.waitingForUserLabel
     : formatLastActivity(item.updated_at);
   if (activity) parts.push(activity);
+  if (item.active_turn_id && !item.waiting_for_user) parts.push(ui.running);
   if (hasPendingPlan) parts.push(ui.pendingChangePlan);
   return parts.join(", ");
 }
@@ -251,6 +253,12 @@ export function Sessions({
           }}
         >
           <span className="session-row-heading">
+            {item.active_turn_id && !item.waiting_for_user && (
+              <>
+                <span className="running" aria-hidden="true" />
+                <span className="sr-only">{ui.running}</span>
+              </>
+            )}
             <span className="session-title">{item.title || ui.dash}</span>
             {pendingSessionIds.has(item.id) && (
               <span className="session-plan-indicator" aria-hidden="true">
@@ -274,13 +282,6 @@ export function Sessions({
               <>
                 {" · "}
                 {formatCompactMessageCount(item.message_count)}
-              </>
-            )}
-            {item.active_turn_id && !item.waiting_for_user && (
-              <>
-                {" · "}
-                <span className="running" aria-hidden="true" />
-                <span className="sr-only">{ui.running}</span>
               </>
             )}
           </span>

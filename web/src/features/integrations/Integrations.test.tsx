@@ -125,6 +125,9 @@ it("prompts for a selection and lists integrations with text status", async () =
   expect(exa.getAttribute("href")).toBe("#/system/integrations/exa");
   expect(exa.textContent).toContain("Ready");
   expect(exa.querySelector(".status-dot-ok")).toBeTruthy();
+  expect(
+    exa.querySelector(".backend-list-main")?.firstElementChild,
+  ).toBe(exa.querySelector(".status-dot-ok"));
   const tavilyLink = screen.getByRole("link", { name: /Tavily/ });
   expect(tavilyLink.textContent).toContain("API key is required");
   expect(tavilyLink.getAttribute("aria-current")).toBeNull();

@@ -1175,6 +1175,16 @@ it("follows streaming growth until the reader scrolls away and returns", async (
   const { container, rerenderChat } = renderChat();
   await waitFor(() => expect(streamOptions).not.toBeNull());
   await screen.findByText("Second page");
+  const controls = container.querySelector(".composer-chip") as HTMLElement;
+  expect(
+    controls.firstElementChild?.classList.contains("chat-follow-status"),
+  ).toBe(true);
+  expect(screen.getByText("Auto-scroll on")).toBeTruthy();
+  expect(
+    screen.getByRole("button", {
+      name: "Backend for this turn: Session default",
+    }),
+  ).toBeTruthy();
   const content = container.querySelector(".page-content") as HTMLElement;
   let height = 800;
   Object.defineProperty(content, "scrollHeight", { get: () => height });
@@ -1199,6 +1209,10 @@ it("follows streaming growth until the reader scrolls away and returns", async (
 
   content.scrollTop = 200;
   fireEvent.scroll(content);
+  expect(screen.getByText("Auto-scroll paused")).toBeTruthy();
+  expect(
+    controls.firstElementChild?.classList.contains("chat-follow-status"),
+  ).toBe(true);
   height = 1000;
   await delta("3", " from the stream");
   expect(content.scrollTop).toBe(200);
@@ -1212,6 +1226,7 @@ it("follows streaming growth until the reader scrolls away and returns", async (
 
   content.scrollTop = height;
   fireEvent.scroll(content);
+  expect(screen.getByText("Auto-scroll on")).toBeTruthy();
   height = 1100;
   await delta("4", " again");
   expect(content.scrollTop).toBe(1100);
@@ -1221,6 +1236,7 @@ it("follows streaming growth until the reader scrolls away and returns", async (
   content.scrollTop = 150;
   await delta("5", " now");
   expect(content.scrollTop).toBe(150);
+  expect(screen.getByText("Auto-scroll paused")).toBeTruthy();
   expect(content.closest(".page")?.classList.contains("chat-following")).toBe(
     false,
   );

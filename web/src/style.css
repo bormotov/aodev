@@ -1170,7 +1170,7 @@ a {
   background: var(--chat-user-bg);
 }
 .chat-follow-status {
-  margin-inline-start: var(--space-2);
+  margin-inline-end: var(--space-2);
   vertical-align: middle;
 }
 /* One palette-derived document surface shared by every transcript fragment,
@@ -1916,7 +1916,7 @@ details[open] > .transcript-disclosure .transcript-chevron {
   outline-offset: -2px;
 }
 .system-tab-indicator {
-  margin-left: var(--space-2);
+  margin-inline-end: var(--space-1);
   color: var(--warning);
 }
 .system-tab-panel {

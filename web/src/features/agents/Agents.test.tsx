@@ -1894,11 +1894,15 @@ afterEach(cleanup);
 it("loads multiple pages and shows active and archived records", async () => {
   renderAgents();
   expect(await screen.findByText("First")).toBeTruthy();
-  expect(screen.getByRole("link", { name: /First/ }).getAttribute("href")).toBe(
-    "#/agents/a",
-  );
+  const activeAgent = screen.getByRole("link", { name: /First/ });
+  expect(activeAgent.getAttribute("href")).toBe("#/agents/a");
+  expect(activeAgent.querySelector(".backend-list-main")?.firstElementChild)
+    .toBe(activeAgent.querySelector(".status-dot-ok"));
   fireEvent.click(screen.getByRole("button", { name: "Load more" }));
   expect(await screen.findByText("Second")).toBeTruthy();
+  const archivedAgent = screen.getByRole("link", { name: /Second/ });
+  expect(archivedAgent.querySelector(".backend-list-main")?.firstElementChild)
+    .toBe(archivedAgent.querySelector(".status-dot-unknown"));
   expect(document.querySelector(".agent-list-status")).toBeNull();
   await selectAgent("Second");
   expect(

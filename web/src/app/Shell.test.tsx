@@ -66,6 +66,10 @@ it("links to System and signs out from the top bar", () => {
   expect(
     screen.getByRole("link", { name: /System/ }).getAttribute("href"),
   ).toBe("#/system");
+  const systemLink = screen.getByRole("link", { name: /System/ });
+  expect(systemLink.firstElementChild?.classList.contains("status-dot")).toBe(
+    true,
+  );
   expect(screen.getByText("No request has completed yet")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
   expect(onSignOut).toHaveBeenCalledOnce();

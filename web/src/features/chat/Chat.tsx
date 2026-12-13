@@ -2065,6 +2065,15 @@ export function Chat({
               )}
             </div>
             <div className="composer-chip">
+              <StatusDot
+                className="chat-follow-status"
+                status={scroll.following ? "ok" : "unknown"}
+                label={
+                  scroll.following
+                    ? ui.chatAutoScrollOn
+                    : ui.chatAutoScrollPaused
+                }
+              />
               <Menu.Root>
                 <Menu.Trigger asChild>
                   <button
@@ -2089,15 +2098,6 @@ export function Chat({
                   ))}
                 </Menu.Content>
               </Menu.Root>
-              <StatusDot
-                className="chat-follow-status"
-                status={scroll.following ? "ok" : "unknown"}
-                label={
-                  scroll.following
-                    ? ui.chatAutoScrollOn
-                    : ui.chatAutoScrollPaused
-                }
-              />
               {branching && !turnId && (
                 <label className="composer-new-session">
                   <input

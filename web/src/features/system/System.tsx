@@ -317,7 +317,6 @@ export function System({
                 pushRoute({ name: "system", section: next });
               }}
             >
-              {tab.label}
               {tabHasChanges(tab.key) && (
                 <>
                   <span aria-hidden="true" className="system-tab-indicator">
@@ -326,6 +325,7 @@ export function System({
                   <span className="sr-only">{ui.tabHasChanges}</span>
                 </>
               )}
+              {tab.label}
             </button>
           ))}
         </div>

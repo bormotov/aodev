@@ -6,6 +6,15 @@ Provide a contract-only browser interface for sessions and conversations, includ
 
 ## Requirements
 
+### Requirement: WebUI status dots lead their content
+
+The WebUI SHALL place each existing status dot first in its local link, row, notice, tab, or control group. Each dot SHALL retain its state colors and accessible text.
+
+#### Scenario: Read linked and inline status indicators
+
+- **WHEN** the WebUI displays the System connection link, a status-bearing list row, a readiness result, or a session sidebar error notice
+- **THEN** the dot appears before the visible label or message in that group at both wide and narrow viewport widths
+
 ### Requirement: Connect to a compatible API
 The UI SHALL attempt the same-origin API on startup and offer an API base URL and bearer token when connection needs intervention. It SHALL show the implementation, version and capabilities returned by `getInfo` on System only, and distinguish unreachable servers, unauthorized responses and unsupported API versions. After authentication it SHALL resolve the requested route, including the startup landing route.
 
@@ -214,7 +223,7 @@ The WebUI SHALL use the advertised `agents` capability to determine availability
 - **AND** the user can still open existing conversations
 
 ### Requirement: Browse and manage sessions
-The UI SHALL list sessions newest-updated first with cursor-based load more. Rows SHALL be two-line navigation links showing title or a muted dash, last activity, the configured agent's participant name when available, a nonzero message count in square brackets without the word “messages”, and active-turn state, in that order after the title. The agent name SHALL come from the participant whose kind is `agent` and whose ID matches the session's `agent_id`; when no matching participant label is available, the name SHALL be omitted. A zero message count SHALL remain hidden. Accessible row names SHALL continue to describe the message count. New chat SHALL let users select an active agent and submit its `agent_id`, with `project_id` only when an eligible project is selected. The UI SHALL support renaming in the header and confirmed deletion from either menu.
+The UI SHALL list sessions newest-updated first with cursor-based load more. Rows SHALL be two-line navigation links. The first line SHALL show the title or a muted dash. The metadata line SHALL show last activity, the configured agent's participant name when available, and a nonzero message count in square brackets without the word “messages”, in that order. A running turn SHALL be marked by a status dot before the session title when the session is not waiting for an answer. The accessible row name SHALL describe the running state when the dot appears. The agent name SHALL come from the participant whose kind is `agent` and whose ID matches the session's `agent_id`. The name SHALL be omitted when no matching participant label is available. A zero message count SHALL remain hidden. Accessible row names SHALL continue to describe the message count. New chat SHALL let users select an active agent and submit its `agent_id`, with `project_id` only when an eligible project is selected. The UI SHALL support renaming in the header and confirmed deletion from either menu.
 
 #### Scenario: Open a session by link
 - **WHEN** a user opens a hash URL for a session
@@ -261,6 +270,13 @@ The UI SHALL list sessions newest-updated first with cursor-based load more. Row
 - **WHEN** a session summary reports that the active turn is waiting for user input
 - **THEN** the row displays a visible waiting label in the activity position and includes it in the accessible row name
 - **AND** the row returns to the running indicator or idle state when refreshed data shows the wait has ended
+
+#### Scenario: A turn is running
+- **WHEN** a session has an active turn and is not waiting for an answer
+- **THEN** the running status dot appears before the title or its fallback dash, including in nested session rows
+- **AND** the accessible row name includes the running state
+- **WHEN** that turn finishes or starts waiting for an answer
+- **THEN** the running dot disappears
 
 ### Requirement: Display the complete persisted transcript
 The UI SHALL fetch all message pages in ascending order and render typed content parts by role, including user and assistant text, collapsed reasoning, and collapsible tool calls and results with formatted JSON. Recognized structured user-input calls and linked outcomes SHALL be rendered as question cards. Unknown response fields SHALL be ignored. Unknown content part types SHALL render as collapsed auxiliary blocks that identify the unsupported type without displaying its payload.
@@ -1051,15 +1067,15 @@ When the API returns a backend's `enabled` option, System SHALL show it in that 
 - **THEN** System shows its running value without an edit control
 
 ### Requirement: System tabs show configuration change indicators
-A configuration tab SHALL show a visible indicator with an accessible status when any of its options is pending or shown as overridden. The restart notice SHALL appear above the tab list and count pending options across all sections.
+A configuration tab SHALL show a visible status dot before its label and expose the status to assistive technology when any of its options is pending or shown as overridden. The restart notice SHALL appear above the tab list and count pending options across all sections.
 
 #### Scenario: An inactive tab has a pending removal
 - **WHEN** the user views System and Workspace has a pending removal
-- **THEN** Workspace is marked and the restart notice counts the removal
+- **THEN** Workspace shows a dot before its label and the restart notice counts the removal
 
 #### Scenario: An inactive tab has an overridden option
 - **WHEN** an option is shown as overridden after a save or reload
-- **THEN** its tab is marked even while another tab is selected
+- **THEN** its tab shows a dot before its label even while another tab is selected
 
 ### Requirement: System offers Refresh in the page header
 System SHALL offer Refresh as an icon button on the right side of the page header with an accessible name and a tooltip available on focus and hover.
@@ -1882,6 +1898,11 @@ Chat SHALL start with auto-scroll enabled and follow rendered transcript growth 
 
 - **WHEN** the user opens another conversation while auto-scroll is paused
 - **THEN** the opened conversation starts with auto-scroll enabled and follows its loading transcript
+
+#### Scenario: Composer controls show the auto-scroll status first
+- **WHEN** the chat composer is visible with Session default or an explicitly selected backend
+- **THEN** the auto-scroll dot appears first in the controls row below the input, before the backend selector
+- **AND** the dot stays in that position whether auto-scroll is enabled or paused
 
 ### Requirement: Mark the boundary after completed transcript content
 

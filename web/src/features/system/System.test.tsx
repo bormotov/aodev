@@ -201,7 +201,12 @@ it("renders backends as list rows with a readiness check", async () => {
 
   // Run the readiness check from the row and show status plus detail.
   fireEvent.click(screen.getAllByRole("button", { name: "Check" })[0]);
-  await screen.findByText("Ready");
+  const readiness = await screen.findByText("Ready");
+  expect(
+    readiness.closest(".backend-row-status")?.firstElementChild?.classList.contains(
+      "status-dot",
+    ),
+  ).toBe(true);
   await screen.findByText("stub is ready");
   expect(mocks.post).toHaveBeenCalledWith(
     "/backends/{backend_id}/check",
@@ -1449,6 +1454,15 @@ it("reconciles a successful save with the latest running and pending values", as
   expect(
     await screen.findByText("1 configuration option is staged for restart."),
   ).toBeTruthy();
+  const serverTab = screen.getByRole("tab", { name: /Server/ });
+  expect(
+    serverTab.firstElementChild?.classList.contains("system-tab-indicator"),
+  ).toBe(true);
+  expect(serverTab.textContent).toContain(
+    "Has pending or overridden configuration changes.",
+  );
+  const unmarkedSystemTab = screen.getByRole("tab", { name: "System" });
+  expect(unmarkedSystemTab.querySelector(".system-tab-indicator")).toBeNull();
   expect(screen.getByText("Overridden by Environment.")).toBeTruthy();
   expect(screen.getByText("8001")).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -2290,12 +2304,18 @@ it("shows backend list rows with name, enabled state and pending markers", async
   expect(primary.getAttribute("href")).toBe("#/system/backends/primary");
   expect(primary.textContent).toContain("primary");
   // The enabled state is a status dot before the name, labelled for readers.
+  expect(primary.querySelector(".backend-list-main")?.firstElementChild).toBe(
+    primary.querySelector(".status-dot-ok"),
+  );
   expect(primary.querySelector(".status-dot-ok")).toBeTruthy();
   expect(primary.textContent).toContain("Enabled");
   expect(primary.querySelector(".badge")).toBeNull();
 
   const backup = screen.getByRole("link", { name: /backup/ });
   expect(backup.getAttribute("href")).toBe("#/system/backends/backup");
+  expect(backup.querySelector(".backend-list-main")?.firstElementChild).toBe(
+    backup.querySelector(".status-dot-error"),
+  );
   expect(backup.querySelector(".status-dot-error")).toBeTruthy();
   expect(backup.textContent).toContain("Disabled");
   expect(backup.textContent).toContain("Staged changes");
