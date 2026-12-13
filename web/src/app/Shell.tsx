@@ -169,7 +169,11 @@ export function Shell({
         >
           <span aria-hidden="true">{collapsed ? "»" : "«"}</span>
         </button>
-        <a className="product-mark" href={routeHref({ name: "landing" })}>
+        <a
+          className="product-mark"
+          href={routeHref({ name: "landing" })}
+          title={`aodev ${__UI_VERSION__}`}
+        >
           aodev
         </a>
         <button

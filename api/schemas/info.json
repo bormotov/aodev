@@ -14,6 +14,10 @@
       "type": "string",
       "description": "API version string."
     },
+    "server_version": {
+      "type": "string",
+      "description": "Release version of the server implementation, when known."
+    },
     "implementation": {
       "type": "string",
       "description": "Implementation name (e.g. python-mvp, rust-cluster)."

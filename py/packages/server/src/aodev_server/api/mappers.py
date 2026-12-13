@@ -86,12 +86,14 @@ def backend_config_to_dto(backend: BackendConfig) -> backend_models.Backend:
 def info_dto(
     *,
     version: str,
+    server_version: str | None = None,
     implementation: str,
     capabilities: list[str],
     active_workspace_id: str | None = None,
 ) -> info_models.Info:
     return info_models.Info(
         version=version,
+        server_version=server_version,
         implementation=implementation,
         capabilities=capabilities,
         active_workspace_id=active_workspace_id,

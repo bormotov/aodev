@@ -347,8 +347,12 @@ export function System({
                       value: info?.implementation ?? ui.notAvailable,
                     },
                     {
-                      label: ui.version,
+                      label: ui.apiVersion,
                       value: info?.version ?? ui.notAvailable,
+                    },
+                    {
+                      label: ui.serverVersion,
+                      value: info?.server_version ?? ui.notAvailable,
                     },
                     {
                       label: ui.capabilities,

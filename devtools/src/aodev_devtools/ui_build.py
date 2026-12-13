@@ -8,13 +8,15 @@ import os
 import signal
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 
-def _run(args: list[str], *, cwd: Path) -> None:
+def _run(args: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> None:
     process = subprocess.Popen(
         args,
         cwd=cwd,
+        env=env,
         start_new_session=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -62,6 +64,21 @@ def _digest(root: Path, paths: list[Path]) -> str:
     return digest.hexdigest()
 
 
+def _git_commit(root: Path) -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    commit = result.stdout.strip()
+    return commit or None
+
+
 def ensure_ui_build(root: Path, *, rebuild: bool = False) -> bool:
     web = root / "web"
     dist = web / "dist"
@@ -82,7 +99,15 @@ def ensure_ui_build(root: Path, *, rebuild: bool = False) -> bool:
         )
         if (web / name).exists()
     ]
-    current = _digest(root, inputs)
+    commit_override = os.environ.get("COMMIT")
+    commit = commit_override if commit_override is not None else _git_commit(root)
+    build_time_override = os.environ.get("BUILD_TIME")
+    build_identity = json.dumps(
+        {"commit": commit, "build_time": build_time_override}, sort_keys=True
+    )
+    current = hashlib.sha256(
+        f"{_digest(root, inputs)}\0{build_identity}".encode()
+    ).hexdigest()
     lock_hash = _digest(root, [lock])
     try:
         previous = json.loads(stamp.read_text())
@@ -98,7 +123,17 @@ def ensure_ui_build(root: Path, *, rebuild: bool = False) -> bool:
     dist.mkdir(parents=True, exist_ok=True)
     stamp.write_text(json.dumps({"lock": lock_hash}) + "\n")
     _run(["pnpm", "gen"], cwd=web)
-    _run(["pnpm", "build"], cwd=web)
+    build_env = os.environ.copy()
+    build_env["BUILD_TIME"] = (
+        build_time_override
+        if build_time_override is not None
+        else datetime.now(UTC).isoformat()
+    )
+    if commit is None:
+        build_env.pop("COMMIT", None)
+    else:
+        build_env["COMMIT"] = commit
+    _run(["pnpm", "build"], cwd=web, env=build_env)
     dist.mkdir(parents=True, exist_ok=True)
-    stamp.write_text(json.dumps({"inputs": _digest(root, inputs), "lock": lock_hash}) + "\n")
+    stamp.write_text(json.dumps({"inputs": current, "lock": lock_hash}) + "\n")
     return True

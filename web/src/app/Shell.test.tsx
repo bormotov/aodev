@@ -47,7 +47,9 @@ function renderShell(
 it("provides banner, navigation, main and skip-link landmarks", () => {
   renderShell();
   expect(screen.getByRole("banner")).toBeTruthy();
-  expect(screen.getByRole("link", { name: "aodev" })).toBeTruthy();
+  const productMark = screen.getByRole("link", { name: "aodev" });
+  expect(productMark).toBeTruthy();
+  expect(productMark.getAttribute("title")).toBe(`aodev ${__UI_VERSION__}`);
   expect(
     screen.getByRole("navigation", { name: "Primary navigation" }),
   ).toBeTruthy();

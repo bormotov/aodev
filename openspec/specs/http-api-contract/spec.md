@@ -99,6 +99,18 @@ The API SHALL expose `getInfo`, `listBackends`, `getBackend` and `checkBackend`.
 - **AND** a public readiness response identifies the scope of the check and may direct the caller to choose an agent model through the authenticated catalog
 - **AND** the response includes no catalog entries, credentials, or provider payloads
 
+### Requirement: API information can report the server release
+The `getInfo` response SHALL keep `version` as the API contract version and MAY include `server_version` as the release version of the running server implementation. Existing clients SHALL remain compatible when `server_version` is present or absent.
+
+#### Scenario: Implementation reports its release
+- **WHEN** a client requests `getInfo` from an implementation that knows its release version
+- **THEN** the response includes that release in `server_version`
+- **AND** `version` continues to identify the API contract version
+
+#### Scenario: Implementation release is unknown
+- **WHEN** an implementation cannot determine its release version
+- **THEN** it may omit `server_version` while returning the API contract `version`
+
 ### Requirement: Turn failures identify missing model selection
 
 A turn that fails because a required model or backend model source was never selected SHALL use reason `backend_error`, error kind `model_required`, and a detail identifying the appropriate configuration action. The SSE failure and persisted failed turn SHALL carry the same diagnostic.

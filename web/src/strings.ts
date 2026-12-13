@@ -585,7 +585,8 @@ export const text = {
   configSourcePrecedence:
     "Later sources override earlier sources for options they set. Environment and command-line values are not saved to the managed file; the system rewrites that file when you save.",
   implementation: "Implementation",
-  version: "Version",
+  apiVersion: "API version",
+  serverVersion: "Server version",
   capabilities: "Capabilities",
   backends: "Backends",
   backendNotFound: "Backend not found",

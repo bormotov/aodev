@@ -19,6 +19,8 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import timedelta
 from functools import wraps
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Any
 
@@ -1133,16 +1135,26 @@ def create_app(
 
     async def get_info(request: Request) -> Response:
         capabilities = advertised_capabilities()
+        try:
+            server_version = package_version("aodev-server")
+        except PackageNotFoundError:
+            server_version = None
+        excluded_fields = set()
+        if server_version is None:
+            excluded_fields.add("server_version")
+        if not agents_supported and not projects_supported:
+            excluded_fields.add("active_workspace_id")
         return _json_response(
             request,
             info_dto(
                 version="1.0.0",
+                server_version=server_version,
                 implementation="python-mvp",
                 capabilities=capabilities,
                 active_workspace_id=active_workspace_id,
             ).model_dump(
                 mode="json",
-                exclude=None if agents_supported or projects_supported else {"active_workspace_id"},
+                exclude=excluded_fields or None,
             ),
         )
 

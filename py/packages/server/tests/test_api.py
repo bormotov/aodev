@@ -13,6 +13,7 @@ import time
 import tomllib
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from importlib.metadata import version as package_version
 from io import StringIO
 from pathlib import Path
 
@@ -1157,6 +1158,7 @@ def test_get_info(client_and_store):
     assert response.status_code == 200
     body = response.json()
     assert body["version"] == "1.0.0"
+    assert body["server_version"] == package_version("aodev-server")
     assert body["implementation"] == "python-mvp"
     assert set(body["capabilities"]) == {
         "sessions",

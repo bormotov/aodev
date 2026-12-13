@@ -89,6 +89,7 @@ it("shows a System snapshot, backends and connection information", async () => {
         data: {
           implementation: "aodev",
           version: "0.1.0",
+          server_version: "1.4.0",
           capabilities: ["sessions", "backends"],
         },
       };
@@ -101,9 +102,47 @@ it("shows a System snapshot, backends and connection information", async () => {
   renderSystem();
   await screen.findByText("aodev");
   await screen.findByText("0.1.0");
+  expect(screen.getByText("API version").nextElementSibling?.textContent).toBe(
+    "0.1.0",
+  );
+  expect(
+    screen.getByText("Server version").nextElementSibling?.textContent,
+  ).toBe("1.4.0");
+  expect(screen.getByText("UI version").nextElementSibling?.textContent).toBe(
+    __UI_VERSION__,
+  );
+  expect(screen.getByText("Build time").nextElementSibling?.textContent).toBe(
+    __BUILD_TIME__ ?? "not available",
+  );
+  expect(screen.getByText("Commit").nextElementSibling?.textContent).toBe(
+    __COMMIT__ ?? "not available",
+  );
   await screen.findByText("sessions, backends");
   await screen.findByText("http://localhost/v1");
   await screen.findByText("no");
+});
+
+it("does not substitute the API version when server version is absent", async () => {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/info") {
+      return {
+        data: {
+          implementation: "aodev",
+          version: "1.0.0",
+          capabilities: ["sessions", "backends"],
+        },
+      };
+    }
+    return { data: undefined };
+  });
+  renderSystem();
+  await screen.findByText("1.0.0");
+  expect(
+    screen.getByText("Server version").nextElementSibling?.textContent,
+  ).toBe("not available");
+  expect(screen.getByText("API version").nextElementSibling?.textContent).toBe(
+    "1.0.0",
+  );
 });
 
 it("renders a backend card and links to its detail page", async () => {

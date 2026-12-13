@@ -51,10 +51,12 @@ def test_backend_config_to_dto_maps_all_fields() -> None:
 def test_info_dto() -> None:
     dto = info_dto(
         version="1.0.0",
+        server_version="1.4.0",
         implementation="python-mvp",
         capabilities=["sessions", "turns", "backends"],
     )
     assert dto.version == "1.0.0"
+    assert dto.server_version == "1.4.0"
     assert dto.implementation == "python-mvp"
     assert {c.value for c in dto.capabilities} == {"sessions", "turns", "backends"}
 

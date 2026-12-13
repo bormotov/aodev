@@ -21,6 +21,13 @@ The page header SHALL contain the page title, breadcrumbs for nested pages and a
 - **THEN** there is one page header of at most 48 CSS pixels and no global top bar above it
 - **AND** the app-name header remains compact
 
+### Requirement: Product mark identifies the UI release
+The authenticated shell's `aodev` product mark SHALL expose the WebUI release version in its hover hint.
+
+#### Scenario: Inspect the product mark
+- **WHEN** a user hovers over or focuses the `aodev` product mark
+- **THEN** its hint identifies the running WebUI release version
+
 ### Requirement: Responsive navigation
 The authenticated shell SHALL place capability-dependent Agents, Skills, and Projects links in that order in the top navigation bar alongside the System link. When the server advertises `change-plan-review`, the shell SHALL offer a `Planned config changes` link in the top navigation only when the applied-plan list is known to contain at least one record; the link SHALL appear immediately before System. Until that list loads successfully, including when it fails to load, the top link SHALL remain available. Integrations SHALL be accessible through System. System and Sign out SHALL be aligned at the right side of that bar. The sidebar SHALL be dedicated to conversation navigation, offering New chat first, followed by the Sessions heading, the session text filter, and then project-grouped session navigation. When projects are available, a final No project section SHALL list projectless sessions. The sidebar collapsed state SHALL persist on wide screens. On narrow screens the sidebar SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
 

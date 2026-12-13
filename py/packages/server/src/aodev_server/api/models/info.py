@@ -54,6 +54,9 @@ class Info(BaseModel):
         extra="forbid",
     )
     version: str = Field(..., description="API version string.")
+    server_version: str | None = Field(
+        None, description=("Release version of the server implementation, when known.")
+    )
     implementation: str = Field(
         ..., description=("Implementation name (e.g. python-mvp, rust-cluster).")
     )
