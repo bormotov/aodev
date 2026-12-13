@@ -1,26 +1,48 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
-import { resetSessions, seedSession, seedSessions } from "./helpers";
+import { AUTH, resetSessions, seedSession, seedSessions } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetSessions(request);
 });
 
 test("layout metrics at 1280x800", async ({ page, request }) => {
-  const ids = await seedSessions(request, 16);
+  const info = await (await request.get("/v1/info", { headers: AUTH })).json();
+  const projectResponse = await request.post(
+    `/v1/workspaces/${info.active_workspace_id}/projects`,
+    {
+      headers: AUTH,
+      data: {
+        name: `Sidebar density ${Date.now()}`,
+        directory: null,
+      },
+    },
+  );
+  expect(projectResponse.ok()).toBeTruthy();
+  const project = await projectResponse.json();
+  const ids: string[] = [];
+  for (let i = 0; i < 16; i += 1) {
+    const response = await request.post("/v1/sessions", {
+      headers: AUTH,
+      data: { backend_id: "conformance", project_id: project.id },
+    });
+    expect(response.ok()).toBeTruthy();
+    ids.push((await response.json()).id);
+  }
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
   // Open the newest conversation directly: sidebar rows, page header, composer.
   await page.goto(`/#/sessions/${ids[ids.length - 1]}`);
   await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
-  await expect(page.locator("li.session-row")).toHaveCount(16);
+  await expect(page.locator(".session-row")).toHaveCount(16);
+  await expect(page.getByRole("heading", { name: project.name })).toBeVisible();
 
   const metrics = await page.evaluate(() => {
     const round = (n: number) => Math.round(n * 100) / 100;
     const rows = Array.from(
-      document.querySelectorAll<HTMLLIElement>("li.session-row"),
+      document.querySelectorAll<HTMLElement>(".session-row"),
     );
     const rowRects = rows.map((r) => r.getBoundingClientRect());
     const nav = document.querySelector("nav.sidebar");
@@ -79,6 +101,16 @@ test("layout metrics at 1280x800", async ({ page, request }) => {
   );
   // The action button sits in the input row and matches the field's size.
   expect(metrics.sendButtonHeight).toBe(metrics.composerTextareaHeight);
+
+  const firstRowLink = page.locator(".session-open").first();
+  await firstRowLink.focus();
+  await expect(firstRowLink).toBeFocused();
+  await page.setViewportSize({ width: 600, height: 800 });
+  await page.getByRole("button", { name: "Sessions" }).click();
+  await expect(page.locator("nav.sidebar")).toHaveClass(/\bopen\b/);
+  await expect(page.locator(".session-open").first()).toBeVisible();
+  await page.locator(".session-open").first().focus();
+  await expect(page.locator(".session-open").first()).toBeFocused();
 });
 
 test("conversation header stays compact at a narrow viewport", async ({
@@ -693,7 +725,7 @@ test("hover does not resize a session row", async ({ page, request }) => {
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
   await page.goto("/#");
   await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
-  const row = page.locator("li.session-row").first();
+  const row = page.locator(".session-row").first();
   const before = await row.boundingBox();
   await row.hover();
   // Hover reveals the overflow button (opacity only) and must not change the

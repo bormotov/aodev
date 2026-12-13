@@ -69,7 +69,14 @@ beforeEach(() => {
         : {
             data: options?.params?.query?.cursor
               ? {
-                  items: [{ ...session, id: "second", title: "Second" }],
+                  items: [
+                    {
+                      ...session,
+                      updated_at: new Date().toISOString(),
+                      id: "second",
+                      title: "Second",
+                    },
+                  ],
                   next_cursor: null,
                 }
               : { items: [session], next_cursor: "next" },
@@ -159,6 +166,7 @@ it("loads all sessions and every project page without a project filter", async (
           items: [
             {
               ...session,
+              updated_at: new Date().toISOString(),
               id: "project-session",
               title: "Project chat",
               project_id: "p1",
@@ -208,6 +216,7 @@ it("keeps loaded sessions navigable when project choices fail and retries", asyn
         items: [
           {
             ...session,
+            updated_at: new Date().toISOString(),
             id: "project-session",
             title: "Project chat",
             project_id: "p1",
@@ -294,18 +303,21 @@ it("groups loaded sessions by project, shows empty projects and filters rows", a
   };
   const alpha = {
     ...session,
+    updated_at: new Date().toISOString(),
     id: "alpha",
     title: "Alpha chat",
     project_id: "p1",
   };
   const beta = {
     ...session,
+    updated_at: new Date().toISOString(),
     id: "beta",
     title: "Beta chat",
     project_id: "p1",
   };
   const gamma = {
     ...session,
+    updated_at: new Date().toISOString(),
     id: "gamma",
     title: "Gamma chat",
     project_id: null,
@@ -368,6 +380,128 @@ it("groups loaded sessions by project, shows empty projects and filters rows", a
   expect(screen.getByText("No loaded sessions match.")).toBeTruthy();
 });
 
+it("shows recent lineage, searches hidden ancestors, and reveals older rows per project", async () => {
+  const projectConnection = {
+    ...connection,
+    capabilities: ["sessions", "projects"],
+    active_workspace_id: "workspace-a",
+  };
+  const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
+  const fresh = new Date(Date.now() - 60_000).toISOString();
+  const rows = [
+    {
+      ...session,
+      id: "parent",
+      title: "Old parent",
+      project_id: "p1",
+      updated_at: old,
+    },
+    {
+      ...session,
+      id: "recent-child",
+      title: "Recent branch",
+      project_id: "p1",
+      updated_at: fresh,
+      lineage: { parent_session_id: "parent" },
+    },
+    {
+      ...session,
+      id: "old-sibling",
+      title: "Old sibling",
+      project_id: "p1",
+      updated_at: old,
+      lineage: { parent_session_id: "parent" },
+    },
+    {
+      ...session,
+      id: "other-old",
+      title: "Other project old",
+      project_id: "p2",
+      updated_at: old,
+    },
+  ];
+  mocks.get.mockImplementation(
+    async (
+      path: string,
+      options?: { params?: { query?: { cursor?: string } } },
+    ) => {
+      if (path === "/workspaces/{workspace_id}/projects")
+        return {
+          data: {
+            items: [
+              { id: "p1", name: "One" },
+              { id: "p2", name: "Two" },
+            ],
+            next_cursor: null,
+          },
+        };
+      return options?.params?.query?.cursor
+        ? {
+            data: {
+              items: [
+                {
+                  ...session,
+                  id: "new-old-one",
+                  title: "New old One",
+                  project_id: "p1",
+                  updated_at: old,
+                },
+                {
+                  ...session,
+                  id: "new-old-two",
+                  title: "New old Two",
+                  project_id: "p2",
+                  updated_at: old,
+                },
+              ],
+              next_cursor: null,
+            },
+          }
+        : { data: { items: rows, next_cursor: "older-page" } };
+    },
+  );
+  renderSessions(projectConnection, "recent-child");
+  const child = await screen.findByRole("link", { name: /Recent branch/ });
+  expect(child).toHaveAttribute("href", "#/sessions/recent-child");
+  expect(child).toHaveAttribute("aria-current", "page");
+  expect(child.closest("li")?.parentElement).toHaveClass(
+    "session-tree-children",
+  );
+  expect(screen.getByText("Old parent")).toBeTruthy();
+  expect(screen.queryByText("Old sibling")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Filter sessions"), {
+    target: { value: "Recent branch" },
+  });
+  expect(screen.getByText("Old parent")).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Two" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Filter sessions"), {
+    target: { value: "Old sibling" },
+  });
+  expect(screen.getByRole("link", { name: /Old sibling/ })).toBeTruthy();
+  expect(screen.getByText("Old parent")).toBeTruthy();
+  expect(screen.queryByText("Recent branch")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Filter sessions"), {
+    target: { value: "" },
+  });
+  const reveal = screen.getByRole("button", { name: "Older sessions in One" });
+  const user = userEvent.setup();
+  reveal.focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText("Old sibling")).toBeTruthy();
+  await waitFor(() =>
+    expect(document.activeElement?.closest(".session-nav")).not.toBeNull(),
+  );
+  expect(
+    screen.queryByRole("button", { name: "Older sessions in One" }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  expect(await screen.findByText("New old One")).toBeTruthy();
+  expect(screen.queryByText("New old Two")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Older sessions in Two" }),
+  ).toBeTruthy();
+});
+
 it("renders a flat list when projects are unsupported", async () => {
   renderSessions();
   expect(await screen.findByText(session.title)).toBeTruthy();
@@ -428,6 +562,7 @@ it("appends later session pages to their groups and keeps the selection", async 
               items: [
                 {
                   ...session,
+                  updated_at: new Date().toISOString(),
                   id: "second",
                   title: "Second chat",
                   project_id: "p2",
@@ -441,6 +576,7 @@ it("appends later session pages to their groups and keeps the selection", async 
               items: [
                 {
                   ...session,
+                  updated_at: new Date().toISOString(),
                   id: "first",
                   title: "First chat",
                   project_id: "p1",

@@ -751,6 +751,32 @@ a {
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
+.activity-section h4 {
+  margin: 0.15rem 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: var(--weight-title);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.older-sessions {
+  margin: 0.15rem 0 0.35rem;
+  padding: 0.15rem 0.35rem;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-secondary);
+  cursor: pointer;
+}
+.older-sessions:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.older-sessions:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 .project-group-heading {
   display: flex;
   align-items: center;
@@ -796,10 +822,22 @@ a {
   gap: 0.25rem;
   margin: 0.2rem 0;
 }
+.session-groups .session-tree-node {
+  display: block;
+  min-width: 0;
+}
+.session-groups ul.session-tree-children {
+  margin-inline-start: 0.45rem;
+  padding-inline-start: 0.25rem;
+  border-inline-start: 1px solid var(--border);
+}
 .session-row {
   display: flex;
   align-items: center;
   gap: 0.25rem;
+}
+.session-tree-node > .session-row {
+  margin-inline-start: min(calc(var(--session-depth) * 0.7rem), 5.6rem);
 }
 .session-open {
   flex: 1;

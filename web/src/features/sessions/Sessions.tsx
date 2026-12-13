@@ -23,6 +23,11 @@ import {
   formatLastActivity,
   formatMessageCount,
 } from "./sessionFormat";
+import {
+  buildSessionTree,
+  type SessionTree,
+  visibleSessionTree,
+} from "./sessionTree";
 
 function sessionAccessibleName(
   item: {
@@ -89,6 +94,19 @@ export function Sessions({
     confirmation: string;
   }>();
   const [deletingId, setDeletingId] = useState("");
+  const [revealedProjects, setRevealedProjects] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    const refresh = () => setClock(Date.now());
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
   const workspaceId = projectWorkspaceId(connection);
   const projectChoices = useProjects(api, connection);
   useEffect(() => {
@@ -185,81 +203,119 @@ export function Sessions({
     setConfirmOpen(true);
   }
   const loaded = sessions.data?.pages.flatMap((page) => page.items) ?? [];
-  const filtered = filterSessions(loaded, filter);
   const filtering = filter.trim() !== "";
+  const matches = filterSessions(loaded, filter);
+  const matchIds = new Set(matches.map((item) => item.id));
+  if (filtering) {
+    const byId = new Map(loaded.map((item) => [item.id, item]));
+    for (const match of matches) {
+      let parent = match.lineage?.parent_session_id;
+      while (
+        parent &&
+        byId.has(parent) &&
+        byId.get(parent)?.project_id === match.project_id
+      ) {
+        matchIds.add(parent);
+        parent = byId.get(parent)?.lineage?.parent_session_id;
+      }
+    }
+  }
+  const filtered = filtering
+    ? loaded.filter((item) => matchIds.has(item.id))
+    : loaded;
   const groups = groupSessionsByProject(filtered, projectChoices.projects, {
     filtering,
   });
-  const renderSessionRow = (item: (typeof loaded)[number]) => (
-    <li key={item.id} className="session-row">
-      <a
-        href={routeHref({ name: "session", sessionId: item.id })}
-        className="session-open"
-        aria-current={selected === item.id ? "page" : undefined}
-        aria-label={sessionAccessibleName(item, pendingSessionIds.has(item.id))}
-        onClick={(event) => {
-          event.preventDefault();
-          onSelect(item.id);
-        }}
-      >
-        <span className="session-row-heading">
-          <span className="session-title">{item.title || ui.dash}</span>
-          {pendingSessionIds.has(item.id) && (
-            <span className="session-plan-indicator" aria-hidden="true">
-              {ui.pendingChangePlanShort}
-            </span>
+  const renderSessionRow = (
+    item: (typeof loaded)[number],
+    children: SessionTree<(typeof loaded)[number]>[] = [],
+    depth = 0,
+  ) => (
+    <li
+      key={item.id}
+      className="session-tree-node"
+      style={{ "--session-depth": Math.min(depth, 8) } as React.CSSProperties}
+    >
+      <div className="session-row">
+        <a
+          href={routeHref({ name: "session", sessionId: item.id })}
+          className="session-open"
+          aria-current={selected === item.id ? "page" : undefined}
+          aria-label={sessionAccessibleName(
+            item,
+            pendingSessionIds.has(item.id),
           )}
-        </span>
-        <span className="session-meta">
-          {item.waiting_for_user ? (
-            <span className="waiting-label">{ui.waitingForUserLabel}</span>
-          ) : (
-            formatLastActivity(item.updated_at)
-          )}
-          {sessionAgentLabel(item) && (
-            <>
-              {" · "}
-              {sessionAgentLabel(item)}
-            </>
-          )}
-          {item.message_count > 0 && (
-            <>
-              {" · "}
-              {formatCompactMessageCount(item.message_count)}
-            </>
-          )}
-          {item.active_turn_id && !item.waiting_for_user && (
-            <>
-              {" · "}
-              <span className="running" aria-hidden="true" />
-              <span className="sr-only">{ui.running}</span>
-            </>
-          )}
-        </span>
-      </a>
-      <div className="session-overflow">
-        <Menu.Root>
-          <Menu.Trigger asChild>
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label={`${ui.moreActions} ${item.title || item.id}`}
-            >
-              <span aria-hidden="true">···</span>
-            </button>
-          </Menu.Trigger>
-          <Menu.Content>
-            {!item.assignment && (
-              <Menu.Item onSelect={() => rename(item.id, item.title)}>
-                {ui.rename}
-              </Menu.Item>
+          onClick={(event) => {
+            event.preventDefault();
+            onSelect(item.id);
+          }}
+        >
+          <span className="session-row-heading">
+            <span className="session-title">{item.title || ui.dash}</span>
+            {pendingSessionIds.has(item.id) && (
+              <span className="session-plan-indicator" aria-hidden="true">
+                {ui.pendingChangePlanShort}
+              </span>
             )}
-            <Menu.Item onSelect={() => requestDelete(item.id)}>
-              {ui.delete}
-            </Menu.Item>
-          </Menu.Content>
-        </Menu.Root>
+          </span>
+          <span className="session-meta">
+            {item.waiting_for_user ? (
+              <span className="waiting-label">{ui.waitingForUserLabel}</span>
+            ) : (
+              formatLastActivity(item.updated_at)
+            )}
+            {sessionAgentLabel(item) && (
+              <>
+                {" · "}
+                {sessionAgentLabel(item)}
+              </>
+            )}
+            {item.message_count > 0 && (
+              <>
+                {" · "}
+                {formatCompactMessageCount(item.message_count)}
+              </>
+            )}
+            {item.active_turn_id && !item.waiting_for_user && (
+              <>
+                {" · "}
+                <span className="running" aria-hidden="true" />
+                <span className="sr-only">{ui.running}</span>
+              </>
+            )}
+          </span>
+        </a>
+        <div className="session-overflow">
+          <Menu.Root>
+            <Menu.Trigger asChild>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={`${ui.moreActions} ${item.title || item.id}`}
+              >
+                <span aria-hidden="true">···</span>
+              </button>
+            </Menu.Trigger>
+            <Menu.Content>
+              {!item.assignment && (
+                <Menu.Item onSelect={() => rename(item.id, item.title)}>
+                  {ui.rename}
+                </Menu.Item>
+              )}
+              <Menu.Item onSelect={() => requestDelete(item.id)}>
+                {ui.delete}
+              </Menu.Item>
+            </Menu.Content>
+          </Menu.Root>
+        </div>
       </div>
+      {children.length > 0 && (
+        <ul className="session-tree-children">
+          {children.map((child) =>
+            renderSessionRow(child.item, child.children, depth + 1),
+          )}
+        </ul>
+      )}
     </li>
   );
   return (
@@ -319,7 +375,7 @@ export function Sessions({
       {!sessions.isPending &&
         !sessions.isError &&
         loaded.length > 0 &&
-        filtered.length === 0 && (
+        matches.length === 0 && (
           <EmptyState title={ui.noFilterMatches} headingLevel={3} />
         )}
       {workspaceId ? (
@@ -353,16 +409,82 @@ export function Sessions({
                     </a>
                   )}
                 </div>
-                {group.items.length > 0 && (
-                  <ul>{group.items.map(renderSessionRow)}</ul>
-                )}
+                {group.items.length > 0 &&
+                  (() => {
+                    const forest = buildSessionTree(group.items);
+                    if (projectless || filtering)
+                      return (
+                        <ul>
+                          {forest.map((node) =>
+                            renderSessionRow(node.item, node.children),
+                          )}
+                        </ul>
+                      );
+                    const visibility = visibleSessionTree(
+                      forest,
+                      clock,
+                      revealedProjects.has(group.key),
+                      selected,
+                    );
+                    return (
+                      <>
+                        {visibility.hasHidden && !filtering && (
+                          <button
+                            type="button"
+                            className="older-sessions"
+                            onClick={(event) => {
+                              const section = event.currentTarget.parentElement;
+                              setRevealedProjects((current) =>
+                                new Set(current).add(group.key),
+                              );
+                              requestAnimationFrame(() =>
+                                (
+                                  section?.querySelector(
+                                    ".session-tree-node a",
+                                  ) as HTMLElement | null
+                                )?.focus(),
+                              );
+                            }}
+                          >
+                            {ui.olderSessions(projectName)}
+                          </button>
+                        )}
+                        {(["today", "yesterday", "older"] as const).map(
+                          (section) =>
+                            visibility.sections[section].length > 0 && (
+                              <div
+                                key={section}
+                                className={`activity-section activity-${section}`}
+                              >
+                                <h4>
+                                  {section === "today"
+                                    ? ui.today
+                                    : section === "yesterday"
+                                      ? ui.yesterday
+                                      : ui.older}
+                                </h4>
+                                <ul>
+                                  {visibility.sections[section].map((node) =>
+                                    renderSessionRow(node.item, node.children),
+                                  )}
+                                </ul>
+                              </div>
+                            ),
+                        )}
+                      </>
+                    );
+                  })()}
               </section>
             );
           })}
         </div>
       ) : (
         <div className="session-groups session-groups-flat">
-          <ul>{filtered.map(renderSessionRow)}</ul>
+          <ul>
+            {buildSessionTree(filtered).map((node) =>
+              renderSessionRow(node.item, node.children),
+            )}
+          </ul>
         </div>
       )}
       {sessions.hasNextPage && (
