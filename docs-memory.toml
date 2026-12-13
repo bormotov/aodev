@@ -39,6 +39,66 @@ path = "AGENTS.md"
 default_audience = "developer"
 
 [[documents]]
+path = "api/AGENTS.md"
+default_audience = "developer"
+
+[[documents]]
+path = "py/AGENTS.md"
+default_audience = "developer"
+
+[[documents]]
+path = "py/packages/store/AGENTS.md"
+default_audience = "developer"
+
+[[documents]]
+path = "rs/AGENTS.md"
+default_audience = "developer"
+
+[[documents]]
+path = "web/AGENTS.md"
+default_audience = "developer"
+
+[[documents]]
+path = "docs/architecture.md"
+default_audience = "developer"
+
+[[documents]]
+path = "docs/configuration.md"
+default_audience = "developer"
+
+[[documents]]
+path = "docs/workspace-tools.md"
+default_audience = "developer"
+
+[[documents]]
+path = "docs/sessions.md"
+default_audience = "developer"
+
+[[documents]]
+path = "docs/server-resources.md"
+default_audience = "developer"
+
+[[documents]]
+path = "docs/memory.md"
+default_audience = "developer"
+
+[[documents]]
+path = "docs/documentation-memory.md"
+default_audience = "developer"
+
+[[documents]]
+path = "docs/web-ui.md"
+default_audience = "developer"
+
+[[documents]]
+path = "docs/testing.md"
+default_audience = "developer"
+
+[[documents]]
+path = "docs/storage-migrations.md"
+default_audience = "developer"
+
+[[documents]]
 path = "api/CONVENTIONS.md"
 default_audience = "developer"
 

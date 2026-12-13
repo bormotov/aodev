@@ -1,0 +1,72 @@
+# SQLite migrations and recovery
+
+The session and memory databases have independent version histories.
+See [storage rules](../py/packages/store/AGENTS.md) for migration requirements.
+
+## Rollback
+
+Stop the service before restoring the verified `<database>.bak-<version>` for the
+**original** schema version with matching older code. For a single step to version N
+use the backup for N−1. For example, use `<database>.bak-29` for 29 → 30.
+Restoring discards later writes in the restored database, including session, project,
+board and OpenSpec event changes. It leaves other stores and filesystem effects in place.
+
+- Session rollback leaves memory entries and save receipts in the separate memory database.
+- Confirmed workspace Skill packages remain discoverable after rolling back version 11.
+- Change plan filesystem effects survive rollback of version 19.
+- Integration API keys are write-only and encrypted using the private
+  `<database>.integration-key` file. Keep this file protected and back it up separately.
+  If it becomes unreadable, restore the matching file or clear affected credentials
+  and re-enter them through the integration API.
+
+## Memory database
+
+Memory database schema version 2 adds nullable workspace, project and user provenance.
+  Memory database schema version 3 adds durable save coverage receipts. A lifecycle pass records
+  coverage only after a successful memory mutation, for the activity it actually offered; a
+  pass with no write or one that times out records nothing. Explicit compaction commits its
+  summary entry and receipts together and reuses matching receipts on retry. To roll back,
+  stop the service and restore the verified `<memory-db>.bak-2` (or `.bak-1` when upgrading from
+  version 1) with matching older code. Restoring the backup discards writes made after the upgrade.
+
+## Session database versions 4–11
+
+| Version | Changes and upgrade behaviour |
+|---|---|
+| 4 | SQLite schema version 4 added the author column and backfills existing rows in the same upgrade transaction that converts legacy content. The backfill is an approximation: user messages identify the implicit local human, assistant messages identify the session's stored agent when one is recoverable, and a tool result identifies the tool named in the nearest preceding matching assistant call under the built-in source. History that supports no such answer keeps its data and carries a reserved `unknown` identity naming its legacy source category. When the first real owner replaces the implicit local human, the history authored by `local-human` is reassigned to that owner. |
+| 5 | Turn failure sources: SQLite schema version 5 adds nullable producer kind and id to turns. Finalization writes the source with the failed status. Existing turns and restart failures have no recorded source. |
+| 6 | Agent records: SQLite schema version 6 adds persistent agents and immutable session references. The migration seeds each recoverable agent from its earliest usable snapshot and preserves every session's own configuration, messages and turns. History with no recoverable agent uses an internal recovery reference. A legacy snapshot without a model keeps using the backend default. |
+| 7 | Skills: SQLite schema version 7 adds reusable Markdown instruction records and agent attachments. Sessions resolve current Skill values from the referenced agent. Skill edits and detachment apply to existing sessions on their next turn. |
+| 8 | Session configuration: SQLite schema version 8 removes the copied agent configuration from sessions; the durable agent record is the source of truth. The migration preserves session history, message authors and legacy list-filter IDs. |
+| 9 | Disk Skill attachments: SQLite schema version 9 adds an optional agent workspace binding and ordered named Skill attachments. Existing agents migrate with no workspace binding and no named attachments; managed Skill links, sessions and history are preserved. |
+| 10 | Qualified Skill attachments: SQLite schema version 10 persists one ordered list with managed foreign keys and scoped disk paths. Existing name selectors and managed links retain their lookup behavior and ordering. |
+| 11 | SQLite schema version 11 adds imported Skill text and provenance. |
+
+## Session database versions 12–19
+
+| Version | Changes and upgrade behaviour |
+|---|---|
+| 12 | Projects: SQLite schema version 12 adds workspace-owned project records and nullable session project references. Existing sessions keep their agent references, history, and turns and have no project. |
+| 13 | Project Skill compatibility: SQLite schema version 13 adds one optional unique legacy catalog scope alias to each project. Existing projects have no alias until a matching configured project root is linked during regular server startup. |
+| 14 | Integrations: SQLite schema version 14 adds integration settings with managed Skill references. Agent configurations preserve an ordered integration selection. Upgraded agents start with no integration selections. |
+| 15 | SQLite schema version 15 tracks the latest offered session activity. |
+| 16 | User-input continuations: SQLite schema version 16 adds durable pending and ready user-input continuations keyed by their turn. Existing sessions, messages and turns are unchanged. |
+| 17 | User-input resolution records: SQLite schema version 17 adds compact per-session resolution identity (request, turn, bound viewer, outcome) written atomically with an answer, dismissal or cancellation, plus a per-turn event sequence high-water mark for recoverable replay. Ready checkpoints from the prior version seed their resolution identity during the upgrade; resolutions whose checkpoints were consumed before upgrade have no public request history. |
+| 18 | Registered workspaces, change plans, approvals and item outcomes. |
+| 19 | Change plan storage: session schema version 19 adds lifecycle state, reviewer-scoped review queries and durable session notifications for submission, application and decline. The migration derives state from existing approval and item records. |
+
+## Session database versions 20–30
+
+| Version | Changes and upgrade behaviour |
+|---|---|
+| 20 | Chat command history: session schema version 20 adds structured system-action events with their own stable identities and ordering. Session history reads require session access and check the result's resource permissions. Deleting a session deletes its command events. |
+| 21 | Session schema version 21 adds the compaction checkpoint and its reservation. |
+| 22 | Session schema version 22 adds durable command invocations and shared session event ordering. Existing command results, message IDs, and change-plan replay IDs are retained. |
+| 23 | Session schema version 23 adds template command display metadata to the invocation linked to its user message. Authorized message history includes the original command line and display annotations when available. |
+| 24 | Session schema version 24 adds internal completion diagnostics. The session database records counts of empty text and reasoning chunks and available token counts per affected completion. Session deletion removes its diagnostics. |
+| 25 | Session schema version 25 adds project-owned Kanban boards, including for directoryless projects. New and upgraded projects start disabled. Disabling preserves columns and cards, and successful project deletion removes the board. |
+| 26 | Session schema version 26 adds the session panel's stored open flag and nullable tab, and durable `project_board_events` sharing the session event sequence. New and upgraded sessions start closed with no tab, and closing keeps the selected tab. Every successful board mutation records one project-scoped event in its transaction; rejected mutations record none. |
+| 27 | Session schema version 27 adds each project's durable OpenSpec opt-in with a disabled default for new and upgraded projects, and `project_openspec_events` on the shared session event sequence. The flag changes and the project-scoped event commit together; observed changes record one event each. |
+| 28 | Session schema version 28 adds immutable branch ancestry with fixed message and command boundaries, operation receipts and pending text dispatches. Existing sessions remain roots. Structured-input checkpoints retain queued calls and the original step budget. |
+| 29 | Session schema version 29 adds durable delegated assignments, ordered parent result envelopes, pending dispatches, and delegation metadata on agent-authored inputs. Existing sessions have no assignments and existing agents default to an empty executor list. |
+| 30 | Session schema version 30 adds completion ordering and message placement for backend failures. Existing failures keep their original turn data and use the visible input as a placement fallback. |

@@ -1,0 +1,79 @@
+# Messages and session commands
+
+## Message content and tool labels
+
+- Messages have role-specific typed content parts. Reasoning and unknown parts are retained in history
+  but stripped from inference prompts; only assistant messages carry reasoning and generation metadata.
+  The coordinated `refine-message-model` change revises the existing v1 message shape once, on the
+  stated assumption that there are no external v1 clients.
+
+- Tool calls may carry a harness-resolved `label` for display, such as the winning Skill name for
+  `load_skill`. The label is persisted with assistant messages, included in `tool.called` and
+  `model.responded`, and never changes the call arguments or reaches model input. Older unlabeled
+  `load_skill` calls are resolved from the session's current Skill context when history is read,
+  without rewriting stored rows. Regular servers advertise `tool-call-labels`.
+
+## Viewer identity
+
+- Viewer identity: `GET /v1/me` (operation id `getMe`) returns the current viewer as a participant.
+  It rides the existing bearer flow rather than the public path list, so it answers `401` with a
+  bearer challenge when authentication is enabled and returns the viewer when it is disabled. The
+  same resolution backs `createTurn`, so the viewer and the user message it submits always report
+  one implicit local human (`local-human`); that id is independent of token material, so rotating a
+  credential never changes who a request is seen as. Turn input stays strict — a client-supplied
+  `author` is rejected with `400 validation_error`, because the server owns author assignment.
+
+## Authorship
+
+- Message authors: every transcript message carries an immutable author identity — a `kind` and an
+  opaque `id` — stored with the message in both session stores. The identity is transcript metadata
+  and never becomes model input. The `authors` module in `aodev-core` owns the identities this
+  implementation uses, so a live turn, a stored message and a message backfilled from legacy history
+  describe the same producer identically; built-in tool registrations and the migration share one
+  identity constructor. A tool result takes its identity from the registry entry that was actually
+  invoked — fixed at registration from the source, instance and producer key, never from a name a
+  provider reported — while error text the native executor synthesizes carries its own reserved
+  identity.
+
+## Repetition detection
+
+- Streamed repetition detection: `[repetition_detection] min_fragment_length`
+  (default 128, range 1-4096) and `[repetition_detection] repeat_count`
+  (default 8, range 2-32) bound the exact-match detector that stops a generation
+  repeating one fragment. `AODEV_REPETITION_DETECTION_MIN_FRAGMENT_LENGTH` and
+  `AODEV_REPETITION_DETECTION_REPEAT_COUNT` override file values under normal
+  precedence, and managed changes apply at restart. Servers whose store supports
+  atomic interruption finalization advertise `stream-repetition-detection` and
+  serve the reserved `/repeat` conformance fixture: the loop commits the partial
+  message and the failed turn together, then publishes `model.interrupted`
+  before `turn.failed` with reason `repetition_detected` and the turn agent as
+  the failure source. The interrupted message keeps `finish_reason: interrupted`
+  plus the structured interruption, including its originating turn id, in
+  generation metadata; explicit `cancelTurn` still discards uncommitted partial
+  text instead.
+
+## Command templates and built-ins
+
+- Chat command templates use OpenCode-style UTF-8 Markdown under `.opencode/commands/` in the
+  session's project, workspace and managed data directory, and under `commands/` in configured
+  built-in Skill roots. The legacy singular directory also works. Names come from relative file
+  paths, including nested names such as `team/review`. Optional YAML frontmatter supplies
+  `description`; the Markdown body supplies the prompt. Templates share the disk Skill trust
+  policy and resolve live in project, workspace, global, then built-in order. The harness
+  reserves `compact`, `search`, and `help`. Templates support `$ARGUMENTS`, quoted positional
+  arguments (`$1`, `$2`, and so on), and appending arguments after a blank line when the
+  template has no placeholders. The highest position takes the remaining arguments. Shell
+  blocks and attachment markers stay text.
+- The internal chat command service accepts text and structured invocations. A doubled leading
+  slash escapes the command prefix. `help` lists effective commands and `search` uses the existing
+  memory search with session context and caller authorization. Both return harness events.
+
+## Compaction
+
+- Explicit `compact` runs without inference. It deterministically summarizes older committed
+  user and assistant text, retains the last two complete exchanges, redacts the summary, and
+  publishes only when the projected prompt is smaller. A project session writes the summary to
+  project memory and a projectless session to system memory, using normal provenance, redaction
+  and exact-text deduplication; activity already covered by a lifecycle save is skipped. The
+  compact event reports the boundary, size and memory disposition. Original messages and their
+  IDs remain in the transcript; later turns use the summary followed by the retained suffix.

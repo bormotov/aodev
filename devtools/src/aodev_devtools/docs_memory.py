@@ -4,7 +4,7 @@ The compiler is deterministic and language-neutral in its output: a JSONL file
 of documentation chunks plus a JSON manifest. Runtime code indexes the output;
 it never scans the repository.
 
-See ``docs-memory.toml`` for the build manifest and ``AGENTS.md`` for the
+See ``docs-memory.toml`` for the build manifest and ``docs/documentation-memory.md`` for the
 artifact lifecycle.
 """
 
