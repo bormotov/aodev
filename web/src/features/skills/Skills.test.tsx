@@ -130,6 +130,9 @@ it("omits reserved project_label while editing a Skill", async () => {
   renderSkills();
   await screen.findByText("Writer");
   fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(document.activeElement).toBe(
+    screen.getByRole("heading", { name: "Edit Skill" }),
+  );
   fireEvent.change(screen.getByLabelText("Description"), {
     target: { value: "Updated" },
   });
@@ -143,6 +146,60 @@ it("omits reserved project_label while editing a Skill", async () => {
       }),
     ),
   );
+});
+
+it("shows direct Skill agents and referencing integrations without indirect agents", async () => {
+  connection.capabilities = [
+    "skills",
+    "agents",
+    "skill-references",
+    "integrations",
+  ];
+  const skill = { ...row, skill_ref: "/Writer" };
+  mocks.get.mockImplementation(async (path: string) => ({
+    data:
+      path === "/skills"
+        ? { items: [skill], next_cursor: null }
+        : path === "/agents"
+          ? {
+              items: [
+                { id: "direct", name: "Direct agent", skill_refs: ["/Writer"] },
+                {
+                  id: "indirect",
+                  name: "Indirect agent",
+                  integration_ids: ["pending"],
+                },
+              ],
+              next_cursor: null,
+            }
+          : path === "/integrations"
+            ? [
+                {
+                  id: "pending",
+                  name: "Pending integration",
+                  skill_id: "s1",
+                  status: "needs_api_key",
+                },
+              ]
+            : { items: [], next_cursor: null },
+  }));
+  renderSkills();
+  await screen.findByText("Writer");
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(
+    await screen.findByRole("heading", {
+      name: "Agents directly attaching this Skill (1)",
+    }),
+  ).toBeTruthy();
+  expect(screen.getByText("Direct agent")).toBeTruthy();
+  expect(screen.queryByText("Indirect agent")).toBeNull();
+  expect(
+    await screen.findByRole("heading", {
+      name: "Integrations referencing this Skill (1)",
+    }),
+  ).toBeTruthy();
+  expect(screen.getByText("Pending integration")).toBeTruthy();
+  expect(screen.getByText("Unavailable")).toBeTruthy();
 });
 
 it("retains entered values and reports API validation problems", async () => {

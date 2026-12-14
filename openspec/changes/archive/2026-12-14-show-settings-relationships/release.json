@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "show-settings-relationships",
+  "from": "1.5.1",
+  "to": "1.6.0",
+  "level": "minor",
+  "rationale": "Adds backward-compatible read-only relationship views to existing settings without changing HTTP APIs or persisted data.",
+  "archived_at": "2026-12-14T13:46:13.446818Z"
+}

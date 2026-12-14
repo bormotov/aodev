@@ -374,6 +374,17 @@ export const text = {
     `and ${count} more ${count === 1 ? "chat" : "chats"}`,
   affectedChatsEarlier: (count: number) =>
     `Earlier: ${count} ${count === 1 ? "chat" : "chats"}`,
+  relationshipHeading: (heading: string, count: number) =>
+    `${heading} (${count.toLocaleString()})`,
+  relationshipLoadError: (heading: string) =>
+    `Could not load settings relationships for “${heading}”.`,
+  relationshipUnavailable: "Unavailable",
+  executorParents: "Agents selecting this executor",
+  backendAgents: "Agents selecting this backend",
+  integrationAgents: "Agents selecting this integration",
+  skillAgents: "Agents directly attaching this Skill",
+  skillIntegrations: "Integrations referencing this Skill",
+  projectSessions: "Project sessions",
   archiveAgent: "Archive agent",
   archiveAgentDescription: (name: string) =>
     `“${name}” will no longer be available for new conversations. Existing conversations use its current settings on their next turn.`,

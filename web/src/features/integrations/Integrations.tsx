@@ -8,11 +8,13 @@ import { ProblemNotice } from "../../components/ProblemNotice";
 import {
   Button,
   EmptyState,
+  RelationshipList,
   type Status,
   StatusDot,
 } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import { useRelationshipAgents } from "../settings/useRelationshipCollections";
 import { BackendsLayout } from "../system/BackendsLayout";
 
 type Integration = components["schemas"]["Integration"];
@@ -98,6 +100,7 @@ export function IntegrationsEditor({
         integration={selected}
         api={api}
         onSaved={reconcile}
+        connection={connection}
       />
     );
   })();
@@ -238,11 +241,19 @@ function IntegrationForm({
   integration,
   api,
   onSaved,
+  connection,
 }: {
   integration: Integration;
   api: ReturnType<typeof createApi>;
   onSaved: (updated: Integration) => void;
+  connection: ConnectionInfo;
 }) {
+  const selectingAgents = useRelationshipAgents(
+    api,
+    connection,
+    "integration",
+    integration.id,
+  );
   const [baseline, setBaseline] = useState({
     endpoint: integration.endpoint,
     skillBody: integration.skill_body ?? "",
@@ -299,6 +310,20 @@ function IntegrationForm({
   return (
     <section className="settings-section integration-settings">
       <h2>{integration.name}</h2>
+      {selectingAgents.isError ? (
+        <p role="alert">{ui.relationshipLoadError(ui.integrationAgents)}</p>
+      ) : (
+        <RelationshipList
+          heading={ui.integrationAgents}
+          rows={(selectingAgents.data ?? [])
+            .filter((agent) => agent.integration_ids?.includes(integration.id))
+            .map((agent) => ({
+              id: agent.id,
+              label: agent.name,
+              status: agent.archived ? ("archived" as const) : undefined,
+            }))}
+        />
+      )}
       <p className="session-meta">{statusText(integration.status)}</p>
       {error && <p role="alert">{error}</p>}
       {problem && <ProblemNotice problem={problem} />}

@@ -15,11 +15,13 @@ import {
   Button,
   EmptyState,
   KeyValueList,
+  RelationshipList,
   StatusDot,
 } from "../../components/ui";
 import { text as ui } from "../../strings";
 import { useBackendModelCatalog } from "../backends/useBackendModelCatalog";
 import type { ConnectionInfo } from "../connection/Connection";
+import { useRelationshipAgents } from "../settings/useRelationshipCollections";
 import {
   type DiskSkill,
   type Skill,
@@ -1068,6 +1070,23 @@ function AgentForm({
     enabled: !!agent,
     queryFn: ({ signal }) => fetchAffectedChats(api, agent?.id ?? "", signal),
   });
+  const parentAgents = useRelationshipAgents(
+    api,
+    connection,
+    "executor",
+    agent?.id,
+  );
+  const parentRows = (parentAgents.data ?? [])
+    .filter((candidate) =>
+      candidate.delegation?.executors?.some(
+        (executor) => executor.id === agent?.id,
+      ),
+    )
+    .map((candidate) => ({
+      id: candidate.id,
+      label: candidate.name,
+      status: candidate.archived ? ("archived" as const) : undefined,
+    }));
   const skillsChanged =
     skillSelection.length !== originalSkills.length ||
     skillSelection.some((id, index) => id !== originalSkills[index]);
@@ -1831,43 +1850,53 @@ function AgentForm({
           </fieldset>
         )}
         {agent && (
-          <section className="affected-chats" aria-live="polite">
-            <h3>{ui.affectedChats}</h3>
-            <p>{ui.affectedChatsNextTurn}</p>
-            {affectedChats.isPending && <p>{ui.loadingAffectedChats}</p>}
-            {affectedChats.isError && (
-              <p role="alert">
-                {ui.affectedChatsUnavailable}{" "}
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => void affectedChats.refetch()}
-                  disabled={affectedChats.isFetching}
-                >
-                  {affectedChats.isFetching ? ui.refreshing : ui.retry}
-                </Button>
-              </p>
+          <>
+            {parentAgents.isError ? (
+              <p role="alert">{ui.relationshipLoadError(ui.executorParents)}</p>
+            ) : (
+              <RelationshipList
+                heading={ui.executorParents}
+                rows={parentRows}
+              />
             )}
-            {affectedChats.isSuccess && (
-              <>
-                {affectedChats.data.recentTitles.length > 0 && (
-                  <ul>
-                    {affectedChats.data.recentTitles.map(({ id, title }) => (
-                      <li key={id}>{title || ui.untitled}</li>
-                    ))}
-                  </ul>
-                )}
-                {affectedChats.data.recentCount > 5 && (
-                  <p>
-                    {ui.affectedChatsMore(affectedChats.data.recentCount - 5)}
-                  </p>
-                )}
-                <p>
-                  {ui.affectedChatsEarlier(affectedChats.data.earlierCount)}
+            <section className="affected-chats" aria-live="polite">
+              <h3>{ui.affectedChats}</h3>
+              <p>{ui.affectedChatsNextTurn}</p>
+              {affectedChats.isPending && <p>{ui.loadingAffectedChats}</p>}
+              {affectedChats.isError && (
+                <p role="alert">
+                  {ui.affectedChatsUnavailable}{" "}
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => void affectedChats.refetch()}
+                    disabled={affectedChats.isFetching}
+                  >
+                    {affectedChats.isFetching ? ui.refreshing : ui.retry}
+                  </Button>
                 </p>
-              </>
-            )}
-          </section>
+              )}
+              {affectedChats.isSuccess && (
+                <>
+                  {affectedChats.data.recentTitles.length > 0 && (
+                    <ul>
+                      {affectedChats.data.recentTitles.map(({ id, title }) => (
+                        <li key={id}>{title || ui.untitled}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {affectedChats.data.recentCount > 5 && (
+                    <p>
+                      {ui.affectedChatsMore(affectedChats.data.recentCount - 5)}
+                    </p>
+                  )}
+                  <p>
+                    {ui.affectedChatsEarlier(affectedChats.data.earlierCount)}
+                  </p>
+                </>
+              )}
+            </section>
+          </>
         )}
         <Button
           type="submit"

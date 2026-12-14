@@ -513,6 +513,31 @@ a {
 .status-dot-unknown .status-dot-mark {
   background: var(--muted);
 }
+.relationship-list {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.relationship-list h3 {
+  margin: 0;
+  font-size: 0.875rem;
+}
+.relationship-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.relationship-list li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.relationship-list .status-dot {
+  align-self: start;
+  margin-top: 0.45em;
+}
 .badge {
   display: inline-block;
   padding: 0.1rem 0.45rem;

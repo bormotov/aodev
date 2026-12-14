@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   Badge,
@@ -8,10 +14,60 @@ import {
   EmptyState,
   IconButton,
   KeyValueList,
+  RelationshipList,
   StatusDot,
 } from "./ui";
 
 afterEach(cleanup);
+
+it("omits empty relationship groups", () => {
+  const { container } = render(<RelationshipList heading="Agents" rows={[]} />);
+  expect(container.childElementCount).toBe(0);
+});
+
+it("shows all relationship rows and labels only gray status dots", () => {
+  const rows = [
+    { id: "a", label: "Alpha" },
+    { id: "b", label: "Bravo", status: "archived" },
+    { id: "c", label: "Charlie" },
+    { id: "d", label: "Delta", status: "unavailable" },
+    { id: "e", label: "Echo" },
+    { id: "f", label: "Foxtrot" },
+    { id: "g", label: "Golf" },
+  ] as const;
+  const { container } = render(
+    <RelationshipList heading="Related resources" rows={rows} />,
+  );
+  const group = screen.getByRole("region", { name: "Related resources (7)" });
+  const items = within(group).getAllByRole("listitem");
+  expect(items).toHaveLength(7);
+  rows.forEach(({ label }, index) => {
+    expect(within(items[index]).getByText(label)).toBeTruthy();
+    expect(items[index].hidden).toBe(false);
+  });
+  expect(container.querySelectorAll(".status-dot")).toHaveLength(2);
+  expect(
+    items[1]
+      .querySelector(".status-dot-unknown .status-dot-mark")
+      ?.getAttribute("aria-hidden"),
+  ).toBe("true");
+  expect(
+    items[3]
+      .querySelector(".status-dot-unknown .status-dot-mark")
+      ?.getAttribute("aria-hidden"),
+  ).toBe("true");
+  expect(
+    within(items[1]).getByText("Archived").closest("[aria-hidden=true]"),
+  ).toBeNull();
+  expect(
+    within(items[3]).getByText("Unavailable").closest("[aria-hidden=true]"),
+  ).toBeNull();
+  expect(
+    container.querySelector(
+      "a, button, details, input, select, textarea, [tabindex]",
+    ),
+  ).toBeNull();
+});
 
 it("renders buttons with safe defaults and variants", () => {
   const onClick = vi.fn();

@@ -166,6 +166,7 @@ export function Projects({
         <ProjectForm
           api={api}
           baseUrl={connection.baseUrl}
+          connection={connection}
           workspaceId={workspaceId}
           project={editor.project}
           boardSupported={boardSupported}

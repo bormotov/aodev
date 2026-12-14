@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, createApi } from "../../api/client";
 import type { components } from "../../api/schema";
-import { Button, Card } from "../../components/ui";
+import { Button, Card, RelationshipList } from "../../components/ui";
 import { text as ui } from "../../strings";
 import { useBackendModelCatalog } from "../backends/useBackendModelCatalog";
 import type { ConnectionInfo } from "../connection/Connection";
+import { useRelationshipAgents } from "../settings/useRelationshipCollections";
 import { checkBackend } from "./checkBackend";
 
 type Backend = components["schemas"]["Backend"];
@@ -39,6 +40,12 @@ export function BackendDetail({
     api,
     connection,
     backend ?? undefined,
+  );
+  const selectingAgents = useRelationshipAgents(
+    api,
+    connection,
+    "backend",
+    backendId,
   );
 
   const load = useCallback(async () => {
@@ -118,6 +125,20 @@ export function BackendDetail({
             {result.ok ? ui.checkOk : ui.checkFailed}: {result.detail}
           </span>
         </div>
+      )}
+      {selectingAgents.isError ? (
+        <p role="alert">{ui.relationshipLoadError(ui.backendAgents)}</p>
+      ) : (
+        <RelationshipList
+          heading={ui.backendAgents}
+          rows={(selectingAgents.data ?? [])
+            .filter((agent) => agent.backend_id === backendId)
+            .map((agent) => ({
+              id: agent.id,
+              label: agent.name,
+              status: agent.archived ? ("archived" as const) : undefined,
+            }))}
+        />
       )}
       {error && <p role="alert">{error}</p>}
       {supported && (

@@ -32,6 +32,9 @@
   `StatusDot`, `Badge`, `KeyValueList`, `EmptyState`). Menus, popovers, tooltips and confirmation
   dialogs live in `web/src/components/overlays.tsx`. Style shared controls with the CSS custom
   properties in `web/src/style.css` and keep UI copy in `web/src/strings.ts`.
+- When adding, changing or removing a configurable relationship or direct membership,
+  follow the [settings relationship guidelines](../docs/ui-guidelines.md#settings-relationships)
+  and update both sides in the [settings relationship map](../docs/web-ui.md#settings-relationship-map).
 
 ## Review
 

@@ -174,6 +174,55 @@ it("patches only the changed name or the cleared directory", async () => {
   expect(patches).toEqual([{ name: "Research Lab" }, { directory: null }]);
 });
 
+it("shows all project sessions and only Skills scoped to the selected project", async () => {
+  const capabilities = ["projects", "sessions", "project-skill-catalog"];
+  setup(async (request) => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/sessions"))
+      return Response.json({
+        items: [
+          { id: "old", title: "Older session", project_id: "p1" },
+          { id: "untitled", title: "", project_id: "p1" },
+        ],
+        next_cursor: null,
+      });
+    if (url.pathname.endsWith("/skill-catalog"))
+      return Response.json({
+        items: [
+          {
+            id: "right",
+            name: "Project guide",
+            origin: "project",
+            scope_id: "p1",
+          },
+          {
+            id: "other",
+            name: "Other project",
+            origin: "project",
+            scope_id: "p2",
+          },
+          {
+            id: "workspace",
+            name: "Workspace guide",
+            origin: "workspace",
+            scope_id: "workspace-a",
+          },
+        ],
+        next_cursor: null,
+      });
+    return Response.json({ items: [research], next_cursor: null });
+  }, capabilities);
+  await screen.findByText("Research");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Edit project “Research”" }),
+  );
+  expect(await screen.findByText("Older session")).toBeVisible();
+  expect(screen.getByText("Untitled")).toBeVisible();
+  expect(screen.getByText("Project guide")).toBeVisible();
+  expect(screen.queryByText("Other project")).toBeNull();
+  expect(screen.queryByText("Workspace guide")).toBeNull();
+});
+
 it("retains entered values for an invalid directory and a duplicate name", async () => {
   const requests: unknown[] = [];
   setup(async (request) => {

@@ -45,3 +45,16 @@
   Projects at `#/projects` for paginated listing, creation, editing and confirmed deletion.
   Project directories are optional and workspace-relative. Direct navigation without support shows
   an unavailable state inside the shell and makes no project requests.
+
+## Settings relationship map
+
+| Relationship | Where it is set or assigned | Where it appears in reverse |
+| --- | --- | --- |
+| Agent selects an executor | Agent settings, Delegation | Executor's agent settings, Agents selecting this executor |
+| Agent selects a backend | Agent settings, Backend | System → Backends, Agents selecting this backend |
+| Agent selects an integration | Agent settings, Integrations | System → Integrations, Agents selecting this integration |
+| Agent directly attaches a managed Skill | Agent settings, Skills | Managed Skill settings, Agents directly attaching this Skill |
+| Integration references a managed Skill | System → Integrations, saved Markdown instructions | Managed Skill settings, Integrations referencing this Skill |
+| Session belongs to a project | New chat, Project selection or the project’s new-chat action | Project settings, Project sessions |
+| Disk Skill belongs to a project | Skill file in a stored project's configured directory | Project settings, Project Skills |
+| Session uses an agent | New chat, Agent selection | Agent settings, Chats affected by these settings. The summary uses a 24-hour cutoff, shows up to five recent titles, and counts the remaining chats. |

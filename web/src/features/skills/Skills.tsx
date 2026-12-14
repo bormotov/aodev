@@ -1,14 +1,18 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
 import { MarkdownText } from "../../components/MarkdownText";
 import { ConfirmDialog, ReviewDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
-import { Button, EmptyState } from "../../components/ui";
+import { Button, EmptyState, RelationshipList } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import {
+  useRelationshipAgents,
+  useRelationshipIntegrations,
+} from "../settings/useRelationshipCollections";
 import type { Skill } from "./useSkills";
 import { useDiskSkills, useProjectSkillCatalog, useSkills } from "./useSkills";
 
@@ -39,9 +43,22 @@ export function Skills({
     builtInSupported,
   );
   const projectCatalogue = useProjectSkillCatalog(api, connection);
+  const skillRefsSupported =
+    connection.capabilities.includes("skill-references");
   const installSupported =
     connection.capabilities.includes("skill-installation");
   const [editing, setEditing] = useState<Skill | null>(null);
+  const skillAgents = useRelationshipAgents(
+    api,
+    connection,
+    "skill",
+    editing?.id,
+  );
+  const skillIntegrations = useRelationshipIntegrations(
+    api,
+    connection,
+    editing?.id,
+  );
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<Skill | null>(null);
   const [problem, setProblem] = useState<Problem>();
@@ -422,6 +439,11 @@ export function Skills({
           key={editing?.id ?? "new"}
           skill={editing}
           api={api}
+          relationshipAgents={skillAgents.data ?? []}
+          relationshipAgentsError={skillAgents.isError}
+          skillRefsSupported={skillRefsSupported}
+          relationshipIntegrations={skillIntegrations.data ?? []}
+          relationshipIntegrationsError={skillIntegrations.isError}
           onCancel={() => {
             setCreating(false);
             setEditing(null);
@@ -721,18 +743,34 @@ function SkillForm({
   onCancel,
   onSaved,
   onProblem,
+  relationshipAgents,
+  relationshipAgentsError,
+  skillRefsSupported,
+  relationshipIntegrations,
+  relationshipIntegrationsError,
 }: {
   skill: Skill | null;
   api: ReturnType<typeof createApi>;
   onCancel: () => void;
   onSaved: (skill: Skill) => void;
   onProblem: (problem: Problem) => void;
+  relationshipAgents: readonly components["schemas"]["Agent"][];
+  relationshipAgentsError: boolean;
+  skillRefsSupported: boolean;
+  relationshipIntegrations: readonly components["schemas"]["Integration"][];
+  relationshipIntegrationsError: boolean;
 }) {
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const [name, setName] = useState(skill?.name ?? "");
   const [description, setDescription] = useState(skill?.description ?? "");
   const [body, setBody] = useState(skill?.body ?? "");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => {
+    const heading = headingRef.current;
+    heading?.focus();
+    heading?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }, []);
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setError("");
@@ -768,7 +806,49 @@ function SkillForm({
   }
   return (
     <section className="skill-form">
-      <h2>{skill ? ui.editSkill : ui.createSkill}</h2>
+      <h2 ref={headingRef} tabIndex={-1}>
+        {skill ? ui.editSkill : ui.createSkill}
+      </h2>
+      {skill && (
+        <>
+          {relationshipAgentsError ? (
+            <p role="alert">{ui.relationshipLoadError(ui.skillAgents)}</p>
+          ) : (
+            <RelationshipList
+              heading={ui.skillAgents}
+              rows={relationshipAgents
+                .filter((agent) =>
+                  skillRefsSupported
+                    ? agent.skill_refs?.includes(skill.skill_ref ?? "")
+                    : agent.skill_ids?.includes(skill.id),
+                )
+                .map((agent) => ({
+                  id: agent.id,
+                  label: agent.name,
+                  status: agent.archived ? ("archived" as const) : undefined,
+                }))}
+            />
+          )}
+          {relationshipIntegrationsError ? (
+            <p role="alert">{ui.relationshipLoadError(ui.skillIntegrations)}</p>
+          ) : (
+            <RelationshipList
+              heading={ui.skillIntegrations}
+              rows={relationshipIntegrations
+                .filter((integration) => integration.skill_id === skill.id)
+                .map((integration) => ({
+                  id: integration.id,
+                  label: integration.name,
+                  status:
+                    integration.status === "credential_unavailable" ||
+                    integration.status === "needs_api_key"
+                      ? ("unavailable" as const)
+                      : undefined,
+                }))}
+            />
+          )}
+        </>
+      )}
       {error && <p role="alert">{error}</p>}
       <form onSubmit={(event) => void submit(event)}>
         <label>

@@ -124,6 +124,47 @@ it("selects qualified global and project namesakes across catalog pages", async 
   connection.active_workspace_id = null;
 });
 
+it("shows saved executor parents including archived parents and explicit self selection", async () => {
+  connection.capabilities = ["agents", "subagent-delegation"];
+  const parent = agentFixture({
+    id: "parent",
+    name: "Archived parent",
+    archived: true,
+    delegation: { executors: [{ id: "target", description: "Target" }] },
+  });
+  const target = agentFixture({
+    id: "target",
+    name: "Target",
+    delegation: { executors: [{ id: "target", description: "Self" }] },
+  });
+  const removed = agentFixture({ id: "removed", name: "Removed selection" });
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve({
+      data:
+        path === "/backends"
+          ? { backends: [{ id: "stub" }] }
+          : { items: [parent, target, removed], next_cursor: null },
+    }),
+  );
+  renderAgents();
+  await selectAgent("Target");
+  expect(
+    await screen.findByRole("heading", {
+      name: "Agents selecting this executor (2)",
+    }),
+  ).toBeTruthy();
+  const list = screen.getByRole("heading", {
+    name: "Agents selecting this executor (2)",
+  }).parentElement;
+  expect(within(list as HTMLElement).getByText("Archived parent")).toBeTruthy();
+  expect(within(list as HTMLElement).getByText("Target")).toBeTruthy();
+  expect(
+    within(list as HTMLElement).queryByText("Removed selection"),
+  ).toBeNull();
+  expect(within(list as HTMLElement).getByText("Archived")).toBeTruthy();
+  connection.capabilities = ["agents"];
+});
+
 it("offers built-in references to workspace agents beside managed namesakes", async () => {
   connection.capabilities = [
     "agents",
@@ -1896,13 +1937,15 @@ it("loads multiple pages and shows active and archived records", async () => {
   expect(await screen.findByText("First")).toBeTruthy();
   const activeAgent = screen.getByRole("link", { name: /First/ });
   expect(activeAgent.getAttribute("href")).toBe("#/agents/a");
-  expect(activeAgent.querySelector(".backend-list-main")?.firstElementChild)
-    .toBe(activeAgent.querySelector(".status-dot-ok"));
+  expect(
+    activeAgent.querySelector(".backend-list-main")?.firstElementChild,
+  ).toBe(activeAgent.querySelector(".status-dot-ok"));
   fireEvent.click(screen.getByRole("button", { name: "Load more" }));
   expect(await screen.findByText("Second")).toBeTruthy();
   const archivedAgent = screen.getByRole("link", { name: /Second/ });
-  expect(archivedAgent.querySelector(".backend-list-main")?.firstElementChild)
-    .toBe(archivedAgent.querySelector(".status-dot-unknown"));
+  expect(
+    archivedAgent.querySelector(".backend-list-main")?.firstElementChild,
+  ).toBe(archivedAgent.querySelector(".status-dot-unknown"));
   expect(document.querySelector(".agent-list-status")).toBeNull();
   await selectAgent("Second");
   expect(

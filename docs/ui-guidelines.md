@@ -23,6 +23,19 @@ Give each datum a home. Show primary information where users act on it. Use quie
 
 Use backend IDs as labels where the API supplies those IDs. Leave participant names out when the API only supplies a configuration reference, and use a generic composer placeholder such as “Message”. Use “Session default” on the composer backend chip if the session backend is unavailable.
 
+## Settings relationships
+
+Show configurable relationships and direct membership from both sides. Keep the control where the
+relationship is set or assigned. In the saved resource's settings, show the objects that directly
+reference it or belong to it. Use saved data and the server's capability and visibility rules.
+
+Give each nonempty group a descriptive heading with the full count and show all related names in a
+read-only list. Give archived or explicitly unavailable entries a gray dot with an accessible
+status label. Keep load failures local to the affected group so settings remain usable.
+
+Update the [settings relationship map](web-ui.md#settings-relationship-map) when adding, changing
+or removing a relationship. Record where it is set or assigned and where the reverse view appears.
+
 ## Typography, spacing and color
 
 - Use the system font stack and shared type tokens. Interface text is 14px, message prose 15px, secondary text 13px and page titles 16px semibold at the default browser text size. Use monospace for code and identifiers. Apply the shared line heights.

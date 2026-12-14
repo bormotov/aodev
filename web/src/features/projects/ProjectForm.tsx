@@ -3,14 +3,20 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 import { ProblemNotice } from "../../components/ProblemNotice";
-import { Button } from "../../components/ui";
+import { Button, RelationshipList } from "../../components/ui";
 import { text as ui } from "../../strings";
+import type { ConnectionInfo } from "../connection/Connection";
 import { useOpenSpecState } from "../openspec/queries";
+import {
+  useRelationshipProjectSessions,
+  useRelationshipProjectSkills,
+} from "../settings/useRelationshipCollections";
 import type { Project } from "./useProjects";
 
 export function ProjectForm({
   api,
   baseUrl,
+  connection,
   workspaceId,
   project,
   boardSupported,
@@ -20,6 +26,7 @@ export function ProjectForm({
 }: {
   api: ReturnType<typeof createApi>;
   baseUrl: string;
+  connection: ConnectionInfo;
   workspaceId: string;
   project: Project | null;
   boardSupported: boolean;
@@ -27,6 +34,8 @@ export function ProjectForm({
   onCancel: () => void;
   onSaved: (project: Project) => Promise<void>;
 }) {
+  const sessions = useRelationshipProjectSessions(api, connection, project?.id);
+  const skills = useRelationshipProjectSkills(api, connection, project?.id);
   const [name, setName] = useState(project?.name ?? "");
   const [directory, setDirectory] = useState(project?.directory ?? "");
   const [boardEnabled, setBoardEnabled] = useState(
@@ -93,6 +102,34 @@ export function ProjectForm({
   return (
     <section className="project-form">
       <h2>{project ? ui.editProject : ui.createProject}</h2>
+      {project && (
+        <>
+          {sessions.isError ? (
+            <p role="alert">{ui.relationshipLoadError(ui.projectSessions)}</p>
+          ) : (
+            <RelationshipList
+              heading={ui.projectSessions}
+              rows={(sessions.data ?? []).map((session) => ({
+                id: session.id,
+                label: session.title || ui.untitled,
+              }))}
+            />
+          )}
+          {skills.isError ? (
+            <p role="alert">{ui.relationshipLoadError(ui.projectSkills)}</p>
+          ) : (
+            <RelationshipList
+              heading={ui.projectSkills}
+              rows={(skills.data ?? [])
+                .filter(
+                  (skill) =>
+                    skill.origin === "project" && skill.scope_id === project.id,
+                )
+                .map((skill) => ({ id: skill.id, label: skill.name }))}
+            />
+          )}
+        </>
+      )}
       {save.isError && (
         <ProblemNotice
           problem={

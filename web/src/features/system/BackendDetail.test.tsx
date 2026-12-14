@@ -72,6 +72,43 @@ it("loads and refreshes a supported catalog while keeping readiness separate", a
   });
 });
 
+it("lists saved agents selecting a backend, including agents on its default model", async () => {
+  connection.capabilities = ["backends", "agents"];
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve({
+      data:
+        path === "/agents"
+          ? {
+              items: [
+                {
+                  id: "a",
+                  name: "Explicit model",
+                  backend_id: "ollama",
+                  model: "m1",
+                },
+                {
+                  id: "b",
+                  name: "Default model",
+                  backend_id: "ollama",
+                  model: null,
+                },
+              ],
+              next_cursor: null,
+            }
+          : { id: "ollama", kind: "ollama", model: "default" },
+    }),
+  );
+  renderDetail();
+  expect(
+    await screen.findByRole("heading", {
+      name: "Agents selecting this backend (2)",
+    }),
+  ).toBeTruthy();
+  expect(screen.getByText("Explicit model")).toBeTruthy();
+  expect(screen.getByText("Default model")).toBeTruthy();
+  connection.capabilities = ["backends", "backend-model-catalog"];
+});
+
 it("retains the last catalog after a failed refresh", async () => {
   let reads = 0;
   mocks.get.mockImplementation((path: string) => {

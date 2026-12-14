@@ -125,12 +125,65 @@ it("prompts for a selection and lists integrations with text status", async () =
   expect(exa.getAttribute("href")).toBe("#/system/integrations/exa");
   expect(exa.textContent).toContain("Ready");
   expect(exa.querySelector(".status-dot-ok")).toBeTruthy();
-  expect(
-    exa.querySelector(".backend-list-main")?.firstElementChild,
-  ).toBe(exa.querySelector(".status-dot-ok"));
+  expect(exa.querySelector(".backend-list-main")?.firstElementChild).toBe(
+    exa.querySelector(".status-dot-ok"),
+  );
   const tavilyLink = screen.getByRole("link", { name: /Tavily/ });
   expect(tavilyLink.textContent).toContain("API key is required");
   expect(tavilyLink.getAttribute("aria-current")).toBeNull();
+});
+
+it("shows saved agents for the selected integration and clears stale rows", async () => {
+  connection.capabilities = ["agents", "integrations"];
+  mocks.get.mockImplementation(async (path: string) => ({
+    data:
+      path === "/integrations"
+        ? [entry, tavily]
+        : {
+            items: [
+              {
+                id: "agent-exa",
+                name: "Exa agent",
+                integration_ids: ["exa"],
+              },
+              {
+                id: "agent-tavily",
+                name: "Tavily agent",
+                integration_ids: ["tavily"],
+              },
+            ],
+            next_cursor: null,
+          },
+  }));
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  function Harness() {
+    const [selection, setSelection] = useState("exa");
+    return (
+      <IntegrationsEditor
+        connection={connection}
+        onUnauthorized={() => {}}
+        selectedId={selection}
+        onSelect={setSelection}
+      />
+    );
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <Harness />
+    </QueryClientProvider>,
+  );
+  expect(
+    await screen.findByRole("heading", {
+      name: "Agents selecting this integration (1)",
+    }),
+  ).toBeTruthy();
+  expect(screen.getByText("Exa agent")).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: /Tavily/ }));
+  expect(await screen.findByText("Tavily agent")).toBeTruthy();
+  expect(screen.queryByText("Exa agent")).toBeNull();
+  connection.capabilities = ["integrations", "skills"];
 });
 
 it("selects, marks the active row, filters and switches without keeping a draft", async () => {

@@ -1,4 +1,5 @@
-import type { ComponentPropsWithRef, ReactNode } from "react";
+import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
+import { text as ui } from "../strings";
 
 /**
  * Shared visual primitives for the WebUI shell.
@@ -73,6 +74,46 @@ export function StatusDot({
       <span className="status-dot-mark" aria-hidden="true" />
       <span className="sr-only">{label}</span>
     </span>
+  );
+}
+
+export type RelationshipRow = {
+  id: string;
+  label: string;
+  status?: "archived" | "unavailable";
+};
+
+export function RelationshipList({
+  heading,
+  rows,
+}: {
+  heading: string;
+  rows: readonly RelationshipRow[];
+}) {
+  const headingId = useId();
+  if (!rows.length) return null;
+  return (
+    <section className="relationship-list" aria-labelledby={headingId}>
+      <h3 id={headingId}>{ui.relationshipHeading(heading, rows.length)}</h3>
+      {/* biome-ignore lint/a11y/noRedundantRoles lint/a11y/useSemanticElements: Keep list semantics in Safari when CSS hides the markers. */}
+      <ul role="list">
+        {rows.map(({ id, label, status }) => (
+          <li key={id}>
+            {status && (
+              <StatusDot
+                status="unknown"
+                label={
+                  status === "archived"
+                    ? ui.archived
+                    : ui.relationshipUnavailable
+                }
+              />
+            )}
+            <span>{label}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
