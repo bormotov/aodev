@@ -1,6 +1,5 @@
 """Live Skill metadata for the active workspace and its stored projects."""
 
-from hashlib import sha256
 from pathlib import Path
 
 from aodev_core.domain import Project, Skill
@@ -9,6 +8,7 @@ from aodev_core.skill_refs import SkillRef, built_in_skill_path, managed_skill_p
 from aodev_server.api.models.skill_catalog_page import SkillCatalogEntry, SkillCatalogPage
 from aodev_server.projects import resolve_project_directory
 from aodev_server.skill_discovery import DiskSkillMetadata, discover_skill_sources
+from aodev_server.skill_ids import stable_skill_id
 
 
 def discover_catalog_skills(
@@ -25,7 +25,7 @@ def discover_catalog_skills(
         result = discover_skill_sources(root, origin="built-in")
         entries.extend(
             SkillCatalogEntry(
-                id=item.id,
+                id=stable_skill_id("catalog", "built-in", None, None, item.id),
                 name=item.name,
                 description=item.description,
                 origin="built-in",
@@ -59,9 +59,7 @@ def _disk_entry(
     item: DiskSkillMetadata, workspace_id: str, project: Project | None = None
 ) -> SkillCatalogEntry:
     project_id = project.id if project is not None else None
-    skill_id = item.id
-    if project_id is not None:
-        skill_id = "disk-" + sha256(f"{item.id}:{project_id}".encode()).hexdigest()[:24]
+    skill_id = stable_skill_id("catalog", item.origin, workspace_id, project_id, item.id)
     return SkillCatalogEntry(
         id=skill_id,
         name=item.name,
@@ -97,9 +95,7 @@ def catalog_page(
     ]
     # This bounded opaque key keeps pages stable even when IDs overlap between layers.
     keyed = {
-        sha256(
-            f"{entry.origin.value}:{entry.scope_id or ''}:{entry.id}".encode()
-        ).hexdigest(): entry
+        stable_skill_id("cursor", entry.origin.value, entry.scope_id, entry.id): entry
         for entry in entries
     }
     keys = sorted(key for key in keyed if cursor is None or key > cursor)

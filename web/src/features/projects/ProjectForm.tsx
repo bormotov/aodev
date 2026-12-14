@@ -32,7 +32,7 @@ export function ProjectForm({
   boardSupported: boolean;
   openspecSupported: boolean;
   onCancel: () => void;
-  onSaved: (project: Project) => Promise<void>;
+  onSaved: (project: Project, sourceAddress: string) => Promise<void>;
 }) {
   const sessions = useRelationshipProjectSessions(api, connection, project?.id);
   const skills = useRelationshipProjectSkills(api, connection, project?.id);
@@ -52,6 +52,7 @@ export function ProjectForm({
     openspecSupported && project?.openspec_enabled === true,
   );
   const nameInput = useRef<HTMLInputElement>(null);
+  const submittedAddress = useRef(window.location.hash);
   useEffect(() => nameInput.current?.focus(), []);
   const submittedName = name.trim();
   const submittedDirectory = directory.trim() ? directory : null;
@@ -97,7 +98,8 @@ export function ProjectForm({
         throw new ApiError(result.response.status, result.error);
       return result.data;
     },
-    onSuccess: onSaved,
+    onSuccess: (savedProject) =>
+      onSaved(savedProject, submittedAddress.current),
   });
   return (
     <section className="project-form">
@@ -141,7 +143,10 @@ export function ProjectForm({
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (submittedName && changed && !save.isPending) save.mutate();
+          if (submittedName && changed && !save.isPending) {
+            submittedAddress.current = window.location.hash;
+            save.mutate();
+          }
         }}
       >
         <label>

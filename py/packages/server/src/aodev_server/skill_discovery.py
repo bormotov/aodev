@@ -15,6 +15,7 @@ from aodev_core.skill_context import SkillCandidate, resolve_attached_skills
 from aodev_core.skill_refs import SkillRef, built_in_skill_path
 from loguru import logger
 
+from aodev_server.skill_ids import stable_skill_id
 from aodev_server.skill_markdown import split_skill_markdown
 
 SKILL_DIRECTORIES_TRUSTED = True
@@ -299,13 +300,15 @@ def discover_skill_sources(
                     continue
                 relative = path.relative_to(source_root)
                 fallback = relative.stem if relative.name != "SKILL.md" else relative.parent.name
-                if workspace_id is not None or project_id is not None:
-                    identity = ":".join(
-                        (origin, workspace_id or "", project_id or "", source, relative.as_posix())
-                    )
-                else:
-                    identity = f"{origin}\0{canonical}\0{source}\0{relative.as_posix()}"
-                skill_id = "disk-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+                skill_id = stable_skill_id(
+                    "discovered",
+                    origin,
+                    workspace_id,
+                    project_id,
+                    str(canonical),
+                    source,
+                    relative.as_posix(),
+                )
                 skill, read_error = _parse(resolved, fallback, skill_id)
                 read_errors = read_errors or read_error
                 if skill is None:
@@ -476,7 +479,13 @@ def build_disk_skill_catalog(
                 if scoped_workspace is not None:
                     item = replace(
                         item,
-                        id=f"{item.id}-{scoped_project}" if scoped_project else item.id,
+                        id=stable_skill_id(
+                            "catalog",
+                            item.origin,
+                            scoped_workspace,
+                            scoped_project,
+                            item.id,
+                        ),
                         scope_id=scoped_project or scoped_workspace,
                         skill_ref=str(
                             SkillRef(item.name.strip(), scoped_workspace, scoped_project)
@@ -491,7 +500,9 @@ def build_disk_skill_catalog(
                     entries.append(
                         replace(
                             item,
-                            id=f"{item.id}-{alias}",
+                            id=stable_skill_id(
+                                "catalog", item.origin, scoped_workspace, alias, item.id
+                            ),
                             scope_id=alias,
                             skill_ref=str(SkillRef(item.name.strip(), scoped_workspace, alias)),
                         )
@@ -512,18 +523,28 @@ def publish_workspace_catalog_entry(
     canonical = workspace_root.resolve(strict=True)
     source_root = canonical / source
     relative = (package_path / "SKILL.md").relative_to(source_root).as_posix()
-    identity = f"workspace\0{canonical}\0{source}\0{relative}"
-    skill_id = "disk-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+    source_id = stable_skill_id(
+        "discovered", "workspace", None, None, str(canonical), source, relative
+    )
+    skill_id = stable_skill_id("catalog", "workspace", workspace_id, None, source_id)
     discovered = discover_skill_sources(canonical, origin="workspace").catalog
-    installed = next((item for item in discovered if item.id == skill_id), None)
+    installed = next((item for item in discovered if item.id == source_id), None)
     if installed is None:
         raise ValueError("the committed workspace Skill was not discoverable")
     installed = replace(
         installed,
+        id=skill_id,
         scope_id=workspace_id,
         skill_ref=str(SkillRef(installed.name.strip(), workspace_id)),
     )
-    preserved = tuple(item for item in snapshot if item.id not in {replaced_id, skill_id})
+    replaced_catalog_id = (
+        stable_skill_id("catalog", "workspace", workspace_id, None, replaced_id)
+        if replaced_id is not None
+        else None
+    )
+    preserved = tuple(
+        item for item in snapshot if item.id not in {replaced_id, replaced_catalog_id, skill_id}
+    )
     return tuple(sorted((*preserved, installed), key=lambda item: item.id))
 
 

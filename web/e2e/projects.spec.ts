@@ -136,7 +136,7 @@ test("manages a project, starts a project chat, and groups the sidebar", async (
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sessions" })).toBeVisible();
-  await page.getByRole("button", { name: "Sessions" }).click();
+  await page.getByRole("button", { name: "Sessions", exact: true }).click();
   const projectsLink = page.getByRole("link", { name: "Projects" });
   await expect(projectsLink).toBeVisible();
   await projectsLink.click();
@@ -151,10 +151,42 @@ test("manages a project, starts a project chat, and groups the sidebar", async (
     .fill("notes");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(
-    page.locator(".project-row strong", { hasText: "Research" }),
+    page.getByRole("link", { name: /Research notes/ }),
   ).toBeVisible();
+  await expect(page).toHaveURL(/#\/projects\/project-1$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/projects$/);
+  await expect(
+    page.getByText("Select a project from the list to see its settings."),
+  ).toBeVisible();
+  await page.goForward();
+  await expect(page).toHaveURL(/#\/projects\/project-1$/);
+  await expect(page.getByLabel("Project name")).toHaveValue("Research");
+  await page.reload();
+  await expect(page.getByLabel("Project name")).toHaveValue("Research");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.evaluate(() =>
+    localStorage.setItem("aodev.skillListWidth", "200"),
+  );
+  const projectSeparator = page.getByRole("separator", {
+    name: "Resize project list",
+  });
+  await projectSeparator.focus();
+  await page.keyboard.press("ArrowRight");
+  expect(
+    await page.evaluate(() => localStorage.getItem("aodev.projectListWidth")),
+  ).not.toBeNull();
+  expect(
+    await page.evaluate(() => localStorage.getItem("aodev.skillListWidth")),
+  ).toBe("200");
+  await projectSeparator.focus();
+  await page.keyboard.press("Home");
+  expect(
+    await page.evaluate(() => localStorage.getItem("aodev.projectListWidth")),
+  ).toBeNull();
+  await page.setViewportSize({ width: 390, height: 844 });
 
-  await page.getByRole("button", { name: "Sessions" }).click();
+  await page.getByRole("button", { name: "Sessions", exact: true }).click();
   await page.getByRole("link", { name: "New chat" }).click();
   await page.getByLabel("Agent").selectOption("agent-1");
   await page
@@ -166,7 +198,7 @@ test("manages a project, starts a project chat, and groups the sidebar", async (
     "Research",
   );
 
-  await page.getByRole("button", { name: "Sessions" }).click();
+  await page.getByRole("button", { name: "Sessions", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Research", exact: true }),
   ).toBeVisible();

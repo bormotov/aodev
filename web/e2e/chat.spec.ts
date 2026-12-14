@@ -416,7 +416,7 @@ test("manages Skills and refreshes attached values in existing sessions", async 
     .getByLabel("Markdown instructions")
     .fill("# Original instructions\n\nKeep the source instructions clear.");
   await page.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByText(name, { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "Agents" }).click();
   await page.getByRole("button", { name: "Create agent" }).click();
@@ -449,11 +449,14 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   await page.keyboard.press("Escape");
 
   await page.getByRole("link", { name: "Skills" }).click();
-  const skillRow = page.locator(".skill-row").filter({ hasText: name });
-  await skillRow.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("link", { name: new RegExp(name) }).click();
   await page.getByLabel("Markdown instructions").fill("# Updated instructions");
   await page.getByRole("button", { name: "Save" }).click();
-  await skillRow.getByRole("button", { name: "Delete" }).click();
+  await page
+    .locator(".skill-detail")
+    .getByRole("button", { name: "Delete", exact: true })
+    .first()
+    .click();
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Delete" })
@@ -476,16 +479,15 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   await page.getByLabel(new RegExp(name)).uncheck();
   await page.getByRole("button", { name: "Save" }).click();
   await page.getByRole("link", { name: "Skills" }).click();
-  await page
-    .locator(".skill-row")
-    .filter({ hasText: name })
-    .getByRole("button", { name: "Delete" })
-    .click();
+  await page.getByRole("link", { name: new RegExp(name) }).click();
+  await page.locator(".skill-detail > button.btn-danger").click();
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Delete" })
     .click();
-  await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: new RegExp(name) })).toHaveCount(
+    0,
+  );
 
   await page.goto(originalUrl);
   await page.getByRole("button", { name: "More actions", exact: true }).click();

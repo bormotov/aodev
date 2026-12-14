@@ -70,7 +70,9 @@ function planItem(scope: ReturnType<typeof card>, name: string) {
 }
 
 function sessionRow(page: Page, sessionId: string) {
-  return page.locator(`li.session-row:has(a[href="#/sessions/${sessionId}"])`);
+  return page.locator(
+    `li.session-tree-node:has(a[href="#/sessions/${sessionId}"])`,
+  );
 }
 
 async function submitProposal(
@@ -157,8 +159,8 @@ test("reviews a live proposal, decides both plans and reopens the applied plan f
     page.getByRole("button", { name: "Plan awaiting review" }),
   ).toBeVisible();
   await expect(
-    sessionRow(page, sessionId).getByText("Plan pending"),
-  ).toBeVisible();
+    sessionRow(page, sessionId).getByRole("link"),
+  ).toHaveAccessibleName(/Plan awaiting review/);
 
   // Reloading before any decision restores the card from durable records.
   await page.reload();
@@ -208,8 +210,8 @@ test("reviews a live proposal, decides both plans and reopens the applied plan f
     page.getByRole("button", { name: "Plan awaiting review" }),
   ).toHaveCount(0);
   await expect(
-    sessionRow(page, sessionId).getByText("Plan pending"),
-  ).toHaveCount(0);
+    sessionRow(page, sessionId).getByRole("link"),
+  ).not.toHaveAccessibleName(/Plan awaiting review/);
 
   // A second proposal arrives, and declining it leaves a durable record.
   await submitProposal(page, [

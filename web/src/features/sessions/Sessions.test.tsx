@@ -722,9 +722,9 @@ it("shows a running indicator for a session with an active turn", async () => {
   });
   expect(child.getAttribute("href")).toBe("#/sessions/running-untitled-child");
   expect(
-    child.querySelector(".session-row-heading")?.firstElementChild?.classList.contains(
-      "running",
-    ),
+    child
+      .querySelector(".session-row-heading")
+      ?.firstElementChild?.classList.contains("running"),
   ).toBe(true);
 });
 
@@ -926,9 +926,9 @@ it("keeps each failed read's dot independent of the others", async () => {
       .find((candidate) => candidate.textContent?.includes(message));
     expect(alert).toBeTruthy();
     if (!alert) throw new Error(`Missing alert: ${message}`);
-    expect(alert.firstElementChild?.classList.contains("status-dot-error")).toBe(
-      true,
-    );
+    expect(
+      alert.firstElementChild?.classList.contains("status-dot-error"),
+    ).toBe(true);
     expect(screen.getByText(status)).toBeVisible();
     expect(alert.textContent).toContain(message);
     expect(alert.querySelector("button")?.textContent).toBe(ui.retry);
@@ -959,8 +959,7 @@ it("keeps each failed read's dot independent of the others", async () => {
       return { data: { backends: [{ id: "stub", kind: "stub" }] } };
     if (path === "/workspaces/{workspace_id}/projects")
       return { data: { items: [], next_cursor: null } };
-    if (path === "/sessions")
-      return { data: { items: [], next_cursor: null } };
+    if (path === "/sessions") return { data: { items: [], next_cursor: null } };
     if (path === "/change-plans")
       return { response: { ok: false, status: 500 } };
     return { data: { items: [], next_cursor: null } };
@@ -969,7 +968,9 @@ it("keeps each failed read's dot independent of the others", async () => {
     .getAllByRole("alert")
     .find((alert) => alert.textContent?.includes(ui.loadSessionsError));
   if (!sessionsAlert) throw new Error("Missing sessions alert");
-  await user.click(within(sessionsAlert).getByRole("button", { name: ui.retry }));
+  await user.click(
+    within(sessionsAlert).getByRole("button", { name: ui.retry }),
+  );
   await waitFor(() =>
     expect(screen.queryByText(ui.loadSessionsErrorStatus)).toBeNull(),
   );
@@ -987,7 +988,9 @@ it("keeps each failed read's dot independent of the others", async () => {
   });
   const plansAlert = screen
     .getAllByRole("alert")
-    .find((alert) => alert.textContent?.includes(ui.loadPendingChangePlansError));
+    .find((alert) =>
+      alert.textContent?.includes(ui.loadPendingChangePlansError),
+    );
   if (!plansAlert) throw new Error("Missing pending-plans alert");
   await user.click(within(plansAlert).getByRole("button", { name: ui.retry }));
   await waitFor(() =>

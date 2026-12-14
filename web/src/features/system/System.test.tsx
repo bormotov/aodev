@@ -242,9 +242,9 @@ it("renders backends as list rows with a readiness check", async () => {
   fireEvent.click(screen.getAllByRole("button", { name: "Check" })[0]);
   const readiness = await screen.findByText("Ready");
   expect(
-    readiness.closest(".backend-row-status")?.firstElementChild?.classList.contains(
-      "status-dot",
-    ),
+    readiness
+      .closest(".backend-row-status")
+      ?.firstElementChild?.classList.contains("status-dot"),
   ).toBe(true);
   await screen.findByText("stub is ready");
   expect(mocks.post).toHaveBeenCalledWith(

@@ -2211,7 +2211,8 @@ def create_app(
         disk_skill_paths.update(
             item.skill_ref for item in disk_skills_catalog if item.skill_ref is not None
         )
-        metadata = next(item for item in updated_catalog if item.id == installed.skill.id)
+        installed_ref = str(SkillRef(installed.skill.name.strip(), target.workspace_id))
+        metadata = next(item for item in updated_catalog if item.skill_ref == installed_ref)
         return {
             "kind": "workspace",
             "skill": DiskSkillDto(**asdict(metadata)).model_dump(mode="json", exclude_none=True),
@@ -4505,9 +4506,7 @@ def create_app(
         except ValueError:
             return _agent_validation_problem(request, "limit must be an integer", ["limit"])
         if not 1 <= limit <= 200:
-            return _agent_validation_problem(
-                request, "limit must be between 1 and 200", ["limit"]
-            )
+            return _agent_validation_problem(request, "limit must be between 1 and 200", ["limit"])
         cursor = request.query_params.get("cursor")
         if cursor is not None and (
             len(cursor) > 1024 or re.fullmatch(r"[A-Za-z0-9_-]+", cursor) is None

@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
+from uuid import UUID
 
 from aodev_core.domain import (
     Agent,
@@ -105,6 +106,10 @@ def test_catalog_live_scopes_selectors_and_pages(tmp_path: Path) -> None:
         entries = catalog(client)
         by_ref = {entry["skill_ref"]: entry for entry in entries}
         assert len({entry["id"] for entry in entries}) == len(by_ref) == 4
+        assert entries == catalog(client)
+        discovered = [entry for entry in entries if entry["origin"] != "global"]
+        assert all(UUID(entry["id"]).hex == entry["id"] for entry in discovered)
+        assert by_ref["/local/first/Review"]["id"] != by_ref["/local/shared/Review"]["id"]
         assert all(entry["name"] == "Review" for entry in entries)
         assert by_ref["/Review"] == {
             "id": "managed",

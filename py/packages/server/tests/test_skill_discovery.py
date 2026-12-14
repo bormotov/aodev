@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from aodev_core.domain import (
@@ -186,7 +187,9 @@ def test_logs_each_valid_candidate_once_without_skill_content(tmp_path):
     assert all("source='." in line for line in lines)
     assert any(str((tmp_path / ".claude/skills/guide.md").resolve()) in line for line in lines)
     assert any(str((tmp_path / ".agents/skills/guide.md").resolve()) in line for line in lines)
-    assert all("id='disk-" in line for line in lines)
+    for line in lines:
+        logged_id = line.split("id='", 1)[1].split("'", 1)[0]
+        assert UUID(logged_id).hex == logged_id
 
 
 def test_catalog_keeps_shadowed_candidates_and_reports_each_source(tmp_path):
@@ -296,6 +299,7 @@ def test_installed_workspace_provenance_and_catalog_publication(tmp_path):
         '{"source_url":"https://github.com/example/skills","commit":"' + "a" * 40 + '"}',
     )
     discovered = discover_skill_sources(tmp_path, origin="workspace")
+    assert UUID(discovered.catalog[0].id).hex == discovered.catalog[0].id
     assert discovered.candidates[0].skill.provenance is not None
     assert discovered.catalog[0].provenance == discovered.candidates[0].skill.provenance
 
@@ -314,8 +318,30 @@ def test_installed_workspace_provenance_and_catalog_publication(tmp_path):
     assert unrelated in published
     assert len([item for item in published if item.name == "Imported"]) == 1
     imported = next(item for item in published if item.name == "Imported")
+    assert UUID(imported.id).hex == imported.id
     assert imported.skill_ref == "/workspace-1/Imported"
     assert imported.provenance is not None
+
+
+def test_discovered_ids_are_stable_and_scope_specific(tmp_path):
+    _write(
+        tmp_path / ".agents/skills/guide.md",
+        "---\nname: guide\ndescription: Guide\n---\nBody",
+    )
+    first = discover_skill_sources(
+        tmp_path, origin="project", workspace_id="workspace", project_id="project-a"
+    ).catalog[0]
+    repeated = discover_skill_sources(
+        tmp_path, origin="project", workspace_id="workspace", project_id="project-a"
+    ).catalog[0]
+    other_scope = discover_skill_sources(
+        tmp_path, origin="project", workspace_id="workspace", project_id="project-b"
+    ).catalog[0]
+
+    assert first.id == repeated.id
+    assert first.id != other_scope.id
+    assert UUID(first.id).hex == first.id
+    assert UUID(other_scope.id).hex == other_scope.id
 
 
 def test_catalog_reports_partial_traversal_and_counts_valid_candidates(tmp_path, monkeypatch):

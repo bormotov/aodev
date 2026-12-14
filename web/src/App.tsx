@@ -57,6 +57,7 @@ export function App() {
   const [autoConnect, setAutoConnect] = useState(true);
   const [landingStatus, setLandingStatus] = useState<LandingStatus>("idle");
   const landingRequest = useRef(0);
+  const lastProjectWorkspace = useRef<string | null>(null);
   const connectionState = useRequestStatus();
   const unauthorized = useCallback(() => {
     setAuthError(ui.unauthorized);
@@ -89,6 +90,22 @@ export function App() {
       setRoute(next);
     }
   }, [route.name]);
+  useEffect(() => {
+    const workspaceId = connection ? projectWorkspaceId(connection) : null;
+    if (workspaceId === null) return;
+    const previousWorkspaceId = lastProjectWorkspace.current;
+    lastProjectWorkspace.current = workspaceId;
+    if (
+      previousWorkspaceId !== null &&
+      previousWorkspaceId !== workspaceId &&
+      route.name === "projects" &&
+      route.projectId
+    ) {
+      const next: Route = { name: "projects" };
+      replaceRoute(next);
+      setRoute(next);
+    }
+  }, [connection, route]);
   // Resolve the startup landing route to the most recently updated session, or
   // to new chat. Generation counting keeps a slow lookup from redirecting after
   // the user navigated or the connection changed.
@@ -238,7 +255,11 @@ export function App() {
       break;
     case "skills":
       content = connection.capabilities.includes("skills") ? (
-        <Skills connection={connection} onUnauthorized={unauthorized} />
+        <Skills
+          connection={connection}
+          onUnauthorized={unauthorized}
+          selected={route}
+        />
       ) : (
         <Page title={ui.skills}>
           <p>{ui.skillsUnavailable}</p>
@@ -252,6 +273,9 @@ export function App() {
           key={JSON.stringify([connection.baseUrl, workspaceId])}
           connection={connection}
           onUnauthorized={unauthorized}
+          selectedProjectId={
+            route.name === "projects" ? route.projectId : undefined
+          }
         />
       ) : (
         <Page title={ui.projects}>

@@ -7,12 +7,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
+import { pushRoute, replaceRoute, routeHref } from "../../app/routes";
 import { ConfirmDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { openspecKey } from "../openspec/queries";
+import { BackendsLayout } from "../system/BackendsLayout";
 import { ProjectForm } from "./ProjectForm";
 import { boardKey } from "./useProjectBoard";
 import {
@@ -28,9 +30,11 @@ import {
 export function Projects({
   connection,
   onUnauthorized,
+  selectedProjectId,
 }: {
   connection: ConnectionInfo;
   onUnauthorized: () => void;
+  selectedProjectId?: string;
 }) {
   const api = useMemo(
     () => createApi(connection.baseUrl, connection.token, onUnauthorized),
@@ -42,19 +46,38 @@ export function Projects({
   const boardSupported = supportsProjectBoard(connection);
   const openspecSupported = supportsOpenSpec(connection);
   const listKey = projectListKey(connection.baseUrl, workspaceId);
-  const [editor, setEditor] = useState<{ project: Project | null } | null>(
-    null,
-  );
-  const editTrigger = useRef<HTMLButtonElement>(null);
+  const [creating, setCreating] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [selection, setSelection] = useState(selectedProjectId);
+  const [formRevision, setFormRevision] = useState(0);
   const createButton = useRef<HTMLButtonElement>(null);
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const [deleting, setDeleting] = useState<Project | null>(null);
+  const selectedProject = projects.find((item) => item.id === selection);
+  const detailRef = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (!editor) {
-      editTrigger.current?.focus();
-      editTrigger.current = null;
-    }
-  }, [editor]);
+    if (
+      !selectedProjectId ||
+      selectedProject ||
+      query.isError ||
+      query.isPending
+    )
+      return;
+    if (query.hasNextPage && !query.isFetchingNextPage)
+      void query.fetchNextPage();
+  }, [selectedProjectId, selectedProject, query]);
+  useEffect(() => {
+    setSelection(selectedProjectId);
+  }, [selectedProjectId]);
+  useEffect(() => {
+    setCreating(false);
+    if (selection) detailRef.current?.focus();
+  }, [selection]);
+
+  function clearSelection() {
+    setSelection(undefined);
+    replaceRoute({ name: "projects" });
+  }
 
   async function refreshProjects() {
     await cache.invalidateQueries({
@@ -66,7 +89,7 @@ export function Projects({
     });
   }
 
-  async function saved(project: Project) {
+  async function saved(project: Project, sourceAddress: string) {
     const detail = projectDetailKey(
       connection.baseUrl,
       workspaceId,
@@ -93,7 +116,11 @@ export function Projects({
       });
     }
     await refreshProjects();
-    setEditor(null);
+    if (window.location.hash !== sourceAddress) return;
+    setCreating(false);
+    setSelection(project.id);
+    setFormRevision((revision) => revision + 1);
+    pushRoute({ name: "projects", projectId: project.id });
   }
 
   const remove = useMutation({
@@ -113,10 +140,7 @@ export function Projects({
     },
     onSuccess: async (_, { id, workspaceId }) => {
       await cache.cancelQueries({ queryKey: listKey, exact: true });
-      if (
-        deleteTrigger.current?.closest("li")?.contains(document.activeElement)
-      )
-        createButton.current?.focus();
+      if (selection === id) createButton.current?.focus();
       cache.setQueryData<
         InfiniteData<components["schemas"]["ProjectPage"], string>
       >(
@@ -138,6 +162,7 @@ export function Projects({
         queryKey: boardKey(connection.baseUrl, workspaceId, id),
       });
       await refreshProjects();
+      if (selection === id) clearSelection();
     },
   });
   const deleteProblem =
@@ -150,31 +175,16 @@ export function Projects({
         <Button
           ref={createButton}
           variant="primary"
-          disabled={!!editor}
           aria-disabled={remove.isPending || undefined}
-          onClick={(event) => {
+          onClick={() => {
             if (remove.isPending) return;
-            editTrigger.current = event.currentTarget;
-            setEditor({ project: null });
+            setCreating(true);
           }}
         >
           {ui.createProject}
         </Button>
       }
     >
-      {editor && workspaceId && (
-        <ProjectForm
-          api={api}
-          baseUrl={connection.baseUrl}
-          connection={connection}
-          workspaceId={workspaceId}
-          project={editor.project}
-          boardSupported={boardSupported}
-          openspecSupported={openspecSupported}
-          onCancel={() => setEditor(null)}
-          onSaved={saved}
-        />
-      )}
       {remove.isPending && <output>{ui.deleting}</output>}
       {remove.isError &&
         (deleteProblem?.code === "project_in_use" ? (
@@ -185,78 +195,155 @@ export function Projects({
             message={ui.projectDeleteError}
           />
         ))}
-      {query.isPending && <output>{ui.loadingProjects}</output>}
-      {query.isError && (
-        <p role="alert">
-          {ui.projectsLoadError}{" "}
-          <Button
-            size="sm"
-            disabled={query.isFetching}
-            onClick={() =>
-              void (query.isFetchNextPageError
-                ? query.fetchNextPage()
-                : query.refetch())
-            }
-          >
-            {ui.retry}
-          </Button>
-        </p>
-      )}
-      {query.isSuccess && projects.length === 0 && (
-        <EmptyState title={ui.noProjects} headingLevel={2} />
-      )}
-      {projects.length > 0 && (
-        <ul className="project-list">
-          {projects.map((project) => (
-            <li className="project-row" key={project.id}>
-              <div>
-                <strong>{project.name}</strong>
-                {project.directory !== null && (
-                  <div className="session-meta">
-                    <code>{project.directory}</code>
-                  </div>
-                )}
-              </div>
-              <div className="project-actions">
+      <BackendsLayout
+        storageKey="aodev.projectListWidth"
+        resizeLabel={ui.resizeProjectList}
+        list={
+          <div className="backend-list-pane">
+            <label className="backend-list-filter">
+              <span>{ui.filterProjects}</span>
+              <input
+                type="search"
+                size={1}
+                value={filter}
+                onChange={(event) => setFilter(event.currentTarget.value)}
+              />
+            </label>
+            {query.isPending && <output>{ui.loadingProjects}</output>}
+            {query.isError && (
+              <p role="alert">
+                {ui.projectsLoadError}{" "}
                 <Button
                   size="sm"
-                  aria-label={ui.editNamedProject(project.name)}
-                  disabled={!!editor || remove.isPending}
-                  onClick={(event) => {
-                    editTrigger.current = event.currentTarget;
-                    setEditor({ project });
-                  }}
+                  onClick={() =>
+                    void (query.isFetchNextPageError
+                      ? query.fetchNextPage()
+                      : query.refetch())
+                  }
                 >
-                  {ui.edit}
+                  {ui.retry}
                 </Button>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  aria-label={ui.deleteNamedProject(project.name)}
-                  aria-disabled={remove.isPending || undefined}
-                  disabled={!!editor}
-                  onClick={(event) => {
-                    if (remove.isPending) return;
-                    remove.reset();
-                    deleteTrigger.current = event.currentTarget;
-                    setDeleting(project);
-                  }}
-                >
-                  {ui.delete}
-                </Button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-      {query.hasNextPage && !query.isFetchNextPageError && (
-        <Button
-          disabled={query.isFetching}
-          onClick={() => void query.fetchNextPage()}
-        >
-          {query.isFetchingNextPage ? ui.loadingProjects : ui.loadMore}
-        </Button>
-      )}
+              </p>
+            )}
+            {query.isSuccess && projects.length === 0 && (
+              <p className="muted">{ui.noProjects}</p>
+            )}
+            {projects.length > 0 && (
+              <ul className="backend-list" aria-label={ui.projects}>
+                {projects
+                  .filter((project) =>
+                    `${project.name} ${project.directory ?? ""}`
+                      .toLocaleLowerCase()
+                      .includes(filter.trim().toLocaleLowerCase()),
+                  )
+                  .map((project) => (
+                    <li className="backend-list-item" key={project.id}>
+                      <a
+                        className="backend-list-link"
+                        href={routeHref({
+                          name: "projects",
+                          projectId: project.id,
+                        })}
+                        aria-current={
+                          project.id === selection ? "true" : undefined
+                        }
+                        onClick={(event) => {
+                          if (
+                            event.button !== 0 ||
+                            event.metaKey ||
+                            event.ctrlKey ||
+                            event.shiftKey ||
+                            event.altKey
+                          )
+                            return;
+                          event.preventDefault();
+                          setSelection(project.id);
+                          pushRoute({
+                            name: "projects",
+                            projectId: project.id,
+                          });
+                        }}
+                      >
+                        <strong>{project.name}</strong>
+                      </a>
+                    </li>
+                  ))}
+              </ul>
+            )}
+            {projects.length > 0 &&
+              filter &&
+              !projects.some((project) =>
+                `${project.name} ${project.directory ?? ""}`
+                  .toLocaleLowerCase()
+                  .includes(filter.trim().toLocaleLowerCase()),
+              ) && <p className="muted">{ui.projectsFilterEmpty}</p>}
+            {query.hasNextPage && !query.isFetchNextPageError && (
+              <Button
+                disabled={query.isFetching}
+                onClick={() => void query.fetchNextPage()}
+              >
+                {query.isFetchingNextPage ? ui.loadingProjects : ui.loadMore}
+              </Button>
+            )}
+          </div>
+        }
+      >
+        <section className="project-detail" ref={detailRef} tabIndex={-1}>
+          {creating && workspaceId ? (
+            <ProjectForm
+              key="new"
+              api={api}
+              baseUrl={connection.baseUrl}
+              connection={connection}
+              workspaceId={workspaceId}
+              project={null}
+              boardSupported={boardSupported}
+              openspecSupported={openspecSupported}
+              onCancel={() => setCreating(false)}
+              onSaved={saved}
+            />
+          ) : selectedProject && workspaceId ? (
+            <>
+              <ProjectForm
+                key={`${selectedProject.id}:${formRevision}`}
+                api={api}
+                baseUrl={connection.baseUrl}
+                connection={connection}
+                workspaceId={workspaceId}
+                project={selectedProject}
+                boardSupported={boardSupported}
+                openspecSupported={openspecSupported}
+                onCancel={clearSelection}
+                onSaved={saved}
+              />
+              <Button
+                ref={deleteTrigger}
+                variant="danger"
+                disabled={remove.isPending}
+                aria-label={ui.deleteNamedProject(selectedProject.name)}
+                onClick={(event) => {
+                  remove.reset();
+                  deleteTrigger.current = event.currentTarget;
+                  setDeleting(selectedProject);
+                }}
+              >
+                {ui.delete}
+              </Button>
+            </>
+          ) : selection ? (
+            <>
+              <h2>
+                {query.isError ? ui.projectsLoadError : ui.projectNotFound}
+              </h2>
+              {query.isPending || query.isFetchingNextPage ? (
+                <p>{ui.loadingProjects}</p>
+              ) : null}
+            </>
+          ) : (
+            <EmptyState title={ui.projectsSelectPrompt} headingLevel={2} />
+          )}
+        </section>
+      </BackendsLayout>
       <ConfirmDialog
         open={!!deleting}
         onOpenChange={(open) => {

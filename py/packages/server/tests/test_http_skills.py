@@ -6,6 +6,7 @@ import asyncio
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from uuid import UUID
 
 import httpx
 import jsonschema
@@ -59,6 +60,7 @@ def test_skill_http_lifecycle_and_errors(skill_client: TestClient) -> None:
     assert "skills" in client.get("/v1/info").json()["capabilities"]
     first = create(client, "\t\n\xa0Python\x1c")
     assert first["name"] == "Python"
+    assert UUID(first["id"]).version == 4
     path = f"/v1/skills/{first['id']}"
     assert checked(client.get(path), 200, "skill") == first
     other = create(client, "python")

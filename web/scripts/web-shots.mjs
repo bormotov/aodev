@@ -838,6 +838,36 @@ const SUBJECTS = [
     fullPage: true,
   },
   {
+    name: "projects",
+    hash: "#/projects",
+    projectSettings: true,
+    waitSelector: ".backends-layout",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "projects-narrow",
+    hash: "#/projects",
+    projectSettings: true,
+    waitSelector: ".backends-layout",
+    viewport: { width: 600, height: 800 },
+    fullPage: true,
+  },
+  {
+    name: "project-detail",
+    hash: "#/projects/release-plan",
+    projectSettings: true,
+    waitSelector: ".project-detail",
+    viewport: { width: 1280, height: 1000 },
+  },
+  {
+    name: "project-detail-narrow",
+    hash: "#/projects/release-plan",
+    projectSettings: true,
+    waitSelector: ".project-detail",
+    viewport: { width: 600, height: 800 },
+    fullPage: true,
+  },
+  {
     name: "agents",
     hash: "#/agents",
     waitSelector: ".backend-list",
@@ -908,6 +938,7 @@ async function main() {
           "session-panel",
           "openspec",
         );
+      else if (subject.projectSettings) info.capabilities.push("projects");
       info.active_workspace_id =
         subject.workspaceId === undefined
           ? "workspace-main"

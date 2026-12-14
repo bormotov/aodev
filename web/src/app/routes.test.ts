@@ -14,7 +14,23 @@ it.each([
   ["#/agents/writer", { name: "agent", agentId: "writer" }],
   ["#/agents/writer-1", { name: "agent", agentId: "writer-1" }],
   ["#/skills", { name: "skills" }],
+  [
+    "#/skills/managed/skill_1",
+    { name: "skills", catalog: "managed", key: "skill_1" },
+  ],
+  [
+    "#/skills/project/%2Fprojects%2Fabc%2Fskills%2Ffoo",
+    { name: "skills", catalog: "project", key: "/projects/abc/skills/foo" },
+  ],
+  [
+    "#/skills/disk/disk-id",
+    { name: "skills", catalog: "disk", key: "disk-id" },
+  ],
   ["#/projects", { name: "projects" }],
+  [
+    "#/projects/project%2Fopaque",
+    { name: "projects", projectId: "project/opaque" },
+  ],
   [
     "#/sessions/abc/panel/board",
     { name: "session", sessionId: "abc", panelTab: "board" },
@@ -76,6 +92,8 @@ it.each([
   "#/sessions/a/panel/openspec/changes/",
   "#/sessions/a/panel/openspec/changes/invalid%2Fchange",
   "#/projects/workspace/project/board",
+  "#/skills/managed/",
+  "#/skills/other/key",
   "#/change-plans/a/b",
   "#/change-plans/a%20b",
 ])("treats %s as not found", (hash) => {
@@ -110,9 +128,21 @@ it.each([
   [{ name: "agents" } as const, "#/agents"],
   [{ name: "agent", agentId: "writer" } as const, "#/agents/writer"],
   [{ name: "skills" } as const, "#/skills"],
+  [
+    {
+      name: "skills",
+      catalog: "project",
+      key: "/projects/p/skills/x",
+    } as const,
+    "#/skills/project/%2Fprojects%2Fp%2Fskills%2Fx",
+  ],
   [{ name: "change-plans" } as const, "#/change-plans"],
   [{ name: "change-plan", planId: "plan-1" } as const, "#/change-plans/plan-1"],
   [{ name: "projects" } as const, "#/projects"],
+  [
+    { name: "projects", projectId: "project/1" } as const,
+    "#/projects/project%2F1",
+  ],
   [{ name: "integrations" } as const, "#/integrations"],
   [{ name: "session", sessionId: "a b" } as const, "#/sessions/a%20b"],
   [

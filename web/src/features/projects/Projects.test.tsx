@@ -39,6 +39,7 @@ function problem(status: number, code: string, title: string) {
 function setup(
   fetch: (request: Request) => Promise<Response>,
   capabilities = connection.capabilities,
+  selectedProjectId?: string,
 ) {
   vi.stubGlobal("fetch", fetch);
   const cache = new QueryClient({
@@ -49,11 +50,35 @@ function setup(
       <Projects
         connection={{ ...connection, capabilities }}
         onUnauthorized={vi.fn()}
+        selectedProjectId={selectedProjectId}
       />
     </QueryClientProvider>,
   );
   return cache;
 }
+
+it("resolves a deep-linked project from a later page and filters by directory", async () => {
+  const fetch = vi.fn(async (request: Request) => {
+    const cursor = new URL(request.url).searchParams.get("cursor");
+    return cursor
+      ? Response.json({ items: [design], next_cursor: null })
+      : Response.json({ items: [research], next_cursor: "next" });
+  });
+  setup(fetch, connection.capabilities, "p2");
+  const detail = await screen.findByRole("textbox", { name: "Project name" });
+  expect(detail).toHaveValue("Design");
+  expect(
+    fetch.mock.calls.map(([request]) =>
+      new URL(request.url).searchParams.get("cursor"),
+    ),
+  ).toEqual([null, "next"]);
+
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filter projects" }), {
+    target: { value: "src/research" },
+  });
+  expect(screen.getByRole("link", { name: /Research/ })).toBeVisible();
+  expect(screen.queryByRole("link", { name: /Design/ })).toBeNull();
+});
 
 afterEach(() => {
   cleanup();
@@ -77,6 +102,29 @@ it("distinguishes loading, list failure and empty results", async () => {
   expect(await screen.findByText("No projects yet.")).toBeVisible();
 });
 
+it("keeps edit and delete controls in the selected project details", async () => {
+  setup(async () => Response.json({ items: [research], next_cursor: null }));
+  await screen.findByRole("link", { name: /Research/ });
+
+  const list = screen.getByRole("list", { name: "Projects" });
+  expect(within(list).queryByText("src/research")).toBeNull();
+  expect(within(list).queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Delete project/ })).toBeNull();
+
+  fireEvent.click(within(list).getByRole("link", { name: /Research/ }));
+  expect(screen.getByRole("textbox", { name: "Project name" })).toHaveValue(
+    "Research",
+  );
+  expect(
+    screen.getByRole("textbox", {
+      name: /workspace-relative directory/i,
+    }),
+  ).toHaveValue("src/research");
+  expect(
+    screen.getByRole("button", { name: "Delete project “Research”" }),
+  ).toBeVisible();
+});
+
 it("retries a failed next page using the same cursor and keeps existing rows", async () => {
   let pageAttempts = 0;
   const fetch = vi.fn(async (request: Request) => {
@@ -88,7 +136,7 @@ it("retries a failed next page using the same cursor and keeps existing rows", a
   });
   setup(fetch);
   expect(await screen.findByText("Research")).toBeVisible();
-  expect(screen.getByText("src/research")).toBeVisible();
+  expect(screen.queryByText("src/research")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Load more" }));
   expect(await screen.findByRole("alert")).toBeVisible();
   expect(screen.getByText("Research")).toBeVisible();
@@ -121,7 +169,9 @@ it("creates a directoryless project and refreshes the list using the returned da
   fireEvent.change(name, { target: { value: "  Design  " } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("Design")).toBeVisible();
-  await waitFor(() => expect(create).toHaveFocus());
+  await waitFor(() =>
+    expect(document.activeElement).toHaveClass("project-detail"),
+  );
   expect(requests).toEqual([{ name: "Design" }]);
   expect(
     fetch.mock.calls.filter(([request]) => request.method === "GET"),
@@ -131,6 +181,23 @@ it("creates a directoryless project and refreshes the list using the returned da
       projectDetailKey(connection.baseUrl, "workspace-a", "p2"),
     ),
   ).toEqual(design);
+});
+
+it("cancels project creation without sending a request", async () => {
+  const fetch = vi.fn(async (_request: Request) =>
+    Response.json({ items: [], next_cursor: null }),
+  );
+  setup(fetch);
+  await screen.findByText("No projects yet.");
+  fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), {
+    target: { value: "Discarded" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(
+    screen.getByText("Select a project from the list to see its settings."),
+  ).toBeVisible();
+  expect(fetch.mock.calls.map(([request]) => request.method)).toEqual(["GET"]);
 });
 
 it("patches only the changed name or the cleared directory", async () => {
@@ -151,18 +218,17 @@ it("patches only the changed name or the cleared directory", async () => {
     item = { ...item, ...patch };
     return Response.json(item);
   });
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Edit project “Research”" }),
-  );
+  fireEvent.click(await screen.findByRole("link", { name: /Research/ }));
   fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), {
     target: { value: "Research Lab" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  const edit = await screen.findByRole("button", {
-    name: "Edit project “Research Lab”",
-  });
-  await waitFor(() => expect(edit).toBeEnabled());
-  fireEvent.click(edit);
+  expect(
+    await screen.findByRole("link", { name: /Research Lab/ }),
+  ).toBeVisible();
+  await waitFor(() =>
+    expect(screen.getByRole("textbox", { name: "Project name" })).toBeEnabled(),
+  );
   fireEvent.change(
     screen.getByRole("textbox", { name: /workspace-relative directory/i }),
     {
@@ -213,9 +279,7 @@ it("shows all project sessions and only Skills scoped to the selected project", 
     return Response.json({ items: [research], next_cursor: null });
   }, capabilities);
   await screen.findByText("Research");
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Edit project “Research”" }),
-  );
+  fireEvent.click(await screen.findByRole("link", { name: /Research/ }));
   expect(await screen.findByText("Older session")).toBeVisible();
   expect(screen.getByText("Untitled")).toBeVisible();
   expect(screen.getByText("Project guide")).toBeVisible();
@@ -279,6 +343,7 @@ it("requires named confirmation, restores focus on cancel, and refreshes after d
     return new Response(null, { status: 204 });
   });
   setup(fetch);
+  fireEvent.click(await screen.findByRole("link", { name: /Research/ }));
   const trigger = await screen.findByRole("button", {
     name: "Delete project “Research”",
   });
@@ -317,6 +382,7 @@ it("keeps a project with sessions and explains why deletion failed", async () =>
       : Response.json({ items: [research], next_cursor: null }),
   );
   setup(fetch);
+  fireEvent.click(await screen.findByRole("link", { name: /Research/ }));
   fireEvent.click(
     await screen.findByRole("button", { name: "Delete project “Research”" }),
   );
@@ -341,9 +407,7 @@ it("keeps settings available and hides board options on older servers", async ()
     }),
   );
   setup(fetch);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Edit project “Research”" }),
-  );
+  fireEvent.click(await screen.findByRole("link", { name: /Research/ }));
   expect(screen.getByRole("textbox", { name: "Project name" })).toBeEnabled();
   expect(
     screen.queryByRole("checkbox", { name: "Enable Kanban board" }),
@@ -383,18 +447,14 @@ it("enables and disables OpenSpec through project settings", async () => {
     return Response.json(project);
   });
   setup(fetch, ["projects", "openspec"]);
-  const edit = await screen.findByRole("button", {
-    name: "Edit project “Research”",
-  });
-  fireEvent.click(edit);
+  fireEvent.click(await screen.findByRole("link", { name: /Research/ }));
   const enabled = screen.getByRole("checkbox", {
     name: "Enable OpenSpec support",
   });
   expect(enabled).not.toBeChecked();
   fireEvent.click(enabled);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(edit).toBeEnabled());
-  fireEvent.click(edit);
+  await waitFor(() => expect(enabled).toBeEnabled());
   expect(
     screen.getByRole("checkbox", { name: "Enable OpenSpec support" }),
   ).toBeChecked();
@@ -403,11 +463,12 @@ it("enables and disables OpenSpec through project settings", async () => {
     screen.getByRole("checkbox", { name: "Enable OpenSpec support" }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(edit).toBeEnabled());
-  expect(patches).toEqual([
-    { openspec_enabled: true },
-    { openspec_enabled: false },
-  ]);
+  await waitFor(() =>
+    expect(patches).toEqual([
+      { openspec_enabled: true },
+      { openspec_enabled: false },
+    ]),
+  );
 });
 
 it("enables and disables a directoryless board through project settings", async () => {
@@ -424,19 +485,16 @@ it("enables and disables a directoryless board through project settings", async 
     return Response.json(project);
   });
   setup(fetch, ["projects", "project-kanban-board"]);
-  const edit = await screen.findByRole("button", {
-    name: "Edit project “Design”",
-  });
+  const projectLink = await screen.findByRole("link", { name: /Design/ });
   expect(screen.queryByRole("link", { name: /open board/i })).toBeNull();
-  fireEvent.click(edit);
+  fireEvent.click(projectLink);
   const enabled = screen.getByRole("checkbox", { name: "Enable Kanban board" });
   expect(enabled).not.toBeChecked();
   expect(screen.getByRole("textbox", { name: "Project name" })).toBeEnabled();
   fireEvent.click(enabled);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(edit).toBeEnabled());
+  await waitFor(() => expect(enabled).toBeEnabled());
   expect(screen.queryByRole("link", { name: /open board/i })).toBeNull();
-  fireEvent.click(edit);
   expect(
     screen.getByRole("checkbox", { name: "Enable Kanban board" }),
   ).toBeChecked();
@@ -444,8 +502,12 @@ it("enables and disables a directoryless board through project settings", async 
     screen.getByRole("checkbox", { name: "Enable Kanban board" }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(edit).toBeEnabled());
-  expect(patches).toEqual([{ board_enabled: true }, { board_enabled: false }]);
+  await waitFor(() =>
+    expect(patches).toEqual([
+      { board_enabled: true },
+      { board_enabled: false },
+    ]),
+  );
   expect(
     fetch.mock.calls.every(
       ([request]) => !new URL(request.url).pathname.endsWith("/board"),

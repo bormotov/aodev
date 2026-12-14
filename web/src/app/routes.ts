@@ -20,8 +20,8 @@ export type Route =
     }
   | { name: "agents" }
   | { name: "agent"; agentId: string }
-  | { name: "skills" }
-  | { name: "projects" }
+  | { name: "skills"; catalog?: "managed" | "project" | "disk"; key?: string }
+  | { name: "projects"; projectId?: string }
   | { name: "change-plans" }
   | { name: "change-plan"; planId: string }
   | { name: "integrations" }
@@ -108,6 +108,43 @@ function integrationRoute(path: string): Route | null {
   return id === null ? null : { name: "integration", integrationId: id };
 }
 
+function settingsRoute(path: string): Route | null {
+  const skill = /^\/skills\/([^/]+)\/([^/]+)$/.exec(path);
+  if (skill) {
+    const catalog = skill[1];
+    let key: string;
+    try {
+      key = decodeURIComponent(skill[2]);
+    } catch {
+      return null;
+    }
+    if (
+      !["managed", "project", "disk"].includes(catalog) ||
+      !key ||
+      key.length > 512
+    )
+      return null;
+    return {
+      name: "skills",
+      catalog: catalog as "managed" | "project" | "disk",
+      key,
+    };
+  }
+  const project = /^\/projects\/([^/]+)$/.exec(path);
+  if (project) {
+    let projectId: string;
+    try {
+      projectId = decodeURIComponent(project[1]);
+    } catch {
+      return null;
+    }
+    return projectId && projectId.length <= 128
+      ? { name: "projects", projectId }
+      : null;
+  }
+  return null;
+}
+
 /** Routes in resolution order; the first match wins. */
 export const ROUTE_TABLE: readonly RouteDefinition[] = [
   {
@@ -131,13 +168,16 @@ export const ROUTE_TABLE: readonly RouteDefinition[] = [
     match: (path) => (path === "/agents" ? { name: "agents" } : null),
   },
   { name: "agent", match: agentRoute },
+  { name: "skills", match: settingsRoute },
   {
     name: "skills",
-    match: (path) => (path === "/skills" ? { name: "skills" } : null),
+    match: (path) =>
+      path === "/skills" ? { name: "skills" } : settingsRoute(path),
   },
   {
     name: "projects",
-    match: (path) => (path === "/projects" ? { name: "projects" } : null),
+    match: (path) =>
+      path === "/projects" ? { name: "projects" } : settingsRoute(path),
   },
   {
     name: "change-plans",
@@ -215,9 +255,13 @@ export function routeHref(route: Route): string {
     case "agent":
       return `#/agents/${encodeURIComponent(route.agentId)}`;
     case "skills":
-      return "#/skills";
+      return route.catalog && route.key
+        ? `#/skills/${route.catalog}/${encodeURIComponent(route.key)}`
+        : "#/skills";
     case "projects":
-      return "#/projects";
+      return route.projectId
+        ? `#/projects/${encodeURIComponent(route.projectId)}`
+        : "#/projects";
     case "change-plans":
       return "#/change-plans";
     case "change-plan":

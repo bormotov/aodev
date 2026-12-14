@@ -298,6 +298,27 @@ it("opens Projects inside the shell on direct navigation and reload", async () =
   }
 });
 
+it("clears a selected project route when reconnecting to another workspace", async () => {
+  window.history.replaceState(null, "", "/#/projects/project-a");
+  mocks.capabilities = ["projects"];
+  mocks.workspaceId = "workspace-a";
+  mocks.get.mockResolvedValue({ data: { items: [], next_cursor: null } });
+  render(<Root />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await screen.findByRole("heading", {
+    name: "This project is not available in the active workspace.",
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+  mocks.workspaceId = "workspace-b";
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(window.location.hash).toBe("#/projects"));
+  expect(
+    await screen.findByText(
+      "Select a project from the list to see its settings.",
+    ),
+  ).toBeTruthy();
+});
+
 it("opens a direct Skills route inside the shell when the capability is present", async () => {
   window.history.replaceState(null, "", "/#/skills");
   mocks.capabilities = ["skills"];

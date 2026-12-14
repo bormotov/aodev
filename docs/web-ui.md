@@ -4,7 +4,7 @@
 
 - `just web-shots` writes deterministic review screenshots (conversation, chat commands, empty chat, System with
   its configuration snapshot, the Backends list, a selected backend, the Integrations catalog and a
-  selected integration, narrow viewport, project boards, Skills management, Agent selection and current attached
+  selected integration, narrow viewport, Projects list and detail, project boards, Skills management, Agent selection and current attached
   Skill bodies across blue, brown and sand palettes in both themes) to the
   git-ignored `web/screenshots/`. It serves
   the built UI over fixed API fixtures with a fixed browser clock, locale and time zone so the
@@ -58,3 +58,18 @@
 | Session belongs to a project | New chat, Project selection or the project’s new-chat action | Project settings, Project sessions |
 | Disk Skill belongs to a project | Skill file in a stored project's configured directory | Project settings, Project Skills |
 | Session uses an agent | New chat, Agent selection | Agent settings, Chats affected by these settings. The summary uses a 24-hour cutoff, shows up to five recent titles, and counts the remaining chats. |
+# Skills and Projects settings links
+
+The Skills page uses `#/skills` as its selection prompt. Selected entries use
+`#/skills/<catalog>/<id>`, where catalog is `managed`, `project` or `disk` and
+the Skill ID is percent encoded as one path component. For example,
+`#/skills/project/02480287150955ecb1a4ca1d56bab602` selects a project Skill by
+its catalog ID. Projects use `#/projects` as the prompt and
+`#/projects/<project-id>` for a selected project; the project ID is likewise
+encoded as one component. These links restore selection on reload and support
+browser Back and Forward.
+
+The Skills list groups managed, project and disk catalogs in that order. Each supported catalog
+keeps its own pagination and retry state; filtering applies across loaded rows. Project Skill
+addresses use the catalog entry ID, while managed and disk addresses use their catalog IDs. The
+Projects list shows projects from the active workspace and their workspace-relative directories.

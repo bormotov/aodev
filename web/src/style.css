@@ -1974,6 +1974,26 @@ details[open] > .transcript-disclosure .transcript-chevron {
   gap: var(--space-3);
   min-width: 0;
 }
+.skill-nav-group h2 {
+  margin: 0 0 var(--space-2);
+  font-size: 0.9rem;
+}
+.skill-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.skill-detail:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+.project-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.project-detail:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
 .backend-list-resizer {
   position: relative;
   justify-self: center;
@@ -2025,6 +2045,9 @@ details[open] > .transcript-disclosure .transcript-chevron {
   max-height: 24rem;
   overflow-y: auto;
   scrollbar-width: thin;
+}
+.skill-nav-group .backend-list {
+  max-height: 16rem;
 }
 .backend-list-item {
   display: grid;

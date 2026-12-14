@@ -3,6 +3,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
+import {
+  pushRoute,
+  type Route,
+  replaceRoute,
+  routeHref,
+} from "../../app/routes";
 import { MarkdownText } from "../../components/MarkdownText";
 import { ConfirmDialog, ReviewDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
@@ -13,8 +19,14 @@ import {
   useRelationshipAgents,
   useRelationshipIntegrations,
 } from "../settings/useRelationshipCollections";
+import { BackendsLayout } from "../system/BackendsLayout";
 import type { Skill } from "./useSkills";
 import { useDiskSkills, useProjectSkillCatalog, useSkills } from "./useSkills";
+
+const skillNameCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
 
 type SkillInstallTarget = components["schemas"]["SkillInstallTarget"];
 type SkillInstallPreview = components["schemas"]["SkillInstallPreview"];
@@ -24,10 +36,13 @@ type SkillInstallOption =
 export function Skills({
   connection,
   onUnauthorized,
+  selected,
 }: {
   connection: ConnectionInfo;
   onUnauthorized: () => void;
+  selected?: Extract<Route, { name: "skills" }>;
 }) {
+  const currentSelection = selected ?? { name: "skills" as const };
   const api = useMemo(
     () => createApi(connection.baseUrl, connection.token, onUnauthorized),
     [connection, onUnauthorized],
@@ -67,6 +82,7 @@ export function Skills({
   const [deleteSucceeded, setDeleteSucceeded] = useState(false);
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const createButton = useRef<HTMLButtonElement>(null);
+  const detailRef = useRef<HTMLElement>(null);
   const installButton = useRef<HTMLButtonElement>(null);
   const installRequest = useRef(0);
   const [installOpen, setInstallOpen] = useState(false);
@@ -81,6 +97,82 @@ export function Skills({
     useState<SkillInstallPreview | null>(null);
   const [installPending, setInstallPending] = useState(false);
   const [installMessage, setInstallMessage] = useState("");
+  const [filter, setFilter] = useState("");
+  const incomingCatalog = currentSelection.catalog;
+  const incomingKey = currentSelection.key;
+  const [selection, setSelection] = useState(currentSelection);
+  useEffect(() => {
+    setSelection({
+      name: "skills",
+      ...(incomingCatalog && incomingKey
+        ? { catalog: incomingCatalog, key: incomingKey }
+        : {}),
+    });
+  }, [incomingCatalog, incomingKey]);
+  const selectedCatalog = selection.catalog;
+  const selectedKey = selection.key;
+  const selectedManaged = catalogue.skills.find(
+    (skill) => selectedCatalog === "managed" && skill.id === selectedKey,
+  );
+  const selectedProject = projectCatalogue.entries.find(
+    (skill) => selectedCatalog === "project" && skill.id === selectedKey,
+  );
+  const selectedDisk = diskCatalogue.skills.find(
+    (skill) => selectedCatalog === "disk" && skill.id === selectedKey,
+  );
+  const selectedManagedRef = useRef(selectedManaged);
+  selectedManagedRef.current = selectedManaged;
+  const selectedManagedId = selectedManaged?.id;
+
+  useEffect(() => {
+    if (selectedManagedRef.current?.id !== selectedManagedId) return;
+    setCreating(false);
+    setEditing((current) => {
+      if (
+        selectedCatalog === "managed" &&
+        selectedKey &&
+        !selectedManagedRef.current
+      )
+        return current?.id === selectedKey ? current : null;
+      return current?.id === selectedManagedRef.current?.id
+        ? current
+        : (selectedManagedRef.current ?? null);
+    });
+    if (selectedCatalog && selectedKey) detailRef.current?.focus();
+  }, [selectedCatalog, selectedKey, selectedManagedId]);
+
+  useEffect(() => {
+    if (!selectedKey && deleteSucceeded) createButton.current?.focus();
+  }, [selectedKey, deleteSucceeded]);
+
+  useEffect(() => {
+    if (!selectedCatalog || !selectedKey) return;
+    const source =
+      selectedCatalog === "managed"
+        ? catalogue.query
+        : selectedCatalog === "project"
+          ? projectCatalogue.query
+          : diskCatalogue.query;
+    const found =
+      selectedManaged || selectedProject || selectedDisk || !source.isSuccess;
+    if (
+      found ||
+      source.isError ||
+      source.isFetchingNextPage ||
+      !source.hasNextPage
+    )
+      return;
+    void source.fetchNextPage();
+  }, [
+    selectedCatalog,
+    selectedKey,
+    selectedManaged,
+    selectedProject,
+    selectedDisk,
+    catalogue.query,
+    projectCatalogue.query,
+    diskCatalogue.query,
+  ]);
 
   function rememberProblem(value: Problem | undefined) {
     setProblem(value);
@@ -238,232 +330,352 @@ export function Skills({
       {error && <p role="alert">{error}</p>}
       {problem && <ProblemNotice problem={problem} />}
       {installMessage && <output>{installMessage}</output>}
-      <section aria-labelledby="managed-skills-heading">
-        <h2 id="managed-skills-heading">{ui.managedSkills}</h2>
-        {catalogue.query.isPending && <p>{ui.loadingSkills}</p>}
-        {catalogue.query.isError && (
-          <p role="alert">
-            {ui.skillsLoadError}{" "}
-            <Button size="sm" onClick={() => void catalogue.query.refetch()}>
-              {ui.retry}
-            </Button>
-          </p>
-        )}
-        {!catalogue.query.isPending &&
-          !catalogue.query.isError &&
-          catalogue.skills.length === 0 && (
-            <EmptyState title={ui.noSkills} headingLevel={3} />
-          )}
-        <ul className="skill-list">
-          {catalogue.skills.map((skill) => (
-            <li className="skill-row" key={skill.id}>
-              <div>
-                <strong>{skill.name}</strong>
-                <p className="muted">{ui.globalScope}</p>
-                <p>{skill.description}</p>
-                {skill.provenance && (
-                  <p className="muted">
-                    {ui.importedFrom}{" "}
-                    <a
-                      href={skill.provenance.source_url}
-                      target="_blank"
-                      rel="noreferrer"
+      <BackendsLayout
+        storageKey="aodev.skillListWidth"
+        resizeLabel={ui.resizeSkillList}
+        list={
+          <div className="backend-list-pane">
+            <label className="backend-list-filter">
+              <span>{ui.filterSkills}</span>
+              <input
+                type="search"
+                size={1}
+                value={filter}
+                onChange={(event) => setFilter(event.currentTarget.value)}
+              />
+            </label>
+            {(() => {
+              const needle = filter.trim().toLocaleLowerCase();
+              const groups = [
+                {
+                  catalog: "managed" as const,
+                  heading: ui.managedSkills,
+                  entries: catalogue.skills.map((skill) => ({
+                    id: skill.id,
+                    name: skill.name,
+                    scope: ui.globalScope,
+                  })),
+                  supported: true,
+                  query: catalogue.query,
+                  errorText: ui.skillsLoadError,
+                  emptyText: ui.noSkills,
+                  moreText: ui.loadMore,
+                },
+                {
+                  catalog: "project" as const,
+                  heading: ui.projectSkills,
+                  entries: projectCatalogue.entries.map((skill) => ({
+                    id: skill.id,
+                    name: skill.name,
+                    scope: skill.scope_label,
+                  })),
+                  supported: projectCatalogue.supported,
+                  query: projectCatalogue.query,
+                  errorText: ui.projectSkillsLoadError,
+                  emptyText: ui.noProjectSkills,
+                  moreText: ui.loadMoreProjectSkills,
+                },
+                {
+                  catalog: "disk" as const,
+                  heading: ui.diskSkills,
+                  entries: diskCatalogue.skills.map((skill) => ({
+                    id: skill.id,
+                    name: skill.name,
+                    scope:
+                      skill.origin === "built-in"
+                        ? ui.builtInScope
+                        : skill.scope_label,
+                  })),
+                  supported: diskSupported,
+                  query: diskCatalogue.query,
+                  errorText: ui.diskSkillsLoadError,
+                  emptyText: ui.noDiskSkills,
+                  moreText: ui.loadMore,
+                },
+              ];
+              return groups
+                .filter((group) => group.supported)
+                .map((group) => {
+                  const visible = [...group.entries]
+                    .sort(
+                      (a, b) =>
+                        skillNameCollator.compare(a.name, b.name) ||
+                        a.id.localeCompare(b.id),
+                    )
+                    .filter((entry) =>
+                      entry.name.toLocaleLowerCase().includes(needle),
+                    );
+                  return (
+                    <section
+                      className="skill-nav-group"
+                      key={group.catalog}
+                      aria-labelledby={`${group.catalog}-skills-heading`}
                     >
-                      {skill.provenance.source_url}
-                    </a>{" "}
-                    <code>{skill.provenance.commit}</code>
-                  </p>
-                )}
-              </div>
-              <div className="skill-actions">
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setEditing(skill);
-                    setCreating(false);
-                  }}
-                >
-                  {ui.edit}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  disabled={deletePending}
-                  onClick={(event) => {
-                    deleteTrigger.current = event.currentTarget;
-                    setDeleteSucceeded(false);
-                    setDeleting(skill);
-                  }}
-                >
-                  {ui.delete}
-                </Button>
-              </div>
-            </li>
-          ))}
-        </ul>
-        {catalogue.query.hasNextPage && (
-          <Button
-            onClick={() => void catalogue.query.fetchNextPage()}
-            disabled={catalogue.query.isFetchingNextPage}
-          >
-            {catalogue.query.isFetchingNextPage
-              ? ui.loadingSkills
-              : ui.loadMore}
-          </Button>
-        )}
-      </section>
-      {projectCatalogue.supported && (
-        <section aria-labelledby="project-skills-heading">
-          <h2 id="project-skills-heading">{ui.projectSkills}</h2>
-          {projectCatalogue.query.isPending && <p>{ui.loadingSkills}</p>}
-          {projectCatalogue.query.isError && (
-            <p role="alert">
-              {ui.projectSkillsLoadError}{" "}
-              <Button
-                size="sm"
-                onClick={() => void projectCatalogue.query.refetch()}
-              >
-                {ui.retry}
-              </Button>
-            </p>
-          )}
-          {!projectCatalogue.query.isPending &&
-            !projectCatalogue.query.isError &&
-            projectCatalogue.entries.length === 0 && (
-              <EmptyState title={ui.noProjectSkills} headingLevel={3} />
-            )}
-          <ul className="skill-list">
-            {projectCatalogue.entries.map((skill) => (
-              <li className="skill-row" key={skill.skill_ref}>
-                <div>
-                  <strong>{skill.name}</strong>
-                  {skill.description && <p>{skill.description}</p>}
-                  <p className="muted">
-                    {ui.projectScope}: {skill.scope_label}
-                  </p>
-                </div>
-                <span className="skill-readonly-tag">{ui.readOnly}</span>
-              </li>
-            ))}
-          </ul>
-          {projectCatalogue.query.hasNextPage && (
-            <Button
-              onClick={() => void projectCatalogue.query.fetchNextPage()}
-              disabled={projectCatalogue.query.isFetchingNextPage}
-            >
-              {projectCatalogue.query.isFetchingNextPage
-                ? ui.loadingSkills
-                : ui.loadMoreProjectSkills}
-            </Button>
-          )}
-        </section>
-      )}
-      {diskSupported && (
-        <section className="disk-skills" aria-labelledby="disk-skills-heading">
-          <h2 id="disk-skills-heading">{ui.diskSkills}</h2>
-          <p className="muted">{ui.diskSkillsSnapshot}</p>
-          {diskCatalogue.query.isPending && <p>{ui.loadingSkills}</p>}
-          {diskCatalogue.query.isError && (
-            <p role="alert">
-              {ui.diskSkillsLoadError}{" "}
-              <Button
-                size="sm"
-                onClick={() => void diskCatalogue.query.refetch()}
-              >
-                {ui.retry}
-              </Button>
-            </p>
-          )}
-          {!diskCatalogue.query.isPending &&
-            !diskCatalogue.query.isError &&
-            diskCatalogue.skills.length === 0 && (
-              <EmptyState title={ui.noDiskSkills} headingLevel={3} />
-            )}
-          <ul className="skill-list">
-            {diskCatalogue.skills.map((skill) => (
-              <li className="skill-row" key={skill.id}>
-                <div className="disk-skill-details">
-                  <strong>{skill.name}</strong>
-                  {skill.description && <p>{skill.description}</p>}
-                  <p className="muted">
-                    {skill.origin === "built-in"
-                      ? ui.builtInScope
-                      : ui.diskSkillScope(
-                          skill.origin === "workspace"
-                            ? ui.workspaceScope
-                            : ui.projectScope,
-                          skill.scope_label,
-                        )}
-                  </p>
-                  {skill.provenance && (
-                    <p className="muted">
-                      {ui.importedFrom}{" "}
-                      <a
-                        href={skill.provenance.source_url}
-                        target="_blank"
-                        rel="noreferrer"
+                      <h2
+                        id={`${group.catalog}-skills-heading`}
+                        title={
+                          group.catalog === "disk"
+                            ? ui.diskSkillsSnapshot
+                            : undefined
+                        }
                       >
-                        {skill.provenance.source_url}
-                      </a>{" "}
-                      <code>{skill.provenance.commit}</code>
-                    </p>
-                  )}
-                  <p className="muted">
-                    {ui.diskSkillSource(
-                      skill.source_layout === "flat"
-                        ? ui.flatSkillSource
-                        : ui.packageSkillSource,
-                      skill.file_path,
-                    )}{" "}
-                    (skill_id: {skill.id})
-                  </p>
+                        {group.heading}
+                      </h2>
+                      {group.query.isPending && <p>{ui.loadingSkills}</p>}
+                      {group.query.isError && (
+                        <p role="alert">
+                          {group.errorText}{" "}
+                          <Button
+                            size="sm"
+                            onClick={() =>
+                              void (group.query.isFetchNextPageError
+                                ? group.query.fetchNextPage()
+                                : group.query.refetch())
+                            }
+                          >
+                            {ui.retry}
+                          </Button>
+                        </p>
+                      )}
+                      {group.query.isSuccess && group.entries.length === 0 && (
+                        <p className="muted">{group.emptyText}</p>
+                      )}
+                      {group.entries.length > 0 && visible.length === 0 && (
+                        <p className="muted">{ui.skillsFilterEmpty}</p>
+                      )}
+                      <ul className="backend-list" aria-label={group.heading}>
+                        {visible.map((entry) => (
+                          <li className="backend-list-item" key={entry.id}>
+                            <a
+                              className="backend-list-link"
+                              href={routeHref({
+                                name: "skills",
+                                catalog: group.catalog,
+                                key: entry.id,
+                              })}
+                              onClick={(event) => {
+                                if (
+                                  event.button !== 0 ||
+                                  event.metaKey ||
+                                  event.ctrlKey ||
+                                  event.shiftKey ||
+                                  event.altKey
+                                )
+                                  return;
+                                event.preventDefault();
+                                const next = {
+                                  name: "skills" as const,
+                                  catalog: group.catalog,
+                                  key: entry.id,
+                                };
+                                setSelection(next);
+                                pushRoute(next);
+                              }}
+                              aria-current={
+                                selectedCatalog === group.catalog &&
+                                selectedKey === entry.id
+                                  ? "true"
+                                  : undefined
+                              }
+                            >
+                              <strong>{entry.name}</strong>
+                              <span className="muted">{entry.scope}</span>
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                      {group.query.hasNextPage && (
+                        <Button
+                          onClick={() => void group.query.fetchNextPage()}
+                          disabled={group.query.isFetchingNextPage}
+                        >
+                          {group.query.isFetchingNextPage
+                            ? ui.loadingSkills
+                            : group.moreText}
+                        </Button>
+                      )}
+                    </section>
+                  );
+                });
+            })()}
+          </div>
+        }
+      >
+        <section className="skill-detail" ref={detailRef} tabIndex={-1}>
+          {creating ? (
+            <h2>{ui.createSkill}</h2>
+          ) : selectedManaged ? (
+            <>
+              <h2>{selectedManaged.name}</h2>
+              <p className="muted">{ui.globalScope}</p>
+              {editing ? null : <p>{selectedManaged.description}</p>}
+              {selectedManaged.provenance && (
+                <p className="muted">
+                  {ui.importedFrom}{" "}
+                  <a
+                    href={selectedManaged.provenance.source_url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {selectedManaged.provenance.source_url}
+                  </a>{" "}
+                  <code>{selectedManaged.provenance.commit}</code>
+                </p>
+              )}
+              <Button
+                ref={deleteTrigger}
+                size="sm"
+                variant="danger"
+                disabled={deletePending}
+                onClick={(event) => {
+                  deleteTrigger.current = event.currentTarget;
+                  setDeleteSucceeded(false);
+                  setDeleting(selectedManaged);
+                }}
+              >
+                {ui.delete}
+              </Button>
+              {!editing && (
+                <div className="skill-actions">
+                  <Button onClick={() => setEditing(selectedManaged)}>
+                    {ui.edit}
+                  </Button>
+                  <Button
+                    variant="danger"
+                    disabled={deletePending}
+                    onClick={(event) => {
+                      deleteTrigger.current = event.currentTarget;
+                      setDeleteSucceeded(false);
+                      setDeleting(selectedManaged);
+                    }}
+                  >
+                    {ui.delete}
+                  </Button>
                 </div>
-                <span className="skill-readonly-tag">{ui.readOnly}</span>
-              </li>
-            ))}
-          </ul>
-          {diskCatalogue.query.hasNextPage && (
-            <Button
-              onClick={() => void diskCatalogue.query.fetchNextPage()}
-              disabled={diskCatalogue.query.isFetchingNextPage}
-            >
-              {diskCatalogue.query.isFetchingNextPage
-                ? ui.loadingSkills
-                : ui.loadMore}
-            </Button>
+              )}
+            </>
+          ) : selectedProject ? (
+            <>
+              <h2>{selectedProject.name}</h2>
+              <p>{selectedProject.description}</p>
+              <p className="muted">
+                {ui.projectScope}: {selectedProject.scope_label}
+              </p>
+              <p className="muted">
+                <code>{selectedProject.skill_ref}</code>
+              </p>
+              <span className="skill-readonly-tag">{ui.readOnly}</span>
+            </>
+          ) : selectedDisk ? (
+            <>
+              <h2>{selectedDisk.name}</h2>
+              {selectedDisk.description && <p>{selectedDisk.description}</p>}
+              <p className="muted">
+                {selectedDisk.origin === "built-in"
+                  ? ui.builtInScope
+                  : ui.diskSkillScope(
+                      selectedDisk.origin === "workspace"
+                        ? ui.workspaceScope
+                        : ui.projectScope,
+                      selectedDisk.scope_label,
+                    )}
+              </p>
+              <p className="muted">
+                {ui.diskSkillSource(
+                  selectedDisk.source_layout === "flat"
+                    ? ui.flatSkillSource
+                    : ui.packageSkillSource,
+                  selectedDisk.file_path,
+                )}{" "}
+                (skill_id: {selectedDisk.id})
+              </p>
+              <span className="skill-readonly-tag">{ui.readOnly}</span>
+            </>
+          ) : selectedCatalog && selectedKey ? (
+            (selectedCatalog === "project" && !projectCatalogue.supported) ||
+            (selectedCatalog === "disk" && !diskSupported) ? (
+              <h2>{ui.skillNotInCatalog}</h2>
+            ) : selectedCatalog === "managed" && catalogue.query.isError ? (
+              <p role="alert">
+                {ui.skillsLoadError}{" "}
+                <Button
+                  size="sm"
+                  onClick={() => void catalogue.query.refetch()}
+                >
+                  {ui.retry}
+                </Button>
+              </p>
+            ) : selectedCatalog === "project" &&
+              projectCatalogue.query.isError ? (
+              <p role="alert">
+                {ui.projectSkillsLoadError}{" "}
+                <Button
+                  size="sm"
+                  onClick={() => void projectCatalogue.query.refetch()}
+                >
+                  {ui.retry}
+                </Button>
+              </p>
+            ) : selectedCatalog === "disk" && diskCatalogue.query.isError ? (
+              <p role="alert">
+                {ui.diskSkillsLoadError}{" "}
+                <Button
+                  size="sm"
+                  onClick={() => void diskCatalogue.query.refetch()}
+                >
+                  {ui.retry}
+                </Button>
+              </p>
+            ) : !catalogue.query.isSuccess && selectedCatalog === "managed" ? (
+              <p>{ui.loadingSkills}</p>
+            ) : !projectCatalogue.query.isSuccess &&
+              selectedCatalog === "project" ? (
+              <p>{ui.loadingSkills}</p>
+            ) : !diskCatalogue.query.isSuccess && selectedCatalog === "disk" ? (
+              <p>{ui.loadingSkills}</p>
+            ) : (
+              <h2>{ui.skillNotInCatalog}</h2>
+            )
+          ) : (
+            <EmptyState title={ui.skillsSelectPrompt} headingLevel={2} />
+          )}
+          {(creating || editing) && (
+            <SkillForm
+              key={editing?.id ?? "new"}
+              skill={editing}
+              api={api}
+              relationshipAgents={skillAgents.data ?? []}
+              relationshipAgentsError={skillAgents.isError}
+              skillRefsSupported={skillRefsSupported}
+              relationshipIntegrations={skillIntegrations.data ?? []}
+              relationshipIntegrationsError={skillIntegrations.isError}
+              onCancel={() => {
+                setCreating(false);
+                setEditing(selectedManaged ?? null);
+              }}
+              onSaved={(saved) => {
+                setCreating(false);
+                setEditing(saved);
+                setFilter("");
+                setProblem(undefined);
+                setError("");
+                pushRoute({
+                  name: "skills",
+                  catalog: "managed",
+                  key: saved.id,
+                });
+                void cache.invalidateQueries({
+                  queryKey: ["skills", connection.baseUrl],
+                });
+              }}
+              onProblem={(value) => {
+                setProblem(value);
+                setError("");
+              }}
+            />
           )}
         </section>
-      )}
-      {(creating || editing) && (
-        <SkillForm
-          key={editing?.id ?? "new"}
-          skill={editing}
-          api={api}
-          relationshipAgents={skillAgents.data ?? []}
-          relationshipAgentsError={skillAgents.isError}
-          skillRefsSupported={skillRefsSupported}
-          relationshipIntegrations={skillIntegrations.data ?? []}
-          relationshipIntegrationsError={skillIntegrations.isError}
-          onCancel={() => {
-            setCreating(false);
-            setEditing(null);
-          }}
-          onSaved={(saved) => {
-            setCreating(false);
-            setEditing(null);
-            setProblem(undefined);
-            setError("");
-            void saved;
-            void cache.invalidateQueries({
-              queryKey: ["skills", connection.baseUrl],
-            });
-          }}
-          onProblem={(value) => {
-            setProblem(value);
-            setError("");
-          }}
-        />
-      )}
+      </BackendsLayout>
       <ReviewDialog
         open={installOpen}
         onOpenChange={(open) => {
@@ -722,6 +934,7 @@ export function Skills({
               setDeleting(null);
               setProblem(undefined);
               setDeleteSucceeded(true);
+              replaceRoute({ name: "skills" });
               createButton.current?.focus();
               void cache.invalidateQueries({
                 queryKey: ["skills", connection.baseUrl],

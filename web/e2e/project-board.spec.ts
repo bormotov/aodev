@@ -14,10 +14,6 @@ test("opens the session panel, takes a card, and restores it after reload", asyn
   await page.getByLabel("Project name").fill(projectName);
   await page.getByRole("button", { name: "Save", exact: true }).click();
 
-  const edit = page.getByRole("button", {
-    name: `Edit project “${projectName}”`,
-  });
-  await edit.click();
   await page.getByRole("checkbox", { name: "Enable Kanban board" }).check();
   await page.getByRole("button", { name: "Save", exact: true }).click();
 
@@ -39,6 +35,7 @@ test("opens the session panel, takes a card, and restores it after reload", asyn
   const session = await sessionResponse.json();
 
   await page.goto(`/#/sessions/${session.id}`);
+  await expect(page).toHaveURL(new RegExp(`/sessions/${session.id}$`));
   await page.getByRole("button", { name: "Open panel" }).click();
   await expect(page).toHaveURL(/\/panel\/board$/);
   let panel = page.getByRole("tabpanel");
