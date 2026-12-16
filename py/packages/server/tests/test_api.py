@@ -568,8 +568,14 @@ def test_agent_workspace_scope_persists_and_preserves_global_rows(tmp_path):
         workspace_id = client.get("/v1/info").json()["active_workspace_id"]
         response = client.patch(path, json={"workspace_id": workspace_id}, headers=MERGE_PATCH)
         assert response.status_code == 200, response.text
-        bound = {**global_agent, "workspace_id": workspace_id}
-        assert response.json() == bound
+        bound = response.json()
+        assert {key: value for key, value in bound.items() if key != "settings"} == {
+            key: value
+            for key, value in {**global_agent, "workspace_id": workspace_id}.items()
+            if key != "settings"
+        }
+        assert bound["settings"]["defaults"]["workspace_id"] == workspace_id
+        assert bound["settings"]["effective"]["access_scope"] == "workspace"
 
     with TestClient(app(workspace)) as client:
         assert client.get(path).json() == bound
@@ -1168,6 +1174,7 @@ def test_get_info(client_and_store):
         "system-inventory",
         "tool-call-labels",
         "agents",
+        "agent-roles",
         "agent-scope",
         "agent-memory-tools",
         "agent-system-information",

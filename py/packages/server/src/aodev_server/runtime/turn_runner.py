@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
+from aodev_core.agent_roles import AgentSettingValues
 from aodev_core.authors import (
     HUMAN_KIND,
     agent_author,
@@ -89,6 +90,8 @@ from aodev_core.user_input import (
 from aodev_store import SqliteSessionStore, StubMemory
 from loguru import logger
 
+from aodev_server.agent_defaults import AgentDefaultsCatalog
+from aodev_server.agent_role_settings import capture_turn_role_settings
 from aodev_server.api.mappers import event_from_core, turn_to_dto, user_input_request_to_json
 from aodev_server.api.models import event as event_models
 from aodev_server.change_plan_application import ApplicationRequest
@@ -245,6 +248,7 @@ class TurnRunner:
         memory_tools_enabled: bool = True,
         memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
         memory_save_on_events: bool = False,
+        role_catalog: AgentDefaultsCatalog | None = None,
         workspace_root: Path | None = None,
         skill_context: SkillContext | None = None,
         skill_workspace_roots: tuple[Path, ...] = (),
@@ -279,6 +283,7 @@ class TurnRunner:
         )
         self._memory_digest_budget_bytes = memory_digest_budget_bytes
         self._memory_save_on_events = memory_save_on_events
+        self._role_catalog = role_catalog
         self._workspace_root = workspace_root
         self._skill_context = resolve_skill_context(workspace_root, skill_context)
         self._skill_workspace_roots = project_workspace_roots(
@@ -667,6 +672,7 @@ class TurnRunner:
                 task,
                 workspace_id=workspace_id,
                 backend_ids=self.branch_backend_ids,
+                captured_settings=agent.delegation,
             )
             if child is not None:
                 await self._activate_admitted_turn(child, delegation=True)
@@ -875,6 +881,7 @@ class TurnRunner:
         resume_steps: int | None = None,
         resume_calls: tuple[ToolCall, ...] = (),
         resume_directory: str | None = None,
+        resume_role_values: AgentSettingValues | None = None,
         claim: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         reporting_context = server_error_context(
@@ -889,6 +896,12 @@ class TurnRunner:
             context = await session_skill_context(
                 self._store, session, self._skill_context, workspace_roots
             )
+            if self._role_catalog is not None:
+                agent = await capture_turn_role_settings(
+                    agent,
+                    replace(self._role_catalog, workspace_roots=workspace_roots),
+                    captured=resume_role_values,
+                )
             workspace = None
             if self._tools is not None:
                 tools = self._tools
@@ -1019,7 +1032,7 @@ class TurnRunner:
                     # running (session reserved) without a terminal event.
                     # Wait discovery is store-backed, independent of this
                     # event buffer.
-                    await self._publish_checkpoint(state, core_event, workspace)
+                    await self._publish_checkpoint(state, core_event, workspace, agent)
                     if state.terminal:
                         return
                     state.event_count += 1
@@ -1439,7 +1452,11 @@ class TurnRunner:
         return lock
 
     async def _publish_checkpoint(
-        self, state: _TurnState, event: TurnSuspended, workspace: Workspace | None
+        self,
+        state: _TurnState,
+        event: TurnSuspended,
+        workspace: Workspace | None,
+        agent: AgentConfig,
     ) -> None:
         """Persist the pending checkpoint after a committed tool boundary.
 
@@ -1471,6 +1488,11 @@ class TurnRunner:
                     "working_directory": str(workspace.absolute_cwd) if workspace else None,
                     "steps_consumed": event.steps_consumed,
                     "max_steps": event.max_steps,
+                    **(
+                        {"role_values": agent.captured_role_values.to_dict()}
+                        if agent.captured_role_values is not None
+                        else {}
+                    ),
                 },
             )
             # Reserve the sequence high-water mark before making the event
@@ -1629,6 +1651,8 @@ class TurnRunner:
         if isinstance(limit, int) and limit > 0:
             agent = replace(agent, max_steps=limit)
         calls = tuple(ToolCall(**call) for call in continuation.get("remaining_calls", ()))
+        role_values = continuation.get("role_values")
+        captured = AgentSettingValues(**role_values) if isinstance(role_values, dict) else None
         state.task = asyncio.create_task(
             self._run_turn(
                 state,
@@ -1639,6 +1663,7 @@ class TurnRunner:
                 resume_steps=steps if isinstance(steps, int) else None,
                 resume_calls=calls,
                 resume_directory=continuation.get("working_directory"),
+                resume_role_values=captured,
                 claim=claim,
             )
         )

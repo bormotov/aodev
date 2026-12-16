@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/agent_defaults.json",
+  "title": "AgentDefaults",
+  "description": "Applicable release defaults. Event saving reflects the server policy fallback. Order arrays give selection precedence independently of JSON object key order.",
+  "type": "object",
+  "required": [
+    "version",
+    "workspace_id",
+    "values",
+    "order"
+  ],
+  "properties": {
+    "version": {
+      "type": "string"
+    },
+    "workspace_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "values": {
+      "$ref": "agent_setting_values.json"
+    },
+    "order": {
+      "$ref": "agent_setting_order.json"
+    }
+  },
+  "additionalProperties": false
+}

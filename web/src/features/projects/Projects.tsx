@@ -14,7 +14,7 @@ import { Button, EmptyState } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { openspecKey } from "../openspec/queries";
-import { BackendsLayout } from "../system/BackendsLayout";
+import { BackendsLayout, CatalogListItem } from "../system/BackendsLayout";
 import { ProjectForm } from "./ProjectForm";
 import { boardKey } from "./useProjectBoard";
 import {
@@ -237,36 +237,20 @@ export function Projects({
                       .includes(filter.trim().toLocaleLowerCase()),
                   )
                   .map((project) => (
-                    <li className="backend-list-item" key={project.id}>
-                      <a
-                        className="backend-list-link"
-                        href={routeHref({
-                          name: "projects",
-                          projectId: project.id,
-                        })}
-                        aria-current={
-                          project.id === selection ? "true" : undefined
-                        }
-                        onClick={(event) => {
-                          if (
-                            event.button !== 0 ||
-                            event.metaKey ||
-                            event.ctrlKey ||
-                            event.shiftKey ||
-                            event.altKey
-                          )
-                            return;
-                          event.preventDefault();
-                          setSelection(project.id);
-                          pushRoute({
-                            name: "projects",
-                            projectId: project.id,
-                          });
-                        }}
-                      >
-                        <strong>{project.name}</strong>
-                      </a>
-                    </li>
+                    <CatalogListItem
+                      key={project.id}
+                      href={routeHref({
+                        name: "projects",
+                        projectId: project.id,
+                      })}
+                      selected={project.id === selection}
+                      onSelect={() => {
+                        setSelection(project.id);
+                        pushRoute({ name: "projects", projectId: project.id });
+                      }}
+                    >
+                      {project.name}
+                    </CatalogListItem>
                   ))}
               </ul>
             )}

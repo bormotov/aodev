@@ -16,6 +16,7 @@ import {
   EmptyState,
   IconButton,
   KeyValueList,
+  Switch,
 } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
@@ -1053,23 +1054,23 @@ function ConfigEditor({
           <p className="muted">{ui.configResetHelp}</p>
           <form onSubmit={submit}>
             {spec.kind === "boolean" ? (
-              <label className="config-switch">
-                <input
-                  id="config-edit-value"
-                  type="checkbox"
-                  checked={draft === "true"}
-                  aria-invalid={fieldError ? true : undefined}
-                  aria-describedby={
-                    fieldError ? "config-field-error" : undefined
-                  }
-                  onChange={(event) => {
-                    setDraft(String(event.currentTarget.checked));
-                    setError("");
-                    onDraftChange();
-                  }}
-                />
-                {label}
-              </label>
+              <Switch
+                label={label}
+                checked={draft === "true"}
+                className="config-switch"
+                inputProps={{
+                  id: "config-edit-value",
+                  "aria-invalid": fieldError ? true : undefined,
+                  "aria-describedby": fieldError
+                    ? "config-field-error"
+                    : undefined,
+                }}
+                onChange={(checked) => {
+                  setDraft(String(checked));
+                  setError("");
+                  onDraftChange();
+                }}
+              />
             ) : (
               <label>
                 {label}

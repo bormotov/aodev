@@ -63,6 +63,22 @@ it("styles the shared primitives", () => {
     expect(css).toContain(selector);
 });
 
+it("keeps the catalog form fields stacked and actions spaced", () => {
+  const css = readFileSync("src/style.css", "utf8");
+  expect(css).toMatch(/\.catalog-form form\s*\{[^}]*display: grid/);
+});
+
+it("keeps switch state, focus, forced-colors and reduced-motion cues", () => {
+  const css = readFileSync("src/style.css", "utf8");
+  expect(css).toContain(".ui-switch input:checked + .ui-switch-track::after");
+  expect(css).toContain("transform: translateX(1.35rem)");
+  expect(css).toContain(".ui-switch input:focus-visible + .ui-switch-track");
+  expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+  expect(css).toContain("@media (forced-colors: active)");
+  expect(css).toContain(".layered-setting.is-overridden");
+  expect(css).toContain("border-style: dashed");
+});
+
 it("keeps the product and conversation headers compact", () => {
   const css = readFileSync("src/style.css", "utf8");
   expect(css).toContain("--header-height: 2.5rem");

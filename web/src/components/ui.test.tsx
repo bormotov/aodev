@@ -6,6 +6,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   Badge,
@@ -16,6 +17,7 @@ import {
   KeyValueList,
   RelationshipList,
   StatusDot,
+  Switch,
 } from "./ui";
 
 afterEach(cleanup);
@@ -89,6 +91,56 @@ it("gives icon-only controls an accessible name", () => {
   const button = screen.getByRole("button", { name: "Close navigation" });
   expect(button.getAttribute("title")).toBe("Close navigation");
   expect(button.className).toContain("icon-btn");
+});
+
+it("renders an accessible controlled switch with independent reset action", () => {
+  const onChange = vi.fn();
+  const onReset = vi.fn();
+  const { container } = render(
+    <>
+      <Switch label="Enable memory" checked={false} onChange={onChange} />
+      <Button onClick={onReset}>Reset</Button>
+    </>,
+  );
+  const control = screen.getByRole("switch", { name: "Enable memory" });
+  expect((control as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(screen.getByText("Enable memory"));
+  expect(onChange).toHaveBeenCalledOnce();
+  expect(onChange).toHaveBeenCalledWith(true);
+  fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+  expect(onReset).toHaveBeenCalledOnce();
+  expect(
+    container.querySelector(".ui-switch input")?.getAttribute("disabled"),
+  ).toBeNull();
+});
+
+it("toggles once with Space and keeps keyboard focus on the switch", async () => {
+  const user = userEvent.setup();
+  const onChange = vi.fn();
+  render(<Switch label="Enable memory" checked={false} onChange={onChange} />);
+  const control = screen.getByRole("switch", { name: "Enable memory" });
+  await user.tab();
+  expect(document.activeElement).toBe(control);
+  await user.keyboard(" ");
+  expect(onChange).toHaveBeenCalledOnce();
+  expect(onChange).toHaveBeenCalledWith(true);
+  expect(document.activeElement).toBe(control);
+});
+
+it("keeps a disabled switch off when its label is activated", () => {
+  const onChange = vi.fn();
+  render(
+    <Switch
+      label="Enable memory"
+      checked={false}
+      onChange={onChange}
+      disabled
+    />,
+  );
+  const control = screen.getByRole("switch", { name: "Enable memory" });
+  expect((control as HTMLInputElement).disabled).toBe(true);
+  fireEvent.click(screen.getByText("Enable memory"));
+  expect(onChange).not.toHaveBeenCalled();
 });
 
 it("renders cards, badges and labelled status dots", () => {

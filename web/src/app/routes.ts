@@ -20,6 +20,7 @@ export type Route =
     }
   | { name: "agents" }
   | { name: "agent"; agentId: string }
+  | { name: "roles"; roleId?: string }
   | { name: "skills"; catalog?: "managed" | "project" | "disk"; key?: string }
   | { name: "projects"; projectId?: string }
   | { name: "change-plans" }
@@ -168,6 +169,14 @@ export const ROUTE_TABLE: readonly RouteDefinition[] = [
     match: (path) => (path === "/agents" ? { name: "agents" } : null),
   },
   { name: "agent", match: agentRoute },
+  {
+    name: "roles",
+    match: (path) => {
+      if (path === "/roles") return { name: "roles" };
+      const roleId = idAfter(path, "/roles/");
+      return roleId ? { name: "roles", roleId } : null;
+    },
+  },
   { name: "skills", match: settingsRoute },
   {
     name: "skills",
@@ -254,6 +263,10 @@ export function routeHref(route: Route): string {
       return "#/agents";
     case "agent":
       return `#/agents/${encodeURIComponent(route.agentId)}`;
+    case "roles":
+      return route.roleId
+        ? `#/roles/${encodeURIComponent(route.roleId)}`
+        : "#/roles";
     case "skills":
       return route.catalog && route.key
         ? `#/skills/${route.catalog}/${encodeURIComponent(route.key)}`

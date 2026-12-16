@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/agent_setting_overrides_patch.json",
+  "title": "AgentSettingOverridesPatch",
+  "description": "A sparse merge patch. Omit any leaf to preserve it, send null to reset it, or send an explicit value to pin it.",
+  "type": "object",
+  "properties": {
+    "skills": {
+      "type": "object",
+      "description": "Selections by qualified Skill reference, including retained legacy references.",
+      "propertyNames": {
+        "pattern": "^/.+"
+      },
+      "additionalProperties": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "integrations": {
+      "type": "object",
+      "description": "Selections by integration ID.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "additionalProperties": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "tools": {
+      "type": "object",
+      "description": "Selections by tool name. A grant remains subject to runtime availability and feature gates.",
+      "propertyNames": {
+        "pattern": "^\\S+$"
+      },
+      "additionalProperties": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "system_information": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "memory_save_on_events": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "delegation_executors": {
+      "type": "object",
+      "description": "Executor IDs mapped to a task description or false to disable.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 256
+          },
+          {
+            "const": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "delegation_max_active": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "delegation_max_depth": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "access_scope": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "everywhere",
+        "workspace",
+        "project",
+        null
+      ]
+    }
+  },
+  "additionalProperties": false
+}

@@ -8,10 +8,13 @@ from pathlib import Path
 from aodev_core.domain import AgentConfig, SkillContext
 from aodev_core.loop import AgentLoop
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES
-from aodev_core.protocols import DocumentationSource, Memory
+from aodev_core.protocols import DocumentationSource, Memory, SkillStore
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from aodev_store import StubMemory
+from loguru import logger
 
+from aodev_server.agent_defaults import AgentDefaultsCatalog, AgentDefaultsUnavailable
+from aodev_server.agent_role_settings import capture_turn_role_settings, migrate_role_settings
 from aodev_server.composition import (
     backend_model_bindings,
     build_loop,
@@ -67,6 +70,7 @@ async def build_graph(
     memory: Memory | None = None,
     documentation: DocumentationSource | None = None,
     memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
+    memory_save_on_events: bool = False,
     repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
     repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
 ) -> Graph:
@@ -89,6 +93,23 @@ async def build_graph(
     backend = backends.select(backend_id)
     default = resolve_skill_context(workspace_root, skill_context)
     backend_models = backend_model_bindings({config.id: config for config in backends.configs})
+    workspace_roots = await resolve_project_workspace_roots(
+        store, project_workspace_roots(default, skill_workspace_roots), registered_workspace_parent
+    )
+    integrations = configured_integrations(store)
+    role_catalog = None
+    if isinstance(store, SkillStore):
+        role_catalog = AgentDefaultsCatalog(
+            skills=store,
+            workspace_roots=workspace_roots,
+            built_in_roots=built_in_roots,
+            integration_ids=integrations.ids if integrations is not None else (),
+            memory_save_on_events=memory_save_on_events,
+        )
+        try:
+            await migrate_role_settings(store, role_catalog)
+        except (AgentDefaultsUnavailable, OSError, ValueError) as exc:
+            logger.warning("Agent role migration deferred ({})", type(exc).__name__)
     if session_id is not None:
         session = await store.get(session_id)
         stored_agent = session.agent
@@ -110,9 +131,6 @@ async def build_graph(
             backend_models=backend_models,
         )
         session = await store.create(agent, title=title)
-    workspace_roots = await resolve_project_workspace_roots(
-        store, project_workspace_roots(default, skill_workspace_roots), registered_workspace_parent
-    )
     context = await session_skill_context(store, session, default, workspace_roots)
     tools = build_tools(
         backend,
@@ -122,7 +140,8 @@ async def build_graph(
         write_enabled,
         initial_directory=context.project_root,
     )
-    integrations = configured_integrations(store)
+    if role_catalog is not None:
+        agent = await capture_turn_role_settings(agent, role_catalog)
     turn_agent, tools = await resolve_turn_capabilities(
         agent,
         context,

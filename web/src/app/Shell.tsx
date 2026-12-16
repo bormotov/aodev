@@ -90,6 +90,7 @@ export function Shell({
   sidebar,
   route,
   agentsAvailable = true,
+  rolesAvailable = false,
   skillsAvailable = true,
   projectsAvailable = true,
   changePlanReviewAvailable = false,
@@ -101,6 +102,7 @@ export function Shell({
   sidebar: (closeNavigation: () => void) => ReactNode;
   route?: Route;
   agentsAvailable?: boolean;
+  rolesAvailable?: boolean;
   skillsAvailable?: boolean;
   projectsAvailable?: boolean;
   changePlanReviewAvailable?: boolean;
@@ -201,6 +203,14 @@ export function Shell({
               }
             >
               {ui.agents}
+            </a>
+          )}
+          {rolesAvailable && (
+            <a
+              href={routeHref({ name: "roles" })}
+              aria-current={route?.name === "roles" ? "page" : undefined}
+            >
+              {ui.roles}
             </a>
           )}
           {skillsAvailable && (

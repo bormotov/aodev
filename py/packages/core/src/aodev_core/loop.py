@@ -237,7 +237,7 @@ class AgentLoop:
         skill_loader: LoadSkillTool | None,
         memory_tools: ToolRegistry,
         ask_user_tool: AskUserTool | None,
-        allowed: frozenset[str] | None,
+        allowed: Callable[[str], bool] | None,
     ) -> tuple[ToolCall, ...]:
         labeled: list[ToolCall] = []
         for call in calls:
@@ -251,10 +251,17 @@ class AgentLoop:
         return tuple(labeled)
 
     @staticmethod
-    def _allowed_tools(agent: AgentConfig) -> frozenset[str] | None:
-        """The capability ceiling as an allowlist, or ``None`` for unlimited."""
+    def _allowed_tools(agent: AgentConfig) -> Callable[[str], bool] | None:
+        """Apply the host ceiling and explicit tool denials on discovery and dispatch."""
         ceiling = agent.capability_ceiling
-        return frozenset(ceiling) if ceiling is not None else None
+        if ceiling is None and not agent.disabled_tools:
+            return None
+        granted = frozenset(ceiling) if ceiling is not None else None
+
+        def allowed(name: str) -> bool:
+            return name not in agent.disabled_tools and (granted is None or name in granted)
+
+        return allowed
 
     def _new_detector(self) -> RepetitionDetector:
         """A fresh detector for one model request (a new completion never
@@ -451,7 +458,7 @@ class AgentLoop:
             tool_specs += (ask_user_tool.spec,)
         skill_loader = (
             LoadSkillTool(skills)
-            if skills and (allowed is None or LoadSkillTool.spec.name in allowed)
+            if skills and (allowed is None or allowed(LoadSkillTool.spec.name))
             else None
         )
         if skill_loader is not None:
@@ -485,7 +492,7 @@ class AgentLoop:
             catalog = documentation_catalog(documentation_counts)
             system_prompt = f"{system_prompt}\n\n{catalog}" if system_prompt else catalog
         if allowed is not None:
-            tool_specs = tuple(spec for spec in tool_specs if spec.name in allowed)
+            tool_specs = tuple(spec for spec in tool_specs if allowed(spec.name))
         author = agent_author(agent.id)
         native = self._backend.capabilities.tool_mode is ToolMode.native
         steps = 0
@@ -878,7 +885,7 @@ class AgentLoop:
         steps: int,
         started: datetime,
         expected_count: int,
-        allowed: frozenset[str] | None = None,
+        allowed: Callable[[str], bool] | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Run one native backend call with inline tool execution.
 
@@ -1139,12 +1146,12 @@ class AgentLoop:
         skill_loader: LoadSkillTool | None,
         memory_tools: ToolRegistry,
         ask_user_tool: AskUserTool | None,
-        allowed: frozenset[str] | None = None,
+        allowed: Callable[[str], bool] | None = None,
     ) -> tuple[Tool, Author] | ToolNotFound:
         # Dispatch gate: a stored capability ceiling rejects anything it does
         # not name, so a tool that slipped into a shared registry or a resumed
         # turn can never run for a restricted agent.
-        if allowed is not None and call.name not in allowed:
+        if allowed is not None and not allowed(call.name):
             return ToolNotFound(
                 f"tool is not permitted: {call.name}",
                 explanation="The requested tool is not permitted for this agent.",

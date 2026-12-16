@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/role_agent_reference.json",
+  "title": "RoleAgentReference",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "archived",
+    "workspace_id"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "archived": {
+      "type": "boolean"
+    },
+    "workspace_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    }
+  },
+  "additionalProperties": false
+}

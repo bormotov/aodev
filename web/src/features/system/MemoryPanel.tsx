@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Info } from "../../api/client";
 import type { components } from "../../api/schema";
-import { Button } from "../../components/ui";
+import { Button, Switch } from "../../components/ui";
 import { text as ui } from "../../strings";
 
 type Api = ReturnType<typeof import("../../api/client").createApi>;
@@ -358,17 +358,14 @@ export function MemoryPanel({
         )}
       </form>
       {!isDocumentation && (
-        <label>
-          <input
-            type="checkbox"
-            checked={includeDeleted}
-            onChange={(e) => {
-              setCursor(null);
-              setIncludeDeleted(e.target.checked);
-            }}
-          />{" "}
-          Include deleted
-        </label>
+        <Switch
+          label="Include deleted"
+          checked={includeDeleted}
+          onChange={(checked) => {
+            setCursor(null);
+            setIncludeDeleted(checked);
+          }}
+        />
       )}
       {listError && (
         <p role="alert">

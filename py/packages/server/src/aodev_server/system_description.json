@@ -93,6 +93,12 @@
           "type": "delegation_settings.json",
           "required": false,
           "description": "Effective settings for subagent-delegation."
+        },
+        {
+          "name": "settings",
+          "type": "agent_settings.json",
+          "required": false,
+          "description": ""
         }
       ],
       "relationships": [
@@ -485,7 +491,8 @@
         "session-commands",
         "session-branching",
         "subagent-delegation",
-        "session-backend-errors"
+        "session-backend-errors",
+        "agent-roles"
       ]
     }
   },

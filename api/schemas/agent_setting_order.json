@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/agent_setting_order.json",
+  "title": "AgentSettingOrder",
+  "type": "object",
+  "required": [
+    "skills",
+    "integrations",
+    "delegation_executors"
+  ],
+  "properties": {
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^/.+"
+      },
+      "uniqueItems": true
+    },
+    "integrations": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "uniqueItems": true
+    },
+    "delegation_executors": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "uniqueItems": true
+    }
+  },
+  "additionalProperties": false
+}

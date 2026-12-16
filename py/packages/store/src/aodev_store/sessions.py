@@ -8,6 +8,11 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, cast
 
+from aodev_core.agent_roles import (
+    AgentRole,
+    AgentRoleReference,
+    RoleId,
+)
 from aodev_core.command_history import (
     CommandEvent,
     CommandInvocation,
@@ -45,6 +50,10 @@ from aodev_core.errors import (
     ProjectInUse,
     ProjectNameConflict,
     ProjectNotFound,
+    RoleArchived,
+    RoleInUse,
+    RoleNameConflict,
+    RoleNotFound,
     SessionBusy,
     SessionConflict,
     SessionNotFound,
@@ -115,6 +124,7 @@ class InMemorySessionStore:
         self._ids = ids or Uuid4IdGenerator()
         self._skills: dict[str, Skill] = {}
         self._agents: dict[str, Agent] = {}
+        self._roles: dict[RoleId, AgentRole] = {}
         self._integrations: dict[str, IntegrationSettings] = {}
         self._projects: dict[str, Project] = {}
         self._inline_successors: dict[str, str] = {}
@@ -408,9 +418,14 @@ class InMemorySessionStore:
 
     def _require_agent(self, agent_id: str) -> Agent:
         try:
-            return self._agents[agent_id]
+            agent = self._agents[agent_id]
         except KeyError:
             raise AgentNotFound(agent_id) from None
+        return self._capture_role(agent)
+
+    def _capture_role(self, agent: Agent) -> Agent:
+        role_id = agent.role_settings.role_id if agent.role_settings is not None else None
+        return replace(agent, role=self._require_role(role_id) if role_id is not None else None)
 
     async def create_agent(
         self, agent: Agent, *, resolve_attachments: ResolveSkillAttachments | None = None
@@ -424,8 +439,9 @@ class InMemorySessionStore:
         self._require_available_agent_name(agent)
         for skill_id in agent.skill_ids:
             self._require_skill(skill_id)
+        self._validate_role_membership(agent)
         self._agents[agent.id] = agent
-        return agent
+        return self._capture_role(agent)
 
     def _require_available_agent_name(self, agent: Agent) -> None:
         if agent.archived:
@@ -452,7 +468,7 @@ class InMemorySessionStore:
             if agent.id > after and agent.is_eligible_in_workspace(workspace_id)
         )
         return Page(
-            items=tuple(self._agents[agent_id] for agent_id in ids[:limit]),
+            items=tuple(self._require_agent(agent_id) for agent_id in ids[:limit]),
             cursor=ids[limit - 1] if len(ids) > limit else None,
         )
 
@@ -486,8 +502,111 @@ class InMemorySessionStore:
                 self._require_available_agent_name(updated)
         for skill_id in updated.skill_ids:
             self._require_skill(skill_id)
+        self._validate_role_membership(updated)
         self._agents[updated.id] = updated
-        return updated
+        return self._capture_role(updated)
+
+    def _require_role(self, role_id: RoleId) -> AgentRole:
+        self._ensure_open()
+        try:
+            return self._roles[role_id]
+        except KeyError:
+            raise RoleNotFound(role_id) from None
+
+    def _validate_role_membership(self, agent: Agent) -> None:
+        role_id = agent.role_settings.role_id if agent.role_settings is not None else None
+        if role_id is not None and self._require_role(role_id).archived:
+            raise RoleArchived(role_id)
+
+    def _write_role(self, role: AgentRole) -> AgentRole:
+        if not role.archived and any(
+            other.id != role.id and not other.archived and other.name == role.name
+            for other in self._roles.values()
+        ):
+            raise RoleNameConflict()
+        self._roles[role.id] = role
+        return role
+
+    async def create_role(self, role: AgentRole) -> AgentRole:
+        self._ensure_open()
+        if role.id in self._roles:
+            raise ValueError("Role identity already exists")
+        return self._write_role(role)
+
+    async def get_role(self, role_id: RoleId) -> AgentRole:
+        return self._require_role(role_id)
+
+    async def list_roles(
+        self, limit: int, cursor: str | None, *, include_archived: bool = False
+    ) -> Page[AgentRole]:
+        self._ensure_open()
+        if not 1 <= limit <= 200:
+            raise ValueError("Role page limit must be between 1 and 200")
+        ids = sorted(
+            role.id
+            for role in self._roles.values()
+            if role.id > (cursor or "") and (include_archived or not role.archived)
+        )
+        return Page(
+            tuple(self._roles[role_id] for role_id in ids[:limit]),
+            ids[limit - 1] if len(ids) > limit else None,
+        )
+
+    async def patch_role(
+        self, role_id: RoleId, update: Callable[[AgentRole], AgentRole]
+    ) -> AgentRole:
+        current = self._require_role(role_id)
+        if current.archived:
+            raise RoleArchived(role_id)
+        updated = update(current)
+        if updated.id != role_id or updated.archived:
+            raise ValueError("A role edit cannot change its ID or archive state")
+        return self._write_role(updated)
+
+    async def duplicate_role(self, role_id: RoleId, new_id: RoleId, name: str) -> AgentRole:
+        source = self._require_role(role_id)
+        return await self.create_role(AgentRole(new_id, name, source.overrides))
+
+    async def archive_role(self, role_id: RoleId) -> AgentRole:
+        current = self._require_role(role_id)
+        if any(
+            agent.role_settings is not None and agent.role_settings.role_id == role_id
+            for agent in self._agents.values()
+        ):
+            raise RoleInUse(role_id)
+        return self._write_role(replace(current, archived=True))
+
+    async def restore_role(self, role_id: RoleId, name: str | None = None) -> AgentRole:
+        role = self._require_role(role_id)
+        if not role.archived:
+            return role
+        return self._write_role(
+            replace(role, name=role.name if name is None else name, archived=False)
+        )
+
+    async def list_role_agents(
+        self, role_id: RoleId, limit: int, cursor: str | None
+    ) -> Page[AgentRoleReference]:
+        self._require_role(role_id)
+        if not 1 <= limit <= 200:
+            raise ValueError("Reference page limit must be between 1 and 200")
+        matching = sorted(
+            (
+                agent
+                for agent in self._agents.values()
+                if agent.id > (cursor or "")
+                and agent.role_settings is not None
+                and agent.role_settings.role_id == role_id
+            ),
+            key=lambda agent: agent.id,
+        )
+        return Page(
+            tuple(
+                AgentRoleReference(agent.id, agent.name, agent.workspace_id, agent.archived)
+                for agent in matching[:limit]
+            ),
+            matching[limit - 1].id if len(matching) > limit else None,
+        )
 
     async def archive_agent(self, agent_id: str) -> Agent:
         self._ensure_open()

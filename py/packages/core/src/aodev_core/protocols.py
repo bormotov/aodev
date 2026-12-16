@@ -6,10 +6,11 @@ inheriting from anything in this package.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from aodev_core.agent_roles import AgentRole, AgentRoleReference, AgentRoleSettings, RoleId
 from aodev_core.domain import (
     DEFAULT_MEMORY_QUERY,
     Agent,
@@ -217,6 +218,38 @@ class AgentStore(Protocol):
         An out-of-scope agent raises AgentNotFound.
         """
         ...
+
+
+ResolveLegacySettings = Callable[
+    [Agent, tuple[Skill, ...], tuple[Project, ...]], Awaitable[AgentRoleSettings]
+]
+
+
+@runtime_checkable
+class AgentRoleStore(Protocol):
+    """Global roles and references, with membership guarded by the agent write transaction."""
+
+    async def create_role(self, role: AgentRole) -> AgentRole: ...
+
+    async def get_role(self, role_id: RoleId) -> AgentRole: ...
+
+    async def list_roles(
+        self, limit: int, cursor: str | None, *, include_archived: bool = False
+    ) -> Page[AgentRole]: ...
+
+    async def patch_role(
+        self, role_id: RoleId, update: Callable[[AgentRole], AgentRole]
+    ) -> AgentRole: ...
+
+    async def duplicate_role(self, role_id: RoleId, new_id: RoleId, name: str) -> AgentRole: ...
+
+    async def archive_role(self, role_id: RoleId) -> AgentRole: ...
+
+    async def restore_role(self, role_id: RoleId, name: str | None = None) -> AgentRole: ...
+
+    async def list_role_agents(
+        self, role_id: RoleId, limit: int, cursor: str | None
+    ) -> Page[AgentRoleReference]: ...
 
 
 @runtime_checkable

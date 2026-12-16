@@ -4,18 +4,18 @@ version = 4
 
 [[package]]
 name = "aodev-core"
-version = "1.5.1"
+version = "1.8.0"
 
 [[package]]
 name = "aodev-inference"
-version = "1.5.1"
+version = "1.8.0"
 dependencies = [
  "aodev-core",
 ]
 
 [[package]]
 name = "aodev-server"
-version = "1.5.1"
+version = "1.8.0"
 dependencies = [
  "aodev-core",
  "aodev-inference",
@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "aodev-store"
-version = "1.5.1"
+version = "1.8.0"
 dependencies = [
  "aodev-core",
 ]

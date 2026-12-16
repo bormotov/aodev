@@ -355,7 +355,7 @@ test("manages an agent and refreshes settings on existing sessions", async ({
   await page.getByLabel("Name").fill(unique);
   await page.getByLabel("System prompt").fill("original prompt");
   await page.getByLabel("Maximum steps").fill("3");
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(
     page.getByRole("textbox", { name: "Name", exact: true }),
   ).toHaveValue(unique);
@@ -377,7 +377,7 @@ test("manages an agent and refreshes settings on existing sessions", async ({
   await page.getByRole("link", { name: new RegExp(unique) }).click();
   await page.getByLabel("System prompt").fill("updated prompt");
   await page.getByLabel("Maximum steps").fill("5");
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByRole("link", { name: "New chat" }).click();
   await expect(page).toHaveURL(/#\/new$/);
   await page.getByRole("button", { name: "Create", exact: true }).click();
@@ -426,6 +426,17 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   await expect(
     page.getByRole("textbox", { name: "Name", exact: true }),
   ).toHaveValue(`Attached ${name}`);
+  const agentSkill = page.getByRole("switch", { name: `${name} Agent value` });
+  const resetSkill = page.getByRole("button", {
+    name: `Reset ${name} Agent value`,
+  });
+  await expect(agentSkill).toBeChecked();
+  await agentSkill.press("Space");
+  await expect(agentSkill).not.toBeChecked();
+  await expect(agentSkill).toBeEnabled();
+  await agentSkill.press("Space");
+  await expect(agentSkill).toBeChecked();
+  await expect(resetSkill).toBeEnabled();
 
   await page.getByRole("link", { name: "New chat" }).click();
   await expect(page).toHaveURL(/#\/new$/);
@@ -476,8 +487,8 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   await page
     .getByRole("link", { name: new RegExp(`Attached ${name}`) })
     .click();
-  await page.getByLabel(new RegExp(name)).uncheck();
-  await page.getByRole("button", { name: "Save" }).click();
+  await resetSkill.click();
+  await expect(resetSkill).toBeHidden();
   await page.getByRole("link", { name: "Skills" }).click();
   await page.getByRole("link", { name: new RegExp(name) }).click();
   await page.locator(".skill-detail > button.btn-danger").click();

@@ -198,6 +198,16 @@ it("renders a selected change with tasks, skipped specs and unknown schema", asy
   ).toBeInTheDocument();
   expect(screen.getByText("First step")).toBeInTheDocument();
   expect(screen.getByText("Second step")).toBeInTheDocument();
+  const taskBoxes = screen
+    .getByRole("heading", { name: "Tasks" })
+    .nextElementSibling?.querySelectorAll<HTMLInputElement>(
+      "input[type='checkbox']",
+    );
+  expect(Array.from(taskBoxes ?? []).map((box) => box.checked)).toEqual([
+    true,
+    false,
+  ]);
+  expect(Array.from(taskBoxes ?? []).every((box) => box.disabled)).toBe(true);
   expect(screen.getAllByText("Specs").length).toBeGreaterThan(0);
   expect(screen.getAllByText("unknown").length).toBeGreaterThan(0);
 });

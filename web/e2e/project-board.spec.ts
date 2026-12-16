@@ -14,7 +14,11 @@ test("opens the session panel, takes a card, and restores it after reload", asyn
   await page.getByLabel("Project name").fill(projectName);
   await page.getByRole("button", { name: "Save", exact: true }).click();
 
-  await page.getByRole("checkbox", { name: "Enable Kanban board" }).check();
+  const boardSwitch = page.getByRole("switch", { name: "Enable Kanban board" });
+  await expect(boardSwitch).not.toBeChecked();
+  await boardSwitch.press("Space");
+  await expect(boardSwitch).toBeChecked();
+  await expect(boardSwitch).toBeFocused();
   await page.getByRole("button", { name: "Save", exact: true }).click();
 
   const info = await (await request.get("/v1/info", { headers: AUTH })).json();

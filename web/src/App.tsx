@@ -15,6 +15,7 @@ import {
 } from "./app/routes";
 import { Shell } from "./app/Shell";
 import { Agents } from "./features/agents/Agents";
+import { Roles } from "./features/agents/Roles";
 import {
   AppliedChangePlan,
   AppliedChangePlans,
@@ -253,6 +254,19 @@ export function App() {
         </Page>
       );
       break;
+    case "roles":
+      content = connection.capabilities.includes("agent-roles") ? (
+        <Roles
+          connection={connection}
+          onUnauthorized={unauthorized}
+          selectedRoleId={route.roleId}
+        />
+      ) : (
+        <Page title={ui.roles}>
+          <p>{ui.rolesUnavailable}</p>
+        </Page>
+      );
+      break;
     case "skills":
       content = connection.capabilities.includes("skills") ? (
         <Skills
@@ -358,6 +372,7 @@ export function App() {
       onSignOut={signOut}
       route={route}
       agentsAvailable={connection.capabilities.includes("agents")}
+      rolesAvailable={connection.capabilities.includes("agent-roles")}
       skillsAvailable={connection.capabilities.includes("skills")}
       projectsAvailable={projectWorkspaceId(connection) !== null}
       changePlanReviewAvailable={changePlanReviewAvailable}

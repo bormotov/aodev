@@ -100,11 +100,13 @@ test("branches an answer and keeps the source independently answerable", async (
   await composer.press("Enter");
   const form = page.getByRole("form", { name: /Questions from/ });
   await expect(form).toBeVisible();
-  const branchOption = form.getByRole("checkbox", { name: "New session" });
+  const branchOption = form.getByRole("switch", { name: "New session" });
   await expect(branchOption).not.toBeChecked();
   await form.getByRole("radio", { name: /Production/ }).check();
   await form.getByRole("checkbox", { name: "Unit tests" }).check();
-  await branchOption.check();
+  await branchOption.press("Space");
+  await expect(branchOption).toBeChecked();
+  await expect(branchOption).toBeFocused();
 
   const operations: string[] = [];
   await page.route(`**/v1/sessions/${source.id}/branches`, async (route) => {
@@ -144,21 +146,23 @@ test("branches a composer reply and confirms only the previewed subtree", async 
   await page.locator(`a[href="#/sessions/${source.id}"]`).click();
   const sourceUrl = page.url();
   const composer = page.getByRole("textbox", { name: "Message", exact: true });
-  const branchOption = page.getByRole("checkbox", { name: "New session" });
+  const branchOption = page.getByRole("switch", { name: "New session" });
   await expect(branchOption).not.toBeChecked();
   const backendSelector = page.getByRole("button", {
     name: /: Session default$/,
   });
   const backendBox = await backendSelector.boundingBox();
-  const checkboxBox = await branchOption.boundingBox();
+  const switchBox = await page
+    .locator(".ui-switch")
+    .filter({ has: branchOption })
+    .locator(".ui-switch-track")
+    .boundingBox();
   expect(backendBox).not.toBeNull();
-  expect(checkboxBox).not.toBeNull();
-  if (backendBox && checkboxBox) {
-    expect(checkboxBox.x).toBeGreaterThan(backendBox.x + backendBox.width);
-    expect(checkboxBox.y + checkboxBox.height / 2).toBeGreaterThan(
-      backendBox.y,
-    );
-    expect(checkboxBox.y + checkboxBox.height / 2).toBeLessThan(
+  expect(switchBox).not.toBeNull();
+  if (backendBox && switchBox) {
+    expect(switchBox.x).toBeGreaterThan(backendBox.x + backendBox.width);
+    expect(switchBox.y + switchBox.height / 2).toBeGreaterThan(backendBox.y);
+    expect(switchBox.y + switchBox.height / 2).toBeLessThan(
       backendBox.y + backendBox.height,
     );
   }
@@ -167,7 +171,9 @@ test("branches a composer reply and confirms only the previewed subtree", async 
   await expect(page.getByText("Assistant reply completed.")).toBeVisible();
   await expect(page).toHaveURL(sourceUrl);
 
-  await branchOption.check();
+  await branchOption.press("Space");
+  await expect(branchOption).toBeChecked();
+  await expect(branchOption).toBeFocused();
   await composer.fill("Only in this branch");
   await composer.press("Enter");
   await expect(page).not.toHaveURL(sourceUrl);

@@ -446,6 +446,10 @@ U+1680, U+2000–U+200A, U+2028–U+2029, U+202F, U+205F, and U+3000.
 
 Skill problems use skill_not_found (404), skill_name_conflict (409), and
 skill_in_use (409). Attachments from archived agents still block deletion.
+With `agent-roles`, positive managed Skill overrides on agents and roles block
+deletion even on archived records or when an agent disables the inherited role
+selection. An explicit exclusion or selection solely by release defaults permits
+deletion. A new explicit selection of a missing managed Skill returns skill_not_found.
 Validation uses validation_error (400) with offending field locations.
 
 Agent responses include ordered unique managed `skill_ids` when `skills` is advertised.
@@ -465,3 +469,47 @@ beginning with `/*/` can only be retained or removed using `skill_refs`.
 
 Session responses expose current full managed Skill values under `agent.skills`. Skill
 edits and attachment changes apply from the next turn.
+
+## Agent roles
+
+Check `GET /v1/info` for `agent-roles`. Roles are global. All role operations
+use the deployment's normal bearer authentication policy.
+
+| Method | Path under `/v1` | Use |
+| --- | --- | --- |
+| GET, POST | `/roles` | List active roles or create a role with a trimmed, case-sensitive name |
+| GET, PATCH | `/roles/{role_id}` | Read an active or archived role or edit an active role |
+| GET | `/roles/{role_id}/agents` | List references, including archived agents and agents in other workspaces |
+| POST | `/roles/{role_id}/duplicate` | Copy explicit choices from either an active or archived role under a new name |
+| POST | `/roles/{role_id}/archive` | Archive an unreferenced role |
+| POST | `/roles/{role_id}/restore` | Restore a role with its original ID and an optional replacement name |
+| GET | `/agent-defaults` | Read applicable release defaults and the event-saving policy fallback |
+
+Role and reference lists use standard pagination. Use `include_archived=true`
+to include archived roles. The defaults and role detail reads accept an
+optional `workspace_id` for the active workspace. Omit it for global defaults.
+An unknown role returns `404 role_not_found`. An active name collision returns
+`409 role_name_conflict`. Archiving a referenced role returns `409 role_in_use`.
+An archived role cannot be edited or assigned (`409 role_archived`).
+
+Create an agent with `{"name":"Reviewer","backend_id":"stub","settings":{}}`
+to inherit defaults without a role. The same create body with `settings`
+omitted uses legacy defaults. The Skill, integration and memory selections
+start empty in a legacy create, and that agent keeps legacy selection behavior
+until it uses layered settings. Older clients continue to read the existing
+selection fields. A write may supply layered settings or legacy selections.
+Combining them returns `400 validation_error`.
+
+On PATCH, send a merge patch like
+`{"settings":{"role_id":null,"overrides":{"tools":{"memory_read":null,"memory_add":false}}}}`.
+This clears the role, resets the read permission to its parent and pins the
+add permission off. Omitted leaves retain their previous values, including
+explicit pins that happen to equal inherited values. On a layered agent, legacy
+replacements pin current items only in the supplied groups and preserve
+membership.
+
+Agent reads identify the current role and expose defaults, role choices,
+resolved role values, agent choices, and the final configured values. Ordered
+selection precedence is returned separately. Configured choices remain
+visible when backend support, server configuration or the session context
+makes a capability unavailable.

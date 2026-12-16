@@ -65,7 +65,8 @@
           "session-commands",
           "session-branching",
           "subagent-delegation",
-          "session-backend-errors"
+          "session-backend-errors",
+          "agent-roles"
         ]
       },
       "uniqueItems": true

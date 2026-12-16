@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "unify-ui-switches",
+  "from": "1.7.0",
+  "to": "1.7.1",
+  "level": "patch",
+  "rationale": "Standardizes existing WebUI controls and improves keyboard accessibility while preserving form behavior and the HTTP contract.",
+  "archived_at": "2026-12-16T07:49:22.446280Z"
+}

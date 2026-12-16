@@ -410,7 +410,7 @@ it("keeps settings available and hides board options on older servers", async ()
   fireEvent.click(await screen.findByRole("link", { name: /Research/ }));
   expect(screen.getByRole("textbox", { name: "Project name" })).toBeEnabled();
   expect(
-    screen.queryByRole("checkbox", { name: "Enable Kanban board" }),
+    screen.queryByRole("switch", { name: "Enable Kanban board" }),
   ).toBeNull();
   expect(screen.queryByRole("link", { name: /open board/i })).toBeNull();
   expect(fetch).toHaveBeenCalledTimes(1);
@@ -448,7 +448,7 @@ it("enables and disables OpenSpec through project settings", async () => {
   });
   setup(fetch, ["projects", "openspec"]);
   fireEvent.click(await screen.findByRole("link", { name: /Research/ }));
-  const enabled = screen.getByRole("checkbox", {
+  const enabled = screen.getByRole("switch", {
     name: "Enable OpenSpec support",
   });
   expect(enabled).not.toBeChecked();
@@ -456,11 +456,11 @@ it("enables and disables OpenSpec through project settings", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(enabled).toBeEnabled());
   expect(
-    screen.getByRole("checkbox", { name: "Enable OpenSpec support" }),
+    screen.getByRole("switch", { name: "Enable OpenSpec support" }),
   ).toBeChecked();
   expect(await screen.findByText(/CLI 1.16.1/)).toBeVisible();
   fireEvent.click(
-    screen.getByRole("checkbox", { name: "Enable OpenSpec support" }),
+    screen.getByRole("switch", { name: "Enable OpenSpec support" }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
@@ -488,7 +488,7 @@ it("enables and disables a directoryless board through project settings", async 
   const projectLink = await screen.findByRole("link", { name: /Design/ });
   expect(screen.queryByRole("link", { name: /open board/i })).toBeNull();
   fireEvent.click(projectLink);
-  const enabled = screen.getByRole("checkbox", { name: "Enable Kanban board" });
+  const enabled = screen.getByRole("switch", { name: "Enable Kanban board" });
   expect(enabled).not.toBeChecked();
   expect(screen.getByRole("textbox", { name: "Project name" })).toBeEnabled();
   fireEvent.click(enabled);
@@ -496,11 +496,9 @@ it("enables and disables a directoryless board through project settings", async 
   await waitFor(() => expect(enabled).toBeEnabled());
   expect(screen.queryByRole("link", { name: /open board/i })).toBeNull();
   expect(
-    screen.getByRole("checkbox", { name: "Enable Kanban board" }),
+    screen.getByRole("switch", { name: "Enable Kanban board" }),
   ).toBeChecked();
-  fireEvent.click(
-    screen.getByRole("checkbox", { name: "Enable Kanban board" }),
-  );
+  fireEvent.click(screen.getByRole("switch", { name: "Enable Kanban board" }));
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
     expect(patches).toEqual([

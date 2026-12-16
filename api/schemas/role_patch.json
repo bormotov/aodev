@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/role_patch.json",
+  "title": "RolePatch",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "overrides": {
+      "$ref": "agent_setting_overrides_patch.json"
+    }
+  },
+  "additionalProperties": false
+}

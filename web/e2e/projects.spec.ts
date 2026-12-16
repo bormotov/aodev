@@ -151,7 +151,7 @@ test("manages a project, starts a project chat, and groups the sidebar", async (
     .fill("notes");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(
-    page.getByRole("link", { name: /Research notes/ }),
+    page.getByRole("link", { name: "Research", exact: true }),
   ).toBeVisible();
   await expect(page).toHaveURL(/#\/projects\/project-1$/);
   await page.goBack();

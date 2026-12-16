@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/agent_setting_values.json",
+  "title": "AgentSettingValues",
+  "description": "Sparse settings. An absent leaf inherits its value from the parent layer.",
+  "type": "object",
+  "properties": {
+    "skills": {
+      "type": "object",
+      "description": "Selections by qualified Skill reference, including retained legacy references.",
+      "propertyNames": {
+        "pattern": "^/.+"
+      },
+      "additionalProperties": {
+        "type": "boolean"
+      }
+    },
+    "integrations": {
+      "type": "object",
+      "description": "Selections by integration ID.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "additionalProperties": {
+        "type": "boolean"
+      }
+    },
+    "tools": {
+      "type": "object",
+      "description": "Selections by tool name. A grant remains subject to runtime availability and feature gates.",
+      "propertyNames": {
+        "pattern": "^\\S+$"
+      },
+      "additionalProperties": {
+        "type": "boolean"
+      }
+    },
+    "system_information": {
+      "type": "boolean"
+    },
+    "memory_save_on_events": {
+      "type": "boolean"
+    },
+    "delegation_executors": {
+      "type": "object",
+      "description": "Executor IDs mapped to a task description or false to disable.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 256
+          },
+          {
+            "const": false
+          }
+        ]
+      }
+    },
+    "delegation_max_active": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "delegation_max_depth": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "access_scope": {
+      "type": "string",
+      "enum": [
+        "everywhere",
+        "workspace",
+        "project"
+      ]
+    }
+  },
+  "additionalProperties": false
+}

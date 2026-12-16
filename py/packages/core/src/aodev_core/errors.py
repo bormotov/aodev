@@ -101,6 +101,26 @@ class AgentArchived(RuntimeError):
         super().__init__(f"agent is archived: {agent_id}")
 
 
+class RoleNotFound(LookupError):
+    def __init__(self, role_id: str) -> None:
+        super().__init__(f"Role {role_id!r} was not found.")
+
+
+class RoleArchived(RuntimeError):
+    def __init__(self, role_id: str) -> None:
+        super().__init__(f"Role {role_id!r} is archived.")
+
+
+class RoleInUse(RuntimeError):
+    def __init__(self, role_id: str) -> None:
+        super().__init__(f"Role {role_id!r} is still assigned to one or more agents.")
+
+
+class RoleNameConflict(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__("Another active role already uses this name.")
+
+
 class ProjectNotFound(LookupError):
     """Raised when the requested project does not exist."""
 

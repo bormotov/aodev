@@ -38,7 +38,7 @@ export function BoardCardContent({
           {ui.boardCardTaker(card.taker.kind, card.taker.id)}
         </p>
       )}
-      <div className="project-actions">
+      <div className="form-actions">
         {actions.map(({ action }) => (
           <Button
             key={action}

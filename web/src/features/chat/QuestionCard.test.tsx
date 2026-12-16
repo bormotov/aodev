@@ -46,12 +46,14 @@ function Harness({
   card = request,
   busy = false,
   error = "",
+  branching = false,
 }: {
   onSubmit: (answers: unknown) => void;
   onDismiss: () => void;
   card?: UserInputRequest;
   busy?: boolean;
   error?: string;
+  branching?: boolean;
 }) {
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
   return (
@@ -66,6 +68,7 @@ function Harness({
       busy={busy}
       error={error}
       sourceLabel="Writer"
+      branching={branching}
     />
   );
 }
@@ -157,6 +160,25 @@ it("keeps both actions and the controls disabled while a submission is in flight
   expect(screen.getByRole("button", { name: "Submitting…" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Dismiss" })).toBeDisabled();
   expect(screen.getAllByRole("radio")[0]).toBeDisabled();
+});
+
+it("keeps the branch choice separate from question selection", async () => {
+  const user = userEvent.setup();
+  const onSubmit = vi.fn();
+  render(<Harness onSubmit={onSubmit} onDismiss={() => {}} branching />);
+  const branch = screen.getByRole("switch", { name: "New session" });
+  expect(screen.getAllByRole("checkbox")).toHaveLength(4);
+  await user.click(branch);
+  await user.click(screen.getByRole("radio", { name: /Staging/ }));
+  await user.click(screen.getByRole("checkbox", { name: /Unit tests/ }));
+  await user.click(screen.getByRole("button", { name: "Submit answers" }));
+  expect(onSubmit).toHaveBeenCalledWith(
+    [
+      { question_id: "q-environment", option_ids: ["opt-staging"] },
+      { question_id: "q-checks", option_ids: ["opt-unit"] },
+    ],
+    true,
+  );
 });
 
 it("shows a reported failure without clearing the draft", async () => {

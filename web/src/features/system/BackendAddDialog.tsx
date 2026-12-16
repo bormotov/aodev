@@ -1,6 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { type FormEvent, useState } from "react";
-import { Button } from "../../components/ui";
+import { Button, Switch } from "../../components/ui";
 import { text as ui } from "../../strings";
 
 export type BackendAddResult =
@@ -235,19 +235,17 @@ export function BackendAddDialog({
     if (spec.kind === "boolean") {
       return (
         <div className="backend-add-field" key={key}>
-          <label className="config-switch" htmlFor={inputId}>
-            <input
-              id={inputId}
-              type="checkbox"
-              checked={(values[key] ?? "false") === "true"}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? `${inputId}-error` : undefined}
-              onChange={(event) =>
-                setField(key, event.currentTarget.checked ? "true" : "false")
-              }
-            />
-            {key}
-          </label>
+          <Switch
+            label={key}
+            checked={(values[key] ?? "false") === "true"}
+            className="config-switch"
+            inputProps={{
+              id: inputId,
+              "aria-invalid": error ? true : undefined,
+              "aria-describedby": error ? `${inputId}-error` : undefined,
+            }}
+            onChange={(checked) => setField(key, checked ? "true" : "false")}
+          />
           {error && (
             <p role="alert" id={`${inputId}-error`}>
               {error}

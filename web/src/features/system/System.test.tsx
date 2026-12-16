@@ -1084,7 +1084,7 @@ it.each([
   renderSystem("backends", "local");
   expect(await screen.findByText("enabled")).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "Edit enabled" }));
-  expect(await screen.findByRole("checkbox", { name: "enabled" })).toBeTruthy();
+  expect(await screen.findByRole("switch", { name: "enabled" })).toBeTruthy();
 });
 
 it("stages backend enablement by ID with the current revision and keeps runtime diagnostics", async () => {
@@ -1146,7 +1146,7 @@ it("stages backend enablement by ID with the current revision and keeps runtime 
     await screen.findByText("backend disabled by configuration"),
   ).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "Edit enabled" }));
-  const toggle = await screen.findByRole("checkbox", { name: "enabled" });
+  const toggle = await screen.findByRole("switch", { name: "enabled" });
   expect((toggle as HTMLInputElement).checked).toBe(true);
   fireEvent.click(toggle);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -1159,7 +1159,7 @@ it("stages backend enablement by ID with the current revision and keeps runtime 
   expect(screen.getByText("backend disabled by configuration")).toBeTruthy();
 
   fireEvent.click(await screen.findByRole("button", { name: "Edit enabled" }));
-  fireEvent.click(await screen.findByRole("checkbox", { name: "enabled" }));
+  fireEvent.click(await screen.findByRole("switch", { name: "enabled" }));
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(2));
   expect(mocks.patch.mock.calls[1][1]).toEqual({
@@ -1288,9 +1288,9 @@ it("uses a switch for boolean options and leaves blank masked values unchanged",
     await screen.findByRole("button", { name: "Edit workspace.exec_enabled" }),
   );
   expect(
-    await screen.findByRole("checkbox", { name: "exec_enabled" }),
+    await screen.findByRole("switch", { name: "exec_enabled" }),
   ).toBeTruthy();
-  fireEvent.keyDown(screen.getByRole("checkbox"), { key: "Escape" });
+  fireEvent.keyDown(screen.getByRole("switch"), { key: "Escape" });
   await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
   fireEvent.click(screen.getByRole("tab", { name: /Logging/ }));
@@ -1979,7 +1979,7 @@ it("shows the per-kind fields in the Add dialog", async () => {
   fireEvent.change(kindSelect, { target: { value: "llamacpp" } });
   expect(within(dialog).getByLabelText("model_path")).toBeTruthy();
   expect(
-    within(dialog).getByRole("checkbox", { name: "supports_tools" }),
+    within(dialog).getByRole("switch", { name: "supports_tools" }),
   ).toBeTruthy();
   expect(within(dialog).queryByLabelText("base_url")).toBeNull();
 
@@ -3125,6 +3125,13 @@ it("browses read-only documentation and restores stored filters", async () => {
     "value",
     "stored",
   );
+  expect(
+    (
+      screen.getByRole("switch", {
+        name: "Include deleted",
+      }) as HTMLInputElement
+    ).checked,
+  ).toBe(false);
 
   fireEvent.change(screen.getByLabelText("Scope kind"), {
     target: { value: "project" },

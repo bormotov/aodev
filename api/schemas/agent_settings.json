@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/agent_settings.json",
+  "title": "AgentSettings",
+  "type": "object",
+  "required": [
+    "role_id",
+    "role_name",
+    "defaults",
+    "role_overrides",
+    "role_values",
+    "overrides",
+    "effective",
+    "order"
+  ],
+  "properties": {
+    "role_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "role_name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "defaults": {
+      "$ref": "agent_defaults.json"
+    },
+    "role_overrides": {
+      "anyOf": [
+        {
+          "$ref": "agent_setting_values.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "role_values": {
+      "anyOf": [
+        {
+          "$ref": "agent_setting_values.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "overrides": {
+      "$ref": "agent_setting_values.json"
+    },
+    "effective": {
+      "$ref": "agent_setting_values.json"
+    },
+    "order": {
+      "$ref": "agent_setting_order.json"
+    }
+  },
+  "additionalProperties": false
+}

@@ -70,3 +70,22 @@ Memory database schema version 2 adds nullable workspace, project and user prove
 | 28 | Session schema version 28 adds immutable branch ancestry with fixed message and command boundaries, operation receipts and pending text dispatches. Existing sessions remain roots. Structured-input checkpoints retain queued calls and the original step budget. |
 | 29 | Session schema version 29 adds durable delegated assignments, ordered parent result envelopes, pending dispatches, and delegation metadata on agent-authored inputs. Existing sessions have no assignments and existing agents default to an empty executor list. |
 | 30 | Session schema version 30 adds completion ordering and message placement for backend failures. Existing failures keep their original turn data and use the visible input as a placement fallback. |
+
+## Session database version 31
+
+Version 31 adds global roles, a nullable role reference and sparse settings
+to each agent. The schema upgrade saves a verified backup of the original
+database and marks the existing agents for conversion. On startup the server
+compares both active and archived agents with the release catalog for their
+stored workspace binding. It keeps exclusions, unresolved references and
+selection order, carries forward explicit memory-saving choices and leaves
+role membership empty. Conversion writes the overrides and clears the
+corresponding markers atomically. A failed catalog read rolls back conversion,
+so a later startup can retry using the saved legacy selections. Once converted,
+an agent's saved pins survive restarts and subsequent changes to defaults.
+
+To revert a deployment upgraded from version 30, stop the server and restore
+the verified `<database>.bak-30` with the matching older binary. Use the original
+version's backup if the upgrade crossed multiple schema versions. Reconcile
+sessions, roles, assignments and other writes created since the backup before
+reverting. The session backup leaves the separate memory database in place.

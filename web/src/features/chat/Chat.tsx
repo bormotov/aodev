@@ -33,7 +33,7 @@ import { MarkdownText } from "../../components/MarkdownText";
 import { ConfirmDialog, Menu } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { ToolResultContent } from "../../components/ToolResultContent";
-import { Button, IconButton, StatusDot } from "../../components/ui";
+import { Button, IconButton, StatusDot, Switch } from "../../components/ui";
 import { text as ui } from "../../strings";
 import {
   changePlanScope,
@@ -2246,15 +2246,13 @@ export function Chat({
                 </Menu.Content>
               </Menu.Root>
               {branching && !turnId && (
-                <label className="composer-new-session">
-                  <input
-                    type="checkbox"
-                    checked={newSession}
-                    disabled={!composerEnabled}
-                    onChange={(event) => setNewSession(event.target.checked)}
-                  />
-                  {ui.inNewSession}
-                </label>
+                <Switch
+                  label={ui.inNewSession}
+                  checked={newSession}
+                  disabled={!composerEnabled}
+                  onChange={setNewSession}
+                  className="composer-new-session"
+                />
               )}
             </div>
           </div>

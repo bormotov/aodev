@@ -105,9 +105,7 @@ def ensure_ui_build(root: Path, *, rebuild: bool = False) -> bool:
     build_identity = json.dumps(
         {"commit": commit, "build_time": build_time_override}, sort_keys=True
     )
-    current = hashlib.sha256(
-        f"{_digest(root, inputs)}\0{build_identity}".encode()
-    ).hexdigest()
+    current = hashlib.sha256(f"{_digest(root, inputs)}\0{build_identity}".encode()).hexdigest()
     lock_hash = _digest(root, [lock])
     try:
         previous = json.loads(stamp.read_text())
@@ -125,9 +123,7 @@ def ensure_ui_build(root: Path, *, rebuild: bool = False) -> bool:
     _run(["pnpm", "gen"], cwd=web)
     build_env = os.environ.copy()
     build_env["BUILD_TIME"] = (
-        build_time_override
-        if build_time_override is not None
-        else datetime.now(UTC).isoformat()
+        build_time_override if build_time_override is not None else datetime.now(UTC).isoformat()
     )
     if commit is None:
         build_env.pop("COMMIT", None)

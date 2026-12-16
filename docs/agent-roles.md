@@ -1,0 +1,43 @@
+# Agent roles
+
+Roles provide shared defaults for configured capabilities. An installation starts with no roles:
+create one from **Roles**, choose the settings it should pin, then assign it to agents. Each agent can
+belong to one role. Agent choices remain independent, so changing or clearing a role preserves an
+agent's explicit exceptions. Reset a setting to let it inherit again.
+
+The role controls configuration intent. Server feature gates, backend availability, integration
+credentials, workspace eligibility and the active session's project still determine what can run.
+The access scope setting describes the intended target; it does not add process isolation.
+
+## Worked configurations
+
+These are starting points, not seeded roles. Select available Skills and tools in the Roles editor;
+the catalog and defaults vary by server and workspace. Assign the saved role from an agent's Role
+selector. Leave an item inherited when the default already suits the group, and use an agent-level
+pin for exceptions.
+
+| Role | Scope and shared choices | Typical agent exception |
+|---|---|---|
+| **Architect** | Workspace scope; enable project Skills, read-only system information and memory search/read. Leave file-changing tools and delegation off unless the team needs them. | Pin a particular project Skill off for an agent working in a different service. |
+| **Developer** | Project scope; enable workspace tools, relevant project Skills and memory search/read. Add memory write tools only when the workflow requires them. | Pin one risky tool off for an agent assigned to review production changes. |
+| **Tester** | Project scope; enable test-related Skills, workspace tools and memory search/read. Keep broad system access off. | Pin a single integration on for an agent that uses a test environment. |
+| **Reviewer** | Workspace scope; enable review Skills, memory search/read and read-only system information. Leave write tools off. | Pin memory search off when the assignment must use only supplied context. |
+| **Project manager** | Project scope; enable planning Skills, delegation with a small executor set, and memory search/read. | Pin delegation off for a lightweight status agent. |
+| **Researcher** | Everywhere scope only when cross-workspace research is intended; enable research Skills, approved integrations and memory search/read. | Pin an integration off when its credentials or data source are not appropriate for one agent. |
+
+To change one inherited item, toggle it and save. The choice remains pinned even if it matches the
+parent value. Use **Reset** to remove that pin and follow the role or server default again. **Disable
+all** records an explicit off choice for the current items; **Reset all** removes those choices so
+current and future catalog items inherit.
+
+A managed Skill selected explicitly by an agent or role stays protected from deletion, including
+when the agent or role is archived. A Skill selected only by release defaults can be deleted and
+drops out of subsequent settings resolution.
+
+## Upgrade and recovery
+
+Before upgrading, back up the configured data directory. Existing agents are migrated once by
+comparing their saved choices with the release defaults; differences become explicit overrides and
+agents receive no role. On a failed upgrade, restore the matching pre-upgrade backup and binary
+together. See [storage migrations](storage-migrations.md) for the transaction
+and downgrade procedure.

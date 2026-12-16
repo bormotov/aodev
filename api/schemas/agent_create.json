@@ -104,13 +104,62 @@
     "delegation": {
       "$ref": "https://aodev.dev/schemas/delegation_settings.json",
       "description": "Requires subagent-delegation. Omitted settings use defaults."
+    },
+    "settings": {
+      "$ref": "agent_settings_write.json"
     }
   },
   "additionalProperties": false,
   "not": {
-    "required": [
-      "skill_ids",
-      "skill_refs"
+    "anyOf": [
+      {
+        "required": [
+          "skill_ids",
+          "skill_refs"
+        ]
+      },
+      {
+        "required": [
+          "settings",
+          "skill_ids"
+        ]
+      },
+      {
+        "required": [
+          "settings",
+          "skill_refs"
+        ]
+      },
+      {
+        "required": [
+          "settings",
+          "integration_ids"
+        ]
+      },
+      {
+        "required": [
+          "settings",
+          "memory_tools"
+        ]
+      },
+      {
+        "required": [
+          "settings",
+          "memory_save_on_events"
+        ]
+      },
+      {
+        "required": [
+          "settings",
+          "system_information_enabled"
+        ]
+      },
+      {
+        "required": [
+          "settings",
+          "delegation"
+        ]
+      }
     ]
   }
 }

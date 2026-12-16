@@ -24,6 +24,7 @@ from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Any
 
+from aodev_core.agent_roles import AgentRoleSettings, AgentSettingValues
 from aodev_core.authors import local_human_author
 from aodev_core.change_plans import ChangePlanStatus
 from aodev_core.command_history import (
@@ -102,6 +103,7 @@ from aodev_core.memory import (
 )
 from aodev_core.openspec import OpenSpecProbe, OpenSpecSessionEvent
 from aodev_core.protocols import (
+    AgentRoleStore,
     AgentStore,
     BackendErrorHistoryStore,
     BackendModelCatalog,
@@ -139,6 +141,25 @@ from starlette.responses import (
 )
 from starlette.routing import Match, Route
 
+from aodev_server.agent_defaults import AgentDefaultsCatalog, AgentDefaultsUnavailable
+from aodev_server.agent_role_settings import (
+    SkillSettingKeys,
+    capture_turn_role_settings,
+    legacy_agent_settings,
+    legacy_patch_settings,
+    migrate_role_settings,
+)
+from aodev_server.api.agent_roles import (
+    LEGACY_FIELDS,
+    ROLE_ERRORS,
+    RoleRoutes,
+    agent_configuration,
+    apply_settings,
+    validate_executor_leaves,
+)
+from aodev_server.api.agent_roles import (
+    dump as dump_role_dto,
+)
 from aodev_server.api.change_plans import ChangePlanPageCursor, plan_detail, plan_metadata
 from aodev_server.api.mappers import (
     agent_to_dto,
@@ -232,6 +253,7 @@ from aodev_server.openspec import (
 from aodev_server.projects import (
     project_workspace_roots,
     resolve_project_directory,
+    resolve_project_workspace_roots,
     session_skill_context,
 )
 from aodev_server.runtime.session_commands import (
@@ -977,6 +999,29 @@ def create_app(
         or (config.kind in {"ollama", "reflection", "openrouter"} and not config.enabled)
     }
 
+    role_api = None
+    if skills_supported and isinstance(store, AgentRoleStore):
+        role_catalog = AgentDefaultsCatalog(
+            skills=store,
+            workspace_roots=project_workspace_roots(resolved_skill_context, skill_workspace_roots),
+            built_in_roots=built_in_skill_roots,
+            integration_ids=integrations.ids if integrations is not None else (),
+            tool_names=tuple(spec.name for spec in (inventory_tools or tools).specs())
+            if inventory_tools is not None or tools is not None
+            else (),
+            system_information=system_information_supported,
+            memory_save_on_events=memory_save_on_events,
+        )
+        role_api = RoleRoutes(
+            store,
+            role_catalog,
+            ids,
+            active_workspace_id,
+            _json_response,
+            _problem_response,
+            lambda request, detail, errors: _agent_validation_problem(request, detail, errors),
+        )
+
     def advertised_capabilities() -> list[str]:
         capabilities = [
             "sessions",
@@ -989,6 +1034,8 @@ def create_app(
         if agents_supported:
             capabilities.extend(("agents", "agent-scope"))
             capabilities.append("agent-memory-tools")
+        if role_api is not None and role_api.ready:
+            capabilities.append("agent-roles")
         if system_information_supported:
             capabilities.append("agent-system-information")
         if memory_save_supported:
@@ -1070,6 +1117,7 @@ def create_app(
         memory_tools_enabled=memory_tools_enabled,
         memory_digest_budget_bytes=memory_digest_budget_bytes,
         memory_save_on_events=memory_save_on_events,
+        role_catalog=role_api.catalog if role_api is not None else None,
         repetition_min_fragment_length=repetition_min_fragment_length,
         repetition_repeat_count=repetition_repeat_count,
         tools=tools,
@@ -1118,6 +1166,18 @@ def create_app(
         try:
             if workspace_root is not None:
                 await run_in_threadpool(recover_workspace_publications, workspace_root)
+            if role_api is not None:
+                roots = await resolve_project_workspace_roots(
+                    store,
+                    role_api.catalog.workspace_roots,
+                    change_plan_settings.workspace_parent if change_plan_settings else None,
+                )
+                role_api.catalog = replace(role_api.catalog, workspace_roots=roots)
+                try:
+                    await migrate_role_settings(store, role_api.catalog)
+                except (AgentDefaultsUnavailable, OSError, ValueError) as exc:
+                    role_api.ready = False
+                    report_server_error("startup", "agent_role_migration", error=exc)
             await runner.start()
         except Exception as exc:
             report_server_error("startup", "lifespan", error=exc)
@@ -1975,7 +2035,7 @@ def create_app(
         return updates, None
 
     async def _agent_json(agents: tuple[Agent, ...]) -> list[dict[str, object]]:
-        exclude = {"skill_refs"}
+        exclude = {"skill_refs", "settings"}
         if not delegation_supported:
             exclude.add("delegation")
         if not memory_save_supported:
@@ -1988,23 +2048,53 @@ def create_app(
             return [
                 agent_to_dto(agent).model_dump(mode="json", exclude=exclude) for agent in agents
             ]
-        managed = (
-            {skill.id: skill for skill in await store.list_skills()}
-            if any(agent.skill_ids for agent in agents)
-            else {}
+        layered = role_api is not None and role_api.ready
+        all_skills = (
+            await store.list_skills() if layered or any(agent.skill_ids for agent in agents) else ()
         )
-        paths = managed_skill_paths(tuple(managed.values()))
-        return [
-            {
-                **agent_to_dto(agent).model_dump(mode="json", exclude=exclude),
-                "skill_refs": [
-                    attachment_path(item, managed, paths)
-                    for item in agent.ordered_skill_attachments
-                    if item.managed_id is None or item.managed_id in managed
-                ],
-            }
-            for agent in agents
-        ]
+        managed = {skill.id: skill for skill in all_skills}
+        paths = managed_skill_paths(all_skills)
+        results = []
+        defaults: dict[str | None, AgentSettingValues] = {}
+        for agent in agents:
+            settings = None
+            if layered:
+                if agent.workspace_id not in defaults:
+                    defaults[agent.workspace_id] = await role_api.catalog.read(
+                        agent.workspace_id, managed=all_skills
+                    )
+                agent, settings = agent_configuration(
+                    agent, defaults[agent.workspace_id], all_skills
+                )
+            result = agent_to_dto(agent).model_dump(mode="json", exclude=exclude)
+            result["skill_refs"] = [
+                attachment_path(item, managed, paths)
+                for item in agent.ordered_skill_attachments
+                if item.managed_id is None or item.managed_id in managed
+            ]
+            if settings is not None:
+                result["settings"] = settings
+            results.append(result)
+        return results
+
+    def _layered_request(request: Request, payload: AgentCreate | AgentPatch, body: Any):
+        if "settings" not in payload.model_fields_set:
+            return None, None
+        if role_api is None or not role_api.ready or payload.settings is None:
+            return None, _agent_validation_problem(
+                request, "Invalid or unavailable settings", ["settings"]
+            )
+        if LEGACY_FIELDS & payload.model_fields_set:
+            return None, _agent_validation_problem(
+                request,
+                "Layered settings cannot be combined with legacy capability selections",
+                ["settings"],
+            )
+        try:
+            validate_executor_leaves(body["settings"])
+        except ValueError as exc:
+            return None, _agent_validation_problem(request, str(exc), ["settings.overrides"])
+        return dump_role_dto(payload.settings), None
 
     async def _skill_payload(
         request: Request, *, patch: bool = False
@@ -2515,7 +2605,10 @@ def create_app(
                         for item in body["memory_tools"]
                     ],
                 }
-            payload = AgentCreate.model_validate(body, strict=True)
+            if isinstance(body, dict) and "settings" in body:
+                payload = AgentCreate.model_validate_json(await request.body(), strict=True)
+            else:
+                payload = AgentCreate.model_validate(body, strict=True)
         except ValidationError as exc:
             errors = sorted(
                 {
@@ -2525,6 +2618,9 @@ def create_app(
                 }
             )
             return _agent_validation_problem(request, "invalid agent request", errors)
+        layered, error = _layered_request(request, payload, body)
+        if error is not None:
+            return error
         if (error := validate_agent_workspace(request, payload.workspace_id)) is not None:
             return error
         if (error := validate_integration_selection(request, payload)) is not None:
@@ -2590,12 +2686,24 @@ def create_app(
             delegation=DelegationSettings(**delegation),
         )
         try:
-            if resolve_attachments is None:
+            resolver = resolve_attachments
+            if layered is not None:
+
+                def resolve_create(value: Agent, skills: tuple[Skill, ...]) -> Agent:
+                    keys = SkillSettingKeys.from_skills(skills)
+                    return replace(
+                        value, role_settings=apply_settings(AgentRoleSettings(), layered, keys)
+                    )
+
+                resolver = resolve_create
+            if resolver is None:
                 created = await store.create_agent(agent)
             else:
-                created = await store.create_agent(agent, resolve_attachments=resolve_attachments)
+                created = await store.create_agent(agent, resolve_attachments=resolver)
         except SkillNotFound as exc:
             return _skill_problem(request, exc)
+        except ROLE_ERRORS as exc:
+            return role_api.role_problem(request, exc)
         except InvalidSkillAttachment as exc:
             return _agent_validation_problem(request, str(exc), ["skill_refs"])
         except AgentNameConflict:
@@ -2607,6 +2715,10 @@ def create_app(
                 code="agent_name_conflict",
                 detail="Another active agent already uses this name.",
             )
+        except (ValueError, TypeError) as exc:
+            if layered is None:
+                raise
+            return _agent_validation_problem(request, str(exc), ["settings"])
         (result,) = await _agent_json((created,))
         return _json_response(
             request,
@@ -2656,7 +2768,10 @@ def create_app(
                         for item in body["memory_tools"]
                     ],
                 }
-            patch = AgentPatch.model_validate(body, strict=True)
+            if isinstance(body, dict) and "settings" in body:
+                patch = AgentPatch.model_validate_json(await request.body(), strict=True)
+            else:
+                patch = AgentPatch.model_validate(body, strict=True)
         except ValidationError as exc:
             errors = sorted(
                 {
@@ -2666,6 +2781,9 @@ def create_app(
                 }
             )
             return _agent_validation_problem(request, "invalid agent patch", errors)
+        layered, error = _layered_request(request, patch, body)
+        if error is not None:
+            return error
         if (error := validate_agent_workspace(request, patch.workspace_id)) is not None:
             return error
         if (error := validate_integration_selection(request, patch)) is not None:
@@ -2743,7 +2861,19 @@ def create_app(
             elif effective_backend_configs[resulting_backend].kind == "llamacpp":
                 validation_pair = (resulting_backend, patch.model)
 
-        def apply_patch(current: Agent) -> Agent:
+        role_write = (
+            role_api is not None
+            and role_api.ready
+            and (layered is not None or bool(LEGACY_FIELDS & patch.model_fields_set))
+        )
+        defaults = None
+        patch_workspace = (
+            patch.workspace_id if "workspace_id" in patch.model_fields_set else before.workspace_id
+        )
+        if role_write:
+            defaults = await role_api.catalog.read(patch_workspace)
+
+        def apply_patch(current: Agent, skills: tuple[Skill, ...] = ()) -> Agent:
             resulting_backend = (
                 patch.backend_id if "backend_id" in patch.model_fields_set else current.backend_id
             )
@@ -2824,10 +2954,37 @@ def create_app(
                         "workspace_id",
                         "Retained Skill references are outside the resulting workspace",
                     )
-            return replace(current, **updates)
+            updated = replace(current, **updates)
+            if defaults is None or (current.role_settings is None and layered is None):
+                return updated
+            if updated.workspace_id != patch_workspace:
+                raise _AgentPatchValidationError(
+                    "agent_model_binding_conflict",
+                    "Workspace binding changed during catalog validation.",
+                )
+            keys = SkillSettingKeys.from_skills(skills)
+            existing = current.role_settings or legacy_agent_settings(current, defaults, keys)
+            settings = (
+                apply_settings(existing, layered, keys)
+                if layered is not None
+                else legacy_patch_settings(
+                    current, updated, existing, defaults, keys, patch.model_fields_set, delegation
+                )
+            )
+            return replace(updated, role_settings=settings)
 
         try:
-            if resolve_attachments is None:
+            if role_write:
+
+                def resolve_patch(current: Agent, skills: tuple[Skill, ...]) -> Agent:
+                    if resolve_attachments is not None:
+                        current = resolve_attachments(current, skills)
+                    return apply_patch(current, skills)
+
+                updated = await store.patch_agent(
+                    agent_id, lambda agent: agent, resolve_attachments=resolve_patch
+                )
+            elif resolve_attachments is None:
                 updated = await store.patch_agent(agent_id, apply_patch)
             else:
                 updated = await store.patch_agent(
@@ -2835,6 +2992,8 @@ def create_app(
                 )
         except SkillNotFound as exc:
             return _skill_problem(request, exc)
+        except ROLE_ERRORS as exc:
+            return role_api.role_problem(request, exc)
         except InvalidSkillAttachment as exc:
             return _agent_validation_problem(request, str(exc), ["skill_refs"])
         except _AgentPatchValidationError as error:
@@ -2868,6 +3027,10 @@ def create_app(
             )
         except AgentNotFound:
             return _agent_not_found_problem(request, agent_id)
+        except (ValueError, TypeError) as exc:
+            if layered is None:
+                raise
+            return _agent_validation_problem(request, str(exc), ["settings"])
         (result,) = await _agent_json((updated,))
         return _json_response(request, result)
 
@@ -3495,6 +3658,14 @@ def create_app(
         return _json_response(request, await _session_detail(session))
 
     async def _session_detail(session: Session) -> dict:
+        if (
+            role_api is not None
+            and session.agent is not None
+            and session.agent.role_settings is not None
+        ):
+            session = replace(
+                session, agent=await capture_turn_role_settings(session.agent, role_api.catalog)
+            )
         summary = SessionSummary(
             id=session.id,
             agent_id=session.agent.id if session.agent else "",
@@ -5000,6 +5171,9 @@ def create_app(
                     ),
                 ]
             )
+
+    if role_api is not None:
+        routes.extend(role_api.routes())
 
     if skills_supported:
         routes.extend(

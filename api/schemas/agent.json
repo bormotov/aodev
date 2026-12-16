@@ -111,6 +111,9 @@
     "delegation": {
       "$ref": "https://aodev.dev/schemas/delegation_settings.json",
       "description": "Effective settings for subagent-delegation."
+    },
+    "settings": {
+      "$ref": "agent_settings.json"
     }
   },
   "additionalProperties": false,

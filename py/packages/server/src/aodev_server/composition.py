@@ -232,9 +232,11 @@ async def resolve_turn_capabilities(
     system_information_eligible: bool = False,
     board_tools: tuple[Tool, ...] = (),
 ) -> tuple[AgentConfig, ToolRegistry]:
+    mode = backend.capabilities.tool_mode
+    if mode is ToolMode.none and agent.captured_role_values is not None:
+        return replace(agent, skills=(), skill_origins=()), tools
     built_in_skills = discover_built_in_skills(built_in_roots)
     agent = resolve_effective_agent(agent, context, built_in_skills=built_in_skills)
-    mode = backend.capabilities.tool_mode
     if integrations is not None and mode is not ToolMode.none:
         agent, tools = compose_integrations(
             agent, tools, await integrations.contributions(agent.integration_ids)

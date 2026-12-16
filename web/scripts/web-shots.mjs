@@ -78,6 +78,38 @@ const agent = {
   skill_refs: [skill.skill_ref],
   skills: [skill],
 };
+const roleDefaults = {
+  version: "2026.12",
+  workspace_id: "workspace-main",
+  values: {
+    skills: { "/workspace-main/Review": true },
+    integrations: { "exa-search": true },
+    tools: { memory_search: true, memory_read: true },
+    system_information: true,
+    memory_save_on_events: false,
+    delegation_max_active: 3,
+    delegation_max_depth: 2,
+    access_scope: "workspace",
+  },
+  order: {
+    skills: ["/workspace-main/Review"],
+    integrations: ["exa-search"],
+    delegation_executors: [],
+  },
+};
+const role = {
+  id: "role-reviewer",
+  name: "Reviewer",
+  archived: false,
+  defaults: roleDefaults,
+  overrides: { tools: { memory_add: false }, system_information: true },
+  effective: {
+    ...roleDefaults.values,
+    tools: { ...roleDefaults.values.tools, memory_add: false },
+    system_information: true,
+  },
+  order: roleDefaults.order,
+};
 const convSession = {
   id: "sess-conv",
   agent,
@@ -671,6 +703,7 @@ function fixtures(url) {
     return { items: [diskSkill], next_cursor: null };
   if (path === "/v1/agents/agent-writer") return agent;
   if (path === "/v1/agents") return { items: [agent], next_cursor: null };
+  if (path === "/v1/roles") return { items: [role], next_cursor: null };
   if (path === "/v1/sessions")
     return url.searchParams.has("agent_id") ? affectedSessions : sessions;
   if (path === "/v1/sessions/sess-commands") return commandSession;
@@ -874,6 +907,22 @@ const SUBJECTS = [
     viewport: { width: 1280, height: 800 },
   },
   {
+    name: "roles",
+    hash: "#/roles",
+    action: "select-role",
+    waitSelector: ".backends-layout",
+    viewport: { width: 1280, height: 1000 },
+    fullPage: true,
+  },
+  {
+    name: "roles-narrow",
+    hash: "#/roles",
+    action: "select-role",
+    waitSelector: ".backends-layout",
+    viewport: { width: 600, height: 800 },
+    fullPage: true,
+  },
+  {
     name: "agent-selection",
     hash: "#/agents",
     action: "create-agent",
@@ -912,13 +961,18 @@ const SUBJECTS = [
 ];
 
 async function main() {
+  const subjects = process.env.AODEV_SHOTS_SUBJECT
+    ? SUBJECTS.filter((subject) =>
+        subject.name.startsWith(process.env.AODEV_SHOTS_SUBJECT),
+      )
+    : SUBJECTS;
   await mkdir(OUT, { recursive: true });
   const server = createServer(serveStatic);
   await new Promise((resolve) => server.listen(PORT, "127.0.0.1", resolve));
 
   const browser = await chromium.launch();
   try {
-    for (const subject of SUBJECTS) {
+    for (const subject of subjects) {
       info.capabilities = info.capabilities.filter(
         (capability) =>
           ![
@@ -927,10 +981,13 @@ async function main() {
             "project-kanban-board",
             "session-panel",
             "openspec",
+            "agent-roles",
           ].includes(capability),
       );
       if (subject.action === "show-commands")
         info.capabilities.push("session-commands");
+      if (subject.name.startsWith("roles"))
+        info.capabilities.push("agent-roles");
       if (subject.projectBoard)
         info.capabilities.push(
           "projects",
@@ -989,6 +1046,15 @@ async function main() {
             await page.getByRole("heading", { name: "Edit agent" }).waitFor();
             await page.getByText("Earlier: 3 chats").waitFor();
             await page.evaluate(() => window.scrollTo(0, 0));
+          } else if (subject.action === "select-role") {
+            await page
+              .getByRole("link", { name: "Reviewer", exact: true })
+              .click();
+            await page.locator(".page-content").evaluate((element) => {
+              element.style.height = "auto";
+              element.style.maxHeight = "none";
+              element.style.overflow = "visible";
+            });
           } else if (subject.action === "show-commands") {
             await page.locator(".transcript-template-command summary").click();
             await page
@@ -1039,7 +1105,7 @@ async function main() {
     server.close();
   }
   console.log(
-    `web-shots: ${SUBJECTS.length * PALETTES.length * 2} images in ${OUT}`,
+    `web-shots: ${subjects.length * PALETTES.length * 2} images in ${OUT}`,
   );
 }
 

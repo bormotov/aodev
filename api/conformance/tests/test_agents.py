@@ -161,7 +161,13 @@ def test_workspace_agent_scope_lifecycle(
     assert retained == {**agent, **patch}
     scope = {"workspace_id": None}
     cleared = assert_json(client.patch(path, json=scope, headers=MERGE_PATCH), 200, "agent")
-    assert cleared == {**retained, **scope}
+    assert {key: value for key, value in cleared.items() if key != "settings"} == {
+        key: value for key, value in {**retained, **scope}.items() if key != "settings"
+    }
+    if "settings" in retained:
+        assert cleared["settings"]["defaults"]["workspace_id"] is None
+        assert cleared["settings"]["effective"]["access_scope"] == "everywhere"
+        assert cleared["settings"]["overrides"] == retained["settings"]["overrides"]
     scope = {"workspace_id": active_workspace_id}
     rebound = assert_json(client.patch(path, json=scope, headers=MERGE_PATCH), 200, "agent")
     assert rebound == retained

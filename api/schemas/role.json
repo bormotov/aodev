@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/role.json",
+  "title": "Role",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "archived",
+    "defaults",
+    "overrides",
+    "effective",
+    "order"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "archived": {
+      "type": "boolean"
+    },
+    "defaults": {
+      "$ref": "agent_defaults.json"
+    },
+    "overrides": {
+      "$ref": "agent_setting_values.json"
+    },
+    "effective": {
+      "$ref": "agent_setting_values.json"
+    },
+    "order": {
+      "$ref": "agent_setting_order.json"
+    }
+  },
+  "additionalProperties": false
+}

@@ -7,22 +7,35 @@ from aodev_core.skill_refs import SkillRef, built_in_skill_path, managed_skill_p
 
 from aodev_server.api.models.skill_catalog_page import SkillCatalogEntry, SkillCatalogPage
 from aodev_server.projects import resolve_project_directory
-from aodev_server.skill_discovery import DiskSkillMetadata, discover_skill_sources
+from aodev_server.skill_discovery import DiskSkillMetadata, SkillDiscovery, discover_skill_sources
 from aodev_server.skill_ids import stable_skill_id
 
 
+def verify_skill_catalog(root: Path, *, origin: str, within: Path | None = None) -> SkillDiscovery:
+    """Read the catalog or fail when the root or part of its contents is unavailable."""
+    canonical = root.resolve(strict=True)
+    if not canonical.is_dir():
+        raise NotADirectoryError(str(root))
+    result = discover_skill_sources(canonical, origin=origin, within=within)
+    if any(source.outcome in {"unavailable", "partial"} for source in result.summaries):
+        raise OSError(f"Could not fully read the {origin} Skill catalog")
+    return result
+
+
 def discover_catalog_skills(
-    workspace_id: str,
-    workspace_root: Path,
+    workspace_id: str | None,
+    workspace_root: Path | None,
     projects: tuple[Project, ...],
     *,
     include_workspace: bool = True,
     built_in_roots: tuple[Path, ...] = (),
+    strict: bool = False,
 ) -> list[SkillCatalogEntry]:
     """Discover each root once per layer, even when projects share a directory."""
+    discover = verify_skill_catalog if strict else discover_skill_sources
     entries: list[SkillCatalogEntry] = []
     for root in dict.fromkeys(path.resolve() for path in built_in_roots):
-        result = discover_skill_sources(root, origin="built-in")
+        result = discover(root, origin="built-in")
         entries.extend(
             SkillCatalogEntry(
                 id=stable_skill_id("catalog", "built-in", None, None, item.id),
@@ -34,10 +47,10 @@ def discover_catalog_skills(
             )
             for item in result.catalog
         )
+    if workspace_id is None or workspace_root is None:
+        return entries
     if include_workspace:
-        workspace = discover_skill_sources(
-            workspace_root, origin="workspace", within=workspace_root
-        )
+        workspace = discover(workspace_root, origin="workspace", within=workspace_root)
         entries.extend(_disk_entry(item, workspace_id) for item in workspace.catalog)
     discovered: dict[Path, tuple[DiskSkillMetadata, ...]] = {}
     for project in projects:
@@ -46,11 +59,11 @@ def discover_catalog_skills(
         try:
             root = resolve_project_directory(project.directory, workspace_root)
         except ValueError:
+            if strict:
+                raise
             continue
         if root not in discovered:
-            discovered[root] = discover_skill_sources(
-                root, origin="project", within=workspace_root
-            ).catalog
+            discovered[root] = discover(root, origin="project", within=workspace_root).catalog
         entries.extend(_disk_entry(item, workspace_id, project) for item in discovered[root])
     return entries
 

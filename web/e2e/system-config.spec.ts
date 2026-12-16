@@ -20,6 +20,11 @@ test("System config editing works by keyboard at a narrow viewport in both theme
       pending_value: undefined,
     },
     {
+      key: ["workspace", "exec_enabled"],
+      value: false,
+      source: "default",
+    },
+    {
       key: ["backends", "enabled"],
       backend_id: "local",
       value: true,
@@ -200,6 +205,23 @@ test("System config editing works by keyboard at a narrow viewport in both theme
       ),
     ).toBe(colorScheme === "dark");
   }
+
+  await page.getByRole("tab", { name: "Workspace" }).click();
+  const editExec = page.getByRole("button", {
+    name: "Edit workspace.exec_enabled",
+  });
+  await editExec.press("Enter");
+  const execSwitch = page.getByRole("switch", { name: "exec_enabled" });
+  await expect(execSwitch).toBeFocused();
+  await expect(execSwitch).not.toBeChecked();
+  await execSwitch.press("Space");
+  await expect(execSwitch).toBeChecked();
+  await expect(execSwitch).toBeFocused();
+  await execSwitch.press("Escape");
+  await expect(editExec).toBeFocused();
+  await editExec.press("Enter");
+  await expect(execSwitch).not.toBeChecked();
+  await execSwitch.press("Escape");
 
   // The Backends list and its detail pane stay keyboard-operable in the
   // stacked narrow-viewport layout: select from the list, expand Advanced,

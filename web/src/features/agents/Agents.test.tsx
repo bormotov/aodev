@@ -2309,6 +2309,115 @@ it("creates with the backend default, empty prompt, and 100 steps", async () => 
   });
 });
 
+it("opts new role-capable agents into server defaults with sparse settings", async () => {
+  connection.capabilities = ["agents", "agent-roles"];
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === "/backends"
+        ? { data: { backends: [{ id: "stub" }] } }
+        : path === "/agent-defaults"
+          ? {
+              data: {
+                version: "v1",
+                workspace_id: null,
+                values: {
+                  skills: {},
+                  integrations: {},
+                  tools: {},
+                  system_information: false,
+                  delegation_max_active: 3,
+                  delegation_max_depth: 2,
+                },
+                order: {
+                  skills: [],
+                  integrations: [],
+                  delegation_executors: [],
+                },
+              },
+            }
+          : { data: { items: [], next_cursor: null } },
+    ),
+  );
+  mocks.post.mockResolvedValue({
+    data: agentFixture({ id: "new", name: "Sparse" }),
+    response: { status: 201 },
+  });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  await screen.findByText("Loading server defaults…");
+  await waitFor(() =>
+    expect(screen.queryByText("Loading server defaults…")).toBeNull(),
+  );
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Sparse" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: expect.objectContaining({
+        settings: { role_id: null, overrides: {} },
+      }),
+    }),
+  );
+  expect(mocks.post.mock.calls[0][1].body).not.toHaveProperty("memory_tools");
+  expect(mocks.post.mock.calls[0][1].body).not.toHaveProperty(
+    "integration_ids",
+  );
+});
+
+it("clears role membership without clearing the agent's saved overrides", async () => {
+  connection.capabilities = ["agents", "agent-roles"];
+  const saved = agentFixture({ id: "role-agent", name: "Role user" });
+  const assigned = {
+    ...saved,
+    settings: {
+      role_id: "r1",
+      role_name: "Reviewer",
+      defaults: {
+        version: "v1",
+        workspace_id: null,
+        values: {},
+        order: { skills: [], integrations: [], delegation_executors: [] },
+      },
+      role_values: {},
+      role_overrides: {},
+      overrides: { tools: { memory_search: false } },
+      effective: { tools: { memory_search: false } },
+      order: { skills: [], integrations: [], delegation_executors: [] },
+    },
+  };
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path === "/backends"
+        ? { data: { backends: [{ id: "stub" }] } }
+        : path === "/roles"
+          ? {
+              data: {
+                items: [{ id: "r1", name: "Reviewer", archived: false }],
+                next_cursor: null,
+              },
+            }
+          : { data: { items: [assigned], next_cursor: null } },
+    ),
+  );
+  mocks.patch.mockResolvedValue({
+    data: {
+      ...assigned,
+      settings: { ...assigned.settings, role_id: null, role_name: null },
+    },
+  });
+  renderAgents();
+  await openEdit("Role user");
+  fireEvent.change(screen.getByLabelText("Role"), { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save role assignment" }));
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/agents/{agent_id}",
+      expect.objectContaining({ body: { settings: { role_id: null } } }),
+    ),
+  );
+});
+
 it("creates workspace agents, reopens their scope, and clears scope with null", async () => {
   connection.capabilities = ["agents", "agent-scope"];
   connection.active_workspace_id = "workspace-a";

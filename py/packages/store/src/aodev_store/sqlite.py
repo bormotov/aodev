@@ -15,6 +15,14 @@ from pathlib import Path
 from typing import Any, cast
 
 import aiosqlite
+from aodev_core.agent_roles import (
+    AgentRole,
+    AgentRoleReference,
+    AgentRoleSettings,
+    AgentSettingValues,
+    RoleId,
+    SettingOrder,
+)
 from aodev_core.authors import (
     agent_author,
     builtin_tool_author,
@@ -86,6 +94,10 @@ from aodev_core.errors import (
     ProjectInUse,
     ProjectNameConflict,
     ProjectNotFound,
+    RoleArchived,
+    RoleInUse,
+    RoleNameConflict,
+    RoleNotFound,
     SessionBranchError,
     SessionBusy,
     SessionConflict,
@@ -112,10 +124,10 @@ from aodev_core.kanban import (
     board_destination,
 )
 from aodev_core.openspec import OpenSpecSessionEvent
-from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
+from aodev_core.protocols import Clock, IdGenerator, ResolveLegacySettings, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.session_panel import BoardSessionEvent, SessionPanel
-from aodev_core.skill_refs import SkillAttachment, SkillRef
+from aodev_core.skill_refs import SkillAttachment, SkillRef, managed_skill_paths
 from aodev_core.user_input import (
     ChoiceMode,
     OptionAnswer,
@@ -162,7 +174,8 @@ OPENSPEC_SCHEMA_VERSION = 27
 BRANCH_SCHEMA_VERSION = 28
 DELEGATION_SCHEMA_VERSION = 29
 BACKEND_ERROR_HISTORY_SCHEMA_VERSION = 30
-SCHEMA_VERSION = BACKEND_ERROR_HISTORY_SCHEMA_VERSION
+AGENT_ROLE_SCHEMA_VERSION = 31
+SCHEMA_VERSION = AGENT_ROLE_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT id, column_id, title, description, taker_kind, taker_id
@@ -808,6 +821,26 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             ON turns(session_id, status, reason, backend_error_sequence, finished_at, id);
         """,
     ),
+    (
+        AGENT_ROLE_SCHEMA_VERSION,
+        """
+        CREATE TABLE agent_roles (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+            overrides TEXT NOT NULL CHECK (json_valid(overrides))
+        );
+        CREATE UNIQUE INDEX agent_roles_active_name
+            ON agent_roles(name COLLATE BINARY) WHERE archived = 0;
+        ALTER TABLE agents ADD COLUMN role_id TEXT REFERENCES agent_roles(id);
+        ALTER TABLE agents ADD COLUMN role_settings TEXT CHECK (
+            role_settings IS NULL OR json_valid(role_settings)
+        );
+        ALTER TABLE agents ADD COLUMN role_settings_pending INTEGER NOT NULL DEFAULT 0;
+        UPDATE agents SET role_settings_pending = 1;
+        CREATE INDEX agents_role_references ON agents(role_id, id) WHERE role_id IS NOT NULL;
+        """,
+    ),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -891,14 +924,46 @@ _SKILL_SELECT = """
 """
 
 
-_AGENT_SELECT = """
-    SELECT id, config, project_label, archived, workspace_id,
+def _agent_select() -> str:
+    settings = (
+        """role_id, role_settings,
+        (SELECT json_array(id, name, overrides, archived) FROM agent_roles
+         WHERE id = agents.role_id) AS selected_role,"""
+        if SCHEMA_VERSION >= AGENT_ROLE_SCHEMA_VERSION
+        else "NULL AS role_id, NULL AS role_settings, NULL AS selected_role,"
+    )
+    return f"""
+    SELECT id, config, project_label, archived, workspace_id, {settings}
         (SELECT json_group_array(json_array(kind, skill_id, reference)) FROM (
             SELECT kind, skill_id, reference FROM agent_skill_attachments
             WHERE agent_id = agents.id ORDER BY position
         )) AS skill_attachments
     FROM agents
 """
+
+
+def _load_role_settings(role_id: str | None, payload: str | None) -> AgentRoleSettings | None:
+    if payload is None:
+        return None
+    data = json.loads(payload)
+    return AgentRoleSettings(
+        role_id=RoleId(role_id) if role_id is not None else None,
+        overrides=AgentSettingValues(**data["overrides"]),
+        order=SettingOrder(**{key: tuple(value) for key, value in data["order"].items()}),
+    )
+
+
+def _load_selected_role(payload: str | None) -> AgentRole | None:
+    if payload is None:
+        return None
+    role_id, name, overrides, archived = json.loads(payload)
+    return AgentRole(
+        RoleId(role_id), name, AgentSettingValues(**json.loads(overrides)), bool(archived)
+    )
+
+
+def _dump_role_settings(settings: AgentRoleSettings) -> str:
+    return json.dumps({"overrides": settings.overrides.to_dict(), "order": asdict(settings.order)})
 
 
 def _agent_to_json(agent: Agent | AgentConfig) -> str:
@@ -1770,6 +1835,19 @@ class SqliteSessionStore:
             )
             if await cursor.fetchone() is not None:
                 raise SkillConflict(skill_id, "still attached to an agent")
+            if SCHEMA_VERSION >= AGENT_ROLE_SCHEMA_VERSION:
+                managed_key = str(SkillRef("managed", managed_id=skill_id))
+                display_key = managed_skill_paths(await self._all_skills(conn)).get(skill_id)
+                cursor = await conn.execute(
+                    "SELECT 1 FROM agents, json_each(agents.role_settings, '$.overrides.skills') "
+                    "WHERE json_each.key IN (?, ?) AND json_each.type = 'true' "
+                    "UNION ALL "
+                    "SELECT 1 FROM agent_roles, json_each(agent_roles.overrides, '$.skills') "
+                    "WHERE json_each.key IN (?, ?) AND json_each.type = 'true' LIMIT 1",
+                    (managed_key, display_key, managed_key, display_key),
+                )
+                if await cursor.fetchone() is not None:
+                    raise SkillConflict(skill_id, "still selected by an agent or role")
             cursor = await conn.execute(
                 "SELECT 1 FROM integration_settings WHERE skill_id = ? LIMIT 1", (skill_id,)
             )
@@ -1801,6 +1879,25 @@ class SqliteSessionStore:
             "VALUES (?, ?, ?, ?, ?)",
             rows,
         )
+
+    async def _validate_new_skill_selections(
+        self,
+        conn: aiosqlite.Connection,
+        previous: AgentSettingValues,
+        updated: AgentSettingValues,
+    ) -> None:
+        managed_paths: set[str] | None = None
+        for key in updated.enabled("skills"):
+            if previous.skills.get(key) is True:
+                continue
+            ref = SkillRef.parse(key)
+            if ref.managed_id is not None:
+                await self._require_skill(conn, ref.managed_id)
+            elif ref.workspace_id is None and not ref.built_in and not ref.legacy:
+                if managed_paths is None:
+                    managed_paths = set(managed_skill_paths(await self._all_skills(conn)).values())
+                if key not in managed_paths:
+                    raise SkillNotFound(ref.name)
 
     async def _insert_agent(
         self, conn: aiosqlite.Connection, agent: Agent, inline_predecessor: str | None = None
@@ -1871,6 +1968,8 @@ class SqliteSessionStore:
             project_label=row["project_label"],
             archived=bool(row["archived"]),
             workspace_id=row["workspace_id"],
+            role_settings=_load_role_settings(row["role_id"], row["role_settings"]),
+            role=_load_selected_role(row["selected_role"]),
         )
         attachments = []
         for kind, skill_id, reference in json.loads(row["skill_attachments"]):
@@ -1886,7 +1985,7 @@ class SqliteSessionStore:
         return agent.with_skill_attachments(tuple(attachments))
 
     async def _require_agent(self, conn: aiosqlite.Connection, agent_id: str) -> Agent:
-        cursor = await conn.execute(_AGENT_SELECT + "WHERE id = ?", (agent_id,))
+        cursor = await conn.execute(_agent_select() + "WHERE id = ?", (agent_id,))
         row = await cursor.fetchone()
         if row is None:
             raise AgentNotFound(agent_id)
@@ -1900,8 +1999,13 @@ class SqliteSessionStore:
             if resolve_attachments is not None:
                 agent = resolve_attachments(agent, await self._all_skills(conn))
             await self._require_available_agent_name(conn, agent)
+            if agent.role_settings is not None:
+                await self._validate_new_skill_selections(
+                    conn, AgentSettingValues(), agent.role_settings.overrides
+                )
             await self._insert_agent(conn, agent)
-            return agent
+            await self._write_role_settings(conn, agent)
+            return await self._require_agent(conn, agent.id) if agent.role_settings else agent
 
     @staticmethod
     async def _require_available_agent_name(conn: aiosqlite.Connection, agent: Agent) -> None:
@@ -1927,7 +2031,7 @@ class SqliteSessionStore:
         after = cursor if cursor is not None else ""
         async with self._connect() as conn:
             result = await conn.execute(
-                _AGENT_SELECT + "WHERE id > ? AND (workspace_id IS NULL OR workspace_id = ?) "
+                _agent_select() + "WHERE id > ? AND (workspace_id IS NULL OR workspace_id = ?) "
                 "ORDER BY id LIMIT ?",
                 (after, workspace_id, limit + 1),
             )
@@ -1980,7 +2084,181 @@ class SqliteSessionStore:
                 updated.id,
             ),
         )
+        if updated.role_settings != current.role_settings:
+            if updated.role_settings is not None:
+                await self._validate_new_skill_selections(
+                    conn,
+                    current.role_settings.overrides
+                    if current.role_settings
+                    else AgentSettingValues(),
+                    updated.role_settings.overrides,
+                )
+            await self._write_role_settings(conn, updated)
+            return await self._require_agent(conn, updated.id)
         return updated
+
+    async def _write_role_settings(self, conn: aiosqlite.Connection, agent: Agent) -> None:
+        settings = agent.role_settings
+        if settings is None and SCHEMA_VERSION < AGENT_ROLE_SCHEMA_VERSION:
+            return
+        role_id = settings.role_id if settings is not None else None
+        if role_id is not None and (await self._require_role(conn, role_id)).archived:
+            raise RoleArchived(role_id)
+        await conn.execute(
+            "UPDATE agents SET role_id = ?, role_settings = ?, role_settings_pending = 0 "
+            "WHERE id = ?",
+            (role_id, _dump_role_settings(settings) if settings is not None else None, agent.id),
+        )
+
+    async def migrate_agent_role_settings(self, resolve: ResolveLegacySettings) -> None:
+        """Migrate pending pre-role agents in one write transaction."""
+        async with self._agent_transaction() as conn:
+            rows = await (
+                await conn.execute(_agent_select() + "WHERE role_settings_pending = 1 ORDER BY id")
+            ).fetchall()
+            if not rows:
+                return
+            skills = await self._all_skills(conn)
+            select = await self._project_select(conn, include_board=True)
+            projects = tuple(
+                self._row_to_project(row)
+                for row in await (await conn.execute(select + "ORDER BY id")).fetchall()
+            )
+            for row in rows:
+                agent = self._agent_from_row(row)
+                settings = await resolve(agent, skills, projects)
+                if settings.role_id is not None:
+                    raise ValueError("Upgraded agents cannot be assigned a role")
+                await self._write_role_settings(conn, replace(agent, role_settings=settings))
+
+    @staticmethod
+    def _row_to_role(row: aiosqlite.Row) -> AgentRole:
+        return AgentRole(
+            RoleId(row["id"]),
+            row["name"],
+            AgentSettingValues(**json.loads(row["overrides"])),
+            bool(row["archived"]),
+        )
+
+    async def _require_role(self, conn: aiosqlite.Connection, role_id: RoleId) -> AgentRole:
+        row = await (
+            await conn.execute("SELECT * FROM agent_roles WHERE id = ?", (role_id,))
+        ).fetchone()
+        if row is None:
+            raise RoleNotFound(role_id)
+        return self._row_to_role(row)
+
+    @staticmethod
+    async def _write_role(
+        conn: aiosqlite.Connection, role: AgentRole, *, create: bool
+    ) -> AgentRole:
+        data = role.name, int(role.archived), json.dumps(role.overrides.to_dict()), role.id
+        try:
+            if create:
+                await conn.execute(
+                    "INSERT INTO agent_roles(name, archived, overrides, id) VALUES (?, ?, ?, ?)",
+                    data,
+                )
+            else:
+                await conn.execute(
+                    "UPDATE agent_roles SET name = ?, archived = ?, overrides = ? WHERE id = ?",
+                    data,
+                )
+        except sqlite3.IntegrityError as exc:
+            if "agent_roles.name" in str(exc) or "agent_roles_active_name" in str(exc):
+                raise RoleNameConflict() from exc
+            raise
+        return role
+
+    async def create_role(self, role: AgentRole) -> AgentRole:
+        async with self._agent_transaction() as conn:
+            await self._validate_new_skill_selections(conn, AgentSettingValues(), role.overrides)
+            return await self._write_role(conn, role, create=True)
+
+    async def get_role(self, role_id: RoleId) -> AgentRole:
+        async with self._connect() as conn:
+            return await self._require_role(conn, role_id)
+
+    async def list_roles(
+        self, limit: int, cursor: str | None, *, include_archived: bool = False
+    ) -> Page[AgentRole]:
+        if not 1 <= limit <= 200:
+            raise ValueError("Role page limit must be between 1 and 200")
+        async with self._connect() as conn:
+            result = await conn.execute(
+                "SELECT * FROM agent_roles WHERE id > ? AND (? OR archived = 0) "
+                "ORDER BY id LIMIT ?",
+                (cursor or "", include_archived, limit + 1),
+            )
+            rows = await result.fetchall()
+        return Page(
+            tuple(self._row_to_role(row) for row in rows[:limit]),
+            rows[limit - 1]["id"] if len(rows) > limit else None,
+        )
+
+    async def patch_role(
+        self, role_id: RoleId, update: Callable[[AgentRole], AgentRole]
+    ) -> AgentRole:
+        async with self._agent_transaction() as conn:
+            current = await self._require_role(conn, role_id)
+            if current.archived:
+                raise RoleArchived(role_id)
+            updated = update(current)
+            if updated.id != role_id or updated.archived:
+                raise ValueError("A role edit cannot change its ID or archive state")
+            await self._validate_new_skill_selections(conn, current.overrides, updated.overrides)
+            return await self._write_role(conn, updated, create=False)
+
+    async def duplicate_role(self, role_id: RoleId, new_id: RoleId, name: str) -> AgentRole:
+        async with self._agent_transaction() as conn:
+            current = await self._require_role(conn, role_id)
+            return await self._write_role(
+                conn, AgentRole(new_id, name, current.overrides), create=True
+            )
+
+    async def archive_role(self, role_id: RoleId) -> AgentRole:
+        async with self._agent_transaction() as conn:
+            role = await self._require_role(conn, role_id)
+            result = await conn.execute(
+                "SELECT 1 FROM agents WHERE role_id = ? LIMIT 1", (role_id,)
+            )
+            if await result.fetchone() is not None:
+                raise RoleInUse(role_id)
+            return await self._write_role(conn, replace(role, archived=True), create=False)
+
+    async def restore_role(self, role_id: RoleId, name: str | None = None) -> AgentRole:
+        async with self._agent_transaction() as conn:
+            role = await self._require_role(conn, role_id)
+            if not role.archived:
+                return role
+            return await self._write_role(
+                conn,
+                replace(role, name=role.name if name is None else name, archived=False),
+                create=False,
+            )
+
+    async def list_role_agents(
+        self, role_id: RoleId, limit: int, cursor: str | None
+    ) -> Page[AgentRoleReference]:
+        if not 1 <= limit <= 200:
+            raise ValueError("Reference page limit must be between 1 and 200")
+        async with self._connect() as conn:
+            await self._require_role(conn, role_id)
+            result = await conn.execute(
+                "SELECT id, json_extract(config, '$.name') AS name, workspace_id, archived "
+                "FROM agents WHERE role_id = ? AND id > ? ORDER BY id LIMIT ?",
+                (role_id, cursor or "", limit + 1),
+            )
+            rows = await result.fetchall()
+        return Page(
+            tuple(
+                AgentRoleReference(
+                    row["id"], row["name"], row["workspace_id"], bool(row["archived"])
+                )
+                for row in rows[:limit]
+            ),
+            rows[limit - 1]["id"] if len(rows) > limit else None,
+        )
 
     async def archive_agent(self, agent_id: str) -> Agent:
         async with self._agent_transaction() as conn:
@@ -2781,7 +3059,7 @@ class SqliteSessionStore:
                     raise AgentNotFound(agent.id)
                 agent_scope = workspace_id
             cursor = await conn.execute(
-                _AGENT_SELECT + "WHERE inline_predecessor = ? AND archived = 0",
+                _agent_select() + "WHERE inline_predecessor = ? AND archived = 0",
                 (agent.id,),
             )
             if (successor_row := await cursor.fetchone()) is not None:
@@ -2796,7 +3074,7 @@ class SqliteSessionStore:
                     "UPDATE agents SET inline_predecessor = NULL WHERE id = ?", (successor.id,)
                 )
 
-            cursor = await conn.execute(_AGENT_SELECT + "WHERE id = ?", (agent.id,))
+            cursor = await conn.execute(_agent_select() + "WHERE id = ?", (agent.id,))
             current_row = await cursor.fetchone()
             if current_row is None:
                 await self._insert_agent(conn, Agent.from_snapshot(agent))
@@ -3269,6 +3547,7 @@ class SqliteSessionStore:
         *,
         workspace_id: str | None,
         backend_ids: frozenset[str],
+        captured_settings: DelegationSettings | None = None,
     ) -> tuple[DelegatedAssignment, Turn | None]:
         fingerprint = self._branch_hash([executor_id, task])
         async with self._agent_transaction() as conn:
@@ -3322,16 +3601,16 @@ class SqliteSessionStore:
                     )
             except (AgentNotFound, ProjectNotFound):
                 raise ToolArgumentError("the requested executor is unavailable") from None
+            settings = captured_settings or launcher.delegation
             if (
                 launcher.archived
                 or executor.archived
                 or not launcher.is_eligible_in_workspace(workspace_id)
                 or not executor.is_eligible_in_workspace(workspace_id)
                 or executor.backend_id not in backend_ids
-                or executor_id not in {item.id for item in launcher.delegation.executors}
+                or executor_id not in {item.id for item in settings.executors}
             ):
                 raise ToolArgumentError("the requested executor is unavailable")
-            settings = launcher.delegation
             depth = (parent["depth"] or 0) + 1
             inherited_ceiling = parent["depth_ceiling"] or _SQLITE_MAX_INTEGER
             ceiling = min(settings.max_depth, inherited_ceiling)

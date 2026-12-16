@@ -1,5 +1,5 @@
 import { type FormEvent, useId, useState } from "react";
-import { Button } from "../../components/ui";
+import { Button, Switch } from "../../components/ui";
 import { text as ui } from "../../strings";
 import {
   type AnswerInput,
@@ -148,15 +148,12 @@ export function QuestionFormCard({
       })}
       <div className="question-actions">
         {branching && (
-          <label>
-            <input
-              type="checkbox"
-              checked={branch}
-              disabled={busy}
-              onChange={(event) => setBranch(event.target.checked)}
-            />
-            {ui.inNewSession}
-          </label>
+          <Switch
+            label={ui.inNewSession}
+            checked={branch}
+            disabled={busy}
+            onChange={setBranch}
+          />
         )}
         <Button type="submit" variant="primary" disabled={busy}>
           {busy ? ui.submittingAnswers : ui.submitAnswers}

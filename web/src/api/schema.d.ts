@@ -150,7 +150,7 @@ export interface paths {
         post?: never;
         /**
          * Delete an unattached Skill
-         * @description Available when skills is advertised. Uses shared Skill naming and conflict rules.
+         * @description Available when skills is advertised. Uses shared Skill naming and conflict rules. With agent-roles, positive explicit selections by agents or roles, including archived records, block deletion. A release default or explicit exclusion alone does not block deletion.
          */
         delete: operations["deleteSkill"];
         options?: never;
@@ -648,6 +648,161 @@ export interface paths {
         patch: operations["updateIntegration"];
         trace?: never;
     };
+    "/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List roles
+         * @description Requires agent-roles. Returns global roles in ascending ID order. Archived roles are hidden by default.
+         */
+        get: operations["listRoles"];
+        put?: never;
+        /**
+         * Create a role
+         * @description Requires agent-roles. Names are trimmed and compared case-sensitively among active roles.
+         */
+        post: operations["createRole"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/roles/{role_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a role
+         * @description Requires agent-roles. Active and archived roles are readable. Workspace context affects defaults and effective settings only.
+         */
+        get: operations["getRole"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update an active role */
+        patch: operations["updateRole"];
+        trace?: never;
+    };
+    "/roles/{role_id}/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * List role references
+         * @description Requires agent-roles. Returns references in ascending agent ID order, including archived agents and all workspace bindings.
+         */
+        get: operations["listRoleAgents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/roles/{role_id}/duplicate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Duplicate a role
+         * @description Requires agent-roles. Copies only explicit settings from an active or archived source into a new active role.
+         */
+        post: operations["duplicateRole"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/roles/{role_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Archive a role
+         * @description Requires agent-roles. Archives idempotently. Use the role reference list to inspect blocking agents.
+         */
+        post: operations["archiveRole"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/roles/{role_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore a role
+         * @description Requires agent-roles. Restores under the saved name or the supplied replacement name atomically. An already active role is returned unchanged.
+         */
+        post: operations["restoreRole"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get applicable agent defaults
+         * @description Requires agent-roles. Returns configured release defaults without applying turn-specific runtime gates.
+         */
+        get: operations["getAgentDefaults"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents": {
         parameters: {
             query?: never;
@@ -665,7 +820,11 @@ export interface paths {
         put?: never;
         /**
          * Create an agent
-         * @description The backend must be configured. An explicit model must match its configured binding or an
+         * @description With agent-roles, an empty settings object opts into release defaults. Omitting settings
+         *     uses legacy defaults including empty Skill, integration and memory selections. Combining
+         *     settings with a legacy capability field returns validation_error.
+         *     An unknown role returns role_not_found. An archived role returns role_archived.
+         *     The backend must be configured. An explicit model must match its configured binding or an
          *     exact identifier in its live catalog when discovery is supported. Null selects the backend default.
          *     With agent-scope, omitted or null workspace_id creates a global agent.
          *     An invalid workspace_id or an ID that does not match the active workspace returns validation_error.
@@ -699,7 +858,11 @@ export interface paths {
         head?: never;
         /**
          * Update an active agent
-         * @description Omitted values are preserved. Null model selects the backend default.
+         * @description With agent-roles, null override leaves reset them and false pins them off. Omitted leaves
+         *     preserve pins. Null role_id clears membership without clearing pins. Legacy capability fields
+         *     replace the supplied groups only and cannot be combined with settings. An unknown role
+         *     returns role_not_found and an archived role returns role_archived.
+         *     Omitted values are preserved. Null model selects the backend default.
          *     A newly supplied binding must match the resulting backend's configured binding
          *     or an exact identifier in its live catalog when discovery is supported.
          *     An unchanged backend and model can be retained even if the model has since disappeared.
@@ -2430,6 +2593,120 @@ export interface components {
             /** @description Omit to preserve the key at the same origin. Null clears it. */
             api_key?: string | null;
         };
+        /** @description Sparse settings. An absent leaf inherits its value from the parent layer. */
+        AgentSettingValues: {
+            /** @description Selections by qualified Skill reference, including retained legacy references. */
+            skills?: {
+                [key: string]: boolean;
+            };
+            /** @description Selections by integration ID. */
+            integrations?: {
+                [key: string]: boolean;
+            };
+            /** @description Selections by tool name. A grant remains subject to runtime availability and feature gates. */
+            tools?: {
+                [key: string]: boolean;
+            };
+            system_information?: boolean;
+            memory_save_on_events?: boolean;
+            /** @description Executor IDs mapped to a task description or false to disable. */
+            delegation_executors?: {
+                [key: string]: string | false;
+            };
+            delegation_max_active?: number;
+            delegation_max_depth?: number;
+            /** @enum {string} */
+            access_scope?: "everywhere" | "workspace" | "project";
+        };
+        /** @description A sparse merge patch. Omit any leaf to preserve it, send null to reset it, or send an explicit value to pin it. */
+        AgentSettingOverridesPatch: {
+            /** @description Selections by qualified Skill reference, including retained legacy references. */
+            skills?: {
+                [key: string]: boolean | null;
+            };
+            /** @description Selections by integration ID. */
+            integrations?: {
+                [key: string]: boolean | null;
+            };
+            /** @description Selections by tool name. A grant remains subject to runtime availability and feature gates. */
+            tools?: {
+                [key: string]: boolean | null;
+            };
+            system_information?: boolean | null;
+            memory_save_on_events?: boolean | null;
+            /** @description Executor IDs mapped to a task description or false to disable. */
+            delegation_executors?: {
+                [key: string]: string | false | null;
+            };
+            delegation_max_active?: number | null;
+            delegation_max_depth?: number | null;
+            /** @enum {string|null} */
+            access_scope?: "everywhere" | "workspace" | "project" | null;
+        };
+        /** @description An empty object opts into inheritance on create. Omitting role_id preserves membership on PATCH. Null clears membership without changing overrides. */
+        AgentSettingsWrite: {
+            role_id?: string | null;
+            overrides?: components["schemas"]["AgentSettingOverridesPatch"];
+        };
+        AgentSettingOrder: {
+            skills: string[];
+            integrations: string[];
+            delegation_executors: string[];
+        };
+        /** @description Applicable release defaults. Event saving reflects the server policy fallback. Order arrays give selection precedence independently of JSON object key order. */
+        AgentDefaults: {
+            version: string;
+            workspace_id: string | null;
+            values: components["schemas"]["AgentSettingValues"];
+            order: components["schemas"]["AgentSettingOrder"];
+        };
+        AgentSettings: {
+            role_id: string | null;
+            role_name: string | null;
+            defaults: components["schemas"]["AgentDefaults"];
+            role_overrides: components["schemas"]["AgentSettingValues"] | null;
+            role_values: components["schemas"]["AgentSettingValues"] | null;
+            overrides: components["schemas"]["AgentSettingValues"];
+            effective: components["schemas"]["AgentSettingValues"];
+            order: components["schemas"]["AgentSettingOrder"];
+        };
+        RoleCreate: {
+            name: string;
+            overrides?: components["schemas"]["AgentSettingOverridesPatch"];
+        };
+        RolePatch: {
+            name?: string;
+            overrides?: components["schemas"]["AgentSettingOverridesPatch"];
+        };
+        RoleDuplicate: {
+            name: string;
+        };
+        RoleRestore: {
+            name?: string;
+        };
+        Role: {
+            id: string;
+            name: string;
+            archived: boolean;
+            defaults: components["schemas"]["AgentDefaults"];
+            overrides: components["schemas"]["AgentSettingValues"];
+            effective: components["schemas"]["AgentSettingValues"];
+            order: components["schemas"]["AgentSettingOrder"];
+        };
+        RolePage: {
+            items: components["schemas"]["Role"][];
+            next_cursor: string | null;
+        };
+        RoleAgentReference: {
+            id: string;
+            name: string;
+            archived: boolean;
+            workspace_id: string | null;
+        };
+        RoleAgentPage: {
+            items: components["schemas"]["RoleAgentReference"][];
+            next_cursor: string | null;
+        };
         Agent: {
             id: string;
             /** @description Display name. */
@@ -2459,6 +2736,7 @@ export interface components {
             delegation?: components["schemas"]["DelegationSettings"];
             /** @description Ordered selected integration IDs. Present when integrations is advertised. */
             integration_ids?: string[];
+            settings?: components["schemas"]["AgentSettings"];
         };
         DelegationExecutor: {
             id: string;
@@ -2508,6 +2786,7 @@ export interface components {
             delegation?: components["schemas"]["DelegationSettings"];
             /** @description Requires integrations. Omission defaults to an empty array. */
             integration_ids?: string[];
+            settings?: components["schemas"]["AgentSettingsWrite"];
         };
         AgentPatch: {
             /** @description Display name. Surrounding whitespace is trimmed on writes. */
@@ -2536,6 +2815,7 @@ export interface components {
             delegation?: components["schemas"]["DelegationSettings"];
             /** @description Requires integrations. Omission preserves the selection. An empty array clears it. */
             integration_ids?: string[];
+            settings?: components["schemas"]["AgentSettingsWrite"];
         };
         AgentPage: {
             items: components["schemas"]["Agent"][];
@@ -2563,7 +2843,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_read_only" | "session_busy" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "role_not_found" | "role_archived" | "role_name_conflict" | "role_in_use" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_read_only" | "session_busy" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
             /** @description Accessible active assignment sessions blocking deletion. */
             blocking_session_ids?: string[];
             /** @description Active turn blocking session admission, when known. */
@@ -3215,8 +3495,8 @@ export interface components {
             server_version?: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
+            /** @description Agent-roles enables global roles and layered agent settings. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -5456,6 +5736,431 @@ export interface operations {
             };
         };
     };
+    listRoles: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor for the next page. */
+                cursor?: components["parameters"]["cursor"];
+                include_archived?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List roles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RolePage"];
+                };
+            };
+            /** @description Invalid request (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+        };
+    };
+    createRole: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleCreate"];
+            };
+        };
+        responses: {
+            /** @description Create a role */
+            201: {
+                headers: {
+                    Location: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Role"];
+                };
+            };
+            /** @description Invalid request (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description A newly selected managed Skill is missing (skill_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Another active role uses the name (role_name_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getRole: {
+        parameters: {
+            query?: {
+                /** @description Omission selects the global binding. A supplied ID must match the active workspace. */
+                workspace_id?: string;
+            };
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a role */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Role"];
+                };
+            };
+            /** @description Invalid request (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Unknown role (role_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateRole: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/merge-patch+json": components["schemas"]["RolePatch"];
+            };
+        };
+        responses: {
+            /** @description Update an active role */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Role"];
+                };
+            };
+            /** @description Invalid request (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Unknown role (role_not_found) or a newly selected managed Skill is missing (skill_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Another active role uses the name (role_name_conflict). Archived roles cannot be edited (role_archived). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listRoleAgents: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor for the next page. */
+                cursor?: components["parameters"]["cursor"];
+            };
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List role references */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleAgentPage"];
+                };
+            };
+            /** @description Invalid request (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Unknown role (role_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    duplicateRole: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleDuplicate"];
+            };
+        };
+        responses: {
+            /** @description Duplicate a role */
+            201: {
+                headers: {
+                    Location: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Role"];
+                };
+            };
+            /** @description Invalid request (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Unknown role (role_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Another active role uses the name (role_name_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    archiveRole: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Archive a role */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Role"];
+                };
+            };
+            /** @description Invalid request (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Unknown role (role_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description At least one agent still references the role (role_in_use). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    restoreRole: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RoleRestore"];
+            };
+        };
+        responses: {
+            /** @description Restore a role */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Role"];
+                };
+            };
+            /** @description Invalid request (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Unknown role (role_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Another active role uses the name (role_name_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAgentDefaults: {
+        parameters: {
+            query?: {
+                /** @description Omission selects the global binding. A supplied ID must match the active workspace. */
+                workspace_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get applicable agent defaults */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentDefaults"];
+                };
+            };
+            /** @description Invalid request (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+        };
+    };
     listAgents: {
         parameters: {
             query?: {
@@ -5524,7 +6229,16 @@ export interface operations {
                 };
             };
             401: components["responses"]["UnauthorizedAgentRequest"];
-            /** @description Another active agent uses the name (agent_name_conflict) */
+            /** @description Unknown role (role_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Another active agent uses the name (agent_name_conflict), or the assigned role is archived (role_archived) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5597,9 +6311,17 @@ export interface operations {
                 };
             };
             401: components["responses"]["UnauthorizedAgentRequest"];
-            404: components["responses"]["AgentNotFound"];
+            /** @description Unknown agent or role (agent_not_found or role_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /**
-             * @description Duplicate active name (agent_name_conflict), archived agent (agent_archived),
+             * @description Duplicate active name (agent_name_conflict), archived agent (agent_archived), archived role (role_archived),
              *     or a concurrent change that invalidated catalog validation (agent_model_binding_conflict).
              */
             409: {

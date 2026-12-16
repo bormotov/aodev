@@ -539,6 +539,7 @@ async def _load_graph(
         memory=memory,
         documentation=load_built_in_documentation(),
         memory_digest_budget_bytes=config_data["memory"]["digest_budget_bytes"],
+        memory_save_on_events=config_data["memory"]["save_on_events"],
         repetition_min_fragment_length=config_data["repetition_detection"]["min_fragment_length"],
         repetition_repeat_count=config_data["repetition_detection"]["repeat_count"],
         exec_enabled=exec_enabled,
@@ -805,6 +806,7 @@ def chat(
                     built_in_roots=_built_in_skill_roots(resolved),
                     memory=memory,
                     memory_digest_budget_bytes=resolved.values["memory"]["digest_budget_bytes"],
+                    memory_save_on_events=resolved.values["memory"]["save_on_events"],
                     repetition_min_fragment_length=resolved.values["repetition_detection"][
                         "min_fragment_length"
                     ],

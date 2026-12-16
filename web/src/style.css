@@ -1687,12 +1687,10 @@ details[open] > .transcript-disclosure .transcript-chevron {
   display: flex;
   align-items: center;
 }
-.composer-new-session {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
+.composer-chip > .composer-new-session {
   margin-inline-start: auto;
-  white-space: nowrap;
+  max-width: 18rem;
+  white-space: normal;
 }
 .command-picker {
   position: absolute;
@@ -1890,10 +1888,6 @@ details[open] > .transcript-disclosure .transcript-chevron {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-}
-.config-switch input {
-  width: 1.2rem;
-  height: 1.2rem;
 }
 .config-group h4 {
   margin: var(--space-4) 0 var(--space-2);
@@ -2297,12 +2291,210 @@ details[open] > .transcript-disclosure .transcript-chevron {
   overflow-wrap: anywhere;
 }
 .agent-form,
-.project-form,
+.catalog-form,
 .integration-settings {
   max-width: 38rem;
   margin-top: 1.5rem;
   padding-top: 1rem;
   border-top: 1px solid var(--border);
+}
+.layered-group {
+  display: grid;
+  gap: 0.25rem;
+  margin: 1rem 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+}
+.layered-setting {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) 3.25rem 4.75rem;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.2rem 0.35rem;
+  border: 1px solid transparent;
+  border-radius: 0.35rem;
+}
+.layered-columns {
+  display: grid;
+  grid-template-columns: minmax(7rem, 1fr) minmax(5rem, 1fr) minmax(
+      6rem,
+      1.25fr
+    ) minmax(12rem, 1.5fr);
+  gap: 0.5rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.role-layer-columns,
+.role-layer-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) minmax(5rem, 0.6fr) minmax(
+      12rem,
+      1fr
+    );
+  align-items: center;
+  gap: 0.5rem;
+}
+.role-layer-columns {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.layered-bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.35rem 0;
+}
+.agent-layered-settings .layered-group > .layered-setting,
+.agent-layered-settings > .layered-setting {
+  grid-template-columns: minmax(7rem, 1fr) minmax(5rem, 1fr) minmax(
+      6rem,
+      1.25fr
+    ) minmax(12rem, 1.5fr);
+}
+.agent-layered-settings .layered-columns {
+  grid-template-columns: minmax(7rem, 1fr) minmax(5rem, 1fr) minmax(
+      6rem,
+      1.25fr
+    ) minmax(12rem, 1.5fr);
+}
+.role-layer-row > .layered-setting {
+  grid-template-columns: minmax(0, 1fr) 4.5rem;
+}
+.role-scalar-value > :is(input, select) {
+  min-width: 0;
+  margin: 0;
+}
+.layer-value {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.layered-setting.is-overridden {
+  border-color: var(--accent, var(--border));
+  border-style: dashed;
+}
+.ui-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  width: auto;
+  min-width: 3rem;
+  min-height: 2rem;
+  margin: 0;
+  cursor: pointer;
+}
+.ui-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.ui-switch-track {
+  display: block;
+  flex: none;
+  position: relative;
+  width: 2.7rem;
+  height: 1.35rem;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--panel-muted);
+  transition: background-color 120ms ease;
+}
+.ui-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 0.12rem;
+  left: 0.12rem;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--panel);
+  border: 1px solid var(--ink);
+  transition: transform 120ms ease;
+}
+.ui-switch input:checked + .ui-switch-track {
+  background: var(--accent);
+}
+.ui-switch input:checked + .ui-switch-track::after {
+  transform: translateX(1.35rem);
+}
+.ui-switch input:focus-visible + .ui-switch-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ui-switch input:focus-visible {
+  outline: none;
+}
+.ui-switch input:disabled + .ui-switch-track {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.ui-switch:has(input:disabled) {
+  cursor: not-allowed;
+}
+.ui-switch-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.setting-switch {
+  width: 100%;
+  justify-content: space-between;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-switch-track,
+  .ui-switch-track::after {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .ui-switch-track {
+    border: 1px solid ButtonText;
+    background: Canvas;
+  }
+  .ui-switch-track::after {
+    background: ButtonText;
+    border-color: ButtonText;
+  }
+  .ui-switch input:checked + .ui-switch-track {
+    border-color: Highlight;
+  }
+  .ui-switch input:checked + .ui-switch-track::after {
+    background: Highlight;
+  }
+  .ui-switch input:focus-visible + .ui-switch-track {
+    outline-color: Highlight;
+  }
+}
+.setting-reset {
+  min-width: 4.5rem;
+}
+.setting-reset[data-inherited="true"] {
+  visibility: hidden;
+}
+@media (max-width: 700px) {
+  .layered-setting {
+    grid-template-columns: minmax(6rem, 1fr) 3rem 4.5rem;
+  }
+  .agent-layered-settings .layered-group > .layered-setting,
+  .agent-layered-settings > .layered-setting {
+    grid-template-columns: minmax(6rem, 1fr) minmax(4rem, 1fr) minmax(5rem, 1fr) minmax(
+        10rem,
+        1.2fr
+      );
+  }
+  .role-layer-columns,
+  .role-layer-row {
+    grid-template-columns: minmax(0, 1fr) minmax(3.5rem, 0.7fr) minmax(
+        9rem,
+        1.2fr
+      );
+  }
+  .layered-columns,
+  .role-layer-columns {
+    font-size: 0.7rem;
+    overflow-wrap: anywhere;
+  }
 }
 .integration-settings {
   display: grid;
@@ -2335,7 +2527,7 @@ details[open] > .transcript-disclosure .transcript-chevron {
   gap: 0.5rem;
 }
 .agent-form form,
-.project-form form {
+.catalog-form form {
   display: grid;
   gap: 0.75rem;
 }
@@ -2360,11 +2552,11 @@ details[open] > .transcript-disclosure .transcript-chevron {
   overflow-wrap: anywhere;
 }
 .agent-form label,
-.project-form label {
+.catalog-form label {
   display: grid;
   gap: 0.25rem;
 }
-.project-form .project-board-switch {
+.catalog-form .project-board-switch {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -2374,7 +2566,7 @@ details[open] > .transcript-disclosure .transcript-chevron {
   color: var(--muted);
   font-size: var(--text-secondary);
 }
-.project-actions {
+.form-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;

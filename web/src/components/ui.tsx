@@ -1,4 +1,9 @@
-import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
+import {
+  type ComponentPropsWithoutRef,
+  type ComponentPropsWithRef,
+  type ReactNode,
+  useId,
+} from "react";
 import { text as ui } from "../strings";
 
 /**
@@ -51,6 +56,43 @@ export function IconButton({
       className={classes("icon-btn", className)}
       {...rest}
     />
+  );
+}
+
+export function Switch({
+  label,
+  checked,
+  onChange,
+  disabled,
+  hideLabel = false,
+  className,
+  inputProps,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+  hideLabel?: boolean;
+  className?: string;
+  inputProps?: Omit<
+    ComponentPropsWithoutRef<"input">,
+    "type" | "role" | "checked" | "onChange" | "disabled"
+  >;
+}) {
+  return (
+    <label className={classes("ui-switch", className)}>
+      <input
+        type="checkbox"
+        role="switch"
+        aria-checked={checked}
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.currentTarget.checked)}
+        {...inputProps}
+      />
+      <span className="ui-switch-track" aria-hidden="true" />
+      <span className={hideLabel ? "sr-only" : "ui-switch-label"}>{label}</span>
+    </label>
   );
 }
 

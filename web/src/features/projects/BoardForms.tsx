@@ -67,7 +67,7 @@ export function CreateCardForm({
           rows={3}
         />
       </label>
-      <div className="project-actions">
+      <div className="form-actions">
         <Button
           type="submit"
           variant="primary"
@@ -119,7 +119,7 @@ export function RenameColumnForm({
           required
         />
       </label>
-      <div className="project-actions">
+      <div className="form-actions">
         <Button
           type="submit"
           size="sm"

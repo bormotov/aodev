@@ -5,6 +5,42 @@ const DEFAULT_WIDTH_STORAGE_KEY = "aodev.backendListWidth";
 const MIN_WIDTH_PX = 120;
 const MAX_WIDTH_PX = 448;
 
+export function CatalogListItem({
+  href,
+  selected,
+  onSelect,
+  children,
+}: {
+  href: string;
+  selected: boolean;
+  onSelect: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <li className="backend-list-item">
+      <a
+        className="backend-list-link"
+        href={href}
+        aria-current={selected ? "true" : undefined}
+        onClick={(event) => {
+          if (
+            event.button !== 0 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+          )
+            return;
+          event.preventDefault();
+          onSelect();
+        }}
+      >
+        <strong>{children}</strong>
+      </a>
+    </li>
+  );
+}
+
 function storedWidth(storageKey: string): number | null {
   try {
     const raw = window.localStorage.getItem(storageKey);

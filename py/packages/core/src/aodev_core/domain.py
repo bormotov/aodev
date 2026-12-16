@@ -13,6 +13,7 @@ from dataclasses import InitVar, dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
+from aodev_core.agent_roles import AccessScope, AgentRole, AgentRoleSettings, AgentSettingValues
 from aodev_core.delegation import AssignmentDisposition, DelegatedAssignment, DelegationSettings
 from aodev_core.errors import ProjectWorkspaceMismatch
 from aodev_core.session_panel import SessionPanel
@@ -545,6 +546,11 @@ class AgentConfig:
     change_plans_enabled: bool = False
     capability_ceiling: tuple[str, ...] | None = None
     delegation: DelegationSettings = DelegationSettings()
+    role_settings: AgentRoleSettings | None = None
+    role: AgentRole | None = None
+    access_scope: AccessScope | None = None
+    disabled_tools: frozenset[str] = frozenset()
+    captured_role_values: AgentSettingValues | None = None
 
     def __post_init__(self) -> None:
         _validate_integration_ids(self.integration_ids)
@@ -601,6 +607,8 @@ class Agent:
     change_plans_enabled: bool = False
     capability_ceiling: tuple[str, ...] | None = None
     delegation: DelegationSettings = DelegationSettings()
+    role_settings: AgentRoleSettings | None = None
+    role: AgentRole | None = None
 
     def is_eligible_in_workspace(self, workspace_id: str | None) -> bool:
         return self.workspace_id is None or self.workspace_id == workspace_id
@@ -686,6 +694,8 @@ class Agent:
             change_plans_enabled=snapshot.change_plans_enabled,
             capability_ceiling=snapshot.capability_ceiling,
             delegation=snapshot.delegation,
+            role_settings=snapshot.role_settings,
+            role=snapshot.role,
         )
 
     def snapshot(
@@ -712,6 +722,8 @@ class Agent:
             change_plans_enabled=self.change_plans_enabled,
             capability_ceiling=self.capability_ceiling,
             delegation=self.delegation,
+            role_settings=self.role_settings,
+            role=self.role,
         )
 
 

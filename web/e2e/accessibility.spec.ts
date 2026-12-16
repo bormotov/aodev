@@ -21,7 +21,7 @@ test.describe("Accessibility checks", () => {
   }) => {
     await page.goto("/#token=e2e-secret");
     await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-    await page.goto("/#/system");
+    await page.getByRole("link", { name: /\bSystem$/ }).click();
     await expect(page.getByRole("heading", { name: "System" })).toBeVisible();
     expect(await criticalViolations(page)).toHaveLength(0);
   });

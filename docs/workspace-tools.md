@@ -85,3 +85,25 @@ Agent plan submission opt-in defaults to false. Host-only
   `status=all` on the session list. The session-level SSE feed spans turns and replays retained
   transitions for that reviewer. Directory application journals the staged directory and root
   identities before publishing the directory with an exclusive rename.
+
+## Agent role access scope
+
+An agent's configured scope records its intended operating context.
+`everywhere` expresses global intent, `workspace` refers to the current
+workspace, and `project` follows the project attached to the current session.
+Agent listing and session eligibility still use the agent's existing workspace
+binding. A role can be shared across workspaces. Project Skills can be loaded
+only in an eligible session for their qualified project.
+
+A project directory sets the starting working directory when it is available
+inside the configured workspace tool root. The workspace file tools enforce
+their existing root and path checks, which can allow access to sibling
+projects inside that root. `exec` and `shell` check the starting directory and
+launch ordinary processes under the service account. The account's operating
+system permissions govern what those processes can read, write, or execute.
+
+A saved tool choice controls which available tools the agent can use. The
+server's execution, editing and writing flags, backend tool support, and
+integration readiness still govern availability. The standalone CLI assembles
+its own tools. Durable subagent dispatch and the session-scoped system
+information suite run in the HTTP server.

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/role_create.json",
+  "title": "RoleCreate",
+  "type": "object",
+  "required": [
+    "name"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "overrides": {
+      "$ref": "agent_setting_overrides_patch.json"
+    }
+  },
+  "additionalProperties": false
+}

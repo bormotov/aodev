@@ -1,6 +1,51 @@
 import { expect, test } from "@playwright/test";
 import { seedAgent } from "./helpers";
 
+test("role reset restores inheritance without moving the switch", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 600, height: 900 });
+  await page.goto("/#token=e2e-secret");
+  await page.getByRole("link", { name: "Roles", exact: true }).click();
+  await page.getByRole("button", { name: "Create role" }).click();
+  await page
+    .getByRole("textbox", { name: "Role name" })
+    .fill(`Review ${Date.now()}`);
+  await page
+    .getByRole("region", { name: "Role details" })
+    .getByRole("button", { name: "Create role" })
+    .click();
+
+  const inherited = page.getByRole("switch", {
+    name: "System information System defaults",
+  });
+  const current = page.getByRole("switch", {
+    name: "System information Role value",
+  });
+  const reset = page.getByRole("button", {
+    name: "Reset System information Role value",
+  });
+  const track = page
+    .locator(".ui-switch")
+    .filter({ has: current })
+    .locator(".ui-switch-track");
+  await expect(inherited).toBeDisabled();
+  await expect(reset).toBeHidden();
+  const initialValue = await inherited.isChecked();
+  await expect(current).toBeChecked({ checked: initialValue });
+  const initialX = (await track.boundingBox())?.x;
+
+  await current.focus();
+  await page.keyboard.press("Space");
+  await expect(current).toBeChecked({ checked: !initialValue });
+  await expect(reset).toBeVisible();
+  await reset.click();
+
+  await expect(current).toBeChecked({ checked: initialValue });
+  await expect(reset).toBeHidden();
+  expect((await track.boundingBox())?.x).toBe(initialX);
+});
+
 test("Agents list and detail render at desktop and narrow widths in both themes", async ({
   page,
   request,

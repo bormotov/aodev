@@ -147,9 +147,7 @@ def test_list_session_backend_errors(base_url: str, backend_error_session: str) 
         for key in ("finished_at", "error_kind", "source"):
             if key == "finished_at":
                 actual_finished_at = datetime.fromisoformat(item[key].replace("Z", "+00:00"))
-                stored_finished_at = datetime.fromisoformat(
-                    stored[key].replace("Z", "+00:00")
-                )
+                stored_finished_at = datetime.fromisoformat(stored[key].replace("Z", "+00:00"))
                 assert actual_finished_at == stored_finished_at
             else:
                 assert item.get(key) == stored.get(key)

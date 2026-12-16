@@ -17,6 +17,7 @@ import {
   KeyValueList,
   RelationshipList,
   StatusDot,
+  Switch,
 } from "../../components/ui";
 import { text as ui } from "../../strings";
 import { useBackendModelCatalog } from "../backends/useBackendModelCatalog";
@@ -32,6 +33,7 @@ import {
 } from "../skills/useSkills";
 import { BackendsLayout } from "../system/BackendsLayout";
 import { fetchAffectedChats } from "./affectedChats";
+import { AgentLayeredSettings } from "./Roles";
 
 type Agent = components["schemas"]["Agent"];
 type DelegationSettings = components["schemas"]["DelegationSettings"];
@@ -621,6 +623,51 @@ function AgentForm({
   const scopeSupported = connection.capabilities.includes("agent-scope");
   const workspaceId = connection.active_workspace_id ?? null;
   const creating = agent === null;
+  const rolesSupported = connection.capabilities.includes("agent-roles");
+  const roles = useInfiniteQuery({
+    queryKey: ["roles", connection.baseUrl, "agent-assignment"],
+    enabled: rolesSupported,
+    queryFn: async ({ pageParam }) => {
+      const result = await api.GET("/roles", {
+        params: {
+          query: { limit: 100, ...(pageParam ? { cursor: pageParam } : {}) },
+        },
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+  });
+  const [roleId, setRoleId] = useState(agent?.settings?.role_id ?? "");
+  const roleItems = roles.data?.pages.flatMap((page) => page.items) ?? [];
+  const selectedRole = roleItems.find((role) => role.id === roleId);
+  const [savingRole, setSavingRole] = useState(false);
+  async function saveRoleAssignment() {
+    if (
+      !agent ||
+      !rolesSupported ||
+      savingRole ||
+      roleId === (agent.settings?.role_id ?? "")
+    )
+      return;
+    setSavingRole(true);
+    try {
+      const result = await api.PATCH("/agents/{agent_id}", {
+        params: { path: { agent_id: agent.id } },
+        headers: { "Content-Type": "application/merge-patch+json" },
+        body: { settings: { role_id: roleId || null } },
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      onSaved(result.data);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : ui.agentSaveError);
+    } finally {
+      setSavingRole(false);
+    }
+  }
   const delegationSupported = connection.capabilities.includes(
     "subagent-delegation",
   );
@@ -645,6 +692,25 @@ function AgentForm({
   const [scope, setScope] = useState<"global" | "workspace">(
     agent?.workspace_id ? "workspace" : "global",
   );
+  const releaseDefaults = useQuery({
+    queryKey: [
+      "agent-defaults",
+      connection.baseUrl,
+      scope === "workspace" ? workspaceId : null,
+    ],
+    enabled: rolesSupported && creating,
+    queryFn: async () => {
+      const contextWorkspace = scope === "workspace" ? workspaceId : null;
+      const result = await api.GET("/agent-defaults", {
+        params: {
+          query: contextWorkspace ? { workspace_id: contextWorkspace } : {},
+        },
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+  });
   const skillsSupported = connection.capabilities.includes("skills");
   const integrationsSupported =
     connection.capabilities.includes("integrations");
@@ -1172,27 +1238,126 @@ function AgentForm({
       setError(ui.agentInvalidForm);
       return;
     }
+    if (rolesSupported && creating && !releaseDefaults.data) {
+      setError(
+        releaseDefaults.isError
+          ? ui.agentDefaultsLoadError
+          : ui.loadingAgentDefaults,
+      );
+      return;
+    }
     setSaving(true);
     try {
       if (!agent) {
+        const parent = selectedRole?.effective ?? releaseDefaults.data?.values;
+        function booleanDeltas(
+          parentValues: Record<string, boolean> | undefined,
+          selected: readonly string[],
+        ) {
+          const values = Object.fromEntries(
+            selected.map((value) => [value, true]),
+          );
+          return Object.fromEntries(
+            [
+              ...new Set([...Object.keys(parentValues ?? {}), ...selected]),
+            ].flatMap((key) => {
+              const value = Boolean(values[key]);
+              return value === (parentValues?.[key] ?? false)
+                ? []
+                : [[key, value]];
+            }),
+          );
+        }
+        const delegationExecutors = Object.fromEntries(
+          delegation.executors.map(({ id, description }) => [id, description]),
+        );
+        const executorDefaults = parent?.delegation_executors ?? {};
+        const executorDeltas = Object.fromEntries(
+          [
+            ...new Set([
+              ...Object.keys(executorDefaults),
+              ...Object.keys(delegationExecutors),
+            ]),
+          ].flatMap((id) => {
+            const value =
+              (delegationExecutors as Record<string, string>)[id] ?? false;
+            return value ===
+              (executorDefaults as Record<string, string | false>)[id]
+              ? []
+              : [[id, value]];
+          }),
+        );
+        const inheritedTools = parent?.tools ?? {};
+        const memoryDeltas = booleanDeltas(
+          inheritedTools as Record<string, boolean>,
+          memoryToolSelection,
+        );
+        const inheritedSkills = parent?.skills ?? {};
+        const skillDeltas = Object.fromEntries(
+          [
+            ...new Set([...Object.keys(inheritedSkills), ...skillSelection]),
+          ].flatMap((key) => {
+            const value = skillSelection.includes(key);
+            return value === (inheritedSkills[key] ?? false)
+              ? []
+              : [[key, value]];
+          }),
+        );
+        const inheritedIntegrations = parent?.integrations ?? {};
+        const integrationDeltas = Object.fromEntries(
+          [
+            ...new Set([
+              ...Object.keys(inheritedIntegrations),
+              ...integrationSelection,
+            ]),
+          ].flatMap((key) => {
+            const value = integrationSelection.includes(key);
+            return value === (inheritedIntegrations[key] ?? false)
+              ? []
+              : [[key, value]];
+          }),
+        );
+        const overrides: components["schemas"]["AgentSettingOverridesPatch"] = {
+          ...(Object.keys(skillDeltas).length ? { skills: skillDeltas } : {}),
+          ...(Object.keys(integrationDeltas).length
+            ? { integrations: integrationDeltas }
+            : {}),
+          ...(Object.keys(memoryDeltas).length ? { tools: memoryDeltas } : {}),
+          ...(systemInformation !== (parent?.system_information ?? false)
+            ? { system_information: systemInformation }
+            : {}),
+          ...(delegation.max_active !== (parent?.delegation_max_active ?? 3)
+            ? { delegation_max_active: delegation.max_active }
+            : {}),
+          ...(delegation.max_depth !== (parent?.delegation_max_depth ?? 2)
+            ? { delegation_max_depth: delegation.max_depth }
+            : {}),
+          ...(Object.keys(executorDeltas).length
+            ? { delegation_executors: executorDeltas }
+            : {}),
+        };
         const body: components["schemas"]["AgentCreate"] = {
           name: name.trim(),
           backend_id: backend,
           model: model || null,
           system_prompt: prompt,
           max_steps: steps,
-          ...(delegationChanged ? { delegation } : {}),
+          ...(rolesSupported
+            ? { settings: { role_id: roleId || null, overrides } }
+            : delegationChanged
+              ? { delegation }
+              : {}),
           ...(scopeSupported && scope === "workspace" && workspaceId
             ? { workspace_id: workspaceId }
             : {}),
-          ...(skillsSupported ? skillFields : {}),
-          ...(integrationsSupported
+          ...(!rolesSupported && skillsSupported ? skillFields : {}),
+          ...(!rolesSupported && integrationsSupported
             ? { integration_ids: integrationSelection }
             : {}),
-          ...(memoryToolsSupported
+          ...(!rolesSupported && memoryToolsSupported
             ? { memory_tools: memoryToolSelection }
             : {}),
-          ...(systemInformationSupported
+          ...(!rolesSupported && systemInformationSupported
             ? { system_information_enabled: systemInformation }
             : {}),
         };
@@ -1275,6 +1440,64 @@ function AgentForm({
         />
       )}
       <form onSubmit={(event) => void submit(event)}>
+        {rolesSupported && creating && releaseDefaults.isPending && (
+          <p aria-live="polite">{ui.loadingAgentDefaults}</p>
+        )}
+        {rolesSupported && creating && releaseDefaults.isError && (
+          <p role="alert">
+            {ui.agentDefaultsLoadError}{" "}
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => void releaseDefaults.refetch()}
+            >
+              {ui.retry}
+            </Button>
+          </p>
+        )}
+        {rolesSupported && (creating || agent) && (
+          <fieldset className="role-assignment">
+            <legend>{ui.agentRole}</legend>
+            <label>
+              {ui.agentRole}
+              <select
+                value={roleId}
+                onChange={(event) => setRoleId(event.target.value)}
+                disabled={!!agent?.archived}
+              >
+                <option value="">{ui.noRole}</option>
+                {roleItems
+                  .filter((role) => !role.archived)
+                  .map((role) => (
+                    <option key={role.id} value={role.id}>
+                      {role.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {roles.hasNextPage && (
+              <Button type="button" onClick={() => void roles.fetchNextPage()}>
+                {ui.loadMore}
+              </Button>
+            )}
+            {agent && (
+              <Button
+                type="button"
+                disabled={
+                  savingRole ||
+                  roleId === (agent.settings?.role_id ?? "") ||
+                  agent.archived
+                }
+                onClick={() => void saveRoleAssignment()}
+              >
+                {ui.saveRoleAssignment}
+              </Button>
+            )}
+          </fieldset>
+        )}
+        {rolesSupported && agent?.settings && (
+          <AgentLayeredSettings agent={agent} api={api} onSaved={onSaved} />
+        )}
         <label>
           {ui.agentName}
           <input
@@ -1378,7 +1601,7 @@ function AgentForm({
         {catalogSupported && model === "" && selectedBackend?.model == null && (
           <p role="note">{ui.agentModelNoDefault}</p>
         )}
-        {skillsSupported && (
+        {skillsSupported && (!rolesSupported || !agent) && (
           <fieldset className="skill-selector">
             <legend>{ui.agentSkills}</legend>
             {skillRefsSupported && (
@@ -1559,7 +1782,7 @@ function AgentForm({
               )}
           </fieldset>
         )}
-        {integrationsSupported && (
+        {integrationsSupported && (!rolesSupported || !agent) && (
           <fieldset className="skill-selector">
             <legend>{ui.agentIntegrations}</legend>
             <fieldset className="skill-bulk-actions">
@@ -1654,7 +1877,7 @@ function AgentForm({
               ))}
           </fieldset>
         )}
-        {memoryToolsSupported && (
+        {memoryToolsSupported && (!rolesSupported || !agent) && (
           <fieldset className="skill-selector">
             <legend>{ui.agentMemoryTools}</legend>
             {memoryToolOptions.map(([tool, label]) => (
@@ -1675,17 +1898,15 @@ function AgentForm({
             ))}
           </fieldset>
         )}
-        {systemInformationSupported && (
+        {systemInformationSupported && (!rolesSupported || !agent) && (
           <fieldset className="skill-selector">
             <legend>{ui.agentSystemInformation}</legend>
-            <label className="skill-option">
-              <input
-                type="checkbox"
-                checked={systemInformation}
-                onChange={(event) => setSystemInformation(event.target.checked)}
-              />
-              <span>{ui.agentSystemInformationReadOnly}</span>
-            </label>
+            <Switch
+              label={ui.agentSystemInformationReadOnly}
+              checked={systemInformation}
+              onChange={setSystemInformation}
+              className="skill-option"
+            />
           </fieldset>
         )}
         {catalogSupported && (
@@ -1902,6 +2123,7 @@ function AgentForm({
           type="submit"
           disabled={
             saving ||
+            (rolesSupported && creating && !releaseDefaults.data) ||
             selectedCatalogModelUnavailable ||
             (creating && skillDefaultsPending) ||
             (creating && integrationDefaultsPending)

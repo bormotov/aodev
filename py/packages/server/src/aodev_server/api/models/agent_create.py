@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel
+from pydantic import BaseModel, ConfigDict, Field, RootModel, constr
 
 
 class SkillId(RootModel[str]):
@@ -36,6 +37,49 @@ class DelegationExecutor(BaseModel):
     description: str = Field(..., max_length=256, pattern="\\S")
 
 
+class DelegationExecutors(RootModel[str]):
+    root: str = Field(..., max_length=256, pattern="\\S")
+
+
+class AccessScope(Enum):
+    everywhere = "everywhere"
+    workspace = "workspace"
+    project = "project"
+    NoneType_None = None
+
+
+class AgentSettingOverridesPatch(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    skills: dict[constr(pattern=r"^/.+"), bool | None] | None = Field(
+        None,
+        description=(
+            "Selections by qualified Skill reference, including retained legacy references."
+        ),
+    )
+    integrations: dict[constr(pattern=r"^[A-Za-z0-9_-]{1,128}$"), bool | None] | None = Field(
+        None, description="Selections by integration ID."
+    )
+    tools: dict[constr(pattern=r"^\S+$"), bool | None] | None = Field(
+        None,
+        description=(
+            "Selections by tool name. A grant"
+            " remains subject to runtime avai"
+            "lability and feature gates."
+        ),
+    )
+    system_information: bool | None = None
+    memory_save_on_events: bool | None = None
+    delegation_executors: (
+        dict[constr(pattern=r"^[A-Za-z0-9_-]{1,128}$"), DelegationExecutors | Literal[False] | None]
+        | None
+    ) = Field(None, description=("Executor IDs mapped to a task description or false to disable."))
+    delegation_max_active: int | None = Field(None, ge=0)
+    delegation_max_depth: int | None = Field(None, ge=0)
+    access_scope: AccessScope | None = None
+
+
 class DelegationSettings(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -43,6 +87,14 @@ class DelegationSettings(BaseModel):
     executors: list[DelegationExecutor] | None = Field([], validate_default=True)
     max_active: int | None = Field(3, ge=0)
     max_depth: int | None = Field(2, ge=0)
+
+
+class AgentSettingsWrite(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    role_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    overrides: AgentSettingOverridesPatch | None = None
 
 
 class AgentCreate(BaseModel):
@@ -120,3 +172,4 @@ class AgentCreate(BaseModel):
     delegation: DelegationSettings | None = Field(
         None, description=("Requires subagent-delegation. Omitted settings use defaults.")
     )
+    settings: AgentSettingsWrite | None = None

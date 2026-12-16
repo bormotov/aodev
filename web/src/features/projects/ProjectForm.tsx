@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 import { ProblemNotice } from "../../components/ProblemNotice";
-import { Button, RelationshipList } from "../../components/ui";
+import { Button, RelationshipList, Switch } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { useOpenSpecState } from "../openspec/queries";
@@ -102,7 +102,7 @@ export function ProjectForm({
       onSaved(savedProject, submittedAddress.current),
   });
   return (
-    <section className="project-form">
+    <section className="catalog-form">
       <h2>{project ? ui.editProject : ui.createProject}</h2>
       {project && (
         <>
@@ -168,27 +168,23 @@ export function ProjectForm({
           />
         </label>
         {project && boardSupported && (
-          <label className="project-board-switch">
-            <input
-              type="checkbox"
-              checked={boardEnabled}
-              onChange={(event) => setBoardEnabled(event.target.checked)}
-              disabled={save.isPending}
-            />
-            {ui.projectBoardEnabled}
-          </label>
+          <Switch
+            label={ui.projectBoardEnabled}
+            checked={boardEnabled}
+            onChange={setBoardEnabled}
+            disabled={save.isPending}
+            className="project-board-switch"
+          />
         )}
         {project && openspecSupported && (
           <>
-            <label className="project-board-switch">
-              <input
-                type="checkbox"
-                checked={openspecEnabled}
-                onChange={(event) => setOpenspecEnabled(event.target.checked)}
-                disabled={save.isPending}
-              />
-              {ui.projectOpenSpecEnabled}
-            </label>
+            <Switch
+              label={ui.projectOpenSpecEnabled}
+              checked={openspecEnabled}
+              onChange={setOpenspecEnabled}
+              disabled={save.isPending}
+              className="project-board-switch"
+            />
             {project.openspec_enabled && (
               <p className="project-openspec-version">
                 {compatibility.isPending
@@ -206,7 +202,7 @@ export function ProjectForm({
             )}
           </>
         )}
-        <div className="project-actions">
+        <div className="form-actions">
           <Button
             type="submit"
             variant="primary"

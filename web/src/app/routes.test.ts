@@ -109,6 +109,7 @@ it("keeps the route table and href builder in sync", () => {
       "session",
       "agents",
       "agent",
+      "roles",
       "skills",
       "projects",
       "change-plans",
@@ -127,6 +128,8 @@ it.each([
   [{ name: "new", projectId: "release plan" } as const, "#/new/release%20plan"],
   [{ name: "agents" } as const, "#/agents"],
   [{ name: "agent", agentId: "writer" } as const, "#/agents/writer"],
+  [{ name: "roles" } as const, "#/roles"],
+  [{ name: "roles", roleId: "reviewer" } as const, "#/roles/reviewer"],
   [{ name: "skills" } as const, "#/skills"],
   [
     {
@@ -223,6 +226,10 @@ it("round-trips a session panel and selected card", () => {
 it("round-trips a project-preselected New chat href", () => {
   const route = { name: "new", projectId: "release-plan" } as const;
   expect(resolveRoute(routeHref(route))).toEqual(route);
+});
+
+it("round-trips the Roles destination", () => {
+  expect(resolveRoute(routeHref({ name: "roles" }))).toEqual({ name: "roles" });
 });
 
 it("retains a destination when the hash is read again on reload", () => {

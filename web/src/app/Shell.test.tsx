@@ -110,10 +110,34 @@ it("hides top navigation links without their capability", () => {
   expect(topNavigation.querySelector('a[href="#/agents"]')).toBeNull();
   expect(topNavigation.querySelector('a[href="#/skills"]')).toBeNull();
   expect(topNavigation.querySelector('a[href="#/projects"]')).toBeNull();
+  expect(topNavigation.querySelector('a[href="#/roles"]')).toBeNull();
   expect(topNavigation.querySelector('a[href="#/integrations"]')).toBeNull();
   expect(
     topNavigation.parentElement?.querySelector('a[href="#/system"]'),
   ).toBeTruthy();
+});
+
+it("shows Roles only when the role capability is available", () => {
+  const view = renderShell({ rolesAvailable: true, route: { name: "roles" } });
+  const roles = screen
+    .getByRole("navigation", { name: "Primary navigation" })
+    .querySelector('a[href="#/roles"]');
+  expect(roles?.getAttribute("aria-current")).toBe("page");
+  view.rerender(
+    <Shell
+      onSignOut={() => {}}
+      sidebar={() => null}
+      rolesAvailable={false}
+      route={{ name: "roles" }}
+    >
+      <p>Page content</p>
+    </Shell>,
+  );
+  expect(
+    screen
+      .getByRole("navigation", { name: "Primary navigation" })
+      .querySelector('a[href="#/roles"]'),
+  ).toBeNull();
 });
 
 it("highlights Agents for the list and detail routes", () => {

@@ -578,7 +578,9 @@ paths:
       operationId: deleteSkill
       summary: Delete an unattached Skill
       description: Available when skills is advertised. Uses shared Skill naming and
-        conflict rules.
+        conflict rules. With agent-roles, positive explicit selections by agents or
+        roles, including archived records, block deletion. A release default or
+        explicit exclusion alone does not block deletion.
       security:
       - bearerAuth: []
       responses:
@@ -1519,6 +1521,390 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /roles:
+    get:
+      tags:
+      - agents
+      operationId: listRoles
+      summary: List roles
+      description: Requires agent-roles. Returns global roles in ascending ID order. Archived roles are hidden by default.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/cursor'
+      - name: include_archived
+        in: query
+        schema:
+          type: boolean
+          default: false
+      responses:
+        '200':
+          description: List roles
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RolePage'
+        '400':
+          description: Invalid request (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+    post:
+      tags:
+      - agents
+      operationId: createRole
+      summary: Create a role
+      description: Requires agent-roles. Names are trimmed and compared case-sensitively among active roles.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleCreate'
+      responses:
+        '201':
+          description: Create a role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+        '400':
+          description: Invalid request (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          description: A newly selected managed Skill is missing (skill_not_found).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Another active role uses the name (role_name_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /roles/{role_id}:
+    parameters:
+    - name: role_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    get:
+      tags:
+      - agents
+      operationId: getRole
+      summary: Get a role
+      description: Requires agent-roles. Active and archived roles are readable. Workspace context affects defaults and
+        effective settings only.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: workspace_id
+        in: query
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        description: Omission selects the global binding. A supplied ID must match the active workspace.
+      responses:
+        '200':
+          description: Get a role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '400':
+          description: Invalid request (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          description: Unknown role (role_not_found).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - agents
+      operationId: updateRole
+      summary: Update an active role
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/RolePatch'
+      responses:
+        '200':
+          description: Update an active role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '400':
+          description: Invalid request (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          description: Unknown role (role_not_found) or a newly selected managed Skill is missing (skill_not_found).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Another active role uses the name (role_name_conflict). Archived roles cannot be edited (role_archived).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /roles/{role_id}/agents:
+    parameters:
+    - name: role_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    get:
+      tags:
+      - agents
+      operationId: listRoleAgents
+      summary: List role references
+      description: Requires agent-roles. Returns references in ascending agent ID order, including archived agents and
+        all workspace bindings.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: List role references
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleAgentPage'
+        '400':
+          description: Invalid request (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          description: Unknown role (role_not_found).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /roles/{role_id}/duplicate:
+    parameters:
+    - name: role_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    post:
+      tags:
+      - agents
+      operationId: duplicateRole
+      summary: Duplicate a role
+      description: Requires agent-roles. Copies only explicit settings from an active or archived source into a new active
+        role.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleDuplicate'
+      responses:
+        '201':
+          description: Duplicate a role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+        '400':
+          description: Invalid request (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          description: Unknown role (role_not_found).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Another active role uses the name (role_name_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /roles/{role_id}/archive:
+    parameters:
+    - name: role_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    post:
+      tags:
+      - agents
+      operationId: archiveRole
+      summary: Archive a role
+      description: Requires agent-roles. Archives idempotently. Use the role reference list to inspect blocking agents.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Archive a role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '400':
+          description: Invalid request (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          description: Unknown role (role_not_found).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: At least one agent still references the role (role_in_use).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /roles/{role_id}/restore:
+    parameters:
+    - name: role_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    post:
+      tags:
+      - agents
+      operationId: restoreRole
+      summary: Restore a role
+      description: Requires agent-roles. Restores under the saved name or the supplied replacement name atomically. An
+        already active role is returned unchanged.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleRestore'
+      responses:
+        '200':
+          description: Restore a role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '400':
+          description: Invalid request (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          description: Unknown role (role_not_found).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Another active role uses the name (role_name_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /agent-defaults:
+    get:
+      tags:
+      - agents
+      operationId: getAgentDefaults
+      summary: Get applicable agent defaults
+      description: Requires agent-roles. Returns configured release defaults without applying turn-specific runtime gates.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: workspace_id
+        in: query
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        description: Omission selects the global binding. A supplied ID must match the active workspace.
+      responses:
+        '200':
+          description: Get applicable agent defaults
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentDefaults'
+        '400':
+          description: Invalid request (validation_error).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+
   /agents:
     get:
       tags:
@@ -1555,6 +1941,10 @@ paths:
       operationId: createAgent
       summary: Create an agent
       description: |
+        With agent-roles, an empty settings object opts into release defaults. Omitting settings
+        uses legacy defaults including empty Skill, integration and memory selections. Combining
+        settings with a legacy capability field returns validation_error.
+        An unknown role returns role_not_found. An archived role returns role_archived.
         The backend must be configured. An explicit model must match its configured binding or an
         exact identifier in its live catalog when discovery is supported. Null selects the backend default.
         With agent-scope, omitted or null workspace_id creates a global agent.
@@ -1587,8 +1977,14 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '404':
+          description: Unknown role (role_not_found).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '409':
-          description: Another active agent uses the name (agent_name_conflict)
+          description: Another active agent uses the name (agent_name_conflict), or the assigned role is archived (role_archived)
           content:
             application/problem+json:
               schema:
@@ -1625,6 +2021,10 @@ paths:
       operationId: updateAgent
       summary: Update an active agent
       description: |
+        With agent-roles, null override leaves reset them and false pins them off. Omitted leaves
+        preserve pins. Null role_id clears membership without clearing pins. Legacy capability fields
+        replace the supplied groups only and cannot be combined with settings. An unknown role
+        returns role_not_found and an archived role returns role_archived.
         Omitted values are preserved. Null model selects the backend default.
         A newly supplied binding must match the resulting backend's configured binding
         or an exact identifier in its live catalog when discovery is supported.
@@ -1655,10 +2055,14 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedAgentRequest'
         '404':
-          $ref: '#/components/responses/AgentNotFound'
+          description: Unknown agent or role (agent_not_found or role_not_found).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '409':
           description: |
-            Duplicate active name (agent_name_conflict), archived agent (agent_archived),
+            Duplicate active name (agent_name_conflict), archived agent (agent_archived), archived role (role_archived),
             or a concurrent change that invalidated catalog validation (agent_model_binding_conflict).
           content:
             application/problem+json:
@@ -5998,6 +6402,347 @@ components:
           writeOnly: true
           description: Omit to preserve the key at the same origin. Null clears it.
       additionalProperties: false
+    AgentSettingValues:
+      description: Sparse settings. An absent leaf inherits its value from the parent layer.
+      type: object
+      properties:
+        skills:
+          type: object
+          description: Selections by qualified Skill reference, including retained legacy references.
+          propertyNames:
+            pattern: ^/.+
+          additionalProperties:
+            type: boolean
+        integrations:
+          type: object
+          description: Selections by integration ID.
+          propertyNames:
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          additionalProperties:
+            type: boolean
+        tools:
+          type: object
+          description: Selections by tool name. A grant remains subject to runtime availability and feature gates.
+          propertyNames:
+            pattern: ^\S+$
+          additionalProperties:
+            type: boolean
+        system_information:
+          type: boolean
+        memory_save_on_events:
+          type: boolean
+        delegation_executors:
+          type: object
+          description: Executor IDs mapped to a task description or false to disable.
+          propertyNames:
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          additionalProperties:
+            oneOf:
+            - type: string
+              pattern: \S
+              maxLength: 256
+            - const: false
+        delegation_max_active:
+          type: integer
+          minimum: 0
+        delegation_max_depth:
+          type: integer
+          minimum: 0
+        access_scope:
+          type: string
+          enum:
+          - everywhere
+          - workspace
+          - project
+      additionalProperties: false
+    AgentSettingOverridesPatch:
+      description: A sparse merge patch. Omit any leaf to preserve it, send null to reset it, or send an explicit value to
+        pin it.
+      type: object
+      properties:
+        skills:
+          type: object
+          description: Selections by qualified Skill reference, including retained legacy references.
+          propertyNames:
+            pattern: ^/.+
+          additionalProperties:
+            type:
+            - boolean
+            - 'null'
+        integrations:
+          type: object
+          description: Selections by integration ID.
+          propertyNames:
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          additionalProperties:
+            type:
+            - boolean
+            - 'null'
+        tools:
+          type: object
+          description: Selections by tool name. A grant remains subject to runtime availability and feature gates.
+          propertyNames:
+            pattern: ^\S+$
+          additionalProperties:
+            type:
+            - boolean
+            - 'null'
+        system_information:
+          type:
+          - boolean
+          - 'null'
+        memory_save_on_events:
+          type:
+          - boolean
+          - 'null'
+        delegation_executors:
+          type: object
+          description: Executor IDs mapped to a task description or false to disable.
+          propertyNames:
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          additionalProperties:
+            oneOf:
+            - type: string
+              pattern: \S
+              maxLength: 256
+            - const: false
+            - type: 'null'
+        delegation_max_active:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        delegation_max_depth:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        access_scope:
+          type:
+          - string
+          - 'null'
+          enum:
+          - everywhere
+          - workspace
+          - project
+          - null
+      additionalProperties: false
+    AgentSettingsWrite:
+      description: An empty object opts into inheritance on create. Omitting role_id preserves membership on PATCH. Null
+        clears membership without changing overrides.
+      type: object
+      properties:
+        role_id:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        overrides:
+          $ref: '#/components/schemas/AgentSettingOverridesPatch'
+      additionalProperties: false
+    AgentSettingOrder:
+      type: object
+      required:
+      - skills
+      - integrations
+      - delegation_executors
+      properties:
+        skills:
+          type: array
+          items:
+            type: string
+            pattern: ^/.+
+          uniqueItems: true
+        integrations:
+          type: array
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          uniqueItems: true
+        delegation_executors:
+          type: array
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          uniqueItems: true
+      additionalProperties: false
+    AgentDefaults:
+      description: Applicable release defaults. Event saving reflects the server policy fallback. Order arrays give selection
+        precedence independently of JSON object key order.
+      type: object
+      required:
+      - version
+      - workspace_id
+      - values
+      - order
+      properties:
+        version:
+          type: string
+        workspace_id:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        values:
+          $ref: '#/components/schemas/AgentSettingValues'
+        order:
+          $ref: '#/components/schemas/AgentSettingOrder'
+      additionalProperties: false
+    AgentSettings:
+      type: object
+      required:
+      - role_id
+      - role_name
+      - defaults
+      - role_overrides
+      - role_values
+      - overrides
+      - effective
+      - order
+      properties:
+        role_id:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        role_name:
+          type:
+          - string
+          - 'null'
+        defaults:
+          $ref: '#/components/schemas/AgentDefaults'
+        role_overrides:
+          anyOf:
+          - $ref: '#/components/schemas/AgentSettingValues'
+          - type: 'null'
+        role_values:
+          anyOf:
+          - $ref: '#/components/schemas/AgentSettingValues'
+          - type: 'null'
+        overrides:
+          $ref: '#/components/schemas/AgentSettingValues'
+        effective:
+          $ref: '#/components/schemas/AgentSettingValues'
+        order:
+          $ref: '#/components/schemas/AgentSettingOrder'
+      additionalProperties: false
+    RoleCreate:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          pattern: \S
+        overrides:
+          $ref: '#/components/schemas/AgentSettingOverridesPatch'
+      additionalProperties: false
+    RolePatch:
+      type: object
+      properties:
+        name:
+          type: string
+          pattern: \S
+        overrides:
+          $ref: '#/components/schemas/AgentSettingOverridesPatch'
+      additionalProperties: false
+    RoleDuplicate:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          pattern: \S
+      additionalProperties: false
+    RoleRestore:
+      type: object
+      properties:
+        name:
+          type: string
+          pattern: \S
+      additionalProperties: false
+    Role:
+      type: object
+      required:
+      - id
+      - name
+      - archived
+      - defaults
+      - overrides
+      - effective
+      - order
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        name:
+          type: string
+          pattern: \S
+        archived:
+          type: boolean
+        defaults:
+          $ref: '#/components/schemas/AgentDefaults'
+        overrides:
+          $ref: '#/components/schemas/AgentSettingValues'
+        effective:
+          $ref: '#/components/schemas/AgentSettingValues'
+        order:
+          $ref: '#/components/schemas/AgentSettingOrder'
+      additionalProperties: false
+    RolePage:
+      type: object
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Role'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+    RoleAgentReference:
+      type: object
+      required:
+      - id
+      - name
+      - archived
+      - workspace_id
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        name:
+          type: string
+          pattern: \S
+        archived:
+          type: boolean
+        workspace_id:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    RoleAgentPage:
+      type: object
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoleAgentReference'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+
     Agent:
       type: object
       required:
@@ -6076,6 +6821,8 @@ components:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,128}$
           description: Ordered selected integration IDs. Present when integrations is advertised.
+        settings:
+          $ref: '#/components/schemas/AgentSettings'
       additionalProperties: false
     DelegationExecutor:
       type: object
@@ -6180,8 +6927,34 @@ components:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,128}$
           description: Requires integrations. Omission defaults to an empty array.
+        settings:
+          $ref: '#/components/schemas/AgentSettingsWrite'
       not:
-        required: [skill_ids, skill_refs]
+        anyOf:
+        - required:
+          - skill_ids
+          - skill_refs
+        - required:
+          - settings
+          - skill_ids
+        - required:
+          - settings
+          - skill_refs
+        - required:
+          - settings
+          - integration_ids
+        - required:
+          - settings
+          - memory_tools
+        - required:
+          - settings
+          - memory_save_on_events
+        - required:
+          - settings
+          - system_information_enabled
+        - required:
+          - settings
+          - delegation
       additionalProperties: false
     AgentPatch:
       type: object
@@ -6250,8 +7023,34 @@ components:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,128}$
           description: Requires integrations. Omission preserves the selection. An empty array clears it.
+        settings:
+          $ref: '#/components/schemas/AgentSettingsWrite'
       not:
-        required: [skill_ids, skill_refs]
+        anyOf:
+        - required:
+          - skill_ids
+          - skill_refs
+        - required:
+          - settings
+          - skill_ids
+        - required:
+          - settings
+          - skill_refs
+        - required:
+          - settings
+          - integration_ids
+        - required:
+          - settings
+          - memory_tools
+        - required:
+          - settings
+          - memory_save_on_events
+        - required:
+          - settings
+          - system_information_enabled
+        - required:
+          - settings
+          - delegation
       additionalProperties: false
     AgentPage:
       type: object
@@ -6312,6 +7111,10 @@ components:
             - agent_not_found
             - agent_name_conflict
             - agent_archived
+            - role_not_found
+            - role_archived
+            - role_name_conflict
+            - role_in_use
             - workspace_not_found
             - project_not_found
             - project_board_unavailable
@@ -7787,10 +8590,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
+          description: Agent-roles enables global roles and layered agent settings. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
