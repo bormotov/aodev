@@ -193,6 +193,14 @@ export function Shell({
           className="top-navigation"
           aria-label={ui.primaryNavigation}
         >
+          {projectsAvailable && (
+            <a
+              href={routeHref({ name: "projects" })}
+              aria-current={route?.name === "projects" ? "page" : undefined}
+            >
+              {ui.projects}
+            </a>
+          )}
           {agentsAvailable && (
             <a
               href={routeHref({ name: "agents" })}
@@ -219,14 +227,6 @@ export function Shell({
               aria-current={route?.name === "skills" ? "page" : undefined}
             >
               {ui.skills}
-            </a>
-          )}
-          {projectsAvailable && (
-            <a
-              href={routeHref({ name: "projects" })}
-              aria-current={route?.name === "projects" ? "page" : undefined}
-            >
-              {ui.projects}
             </a>
           )}
         </nav>

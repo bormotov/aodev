@@ -29,11 +29,11 @@ The authenticated shell's `aodev` product mark SHALL expose the WebUI release ve
 - **THEN** its hint identifies the running WebUI release version
 
 ### Requirement: Responsive navigation
-The authenticated shell SHALL place capability-dependent Agents, Skills, and Projects links in that order in the top navigation bar alongside the System link. When the server advertises `change-plan-review`, the shell SHALL offer a `Planned config changes` link in the top navigation only when the applied-plan list is known to contain at least one record; the link SHALL appear immediately before System. Until that list loads successfully, including when it fails to load, the top link SHALL remain available. Integrations SHALL be accessible through System. System and Sign out SHALL be aligned at the right side of that bar. The sidebar SHALL be dedicated to conversation navigation, offering New chat first, followed by the Sessions heading, the session text filter, and then project-grouped session navigation. When projects are available, a final No project section SHALL list projectless sessions. The sidebar collapsed state SHALL persist on wide screens. On narrow screens the sidebar SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
+The authenticated shell SHALL place capability-dependent Projects, Agents, Roles, and Skills links in that order in the top navigation bar alongside the System link. When the server advertises `change-plan-review`, the shell SHALL offer a `Planned config changes` link in the top navigation only when the applied-plan list is known to contain at least one record; the link SHALL appear immediately before System. Until that list loads successfully, including when it fails to load, the top link SHALL remain available. Integrations SHALL be accessible through System. System and Sign out SHALL be aligned at the right side of that bar. The sidebar SHALL be dedicated to conversation navigation, offering New chat first, followed by the Sessions heading, the session text filter, and then project-grouped session navigation. When projects are available, a final No project section SHALL list projectless sessions. The sidebar collapsed state SHALL persist on wide screens. On narrow screens the sidebar SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
 
 #### Scenario: Desktop navigation placement
-- **WHEN** an authenticated user views the application on a wide screen with at least one applied plan
-- **THEN** the available primary links appear in the order Agents, Skills, Projects, and Planned config changes appears immediately before System
+- **WHEN** an authenticated user views the application on a wide screen with all four destinations available and at least one applied plan
+- **THEN** the available primary links appear in the order Projects, Agents, Roles, Skills, and Planned config changes appears immediately before System
 - **AND** the top navigation omits a standalone Integrations link
 - **AND** System and Sign out are aligned at the right side of that bar
 - **AND** the sidebar begins with New chat, Sessions, the session filter, and project-grouped sessions before the No project section
@@ -49,7 +49,8 @@ The authenticated shell SHALL place capability-dependent Agents, Skills, and Pro
 
 #### Scenario: Capability-dependent top links
 - **WHEN** a server does not advertise a capability or active workspace required by a top navigation destination
-- **THEN** the corresponding Skills, Agents, Projects, or plan-review link is hidden
+- **THEN** the corresponding Projects, Agents, Roles, Skills, or plan-review link is hidden
+- **AND** remaining primary links retain their relative order
 - **AND** direct route behavior remains unchanged
 
 #### Scenario: Drawer keyboard dismissal
@@ -73,7 +74,6 @@ The authenticated shell SHALL place capability-dependent Agents, Skills, and Pro
 - **THEN** the drawer closes and focus moves to the Skills page title
 
 #### Scenario: Navigate to Projects from the drawer
-
 - **WHEN** a user selects Projects in the narrow-screen drawer on a server with project support
 - **THEN** the drawer closes and focus moves to the Projects page title
 

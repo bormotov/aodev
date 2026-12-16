@@ -544,7 +544,13 @@ const appliedPlan = {
 };
 
 it("opens applied-plan history from the drawer by keyboard and pages applied results", async () => {
-  mocks.capabilities = ["agents", "skills", "projects", "change-plan-review"];
+  mocks.capabilities = [
+    "agents",
+    "agent-roles",
+    "skills",
+    "projects",
+    "change-plan-review",
+  ];
   mocks.workspaceId = "workspace";
   mocks.get.mockImplementation(async (path, options) => {
     if (path === "/change-plans") {
@@ -566,9 +572,10 @@ it("opens applied-plan history from the drawer by keyboard and pages applied res
     screen.getByRole("navigation", { name: "Primary navigation" }),
   );
   expect(top.getAllByRole("link").map((link) => link.textContent)).toEqual([
-    "Agents",
-    "Skills",
     "Projects",
+    "Agents",
+    "Roles",
+    "Skills",
   ]);
   const account = document.querySelector(".header-account");
   expect(account?.querySelectorAll("a")[0]?.textContent).toContain(

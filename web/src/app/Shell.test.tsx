@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   MAX_SIDEBAR_WIDTH,
@@ -77,17 +78,24 @@ it("links to System and signs out from the top bar", () => {
   expect(onSignOut).toHaveBeenCalledOnce();
 });
 
-it("shows capability-aware page links in the top navigation", () => {
-  renderShell();
+it("shows capability-aware page links in the top navigation", async () => {
+  renderShell({ rolesAvailable: true });
   const topNavigation = screen.getByRole("navigation", {
     name: "Primary navigation",
   });
   const links = Array.from(topNavigation.querySelectorAll("a"));
   expect(links.map((link) => link.getAttribute("href"))).toEqual([
-    "#/agents",
-    "#/skills",
     "#/projects",
+    "#/agents",
+    "#/roles",
+    "#/skills",
   ]);
+  const user = userEvent.setup();
+  links[0].focus();
+  for (const link of links.slice(1)) {
+    await user.tab();
+    expect(document.activeElement).toBe(link);
+  }
   expect(topNavigation.querySelector('a[href="#/integrations"]')).toBeNull();
   expect(
     topNavigation.parentElement?.querySelector('a[href="#/system"]'),
@@ -96,6 +104,18 @@ it("shows capability-aware page links in the top navigation", () => {
     topNavigation.parentElement?.querySelector(".header-account button")
       ?.textContent,
   ).toBe("Sign out");
+});
+
+it("preserves navigation order when some destinations are unavailable", () => {
+  renderShell({ agentsAvailable: false, rolesAvailable: true });
+  const links = screen
+    .getByRole("navigation", { name: "Primary navigation" })
+    .querySelectorAll("a");
+  expect(Array.from(links, (link) => link.getAttribute("href"))).toEqual([
+    "#/projects",
+    "#/roles",
+    "#/skills",
+  ]);
 });
 
 it("hides top navigation links without their capability", () => {
