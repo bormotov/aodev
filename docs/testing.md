@@ -58,6 +58,14 @@ uv run aodev run "hello" --backend stub --config ./aodev.toml  # explicit backen
 
 ## Local model integration tests
 
+Live llama.cpp tests use a 16384-token context by default. Set
+`AODEV_TEST_LLAMACPP_N_CTX` to a positive integer to override it, or to
+`0` to use the model metadata context. Negative and malformed values are rejected.
+
+```sh
+AODEV_TEST_LLAMACPP_N_CTX=8192 uv run pytest py/packages/inference/tests/integration/test_llamacpp_live.py
+```
+
 `just py-test` can include live tests. For a run without integration tests use
 `uv run pytest -m 'not integration'`. Select individual live tests by path because
 the streaming tests use only the general integration marker.

@@ -48,7 +48,11 @@ def _resolve_model_path(model_ref: str) -> str:
     return model_ref
 
 
-async def test_gemma4_workspace_tool_round_trip(tmp_path) -> None:
+async def test_gemma4_workspace_tool_round_trip(
+    tmp_path, llamacpp_n_ctx: int, run_llamacpp_in_subprocess
+) -> None:
+    if await run_llamacpp_in_subprocess():
+        return
     (tmp_path / "answer.txt").write_text(FIXTURE_TEXT, encoding="utf-8")
 
     model_path = _resolve_model_path(os.environ.get("AODEV_LLAMACPP_MODEL", DEFAULT_LLAMACPP_MODEL))
@@ -56,6 +60,7 @@ async def test_gemma4_workspace_tool_round_trip(tmp_path) -> None:
         backend_id="llamacpp",
         model_path=model_path,
         supports_tools=True,
+        n_ctx=llamacpp_n_ctx,
     )
     registry = build_tools(backend, tmp_path)
     store = InMemorySessionStore()

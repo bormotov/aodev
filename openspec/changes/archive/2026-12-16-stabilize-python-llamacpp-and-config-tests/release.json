@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "stabilize-python-llamacpp-and-config-tests",
+  "from": "1.8.0",
+  "to": "1.8.1",
+  "level": "patch",
+  "rationale": "Stabilize Python llama.cpp and configuration tests without changing public behavior.",
+  "archived_at": "2026-12-16T13:44:43.455712Z"
+}

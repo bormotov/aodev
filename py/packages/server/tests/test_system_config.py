@@ -166,6 +166,7 @@ def test_sources_snapshot_is_ordered_and_complete(tmp_path: Path) -> None:
         environ={"AODEV_SERVER_HOST": "environment"},
         cli={"server.port": 8200},
         cwd=tmp_path,
+        data_dir=tmp_path,
     )
     sources = build_system_config_sources(resolved)
     kinds = [s.kind.value for s in sources.sources]
@@ -174,7 +175,7 @@ def test_sources_snapshot_is_ordered_and_complete(tmp_path: Path) -> None:
     # Managed file is reported (even though it does not exist yet).
     managed = next(s for s in sources.sources if s.kind.value == "managed")
     assert managed.used is False
-    assert managed.location == str(resolved.managed_path)
+    assert managed.location == str(tmp_path / "aodev.toml")
     # The explicit file is read.
     config_entry = next(s for s in sources.sources if s.kind.value == "config")
     assert config_entry.used is True

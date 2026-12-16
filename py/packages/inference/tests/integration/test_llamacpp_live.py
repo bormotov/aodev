@@ -50,12 +50,14 @@ def _resolve_model_path(model_ref: str) -> str:
     return model_ref
 
 
-async def test_llamacpp_live_stream():
+async def test_llamacpp_live_stream(llamacpp_n_ctx: int, run_llamacpp_in_subprocess):
+    if await run_llamacpp_in_subprocess():
+        return
     from aodev_inference.llamacpp.backend import LlamaCppBackend
 
     model_ref = os.environ.get("AODEV_LLAMACPP_MODEL", DEFAULT_LLAMACPP_MODEL)
     model_path = _resolve_model_path(model_ref)
-    backend = LlamaCppBackend(backend_id="live", model_path=model_path)
+    backend = LlamaCppBackend(backend_id="live", model_path=model_path, n_ctx=llamacpp_n_ctx)
 
     from aodev_core.domain import CompletionRequest
 
