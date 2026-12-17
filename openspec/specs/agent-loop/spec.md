@@ -164,8 +164,8 @@ In client tool mode, when a completion contains tool calls, the loop SHALL execu
 
 ### Requirement: Turn failures are reported as events
 
-The loop SHALL report a backend error, a tool error, an unknown session, an exceeded step limit, a
-session conflict and a storage error as `TurnFailed` with reasons `backend_error`, `tool_error`,
+The loop SHALL report a backend error, an unknown session, an exceeded step limit, a
+session conflict and a storage error as `TurnFailed` with reasons `backend_error`,
 `session_not_found`, `max_steps_exceeded`, `session_conflict` and `storage_error` respectively. A
 `backend_error` caused by a backend error MUST also carry that error's kind. It MUST NOT raise for
 these conditions, MUST retain messages already appended to the session, and MUST let task
@@ -191,7 +191,8 @@ cancellation propagate.
 #### Scenario: Tool failure
 
 - **WHEN** a tool raises while executing a requested call
-- **THEN** the stream ends with `TurnFailed` reason `tool_error`
+- **THEN** the loop records the diagnostic as a tool result and emits no `TurnFailed` for it
+- **AND** the turn continues
 
 #### Scenario: Cancellation propagates
 
@@ -562,23 +563,23 @@ A failed or cancelled turn SHALL retain the authors of its already-persisted mes
 ### Requirement: Failed client tool calls have recorded replies
 
 When lookup or invocation of a client-mode tool fails, the loop SHALL persist a short
-executor-authored diagnostic linked to the call id before reporting terminal `tool_error`. The
-failure SHALL retain its existing detail and source semantics. The loop SHALL write the diagnostic
-and any skipped sibling replies together through the guarded append.
+executor-authored diagnostic linked to the call id and continue the turn. The diagnostic SHALL
+use the existing guarded append, and the failure SHALL retain its detail and executor-author
+semantics. Every call in the stored assistant call list SHALL still be invoked and answered; only
+an assignment disposition stops the remaining calls, and their replies are recorded together.
 
 #### Scenario: A client tool fails in a batch
 
 - **WHEN** a client-mode tool call fails after the assistant's call list was stored
-- **THEN** the loop records the failure and records a skipped reply for each remaining call in that
-  list
-- **AND** the remaining calls are never invoked, and successful earlier results stay in history
-- **AND** the next turn has a linked reply for each stored call
+- **THEN** the loop records the failure and still invokes and records a reply for each remaining call
+- **AND** the turn proceeds to the next model step with every stored call answered
 
 #### Scenario: An unknown tool is requested
 
 - **WHEN** the tool registry cannot resolve a client-mode call
 - **THEN** the loop records an executor diagnostic that explains the tool is unknown, unavailable
-  or disallowed as applicable and ends the turn with `tool_error`
+  or disallowed as applicable
+- **AND** the turn continues
 
 #### Scenario: A later client-mode turn uses the failed call's history
 
@@ -611,8 +612,9 @@ directory path, and remaining command arguments.
 #### Scenario: A malformed ask_user call reaches the resumable handler
 
 - **WHEN** an eligible client-mode `ask_user` call fails validation
-- **THEN** the reply explains the validation problem and the turn ends with `tool_error`
+- **THEN** the reply explains the validation problem
 - **AND** no pending user-input request is created
+- **AND** the turn continues so the model can correct the call
 
 #### Scenario: Unexpected exception contains sensitive data
 
@@ -705,13 +707,13 @@ prior persisted messages.
 #### Scenario: A resolved client-mode tool fails
 
 - **WHEN** a resolved client-mode tool raises during invocation
-- **THEN** the terminal failure carries `tool_error` and the executing identity from the tool call
-  event
+- **THEN** the loop records the diagnostic as a tool result and reports no terminal failure
+- **AND** the historical `tool_error` source rule still describes turns recorded before recovery
 
 #### Scenario: Client-mode registry cannot resolve the tool
 
 - **WHEN** the model calls a name unknown to the client-mode registry
-- **THEN** the turn fails with `tool_error` and identifies the registry as its source
+- **THEN** the loop records the registry diagnostic as a tool result and reports no terminal failure
 
 #### Scenario: A turn exhausts its step budget
 

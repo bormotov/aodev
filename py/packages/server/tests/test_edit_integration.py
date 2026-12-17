@@ -305,19 +305,20 @@ def test_failed_edit_reaches_live_chat_history_and_the_next_model_request(tmp_pa
         with client.stream("GET", f"{session_url}/turns/{turn_id}/events") as stream:
             assert stream.status_code == 200
             events = _parse_sse_events("\n".join(stream.iter_lines()))
-        returned, failed = events[-2:]
-        assert returned["type"] == "tool.returned"
+        returned = next(event for event in events if event["type"] == "tool.returned")
         assert returned["tool_call_id"] == "edit-call-1"
         assert returned["tool_result"] == explanation
-        assert failed["type"] == "turn.failed"
-        assert failed["turn"]["reason"] == "tool_error"
-        assert len(backend.requests) == 1
+        assert not any(event["type"] == "turn.failed" for event in events)
+        assert events[-1]["type"] == "turn.finished"
+        assert len(backend.requests) == 2
 
         history = client.get(f"{session_url}/messages")
         assert history.status_code == 200
-        stored = history.json()["items"][-1]
+        items = history.json()["items"]
+        stored = items[-2]
         assert stored == returned["message"]
         assert stored["content"] == [{"type": "text", "text": explanation}]
+        assert items[-1]["content"][0]["text"] == "ready to retry"
 
         retry = client.post(f"{session_url}/turns", json={"text": "try again"})
         assert retry.status_code == 202, retry.text

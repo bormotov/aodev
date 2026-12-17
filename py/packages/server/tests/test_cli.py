@@ -2553,7 +2553,7 @@ def test_cli_read_permission_exposes_list_search_and_read(tmp_path, monkeypatch)
 
 
 def test_cli_rejects_direct_call_to_disabled_memory_tool_without_write(tmp_path, monkeypatch):
-    from aodev_core.domain import Agent, Done, ToolCall, ToolCallChunk
+    from aodev_core.domain import Agent, Done, TextDelta, ToolCall, ToolCallChunk
     from aodev_store import SqliteSessionStore
 
     db = tmp_path / "sessions.db"
@@ -2572,13 +2572,18 @@ def test_cli_rejects_direct_call_to_disabled_memory_tool_without_write(tmp_path,
 
     async def stream(self, request):
         assert "memory_add" not in {tool.name for tool in request.tools}
-        yield ToolCallChunk(ToolCall("write", "memory_add", {"text": "should not persist"}))
+        if request.messages[-1].role == "user":
+            yield ToolCallChunk(ToolCall("write", "memory_add", {"text": "should not persist"}))
+        else:
+            assert request.messages[-1].text == "[tool error] The requested tool is unknown."
+            yield TextDelta("Tool call was rejected.")
         yield Done()
 
     monkeypatch.setattr(StubInferenceBackend, "stream", stream)
     result = _run_cli(tmp_path, db, "run", "Write memory", "--session", session_id)
-    assert result.exit_code == 1
-    assert "tool_error" in result.stderr
+    assert result.exit_code == 0, result.stderr
+    assert "Tool call was rejected." in result.stdout
+    assert "tool_error" not in result.stderr
     assert "should not persist" not in result.stderr
     assert asyncio.run(SqliteMemoryStore(memory_path).list(10)).items == ()
 

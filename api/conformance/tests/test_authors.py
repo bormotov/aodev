@@ -148,44 +148,49 @@ def test_reasoning_replay_has_its_own_author(base_url: str) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "text,reason,producer,field",
-    [
-        ("/fail", "backend_error", "model.requested", "author"),
-        ("/tool fail example", "tool_error", "tool.called", "tool_author"),
-    ],
-)
-def test_failure_source_matches_producer_and_persisted_turn(
-    base_url: str, text: str, reason: str, producer: str, field: str
-) -> None:
+def test_backend_failure_source_matches_producer_and_persisted_turn(base_url: str) -> None:
     session = _request("POST", f"{base_url}/sessions", json={"backend_id": "conformance"}).json()
     session_url = f"{base_url}/sessions/{session['id']}"
-    turn = _request("POST", f"{session_url}/turns", json={"text": text}).json()
+    turn = _request("POST", f"{session_url}/turns", json={"text": "/fail"}).json()
     assert "source" not in turn
     turn_url = f"{session_url}/turns/{turn['id']}"
     events = [event for _, event in _stream(f"{turn_url}/events")]
     assert events[-1]["type"] == "turn.failed"
     failed = events[-1]
-    expected_source = next(event[field] for event in events if event["type"] == producer)
+    expected_source = next(
+        event["author"] for event in events if event["type"] == "model.requested"
+    )
     stored = _request("GET", turn_url).json()
-    assert failed["turn"]["reason"] == stored["reason"] == reason
+    assert failed["turn"]["reason"] == stored["reason"] == "backend_error"
     assert failed["source"] == failed["turn"]["source"] == stored["source"] == expected_source
     assert failed["turn"]["detail"] == stored["detail"]
-    if reason == "backend_error":
-        assert failed["turn"]["error_kind"] == stored["error_kind"] == "server_error"
-    else:
-        called, returned = events[-3:-1]
-        assert called["type"] == "tool.called"
-        assert returned["type"] == "tool.returned"
-        diagnostic = returned["message"]
-        assert diagnostic["role"] == "tool"
-        assert diagnostic["tool_call_id"] == returned["tool_call_id"] == called["tool_call"]["id"]
-        assert returned["tool_result"] == "[tool error] The conformance tool failed as requested."
-        assert diagnostic["content"] == [{"type": "text", "text": returned["tool_result"]}]
-        assert returned["author"] == diagnostic["author"]
-        assert returned["author"] != expected_source
-        history = _request("GET", f"{session_url}/messages").json()["items"]
-        assert diagnostic in history
+    assert failed["turn"]["error_kind"] == stored["error_kind"] == "server_error"
+
+
+def test_tool_failure_returns_diagnostic_and_turn_finishes(base_url: str) -> None:
+    session = _request("POST", f"{base_url}/sessions", json={"backend_id": "conformance"}).json()
+    session_url = f"{base_url}/sessions/{session['id']}"
+    turn = _request("POST", f"{session_url}/turns", json={"text": "/tool fail example"}).json()
+    assert "source" not in turn
+    turn_url = f"{session_url}/turns/{turn['id']}"
+    events = [event for _, event in _stream(f"{turn_url}/events")]
+    assert not any(event["type"] == "turn.failed" for event in events)
+    called = next(event for event in events if event["type"] == "tool.called")
+    returned = next(event for event in events if event["type"] == "tool.returned")
+    assert events[-1]["type"] == "turn.finished"
+    assert events[-1]["turn"]["status"] == "finished"
+    diagnostic = returned["message"]
+    assert diagnostic["role"] == "tool"
+    assert diagnostic["tool_call_id"] == returned["tool_call_id"] == called["tool_call"]["id"]
+    assert returned["tool_result"] == "[tool error] The conformance tool failed as requested."
+    assert diagnostic["content"] == [{"type": "text", "text": returned["tool_result"]}]
+    assert returned["author"] == diagnostic["author"]
+    assert returned["author"] != called["tool_author"]
+    history = _request("GET", f"{session_url}/messages").json()["items"]
+    assert diagnostic in history
+    stored = _request("GET", turn_url).json()
+    assert stored["status"] == "finished"
+    assert "source" not in stored
 
 
 def test_step_limit_failure_source_matches_agent(base_url: str) -> None:

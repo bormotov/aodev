@@ -55,8 +55,8 @@ def run_turn(client: TestClient, project: str | None, *, expected_error: str | N
     started = client.post(turn_path, json={"text": "Check the board"})
     assert started.status_code == 202, started.text
     events = client.get(f"{turn_path}/{started.json()['id']}/events")
-    terminal_event = "turn.failed" if expected_error else "turn.finished"
-    assert f"event: {terminal_event}" in events.text, events.text
+    assert "event: turn.finished" in events.text, events.text
+    assert "event: turn.failed" not in events.text, events.text
     if expected_error:
         assert expected_error in events.text, events.text
     return session["agent_id"]
@@ -94,8 +94,11 @@ def test_project_board_tools_use_session_scope_and_original_taker(tmp_path: Path
             elif self.calls == 3:
                 self.taken = json.loads(results["take"])
                 yield TextDelta("Board updated")
-            else:
+            elif self.calls == 4:
                 yield ToolCallChunk(ToolCall("foreign", TAKE, {"card_id": self.foreign_id}))
+            else:
+                assert "Card not found on the session's project board." in results["foreign"]
+                yield TextDelta("Done")
             yield Done()
 
     backend = BoardBackend()
@@ -118,6 +121,7 @@ def test_project_board_tools_use_session_scope_and_original_taker(tmp_path: Path
         assert finished.status_code == 200, finished.text
         assert finished.json()["taker"] == backend.taken["taker"]
         run_turn(client, project, expected_error="Card not found on the session's project board.")
+        assert backend.calls == 5
         sibling_card = client.get(f"{sibling}/board/cards/{backend.foreign_id}").json()
         assert sibling_card["taker"] is None
 
@@ -137,11 +141,17 @@ def test_project_board_tool_eligibility_and_live_disable(tmp_path: Path, scenari
             self.calls += 1
             offered = {tool.name for tool in request.tools} & BOARD_TOOLS
             if scenario == "raced":
-                assert offered == BOARD_TOOLS
-                await store.set_board_enabled(self.workspace_id, self.project_id, False)
-                yield ToolCallChunk(
-                    ToolCall("blocked", ADD, {"creation_id": "blocked", "title": "Blocked"})
-                )
+                if self.calls == 1:
+                    assert offered == BOARD_TOOLS
+                    await store.set_board_enabled(self.workspace_id, self.project_id, False)
+                    yield ToolCallChunk(
+                        ToolCall("blocked", ADD, {"creation_id": "blocked", "title": "Blocked"})
+                    )
+                else:
+                    assert request.messages[-1].text == (
+                        "[tool error] The session's project board is unavailable."
+                    )
+                    yield TextDelta("Done")
             else:
                 assert not offered
                 assert all(
@@ -150,7 +160,7 @@ def test_project_board_tool_eligibility_and_live_disable(tmp_path: Path, scenari
                     for message in request.messages
                     if message.role == "system"
                 )
-            yield TextDelta("Done")
+                yield TextDelta("Done")
             yield Done()
 
     backend = BoardBackend()
@@ -172,7 +182,7 @@ def test_project_board_tool_eligibility_and_live_disable(tmp_path: Path, scenari
             if scenario == "raced"
             else None,
         )
-        assert backend.calls == 1
+        assert backend.calls == (2 if scenario == "raced" else 1)
         if scenario == "raced":
             response = client.patch(project, headers=MERGE, json={"board_enabled": True})
             assert response.status_code == 200, response.text

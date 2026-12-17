@@ -201,13 +201,15 @@ tools, prompts or Skills.
   `cancelled`. A failed turn carries `reason`, `error_kind` and `detail`.
   When a producer is attributable, both the failed turn and its terminal event
   carry that identity in `source`. Backend failures identify the turn agent.
-  Terminal tool invocation failures identify the resolved tool.
   Recall events identify the memory implementation, and recall failures use it as their source.
   Documented failure reasons include `backend_error`, `tool_error`,
   `session_not_found`, `max_steps_exceeded`, `session_conflict`, `storage_error`,
   `event_limit_exceeded` (the turn produced more events than the per-turn cap),
   `server_shutdown` (the turn was ended by graceful shutdown) and
   `server_restarted` (a running turn was left behind by a previous process).
+  `tool_error` describes failed turns recorded by earlier releases. Current loops deliver
+  tool failures as `[tool error]` results and continue the turn; `tool_error` invocation
+  turns identify the resolved tool and lookup turns identify the registry in `source`.
   Clients MUST tolerate unknown reasons.
 
 ## Session Commands
@@ -429,8 +431,9 @@ embeds a message, its author equals the persisted message author. A
 `tool.called` author identifies the caller, and its optional `tool_author`
 identifies the resolved executor. The call id links the call and result.
 If a client-mode tool call fails, `tool.returned` carries a short diagnostic
-authored by the client executor before `turn.failed`. Replies for remaining
-calls skipped in the same assistant message appear in session history.
+authored by the client executor and the turn continues. Every remaining call in
+the same assistant message is still invoked and answered; only an assignment
+disposition stops the batch and records skipped replies in session history.
 
 Implementations advertising `user-input` stream `user_input.requested` after
 the request is durable and `user_input.resolved` after its resolution commits.
@@ -450,7 +453,8 @@ conformance mode exposes a backend with id `conformance`:
 - A user message starting with `/tool <name> <rest>` causes one tool call,
   its result and a final reply. The reserved `fail` tool resolves successfully
   and then fails during invocation with the tool reply
-  `[tool error] The conformance tool failed as requested.`.
+  `[tool error] The conformance tool failed as requested.` without failing the
+  turn.
 - A user message `/fail` makes the backend fail.
 - A user message `/slow` keeps the turn running until it is cancelled.
 - A user message `/think <text>` emits `<text>` as reasoning before the normal reply.

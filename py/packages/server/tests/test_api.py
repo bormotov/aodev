@@ -3538,12 +3538,13 @@ def test_turn_memory_tools_use_captured_context_and_selection(
             expected.append("ask_user")
         assert names == expected
         if not enabled:
+            assert "event: turn.finished" in response.text
+            assert "event: turn.failed" not in response.text
             if regular_runtime:
-                assert "event: turn.finished" in response.text
                 assert "event: tool.returned" not in response.text
             else:
-                assert "event: turn.failed" in response.text
-                assert '"reason":"tool_error"' in response.text
+                assert "event: tool.returned" in response.text
+                assert "event: tool.failed" not in response.text
                 assert client.get("/v1/memory/stats").json()["total_entries"] == 0
             return
 

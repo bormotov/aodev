@@ -666,9 +666,12 @@ async def test_backend_error_keeps_the_appended_user_message() -> None:
     assert session.messages[0].text == "hello"
 
 
-async def test_tool_error_ends_the_turn() -> None:
+async def test_tool_error_records_result_and_continues() -> None:
     call = ToolCall(id="call-1", name="broken")
-    backend = ScriptedBackend(Completion(tool_calls=(call,)))
+    backend = ScriptedBackend(
+        Completion(tool_calls=(call,)),
+        Completion(content=(TextPart("recovered"),)),
+    )
     tool = RecordingTool("broken", error=RuntimeError("secret=tool boom"))
     store = FakeStore()
     loop = build_loop(backend, store=store, tools=FakeToolRegistry(tool))
@@ -677,32 +680,42 @@ async def test_tool_error_ends_the_turn() -> None:
 
     events = [event async for event in loop.run(agent, session_id, user_input="go")]
 
-    assert isinstance(events[-1], TurnFailed)
-    assert events[-1].reason == TurnFailureReason.TOOL_ERROR
-    assert "tool boom" in events[-1].detail
+    assert not any(isinstance(event, TurnFailed) for event in events)
+    assert isinstance(events[-1], TurnFinished)
     called = next(event for event in events if isinstance(event, ToolCalled))
     assert called.author == agent_author(agent.id)
-    assert events[-1].source == called.tool_author == builtin_tool_author("broken")
-
-    session = await store.get(session_id)
-    assert [message.role for message in session.messages] == ["user", "assistant", "tool"]
-    assert events[-3] == called
-    returned = events[-2]
-    assert isinstance(returned, ToolReturned)
-    assert returned.message == session.messages[-1]
+    assert called.tool_author == builtin_tool_author("broken")
+    returned = next(event for event in events if isinstance(event, ToolReturned))
     assert returned.author == client_executor_author()
     assert returned.message.tool_call_id == call.id
     assert (
         returned.message.text
         == "[tool error] An internal error prevented the tool from completing."
     )
+    assert "secret=tool boom" not in returned.message.text
     assert returned.result.content == returned.message.text
+    assert len(backend.requests) == 2
+    assert returned.result.content in backend.requests[1].messages[-1].text
+
+    session = await store.get(session_id)
+    assert [message.role for message in session.messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    assert returned.message == session.messages[2]
+    assert session.messages[-1].text == "recovered"
 
 
-async def test_client_tool_lookup_miss_identifies_registry_source() -> None:
+async def test_client_tool_lookup_miss_records_registry_diagnostic_and_continues() -> None:
     call = ToolCall(id="call-1", name="missing")
+    backend = ScriptedBackend(
+        Completion(tool_calls=(call,)),
+        Completion(content=(TextPart("recovered"),)),
+    )
     store = FakeStore()
-    loop = build_loop(ScriptedBackend(Completion(tool_calls=(call,))), store=store)
+    loop = build_loop(backend, store=store)
     agent = AgentConfig(id="agent-1", name="aodev")
     session_id = (await store.create(agent)).id
 
@@ -711,21 +724,24 @@ async def test_client_tool_lookup_miss_identifies_registry_source() -> None:
     called = next(event for event in events if isinstance(event, ToolCalled))
     assert called.author == agent_author(agent.id)
     assert called.tool_author is None
-    assert isinstance(events[-1], TurnFailed)
-    assert events[-1].reason == TurnFailureReason.TOOL_ERROR
-    assert events[-1].source == runtime_author("tool-registry")
-    returned = events[-2]
-    assert isinstance(returned, ToolReturned)
+    assert not any(isinstance(event, TurnFailed) for event in events)
+    assert isinstance(events[-1], TurnFinished)
+    returned = next(event for event in events if isinstance(event, ToolReturned))
     assert returned.author == client_executor_author()
     assert returned.message.tool_call_id == call.id
-    assert returned.message == (await store.get(session_id)).messages[-1]
+    assert returned.result.content == "[tool error] The requested tool is unknown."
+    session = await store.get(session_id)
+    assert returned.message == session.messages[2]
+    assert session.messages[-1].text == "recovered"
+    assert len(backend.requests) == 2
 
 
-async def test_failed_tool_batch_leaves_complete_pairs_for_the_next_turn() -> None:
-    calls = tuple(ToolCall(id=f"call-{name}", name=name) for name in ("echo", "broken", "skipped"))
+async def test_failed_tool_batch_runs_siblings_and_continues() -> None:
+    calls = tuple(ToolCall(id=f"call-{name}", name=name) for name in ("broken", "echo", "skipped"))
     backend = ScriptedBackend(
         Completion(tool_calls=calls),
-        Completion(content=(TextPart("continued"),)),
+        Completion(content=(TextPart("first done"),)),
+        Completion(content=(TextPart("second done"),)),
     )
     store = FakeStore()
     echo = RecordingTool("echo")
@@ -736,25 +752,41 @@ async def test_failed_tool_batch_leaves_complete_pairs_for_the_next_turn() -> No
     session_id = (await store.create(agent)).id
 
     first_turn = [event async for event in loop.run(agent, session_id, user_input="go")]
-    assert isinstance(first_turn[-1], TurnFailed)
-    assert [event.call for event in first_turn if isinstance(event, ToolCalled)] == list(calls[:2])
-    assert skipped.calls == []
-    assert len(backend.requests) == 1
+    assert isinstance(first_turn[-1], TurnFinished)
+    assert [event.call for event in first_turn if isinstance(event, ToolCalled)] == list(calls)
+    assert [call.id for call in echo.calls] == ["call-echo"]
+    assert [call.id for call in broken.calls] == ["call-broken"]
+    assert [call.id for call in skipped.calls] == ["call-skipped"]
+    assert len(backend.requests) == 2
     history = (await store.get(session_id)).messages
-    assert [message.author for message in history[2:]] == [
-        builtin_tool_author("echo"),
-        client_executor_author(),
-        client_executor_author(),
+    assert [message.role for message in history] == [
+        "user",
+        "assistant",
+        "tool",
+        "tool",
+        "tool",
+        "assistant",
     ]
-    assert history[-2].text == "[tool error] The target was not found."
-    assert history[-1].text == "[tool error] Skipped after an earlier tool failure."
+    assert [message.author for message in history[2:-1]] == [
+        client_executor_author(),
+        builtin_tool_author("echo"),
+        builtin_tool_author("skipped"),
+    ]
+    assert history[2].text == "[tool error] The target was not found."
+    assert history[3].text == "result for echo"
+    assert history[4].text == "result for skipped"
+    assert [message.tool_call_id for message in history[2:-1]] == [call.id for call in calls]
 
     second_turn = [event async for event in loop.run(agent, session_id, user_input="continue")]
     assert isinstance(second_turn[-1], TurnFinished)
     prompt = backend.requests[-1].messages
-    assert prompt[1].tool_calls == calls
-    assert [message.tool_call_id for message in prompt[2:-1]] == [call.id for call in calls]
-    assert [message.text for message in prompt[2:-1]] == [message.text for message in history[2:]]
+    tool_calls = [
+        call for message in prompt for call in (getattr(message, "tool_calls", None) or ())
+    ]
+    assert tool_calls == list(calls)
+    prompt_tools = [message for message in prompt if message.role == "tool"]
+    assert [message.tool_call_id for message in prompt_tools] == [call.id for call in calls]
+    assert [message.text for message in prompt_tools] == [message.text for message in history[2:-1]]
 
 
 async def test_cancellation_propagates_instead_of_becoming_an_event() -> None:
@@ -1233,7 +1265,10 @@ async def test_direct_call_to_disabled_memory_tool_is_rejected(mode: ToolMode) -
     store = FakeStore()
     call = ToolCall("disabled-call", "memory_search", {"query": "private query"})
     backend = (
-        ScriptedBackend(Completion(tool_calls=(call,)))
+        ScriptedBackend(
+            Completion(tool_calls=(call,)),
+            Completion(content=(TextPart("done"),)),
+        )
         if mode is ToolMode.client
         else NativeChunkBackend(ToolCallChunk(call), Done())
     )
@@ -1251,11 +1286,7 @@ async def test_direct_call_to_disabled_memory_tool_is_rejected(mode: ToolMode) -
 
     returned = next(event for event in events if isinstance(event, ToolReturned))
     assert returned.result.content == "[tool error] The requested tool is unknown."
-    if mode is ToolMode.client:
-        assert isinstance(events[-1], TurnFailed)
-        assert events[-1].reason is TurnFailureReason.TOOL_ERROR
-    else:
-        assert isinstance(events[-1], TurnFinished)
+    assert isinstance(events[-1], TurnFinished)
     assert memory.recalls == [] and memory.remembered == []
 
 
@@ -1963,7 +1994,11 @@ async def test_skill_loader_rejects_ids_outside_the_session(native: bool) -> Non
     other = Skill("other", "private", "When needed", "outside instructions")
     call = ToolCall(id="load-1", name="load_skill", arguments={"skill_id": other.id})
     backend = (
-        SubmittingNativeBackend(call) if native else ScriptedBackend(Completion(tool_calls=(call,)))
+        SubmittingNativeBackend(call)
+        if native
+        else ScriptedBackend(
+            Completion(tool_calls=(call,)), Completion(content=(TextPart("recovered"),))
+        )
     )
     store = FakeStore()
     agent = AgentConfig("agent", "Agent", skills=(attached,))
@@ -1976,13 +2011,11 @@ async def test_skill_loader_rejects_ids_outside_the_session(native: bool) -> Non
     assert "outside instructions" not in result.result.content
     called = next(event for event in events if isinstance(event, ToolCalled))
     assert called.call.label is None
+    assert isinstance(events[-1], TurnFinished)
     if isinstance(backend, SubmittingNativeBackend):
-        assert isinstance(events[-1], TurnFinished)
         assert "not attached" in backend.results[0].content
     else:
-        assert isinstance(events[-1], TurnFailed)
-        assert events[-1].reason is TurnFailureReason.TOOL_ERROR
-        assert "not attached" in events[-1].detail
+        assert "not attached" in result.result.content
 
 
 async def test_skill_loader_obeys_tool_mode_none() -> None:
@@ -2084,7 +2117,10 @@ class _AnsweringAdapter:
 
 async def test_malformed_resumable_ask_user_returns_the_validation_reason() -> None:
     call = ToolCall(id="call-1", name=ASK_USER_TOOL_NAME, arguments={"questions": []})
-    backend = ScriptedBackend(Completion(tool_calls=(call,)))
+    backend = ScriptedBackend(
+        Completion(tool_calls=(call,)),
+        Completion(content=(TextPart("recovered"),)),
+    )
     adapter = _AnsweringAdapter()
     store = FakeStore()
     loop = build_loop(backend, store=store)
@@ -2096,15 +2132,17 @@ async def test_malformed_resumable_ask_user_returns_the_validation_reason() -> N
     ]
 
     assert not any(isinstance(event, TurnSuspended) for event in events)
+    assert not any(isinstance(event, TurnFailed) for event in events)
     assert adapter.requests == []
-    returned, failed = events[-2:]
-    assert isinstance(returned, ToolReturned)
+    returned = next(event for event in events if isinstance(event, ToolReturned))
     assert returned.result.content == (
         "[tool error] invalid ask_user argument: at least one question is required"
     )
-    assert returned.message == (await store.get(session_id)).messages[-1]
-    assert isinstance(failed, TurnFailed)
-    assert failed.reason == TurnFailureReason.TOOL_ERROR
+    history = (await store.get(session_id)).messages
+    assert returned.message == history[2]
+    assert history[-1].text == "recovered"
+    assert isinstance(events[-1], TurnFinished)
+    assert len(backend.requests) == 2
 
 
 async def test_eligible_turn_suspends_at_ask_user_and_resumes() -> None:
@@ -2259,9 +2297,12 @@ async def test_turn_without_human_input_fails_ask_user_immediately() -> None:
     assert ASK_USER_TOOL_NAME not in [spec.name for spec in backend.requests[0].tools]
     returned = [event for event in events if isinstance(event, ToolReturned)][0]
     assert returned.result.content == "[tool error] The ask_user tool is unavailable in this turn."
-    failed = [event for event in events if isinstance(event, TurnFailed)][0]
-    assert failed.reason == TurnFailureReason.TOOL_ERROR
-    assert "unavailable" in failed.detail
+    assert not any(isinstance(event, TurnFailed) for event in events)
+    assert isinstance(events[-1], TurnFinished)
+    history = (await store.get(session_id)).messages
+    assert returned.message == history[2]
+    assert history[-1].text == "done"
+    assert len(backend.requests) == 2
 
 
 # -- streamed repetition detection -----------------------------------------

@@ -578,7 +578,6 @@ class AgentLoop:
                         log.info("turn suspended call={}", call.id)
                         return
 
-                failure_detail = None
                 result_author = tool_author
                 try:
                     if isinstance(resolved, Exception):
@@ -586,7 +585,6 @@ class AgentLoop:
                     tool, _ = resolved
                     result = await tool.invoke(call)
                 except Exception as exc:
-                    failure_detail = _failure_detail(exc)
                     result_author = client_executor_author()
                     result = tool_failure_result(call, exc, result_author)
                 tool_messages = [
@@ -597,19 +595,13 @@ class AgentLoop:
                         author=result_author,
                     )
                 ]
-                if failure_detail is not None or result.assignment_disposition is not None:
+                if result.assignment_disposition is not None:
                     # The full batch is already in history. Close every pending call
                     # in the same append before the turn stops.
                     tool_messages.extend(
                         ToolMessage(
                             id=self._ids.new_id(),
-                            content=(
-                                TextPart(
-                                    "[tool error] Skipped after an earlier tool failure."
-                                    if failure_detail is not None
-                                    else "Skipped after the assignment disposition."
-                                ),
-                            ),
+                            content=(TextPart("Skipped after the assignment disposition.")),
                             tool_call_id=skipped.id,
                             author=result_author,
                         )
@@ -640,14 +632,6 @@ class AgentLoop:
                 log.info("tool returned name={} call_id={}", call.name, call.id)
                 if result.assignment_disposition is not None:
                     yield TurnFinished(message=stored_tool[0])
-                    return
-                if failure_detail is not None:
-                    yield self._failure(
-                        log,
-                        TurnFailureReason.TOOL_ERROR,
-                        failure_detail,
-                        source=tool_author or runtime_author("tool-registry"),
-                    )
                     return
                 messages.append(stored_tool[0])
                 expected_count += 1

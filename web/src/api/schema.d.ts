@@ -3900,7 +3900,9 @@ export interface components {
              *     repetition_detected, server_shutdown, server_restarted. Tolerate unknown
              *     reasons. `repetition_detected` reports generation stopped by stream
              *     repetition detection; `detail` carries human-readable context with no
-             *     backend error kind.
+             *     backend error kind. `tool_error` describes turns recorded by earlier
+             *     releases; current loops deliver tool failures as tool results without
+             *     failing the turn.
              */
             reason?: string | null;
             /**
@@ -3916,8 +3918,9 @@ export interface components {
              * @description Producer responsible for this failed turn. Reason-to-source mapping:
              *     memory recall errors -> configured memory implementation;
              *     backend_error, max_steps_exceeded, and repetition_detected -> turn agent;
-             *     tool_error invocation -> resolved tool; tool_error lookup -> runtime
-             *     `tool-registry`; session_not_found and session_conflict -> runtime
+             *     historical tool_error invocation -> resolved tool; historical
+             *     tool_error lookup -> runtime `tool-registry`; session_not_found and
+             *     session_conflict -> runtime
              *     `session-store`; storage_error -> runtime `session-store` or
              *     `turn-store` for store-originated failures, or runtime
              *     `turn-runner` for a general exception; event_limit_exceeded,
@@ -9066,11 +9069,12 @@ export interface operations {
                      *       "id": "turn-3d8e",
                      *       "session_id": "sess-9f2c",
                      *       "status": "failed",
-                     *       "reason": "tool_error",
-                     *       "detail": "Tool invocation failed",
+                     *       "reason": "backend_error",
+                     *       "error_kind": "unavailable",
+                     *       "detail": "Backend unavailable",
                      *       "source": {
-                     *         "kind": "tool",
-                     *         "id": "builtin_fail_0123456789abcdef"
+                     *         "kind": "agent",
+                     *         "id": "agent-1"
                      *       },
                      *       "started_at": "2026-11-11T15:35:00Z",
                      *       "finished_at": "2026-11-11T15:35:01Z"
