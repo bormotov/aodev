@@ -1,5 +1,17 @@
 # Workspace tools and change plans
 
+The extended configuration-plan workflow separates submission and human review.
+An eligible agent submits keyed operations and receives a receipt. The server
+captures the proposed before and after values, affected assignments, inherited
+choices and restart requirements, then stores the review with the pending
+plan. Submission leaves the targets untouched.
+
+The bound reviewer can list and read configuration plans in the dedicated
+configuration-plan feed, check advisory conflicts and decline a plan. Declined
+plans remain in history with their original review. The reviewer session
+stream delivers a separate event family for configuration plans and can
+replay retained notifications. See the [HTTP review contract](../api/CONVENTIONS.md#configuration-plans).
+
 ## Read access and working directories
 
 - Workspace tools: an optional `[workspace] root = "/absolute/path"` in the config file enables the
@@ -85,6 +97,20 @@ Agent plan submission opt-in defaults to false. Host-only
   `status=all` on the session list. The session-level SSE feed spans turns and replays retained
   transitions for that reviewer. Directory application journals the staged directory and root
   identities before publishing the directory with an exclusive rename.
+
+Servers advertising `change-plan-edits` also support typed configuration plans.
+The **Planned config changes** view and chat show the stored before and after
+values, inherited settings, pinned exceptions and restart requirements. Review
+the complete plan before applying it. Decline leaves the targets unchanged.
+Apply rechecks authority and revisions for each item. Conflicts leave the
+affected target untouched, dependent items skip, and independent items can
+continue. Applied history retains the original review and outcomes.
+
+Managed configuration changes are staged for restart. To roll back an approved
+change, inspect the applied history and propose a new change restoring the
+desired values, or use the authorized settings editor. Review and approve the
+restoration. Database backups and managed configuration backups have separate
+recovery procedures in [storage migrations](storage-migrations.md).
 
 ## Agent role access scope
 

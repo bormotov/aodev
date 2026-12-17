@@ -8,97 +8,129 @@
           "name": "id",
           "type": "string",
           "required": true,
-          "description": ""
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "name",
           "type": "string",
           "required": true,
-          "description": "Display name."
+          "description": "Display name.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "backend_id",
           "type": "string",
           "required": true,
-          "description": "Configured backend identifier."
+          "description": "Configured backend identifier.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "model",
           "type": "string | null",
           "required": true,
-          "description": "Configured model reference. Null selects the backend default."
+          "description": "Configured model reference. Null selects the backend default.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "system_prompt",
           "type": "string",
           "required": true,
-          "description": "System prompt prepended to every turn."
+          "description": "System prompt prepended to every turn.",
+          "inspection": "Explicit scoped text read with redaction and pagination.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "max_steps",
           "type": "integer",
           "required": true,
-          "description": "Maximum number of backend calls per turn."
+          "description": "Maximum number of backend calls per turn.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "archived",
           "type": "boolean",
           "required": true,
-          "description": ""
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "workspace_id",
           "type": "string | null",
           "required": false,
-          "description": "Workspace binding. Null means global. Present when agent-scope is advertised."
+          "description": "Workspace binding. Null means global. Present when agent-scope is advertised.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "skill_ids",
           "type": "array",
           "required": false,
-          "description": "Ordered attached managed Skill IDs. Present when skills is advertised."
+          "description": "Ordered attached managed Skill IDs. Present when skills is advertised.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "skill_refs",
           "type": "array",
           "required": false,
-          "description": "Ordered logical Skill attachments. Built-in references use /!/<encoded-name>. Present when skill-references is advertised."
+          "description": "Ordered logical Skill attachments. Built-in references use /!/<encoded-name>. Present when skill-references is advertised.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "memory_save_on_events",
           "type": "boolean | null",
           "required": false,
-          "description": "Agent override for event-triggered memory saving. Null inherits the system default. Present when agent-memory-save-events is advertised."
+          "description": "Agent override for event-triggered memory saving. Null inherits the system default. Present when agent-memory-save-events is advertised.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "system_information_enabled",
           "type": "boolean",
           "required": false,
-          "description": "Whether the read-only, session-scoped system information tools are enabled. Present when agent-system-information is advertised."
+          "description": "Whether the read-only, session-scoped system information tools are enabled. Present when agent-system-information is advertised.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "memory_tools",
           "type": "array",
           "required": false,
-          "description": "Selected built-in memory tools. Present when agent-memory-tools is advertised."
+          "description": "Selected built-in memory tools. Present when agent-memory-tools is advertised.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "integration_ids",
           "type": "array",
           "required": false,
-          "description": "Ordered selected integration IDs. Present when integrations is advertised."
+          "description": "Ordered selected integration IDs. Present when integrations is advertised.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "delegation",
           "type": "delegation_settings.json",
           "required": false,
-          "description": "Effective settings for subagent-delegation."
+          "description": "Effective settings for subagent-delegation.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "settings",
           "type": "agent_settings.json",
           "required": false,
-          "description": ""
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         }
       ],
       "relationships": [
@@ -121,91 +153,121 @@
           "name": "id",
           "type": "string",
           "required": true,
-          "description": "Opaque session identifier."
+          "description": "Opaque session identifier.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "agent_id",
           "type": "string",
           "required": false,
-          "description": "Persisted agent identifier. Present when the agents capability is advertised."
+          "description": "Persisted agent identifier. Present when the agents capability is advertised.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "agent",
           "type": "object | null",
           "required": false,
-          "description": "Current configuration of the referenced agent, or null when no agent can be resolved."
+          "description": "Current configuration of the referenced agent, or null when no agent can be resolved.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "title",
           "type": "string",
           "required": true,
-          "description": "User-facing session title."
+          "description": "User-facing session title.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "active_turn_id",
           "type": "string | null",
           "required": false,
-          "description": "Id of the currently active turn, if any."
+          "description": "Id of the currently active turn, if any.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "waiting_for_user",
           "type": "boolean",
           "required": false,
-          "description": "True while a structured input request awaits the intended user on the active turn. Present when the user-input capability is advertised."
+          "description": "True while a structured input request awaits the intended user on the active turn. Present when the user-input capability is advertised.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "created_at",
           "type": "string",
           "required": true,
-          "description": "Session creation time, RFC 3339 UTC."
+          "description": "Session creation time, RFC 3339 UTC.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "updated_at",
           "type": "string",
           "required": true,
-          "description": "Last update time, RFC 3339 UTC."
+          "description": "Last update time, RFC 3339 UTC.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "message_count",
           "type": "integer",
           "required": true,
-          "description": "Number of messages in the session history."
+          "description": "Number of messages in the session history.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "participants",
           "type": "array",
           "required": true,
-          "description": ""
+          "description": "",
+          "inspection": "Excluded from general inspection because it can expose private content or credentials.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "project_id",
           "type": "string | null",
           "required": false,
-          "description": "Stored project membership, or null. Present when projects is advertised."
+          "description": "Stored project membership, or null. Present when projects is advertised.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "panel",
           "type": "object",
           "required": false,
-          "description": "Stored session panel state. Present when session-panel is advertised."
+          "description": "Stored session panel state. Present when session-panel is advertised.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "branch_boundary",
           "type": "string",
           "required": false,
-          "description": "Opaque current input boundary, present with session-branching. It may change whenever the current input point changes."
+          "description": "Opaque current input boundary, present with session-branching. It may change whenever the current input point changes.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "lineage",
           "type": "session_lineage.json",
           "required": false,
-          "description": ""
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "assignment",
           "type": "delegated_assignment.json",
           "required": false,
-          "description": ""
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         }
       ],
       "relationships": [
@@ -225,37 +287,49 @@
           "name": "id",
           "type": "string",
           "required": true,
-          "description": "Opaque project identifier."
+          "description": "Opaque project identifier.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "workspace_id",
           "type": "string",
           "required": true,
-          "description": "Opaque identifier of the owning workspace."
+          "description": "Opaque identifier of the owning workspace.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "name",
           "type": "string",
           "required": true,
-          "description": "Display name. Writes trim surrounding whitespace and compare names case-sensitively within the workspace."
+          "description": "Display name. Writes trim surrounding whitespace and compare names case-sensitively within the workspace.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "directory",
           "type": "string | null",
           "required": true,
-          "description": "Relative to the owning workspace. Null means the project has no directory."
+          "description": "Relative to the owning workspace. Null means the project has no directory.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "board_enabled",
           "type": "boolean",
           "required": false,
-          "description": "Present when project-kanban-board is advertised. New projects start disabled."
+          "description": "Present when project-kanban-board is advertised. New projects start disabled.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "openspec_enabled",
           "type": "boolean",
           "required": false,
-          "description": "Present when openspec is advertised. New projects start disabled."
+          "description": "Present when openspec is advertised. New projects start disabled.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         }
       ],
       "relationships": [
@@ -276,43 +350,57 @@
           "name": "id",
           "type": "string",
           "required": true,
-          "description": ""
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "name",
           "type": "string",
           "required": true,
-          "description": "Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes."
+          "description": "Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "description",
           "type": "string",
           "required": true,
-          "description": ""
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "body",
           "type": "string",
           "required": true,
-          "description": ""
+          "description": "",
+          "inspection": "Explicit scoped text read with redaction and pagination.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "project_label",
           "type": "string | null",
           "required": true,
-          "description": "Reserved metadata."
+          "description": "Reserved metadata.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "skill_ref",
           "type": "string",
           "required": false,
-          "description": "Canonical managed attachment path when skill-references is advertised."
+          "description": "Canonical managed attachment path when skill-references is advertised.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "provenance",
           "type": "object",
           "required": false,
-          "description": ""
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         }
       ],
       "relationships": [
@@ -332,43 +420,57 @@
           "name": "id",
           "type": "string",
           "required": true,
-          "description": ""
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "name",
           "type": "string",
           "required": true,
-          "description": ""
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "endpoint",
           "type": "string",
           "required": true,
-          "description": "HTTPS base endpoint without credentials, query, or fragment."
+          "description": "HTTPS base endpoint without credentials, query, or fragment.",
+          "inspection": "Excluded from general inspection because it can expose private content or credentials.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "skill_id",
           "type": "string | null",
           "required": true,
-          "description": ""
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "skill_body",
           "type": "string | null",
           "required": true,
-          "description": "Current body of the linked managed Skill, or null when detached."
+          "description": "Current body of the linked managed Skill, or null when detached.",
+          "inspection": "Excluded from general inspection because it can expose private content or credentials.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "has_api_key",
           "type": "boolean",
           "required": true,
-          "description": ""
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "status",
           "type": "string",
           "required": true,
-          "description": ""
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         }
       ],
       "relationships": [
@@ -388,37 +490,49 @@
           "name": "id",
           "type": "string",
           "required": true,
-          "description": "Opaque backend identifier."
+          "description": "Opaque backend identifier.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "kind",
           "type": "string",
           "required": true,
-          "description": "Backend kind (e.g. stub, ollama, llamacpp)."
+          "description": "Backend kind (e.g. stub, ollama, llamacpp).",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "model",
           "type": "string | null",
           "required": false,
-          "description": "The model id the backend serves, if any."
+          "description": "The model id the backend serves, if any.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
         },
         {
           "name": "supports_model_catalog",
           "type": "boolean",
           "required": false,
-          "description": "Whether this backend supports live model discovery."
+          "description": "Whether this backend supports live model discovery.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "node",
           "type": "string | null",
           "required": false,
-          "description": "Optional node hosting the backend; omitted when not applicable."
+          "description": "Optional node hosting the backend; omitted when not applicable.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         },
         {
           "name": "capabilities",
           "type": "object",
           "required": false,
-          "description": "Optional capability metadata (tool_mode, stateful, reports_usage)."
+          "description": "Optional capability metadata (tool_mode, stateful, reports_usage).",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         }
       ],
       "relationships": [
@@ -431,6 +545,76 @@
         "section": "backends",
         "route": "#/system#backends",
         "editor": "Backend settings"
+      }
+    },
+    "role": {
+      "description": "Role resource.",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
+        },
+        {
+          "name": "archived",
+          "type": "boolean",
+          "required": true,
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
+          "name": "defaults",
+          "type": "agent_defaults.json",
+          "required": true,
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
+          "name": "overrides",
+          "type": "agent_setting_values.json",
+          "required": true,
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Allowed when present in the matching typed proposal adapter."
+        },
+        {
+          "name": "effective",
+          "type": "agent_setting_values.json",
+          "required": true,
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
+          "name": "order",
+          "type": "agent_setting_order.json",
+          "required": true,
+          "description": "",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
+        }
+      ],
+      "relationships": [
+        "Role overrides apply between the release defaults and agent pins.",
+        "Role assignments returned to an agent are limited to its inspection scope."
+      ],
+      "ui": {
+        "page": "Roles",
+        "route": "#/roles",
+        "editor": "Role editor"
       }
     },
     "capability": {
@@ -487,6 +671,7 @@
         "openrouter-backend",
         "change-plans",
         "change-plan-review",
+        "change-plan-edits",
         "tool-call-labels",
         "session-commands",
         "session-branching",
@@ -503,6 +688,11 @@
         "path"
       ],
       "type": "string",
+      "default": null,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "storage",
@@ -517,6 +707,11 @@
         "path"
       ],
       "type": "string",
+      "default": null,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "memory",
@@ -531,6 +726,11 @@
         "digest_budget_bytes"
       ],
       "type": "integer",
+      "default": 2048,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "ui": {
         "page": "System",
         "section": "memory",
@@ -545,6 +745,11 @@
         "save_on_events"
       ],
       "type": "boolean",
+      "default": false,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "ui": {
         "page": "System",
         "section": "memory",
@@ -559,6 +764,11 @@
         "file"
       ],
       "type": "string",
+      "default": null,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "logging",
@@ -573,6 +783,11 @@
         "level"
       ],
       "type": "string",
+      "default": null,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "ui": {
         "page": "System",
         "section": "logging",
@@ -587,6 +802,11 @@
         "min_fragment_length"
       ],
       "type": "integer",
+      "default": 128,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "ui": {
         "page": "System",
         "section": "repetition_detection",
@@ -601,6 +821,11 @@
         "repeat_count"
       ],
       "type": "integer",
+      "default": 8,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "ui": {
         "page": "System",
         "section": "repetition_detection",
@@ -615,6 +840,11 @@
         "host"
       ],
       "type": "string",
+      "default": null,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "server",
@@ -629,6 +859,11 @@
         "token_env"
       ],
       "type": "string",
+      "default": null,
+      "policy": {
+        "inspection": "Excluded from inspection because it relates to host security or credentials.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "server",
@@ -643,6 +878,11 @@
         "web_dir"
       ],
       "type": "string",
+      "default": null,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "server",
@@ -657,6 +897,11 @@
         "event_retention_seconds"
       ],
       "type": "number",
+      "default": 300,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "ui": {
         "page": "System",
         "section": "server",
@@ -671,6 +916,11 @@
         "max_retained_turns"
       ],
       "type": "number",
+      "default": 1000,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "ui": {
         "page": "System",
         "section": "server",
@@ -685,6 +935,11 @@
         "max_events_per_turn"
       ],
       "type": "number",
+      "default": 100000,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "ui": {
         "page": "System",
         "section": "server",
@@ -699,6 +954,11 @@
         "max_request_bytes"
       ],
       "type": "number",
+      "default": 1048576,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "server",
@@ -713,6 +973,11 @@
         "cancel_wait_seconds"
       ],
       "type": "number",
+      "default": 5,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "ui": {
         "page": "System",
         "section": "server",
@@ -727,6 +992,11 @@
         "shutdown_grace_seconds"
       ],
       "type": "number",
+      "default": 10,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "ui": {
         "page": "System",
         "section": "server",
@@ -741,6 +1011,11 @@
         "port"
       ],
       "type": "number",
+      "default": 8000,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "server",
@@ -755,6 +1030,11 @@
         "cors_origins"
       ],
       "type": "array",
+      "default": null,
+      "policy": {
+        "inspection": "Excluded from inspection because it relates to host security or credentials.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "server",
@@ -769,6 +1049,11 @@
         "allowed_hosts"
       ],
       "type": "value",
+      "default": null,
+      "policy": {
+        "inspection": "Excluded from inspection because it relates to host security or credentials.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "server",
@@ -783,6 +1068,11 @@
         "web_palette"
       ],
       "type": "string",
+      "default": "blue",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "ui": {
         "page": "System",
         "section": "server",
@@ -797,6 +1087,11 @@
         "root"
       ],
       "type": "string",
+      "default": null,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "workspace",
@@ -811,6 +1106,11 @@
         "exec_enabled"
       ],
       "type": "boolean",
+      "default": false,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "workspace",
@@ -825,6 +1125,11 @@
         "edit_enabled"
       ],
       "type": "boolean",
+      "default": false,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "workspace",
@@ -839,6 +1144,11 @@
         "write_enabled"
       ],
       "type": "boolean",
+      "default": false,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "workspace",
@@ -853,6 +1163,11 @@
         "built_in_roots"
       ],
       "type": "array",
+      "default": null,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "disk_skills",
@@ -867,6 +1182,11 @@
         "workspace_roots"
       ],
       "type": "array",
+      "default": null,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "disk_skills",
@@ -881,6 +1201,11 @@
         "project_roots"
       ],
       "type": "array",
+      "default": null,
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "ui": {
         "page": "System",
         "section": "disk_skills",
@@ -894,6 +1219,10 @@
     {
       "kind": "apple-fm",
       "name": "enabled",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "boolean",
       "ui": {
         "page": "System",
@@ -906,6 +1235,10 @@
     {
       "kind": "apple-fm",
       "name": "max_sessions",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "number",
       "ui": {
         "page": "System",
@@ -918,6 +1251,10 @@
     {
       "kind": "apple-fm",
       "name": "model",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -930,6 +1267,10 @@
     {
       "kind": "llamacpp",
       "name": "enabled",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "boolean",
       "ui": {
         "page": "System",
@@ -942,6 +1283,10 @@
     {
       "kind": "llamacpp",
       "name": "chat_format",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -954,6 +1299,10 @@
     {
       "kind": "llamacpp",
       "name": "model",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -966,6 +1315,10 @@
     {
       "kind": "llamacpp",
       "name": "model_path",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -978,6 +1331,10 @@
     {
       "kind": "llamacpp",
       "name": "n_batch",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "number",
       "ui": {
         "page": "System",
@@ -990,6 +1347,10 @@
     {
       "kind": "llamacpp",
       "name": "n_ctx",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "number",
       "ui": {
         "page": "System",
@@ -1002,6 +1363,10 @@
     {
       "kind": "llamacpp",
       "name": "n_gpu_layers",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "number",
       "ui": {
         "page": "System",
@@ -1014,6 +1379,10 @@
     {
       "kind": "llamacpp",
       "name": "n_threads",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "number",
       "ui": {
         "page": "System",
@@ -1026,6 +1395,10 @@
     {
       "kind": "llamacpp",
       "name": "seed",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "number",
       "ui": {
         "page": "System",
@@ -1038,6 +1411,10 @@
     {
       "kind": "llamacpp",
       "name": "supports_tools",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "type": "boolean",
       "ui": {
         "page": "System",
@@ -1050,6 +1427,10 @@
     {
       "kind": "llamacpp",
       "name": "verbose",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "boolean",
       "ui": {
         "page": "System",
@@ -1062,6 +1443,10 @@
     {
       "kind": "ollama",
       "name": "enabled",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "boolean",
       "ui": {
         "page": "System",
@@ -1074,6 +1459,10 @@
     {
       "kind": "ollama",
       "name": "api_key_env",
+      "policy": {
+        "inspection": "Excluded from inspection because it relates to host security or credentials.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -1086,6 +1475,10 @@
     {
       "kind": "ollama",
       "name": "base_url",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -1098,6 +1491,10 @@
     {
       "kind": "ollama",
       "name": "connect_timeout",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "number",
       "ui": {
         "page": "System",
@@ -1110,6 +1507,10 @@
     {
       "kind": "ollama",
       "name": "keep_alive",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -1122,6 +1523,10 @@
     {
       "kind": "ollama",
       "name": "model",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -1134,6 +1539,10 @@
     {
       "kind": "ollama",
       "name": "options",
+      "policy": {
+        "inspection": "Excluded from inspection because it relates to host security or credentials.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "type": "value",
       "ui": {
         "page": "System",
@@ -1146,6 +1555,10 @@
     {
       "kind": "ollama",
       "name": "read_timeout",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "number",
       "ui": {
         "page": "System",
@@ -1158,6 +1571,10 @@
     {
       "kind": "ollama",
       "name": "think",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -1170,6 +1587,10 @@
     {
       "kind": "openrouter",
       "name": "enabled",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "boolean",
       "ui": {
         "page": "System",
@@ -1182,6 +1603,10 @@
     {
       "kind": "openrouter",
       "name": "api_key",
+      "policy": {
+        "inspection": "Excluded from inspection because it relates to host security or credentials.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -1194,6 +1619,10 @@
     {
       "kind": "openrouter",
       "name": "api_key_env",
+      "policy": {
+        "inspection": "Excluded from inspection because it relates to host security or credentials.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -1206,6 +1635,10 @@
     {
       "kind": "openrouter",
       "name": "connect_timeout",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "number",
       "ui": {
         "page": "System",
@@ -1218,6 +1651,10 @@
     {
       "kind": "openrouter",
       "name": "model",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -1230,6 +1667,10 @@
     {
       "kind": "openrouter",
       "name": "read_timeout",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "number",
       "ui": {
         "page": "System",
@@ -1242,6 +1683,10 @@
     {
       "kind": "reflection",
       "name": "enabled",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "boolean",
       "ui": {
         "page": "System",
@@ -1254,6 +1699,10 @@
     {
       "kind": "reflection",
       "name": "api_key",
+      "policy": {
+        "inspection": "Excluded from inspection because it relates to host security or credentials.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -1266,6 +1715,10 @@
     {
       "kind": "reflection",
       "name": "api_key_env",
+      "policy": {
+        "inspection": "Excluded from inspection because it relates to host security or credentials.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -1278,6 +1731,10 @@
     {
       "kind": "reflection",
       "name": "connect_timeout",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "number",
       "ui": {
         "page": "System",
@@ -1290,6 +1747,10 @@
     {
       "kind": "reflection",
       "name": "model",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -1302,6 +1763,10 @@
     {
       "kind": "reflection",
       "name": "read_timeout",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "number",
       "ui": {
         "page": "System",
@@ -1314,6 +1779,10 @@
     {
       "kind": "stub",
       "name": "enabled",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "boolean",
       "ui": {
         "page": "System",
@@ -1326,6 +1795,10 @@
     {
       "kind": "stub",
       "name": "name",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
       "type": "string",
       "ui": {
         "page": "System",
@@ -1335,5 +1808,117 @@
         "restart_required": true
       }
     }
-  ]
+  ],
+  "areas": {
+    "server": {
+      "description": "server and runtime inventory",
+      "inspection": "system_describe capability",
+      "proposal": null
+    },
+    "configuration": {
+      "description": "startup sources and staged configuration",
+      "inspection": "system_get_config",
+      "proposal": "managed_config"
+    },
+    "agent": {
+      "description": "agents and their resolved settings",
+      "inspection": "system_get agents",
+      "proposal": "agent"
+    },
+    "role": {
+      "description": "shared roles, overrides and assignments",
+      "inspection": "system_get roles",
+      "proposal": "role"
+    },
+    "defaults": {
+      "description": "release defaults and inheritance",
+      "inspection": "system_get defaults current",
+      "proposal": null
+    },
+    "delegation": {
+      "description": "executor selection and limits",
+      "inspection": "system_self",
+      "proposal": "agent"
+    },
+    "tool": {
+      "description": "current tool selections and eligibility",
+      "inspection": "system_self",
+      "proposal": "agent"
+    },
+    "skill": {
+      "description": "Skills and effective attachments",
+      "inspection": "system_get skills",
+      "proposal": "skill"
+    },
+    "skill-installation": {
+      "description": "installation uses an operator confirmation",
+      "inspection": "WebUI Skills",
+      "proposal": null
+    },
+    "integration": {
+      "description": "integration status and selections",
+      "inspection": "system_get integrations",
+      "proposal": "integration"
+    },
+    "backend": {
+      "description": "backend selection and configured model",
+      "inspection": "system_get backends",
+      "proposal": "backend"
+    },
+    "model": {
+      "description": "exact eligible models",
+      "inspection": "system_list_models",
+      "proposal": null
+    },
+    "workspace": {
+      "description": "session-scoped workspace",
+      "inspection": "system_get workspaces",
+      "proposal": "workspace"
+    },
+    "project": {
+      "description": "scoped project and feature switches",
+      "inspection": "system_get projects",
+      "proposal": "project"
+    },
+    "board": {
+      "description": "current project board",
+      "inspection": "project_board_inspect",
+      "proposal": null
+    },
+    "openspec": {
+      "description": "project OpenSpec availability",
+      "inspection": "system_get projects",
+      "proposal": "project"
+    },
+    "session": {
+      "description": "current session settings",
+      "inspection": "system_get session current",
+      "proposal": "session"
+    },
+    "memory": {
+      "description": "aggregate memory statistics",
+      "inspection": "system_memory_stats",
+      "proposal": null
+    },
+    "plan-review": {
+      "description": "plan review and decisions are reserved for the bound human",
+      "inspection": "WebUI Change plans",
+      "proposal": null
+    },
+    "credentials": {
+      "description": "credential values and references are restricted",
+      "inspection": null,
+      "proposal": null
+    },
+    "logs": {
+      "description": "logs and raw provider diagnostics are restricted",
+      "inspection": null,
+      "proposal": null
+    },
+    "transcripts": {
+      "description": "conversation transcripts are outside system inspection",
+      "inspection": null,
+      "proposal": null
+    }
+  }
 }

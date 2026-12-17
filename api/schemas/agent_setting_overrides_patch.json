@@ -50,6 +50,13 @@
         "null"
       ]
     },
+    "change_plans": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Explicitly grant or deny proposal submission, or reset to the parent value with null."
+    },
     "memory_save_on_events": {
       "type": [
         "boolean",

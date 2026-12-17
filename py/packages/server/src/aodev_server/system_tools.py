@@ -7,18 +7,22 @@ query that produced them.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import json
 import secrets
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from aodev_core.agent_roles import AgentRole, AgentSettingValues
 from aodev_core.domain import (
     Agent,
     AgentConfig,
+    Session,
     SkillContext,
     ToolCall,
     ToolMode,
@@ -29,9 +33,21 @@ from aodev_core.errors import StorageError
 from aodev_core.memory import MemoryService, encode_prompt_data
 from aodev_core.memory_redaction import redact_memory_text
 from aodev_core.protocols import Tool
+from aodev_core.skill_refs import SkillRef
 
+from aodev_server.agent_defaults import AgentDefaultsCatalog
+from aodev_server.agent_role_settings import (
+    SkillSettingKeys,
+    capture_settings,
+    legacy_agent_settings,
+)
+from aodev_server.api.models.system_config import SystemConfig
 from aodev_server.config_redaction import redact_url_credentials
+from aodev_server.errors import ConfigError
+from aodev_server.managed_store import ManagedConfigurationStore
+from aodev_server.system_config import project_pending_config
 from aodev_server.system_description import (
+    AREAS,
     ENTITIES,
     SETTINGS,
     configuration_rows,
@@ -188,6 +204,16 @@ class SystemTool(Tool):
         return ToolResult(tool_call_id=call.id, content=content)
 
 
+@dataclass(slots=True)
+class TurnToolSelection:
+    """The exact tool selection assembled by the loop for the current turn."""
+
+    callable: frozenset[str] = frozenset()
+
+    def capture(self, tools: tuple[ToolSpec, ...]) -> None:
+        self.callable = frozenset(tool.name for tool in tools)
+
+
 class SystemToolSuite:
     """Builds the six read-only tools for one opted-in turn."""
 
@@ -198,14 +224,20 @@ class SystemToolSuite:
         *,
         config: Any | None = None,
         config_editable: bool | None = None,
+        turn: tuple[Session, AgentConfig, TurnToolSelection] | None = None,
+        managed_config: ManagedConfigurationStore | None = None,
+        defaults: AgentDefaultsCatalog | None = None,
     ) -> None:
         self._reader = reader
         self._catalog = catalog
         self._config = config
         self._config_editable = config_editable
+        self._turn = turn
+        self._managed_config = managed_config
+        self._defaults = defaults
 
     def tools(self) -> tuple[Tool, ...]:
-        return (
+        tools = (
             SystemTool(self, "system_describe", _spec("system_describe")),
             SystemTool(self, "system_list", _spec("system_list")),
             SystemTool(self, "system_get", _spec("system_get")),
@@ -213,6 +245,9 @@ class SystemToolSuite:
             SystemTool(self, "system_get_config", _spec("system_get_config")),
             SystemTool(self, "system_memory_stats", _spec("system_memory_stats")),
         )
+        if self._turn is not None:
+            return (*tools, SystemTool(self, "system_self", _spec("system_self")))
+        return tools
 
     async def invoke(self, call: ToolCall) -> str:
         handler = getattr(self, f"_{call.name}", None)
@@ -225,6 +260,89 @@ class SystemToolSuite:
 
     def _codec(self, tool: str, query: Mapping[str, Any]) -> CursorCodec:
         return CursorCodec(self._reader, tool, query)
+
+    async def _system_self(self, call: ToolCall) -> str:
+        arguments = checked_arguments(call, "cursor")
+        cursor = arguments.get("cursor")
+        if cursor is not None and not isinstance(cursor, str):
+            raise ToolArgumentError("cursor must be a string")
+        if self._turn is None:
+            return _render({"status": "unavailable"})
+        session, agent, selection = self._turn
+        codec = self._codec(call.name, {"session": session.id})
+        after = codec.decode(cursor).get("after", "") if cursor else ""
+        selected = agent.captured_role_values
+        configured = set(selected.tools if selected else ()) | set(agent.memory_tools)
+        configured.update(selection.callable)
+        if agent.change_plans_enabled:
+            configured.add("submit_change_plan")
+        configured.update(tool.spec.name for tool in self.tools())
+        ceiling = agent.capability_ceiling
+
+        def availability(name: str) -> str:
+            if name in selection.callable:
+                return "callable"
+            if name in agent.disabled_tools:
+                return "disabled"
+            if ceiling is not None and name not in ceiling:
+                return "restricted"
+            return "unavailable"
+
+        scope = self._reader.scope
+        integrations = {
+            item.id: item.status
+            for item in await self._catalog.list_integrations()
+            if item.id in agent.integration_ids
+        }
+        model = agent.model
+        if model is None:
+            backend = await self._catalog.get_backend(agent.backend_id)
+            model = backend.model if backend else None
+        context = _compact(
+            {
+                "session_id": session.id,
+                "agent": {"id": agent.id, "name": agent.name},
+                "role": {"id": agent.role.id, "name": agent.role.name} if agent.role else None,
+                "workspace_id": scope.workspace_id,
+                "project_id": scope.project_id,
+                "backend_id": agent.backend_id,
+                "model": model,
+                "model_status": "known" if model is not None else "unknown",
+                "max_steps": agent.max_steps,
+                "access_scope": agent.access_scope,
+                "permissions": {
+                    "system_information": agent.system_information_enabled,
+                    "change_plans": agent.change_plans_enabled,
+                },
+                "skills": [{"id": skill.id, "name": skill.name} for skill in agent.skills],
+                "integrations": [
+                    {"id": integration, "status": integrations.get(integration, "unavailable")}
+                    for integration in agent.integration_ids
+                ],
+                "delegation": {
+                    "max_active": agent.delegation.max_active,
+                    "max_depth": agent.delegation.max_depth,
+                    "current_depth": session.assignment.depth if session.assignment else 0,
+                    "status": availability("delegate_task"),
+                },
+            }
+        )
+        return _render(
+            _bounded_page(
+                [
+                    {"name": name, "status": availability(name)}
+                    for name in sorted(configured)
+                    if name > after
+                ],
+                cursor_for=lambda item: codec.encode({"after": item["name"]}),
+                payload=lambda items, next_cursor: {
+                    **context,
+                    "tools": items,
+                    "next_cursor": next_cursor,
+                },
+                limit=DEFAULT_PAGE_SIZE,
+            )
+        )
 
     async def _system_describe(self, call: ToolCall) -> str:
         arguments = checked_arguments(call, "topic", "cursor")
@@ -244,6 +362,8 @@ class SystemToolSuite:
                         "path": list(setting.path),
                         "type": setting.type,
                         "location": setting.ui,
+                        "default": setting.default,
+                        "policy": setting.policy,
                     }
                     for setting in SETTINGS
                     if ".".join(setting.path) > after
@@ -261,6 +381,9 @@ class SystemToolSuite:
                     )
                 )
             entity = describe_entity(topic)
+            area = AREAS.get(topic)
+            if entity is None and area is not None:
+                return _render({"topic": topic, **area})
             if entity is None:
                 return _render({"status": "not_found", "topic": _short(topic)})
             return _render(
@@ -271,15 +394,19 @@ class SystemToolSuite:
                     "relationships": list(entity.relationships),
                     "ui": entity.ui,
                     "values": list(entity.values),
+                    **({"routes": area} if area else {}),
                 }
             )
 
-        names = [name for name in entity_names() if name > after]
+        names = [name for name in sorted(set(entity_names()) | AREAS.keys()) if name > after]
         topics = [
             {
                 "name": name,
-                "description": ENTITIES[name].description,
-                "ui": ENTITIES[name].ui,
+                "description": ENTITIES[name].description
+                if name in ENTITIES
+                else AREAS[name]["description"],
+                "ui": ENTITIES[name].ui if name in ENTITIES else {},
+                **({"routes": AREAS[name]} if name in AREAS else {}),
             }
             for name in names[:DEFAULT_PAGE_SIZE]
         ]
@@ -289,7 +416,7 @@ class SystemToolSuite:
         return _render({"items": topics, "next_cursor": next_cursor})
 
     async def _system_list(self, call: ToolCall) -> str:
-        arguments = checked_arguments(call, "kind", "cursor", "limit")
+        arguments = checked_arguments(call, "kind", "cursor", "limit", "include_archived")
         kind = arguments.get("kind")
         if kind not in {
             "agents",
@@ -299,6 +426,7 @@ class SystemToolSuite:
             "integrations",
             "capabilities",
             "backends",
+            "roles",
         }:
             raise ToolArgumentError("unknown entity kind")
         cursor = arguments.get("cursor")
@@ -307,9 +435,24 @@ class SystemToolSuite:
         limit = arguments.get("limit", DEFAULT_PAGE_SIZE)
         if type(limit) is not int or not 1 <= limit <= MAX_PAGE_SIZE:
             raise ToolArgumentError("limit must be an integer between 1 and 50")
-        codec = self._codec("system_list", {"kind": kind})
+        include_archived = arguments.get("include_archived", False)
+        if (
+            type(include_archived) is not bool
+            or "include_archived" in arguments
+            and kind != "roles"
+        ):
+            raise ToolArgumentError("include_archived must be a boolean on role lists")
+        codec = self._codec("system_list", {"kind": kind, "include_archived": include_archived})
         payload = codec.decode(cursor) if cursor else {}
         after = payload.get("after")
+
+        if kind == "roles":
+            page = await self._reader.list_roles(
+                limit=limit, cursor=after, include_archived=include_archived
+            )
+            items = [_role_summary(role) for role in page.items]
+            next_cursor = codec.encode({"after": page.next_cursor}) if page.next_cursor else None
+            return _render({"kind": kind, "items": items, "next_cursor": next_cursor})
 
         if kind == "agents":
             page = await self._reader.list_agents(limit=limit, cursor=after)
@@ -371,6 +514,9 @@ class SystemToolSuite:
             "projects",
             "integrations",
             "backends",
+            "roles",
+            "defaults",
+            "session",
         }:
             raise ToolArgumentError("unknown entity kind")
         if not isinstance(identifier, str) or not identifier:
@@ -382,12 +528,68 @@ class SystemToolSuite:
         if cursor is not None and not isinstance(cursor, str):
             raise ToolArgumentError("cursor must be a string")
 
+        if kind == "defaults":
+            if self._defaults is None or identifier != "current":
+                return _render({"status": "not_found"})
+            defaults = await self._defaults.read(self._reader.scope.workspace_id)
+            return _render({"kind": kind, "item": await self._visible_settings(defaults)})
+        if kind == "session":
+            if self._turn is None or identifier not in {"current", self._turn[0].id}:
+                return _render({"status": "not_found"})
+            session, agent, _ = self._turn
+            scope = self._reader.scope
+            project = await self._reader.get_project(scope.project_id) if scope.project_id else None
+            return _render(
+                {
+                    "kind": kind,
+                    "item": {
+                        "id": session.id,
+                        "title": _short(session.title or ""),
+                        "agent_id": agent.id,
+                        "workspace_id": scope.workspace_id,
+                        "project_id": scope.project_id,
+                        "backend_id": agent.backend_id,
+                        "max_steps": agent.max_steps,
+                        "panel": {"open": session.panel.open, "tab": session.panel.tab},
+                        "project_features": (
+                            {
+                                "board_enabled": project.board_enabled,
+                                "openspec_enabled": project.openspec_enabled,
+                            }
+                            if project is not None
+                            else None
+                        ),
+                    },
+                }
+            )
+        if kind == "roles":
+            role = await self._reader.get_role(identifier)
+            if role is None:
+                return _render({"status": "not_found"})
+            codec = self._codec(call.name, {"kind": kind, "id": identifier})
+            after = codec.decode(cursor).get("after") if cursor else None
+            assignments = await self._reader.role_assignments(role.id, after)
+            detail = _role_summary(role)
+            detail["overrides"] = await self._visible_settings(role.overrides)
+            if self._defaults is not None:
+                defaults = await self._defaults.read(self._reader.scope.workspace_id)
+                detail["effective"] = await self._visible_settings(defaults.overlay(role.overrides))
+            detail["assignments"] = [_compact(_asdict(item)) for item in assignments.items]
+            next_cursor = (
+                codec.encode({"after": assignments.next_cursor})
+                if assignments.next_cursor
+                else None
+            )
+            return _render({"kind": kind, "item": detail, "next_cursor": next_cursor})
+
         if kind == "agents":
             agent = await self._reader.get_agent(identifier)
             if agent is None:
                 return _render({"status": "not_found"})
             detail = _agent_detail(agent, include_text=include_text, scope=self._reader.scope)
             if not include_text:
+                if self._defaults is not None:
+                    detail["settings"] = await self._agent_settings(agent)
                 return _render({"kind": kind, "item": detail})
             detail["text_field"] = "system_prompt"
             return self._text_page(
@@ -432,6 +634,63 @@ class SystemToolSuite:
         if backend is None:
             return _render({"status": "not_found"})
         return _render({"kind": kind, "item": _backend_summary(backend)})
+
+    async def _visible_settings(self, values: AgentSettingValues) -> dict[str, Any]:
+        result = values.to_dict()
+        if values.skills:
+            result["skills"] = {
+                key: value
+                for key, value in values.skills.items()
+                if _visible_skill_setting(key, self._reader.scope)
+            }
+        if values.delegation_executors:
+            result["delegation_executors"] = {
+                key: value
+                for key, value in values.delegation_executors.items()
+                if await self._reader.get_agent(key) is not None
+            }
+        return _compact(result)
+
+    async def _agent_settings(self, agent: Agent) -> dict[str, Any]:
+        assert self._defaults is not None
+        managed = await self._defaults.skills.list_skills()
+        keys = SkillSettingKeys.from_skills(managed)
+        defaults = await self._defaults.read(agent.workspace_id, managed=managed)
+        settings = agent.role_settings or legacy_agent_settings(agent, defaults, keys)
+        snapshot = capture_settings(defaults, agent.role, settings, keys)
+        layers = {
+            "defaults": await self._visible_settings(keys.display(snapshot.defaults)),
+            "role_overrides": await self._visible_settings(keys.display(agent.role.overrides))
+            if agent.role
+            else {},
+            "overrides": await self._visible_settings(keys.display(settings.overrides)),
+            "effective": await self._visible_settings(keys.display(snapshot.effective)),
+        }
+        sources = {}
+        for key, effective in layers["effective"].items():
+            if isinstance(effective, dict):
+                sources[key] = {
+                    name: next(
+                        source
+                        for source in ("overrides", "role_overrides", "defaults", "effective")
+                        if name in layers[source].get(key, {})
+                    )
+                    for name in effective
+                }
+            else:
+                sources[key] = next(
+                    source
+                    for source in ("overrides", "role_overrides", "defaults", "effective")
+                    if key in layers[source]
+                )
+        return {
+            **layers,
+            "role": _role_summary(agent.role) if agent.role else None,
+            "role_values": await self._visible_settings(keys.display(snapshot.role_values))
+            if snapshot.role_values is not None
+            else None,
+            "sources": sources,
+        }
 
     def _text_page(
         self,
@@ -535,10 +794,19 @@ class SystemToolSuite:
         after = payload.get("after", "")
         if self._config is None:
             return _render({"status": "unavailable", "items": [], "next_cursor": None})
+        config = self._config
+        if self._managed_config is not None:
+            try:
+                _, staged = await asyncio.to_thread(self._managed_config.read)
+                config = SystemConfig.model_validate(
+                    project_pending_config(config, self._managed_config.startup, staged)
+                )
+            except (ConfigError, OSError, RecursionError):
+                return _render({"status": "unavailable", "items": [], "next_cursor": None})
         rows = [
             row
             for row in configuration_rows(
-                self._config, self._reader.scope, editable=self._config_editable
+                config, self._reader.scope, editable=self._config_editable
             )
             if section is None or row.path[0] == section
         ]
@@ -601,8 +869,10 @@ def _spec(name: str) -> ToolSpec:
                         "integrations",
                         "capabilities",
                         "backends",
+                        "roles",
                     ],
                 },
+                "include_archived": {"type": "boolean"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50},
                 "cursor": {"type": "string"},
             },
@@ -621,6 +891,9 @@ def _spec(name: str) -> ToolSpec:
                         "projects",
                         "integrations",
                         "backends",
+                        "roles",
+                        "defaults",
+                        "session",
                     ],
                 },
                 "id": {"type": "string"},
@@ -652,8 +925,14 @@ def _spec(name: str) -> ToolSpec:
             "properties": {},
             "additionalProperties": False,
         },
+        "system_self": {
+            "type": "object",
+            "properties": {"cursor": {"type": "string"}},
+            "additionalProperties": False,
+        },
     }[name]
     descriptions = {
+        "system_self": "Explain the actual configuration and callable tools of this turn.",
         "system_describe": (
             "Describe AoDev entities, fields, relationships and where to configure them. Read-only."
         ),
@@ -689,6 +968,20 @@ def _asdict(item: Any) -> dict[str, Any]:
     from dataclasses import asdict
 
     return asdict(item)
+
+
+def _role_summary(role: AgentRole) -> dict[str, Any]:
+    return {"id": role.id, "name": _short(role.name), "archived": role.archived}
+
+
+def _visible_skill_setting(key: str, scope: Any) -> bool:
+    try:
+        ref = SkillRef.parse(key)
+    except ValueError:
+        return False
+    return (ref.workspace_id is None or ref.workspace_id == scope.workspace_id) and (
+        ref.project_id is None or ref.project_id in {scope.project_id, scope.project_alias_id}
+    )
 
 
 def _agent_summary(agent: Agent, scope: Any) -> dict[str, Any]:
@@ -762,6 +1055,8 @@ def _project_summary(project: Any, reader: SystemInspectionReader) -> dict[str, 
         "name": _short(project.name),
         "workspace_id": project.workspace_id,
         "directory": directory,
+        "board_enabled": project.board_enabled,
+        "openspec_enabled": project.openspec_enabled,
     }
 
 
@@ -797,6 +1092,7 @@ def _setting_row(row: Any) -> dict[str, Any]:
         },
         "editable": row.editable,
         "restart_required": row.restart_required,
+        **({"pending_value": _compact(row.pending_value)} if row.pending else {}),
     }
 
 
@@ -817,6 +1113,8 @@ class SystemInformationFactory:
         config: Any | None,
         integrations: Any | None = None,
         config_editable: bool | None = None,
+        managed_config: ManagedConfigurationStore | None = None,
+        defaults: AgentDefaultsCatalog | None = None,
     ) -> None:
         self._store = store
         self._backends = backends
@@ -829,9 +1127,16 @@ class SystemInformationFactory:
         self._config = config
         self._integrations = integrations
         self._config_editable = config_editable
+        self._managed_config = managed_config
+        self._defaults = defaults
 
     async def tools(
-        self, session: Any, agent: AgentConfig, context: SkillContext, backend: Any
+        self,
+        session: Any,
+        agent: AgentConfig,
+        context: SkillContext,
+        backend: Any,
+        selection: TurnToolSelection | None = None,
     ) -> tuple[Tool, ...]:
         if not agent.system_information_enabled:
             return ()
@@ -865,5 +1170,11 @@ class SystemInformationFactory:
             integrations=self._integrations,
         )
         return SystemToolSuite(
-            reader, catalog, config=self._config, config_editable=self._config_editable
+            reader,
+            catalog,
+            config=self._config,
+            config_editable=self._config_editable,
+            turn=(session, agent, selection) if selection is not None else None,
+            managed_config=self._managed_config,
+            defaults=self._defaults,
         ).tools()

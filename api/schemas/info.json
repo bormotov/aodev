@@ -61,6 +61,7 @@
           "openrouter-backend",
           "change-plans",
           "change-plan-review",
+          "change-plan-edits",
           "tool-call-labels",
           "session-commands",
           "session-branching",

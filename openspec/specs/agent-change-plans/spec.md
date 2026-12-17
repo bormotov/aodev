@@ -8,11 +8,11 @@ Let an agent prepare a declarative setup for the user to review and approve, wit
 
 ### Requirement: Agents opt in to submitting plans
 
-The harness SHALL offer `submit_change_plan` only in eligible interactive regular server turns for an active, durable agent with an explicit per-agent opt-in, a tool-capable backend, a bound human reviewer, and durable plan storage. The opt-in SHALL default to false for new and existing agents. Tool execution SHALL enforce the same eligibility.
+The harness SHALL offer `submit_change_plan` only in eligible interactive regular server turns for an active, durable agent with effective proposal permission inherited or set on the agent, a tool-capable backend, a bound human reviewer, and durable plan storage. The opt-in SHALL default to false for new and existing agents. Tool execution SHALL enforce the same eligibility.
 
 #### Scenario: An agent has never opted in
 
-- **WHEN** an older or newly created agent has no explicit opt-in
+- **WHEN** an older or newly created agent has no effective proposal permission
 - **THEN** its turn cannot submit a plan
 
 #### Scenario: The turn cannot support human review
@@ -22,7 +22,7 @@ The harness SHALL offer `submit_change_plan` only in eligible interactive regula
 
 ### Requirement: Plans declare additions and references
 
-A plan SHALL contain a bounded, nonempty list of keyed create items for workspaces, projects, agents, and managed global Skills. References SHALL identify eligible existing resources or items in the same plan. The system SHALL accept only the documented fields and SHALL reject security settings, credential fields, and recognized secrets in text. The referenced backend SHALL already be configured, and an explicit model SHALL identify an eligible exact model.
+A plan SHALL contain a bounded, nonempty list of keyed creations and configuration edits for supported targets. References SHALL identify eligible existing resources or items in the same plan. The system SHALL accept only the documented fields and SHALL reject security settings, credential fields, and recognized secrets in text. For agent model selection the referenced backend SHALL already be configured, and an explicit model SHALL identify an eligible exact model.
 
 #### Scenario: A plan describes a related setup
 
@@ -37,7 +37,7 @@ A plan SHALL contain a bounded, nonempty list of keyed create items for workspac
 
 ### Requirement: Plan scope and authority come from the proposer
 
-The system SHALL derive plan authority from the stored agent, its eligible session context, and host policy. Creation in an existing workspace SHALL be limited to the eligible workspace for that session. Creating a workspace, global agent, or global Skill SHALL require a global proposer and an explicit host-managed grant. The system SHALL enforce these limits on submission and application, without disclosing foreign resources.
+The system SHALL derive plan authority from the stored agent, its eligible session context, and host policy. Creation or editing in an existing workspace SHALL be limited to the eligible workspace for that session. Creating a workspace, global agent, or global Skill SHALL require a global proposer and an explicit host-managed grant. The system SHALL enforce these limits on submission and application, without disclosing foreign resources.
 
 #### Scenario: A workspace-bound agent proposes global additions
 
@@ -51,8 +51,8 @@ The system SHALL derive plan authority from the stored agent, its eligible sessi
 
 #### Scenario: Authority changes before approval
 
-- **WHEN** the proposer loses the opt-in, the grant, or the eligible scope required for a pending addition
-- **THEN** application reports the affected item as failed and creates no resource for it
+- **WHEN** the proposer loses proposal permission, the grant, or the eligible scope required for a pending addition
+- **THEN** application reports the affected item as failed and leaves the target untouched
 
 ### Requirement: Plan-created agents cannot acquire new privileges
 
@@ -80,7 +80,7 @@ The system SHALL store validated plans with an immutable payload, plan identity,
 
 ### Requirement: Review summaries describe the actual additions
 
-The system SHALL derive a readable summary from the stored plan. It SHALL show proposed item names, scopes, relative directories, model choices, Skill links, and reviewable prompt and Skill content. Agent-supplied text SHALL be displayed as inert data. Validation, summaries, and audit output SHALL exclude credentials and raw provider diagnostics.
+The system SHALL derive a readable summary from the stored plan. It SHALL show proposed operations, item names, scopes, relative directories, model choices, Skill links, and reviewable prompt and Skill content. Agent-supplied text SHALL be displayed as inert data. Validation, summaries, and audit output SHALL exclude credentials and raw provider diagnostics.
 
 #### Scenario: An instruction field contains markup
 
@@ -103,7 +103,7 @@ The system SHALL exclusively create each new workspace directory beneath a trust
 
 ### Requirement: Approval produces additive per-item outcomes
 
-The system SHALL apply only creations after approval. An existing item or destination SHALL produce a conflict and remain untouched. A reference to a new plan item SHALL resolve only when that item succeeds. The system SHALL report outcomes for every item, skip failed dependencies, and continue independent additions after partial failure.
+The system SHALL apply only approved creations and edits after human approval. For creation an existing item or destination SHALL produce a conflict and remain untouched. A reference to a new plan item SHALL resolve only when that item succeeds. The system SHALL report outcomes for every item, skip failed dependencies, and continue independent additions after partial failure.
 
 #### Scenario: A collision occurs before application
 
@@ -238,7 +238,7 @@ Implementations supporting enhanced review SHALL advertise `change-plan-review` 
 
 ### Requirement: Pending details preview current target conflicts
 
-For enhanced review, a pending detail read SHALL report an advisory conflict assessment for each item using the server's current creation target rules. The read SHALL have no creation, approval, or journaling side effects. Application SHALL recheck current state independently of the preview.
+For enhanced review, a pending detail read SHALL report an advisory conflict assessment for each item using the server's current creation and edit preconditions. The read SHALL have no creation, approval, or journaling side effects. Application SHALL recheck current state independently of the preview.
 
 #### Scenario: A target already exists before review
 - **WHEN** a supported name or destination check finds an existing target whose conflict can be disclosed to the reviewer
@@ -282,3 +282,36 @@ With `change-plan-review`, `GET /v1/sessions/{session_id}/change-plans` SHALL ac
 - **WHEN** an approved plan's directory name no longer meets the destination filesystem rules at application time
 - **THEN** the affected item reports the directory naming failure through its outcome
 - **AND** the invalid directory is not created
+
+### Requirement: Typed configuration proposals
+`submit_change_plan` SHALL support creating roles and assigning them, pinning and resetting settings and proposing permitted creations and edits for agents, managed Skills, projects, workspaces, backends, integrations, session settings and managed server configuration wherever supported by the resource contract. Proposals SHALL exclude deletion, credentials, host policy, security controls and arbitrary commands.
+
+#### Scenario: Assign a new role
+- **WHEN** an authorized agent proposes a role and an existing agent's assignment to it with a pin reset
+- **THEN** the assignment depends on successful creation and submission changes neither target
+
+### Requirement: Review exact edits
+Supporting servers SHALL advertise `change-plan-edits`. Reviewer-only HTTP detail and WebUI pending and applied views SHALL show immutable safe before and after values, explicit versus inherited choices, affected resources and restart effects. Only the bound human SHALL approve the exact stored plan through a trusted decision that acknowledges edit support. Legacy approval without that acknowledgment SHALL leave edit plans pending.
+
+#### Scenario: Review a shared role
+- **WHEN** a reviewer opens a role edit
+- **THEN** the preview distinguishes affected agents from pinned exceptions and shows effective changes
+- **AND** declining leaves all settings untouched
+
+### Requirement: Preserve authority across edits
+Submission and application SHALL enforce current scope, explicit host authorization for global operations, resource policy and durable ceilings. The server SHALL reject direct and indirect self-escalation including role changes, resets, delegation and combined effects. It SHALL withhold inaccessible references and current values from unauthorized proposers.
+
+#### Scenario: Reset expands proposer authority
+- **WHEN** a reset combined with a shared role edit would grant the proposer additional tools
+- **THEN** submission rejects the plan even if each operation appears safe in isolation
+
+### Requirement: Conditional durable updates
+Application SHALL recheck reviewed state including inherited inputs and affected membership atomically with each edit. Stale edits SHALL conflict without overwriting changes. Lost authority SHALL fail closed. Edit outcomes SHALL distinguish successful updates, conflicts, failures and skipped dependencies, survive restart and preserve the original review and audit history.
+
+#### Scenario: Concurrent edit during review
+- **WHEN** a role gains an assignment after preview and the reviewer approves the stored plan
+- **THEN** the role edit conflicts, dependent items skip and independent authorized items can proceed
+
+#### Scenario: Interrupted update
+- **WHEN** application resumes after a saved edit
+- **THEN** the edit is recorded once and unrelated later changes are preserved

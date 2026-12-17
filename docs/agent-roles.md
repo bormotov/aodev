@@ -9,6 +9,20 @@ The role controls configuration intent. Server feature gates, backend availabili
 credentials, workspace eligibility and the active session's project still determine what can run.
 The access scope setting describes the intended target; it does not add process isolation.
 
+## System permissions
+
+**System information** lets eligible turns inspect visible system resources.
+**Propose change plans** lets eligible turns submit a plan for human review.
+Proposal permission defaults to off. A turn can propose using references
+supplied by the user with system inspection disabled. A human reviews and
+decides on each proposal.
+
+For example, enable both switches on a role called **Maintainer**. Assign
+the role to an agent and switch off **Propose change plans** in its agent
+settings. That explicit off choice stays in effect when the role changes.
+Reset the agent's choice to inherit the role's grant again. Individual tool
+switches and runtime permissions still apply to both groups.
+
 ## Worked configurations
 
 These are starting points, not seeded roles. Select available Skills and tools in the Roles editor;

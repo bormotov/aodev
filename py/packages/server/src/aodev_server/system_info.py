@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+from aodev_core.agent_roles import AgentRole, RoleId
 from aodev_core.domain import (
     Agent,
     AgentConfig,
@@ -23,9 +24,10 @@ from aodev_core.domain import (
     Skill,
     SkillContext,
 )
-from aodev_core.errors import AgentNotFound, BackendError, ProjectNotFound
+from aodev_core.errors import AgentNotFound, BackendError, ProjectNotFound, RoleNotFound
 from aodev_core.memory import ContextualMemoryCounts, MemoryService
 from aodev_core.protocols import (
+    AgentRoleStore,
     BackendModelCatalog,
     ManagedSkillStore,
     ProjectManagementStore,
@@ -196,6 +198,37 @@ class SystemInspectionReader:
         if not agent.is_eligible_in_workspace(self.scope.workspace_id):
             return None
         return agent
+
+    async def list_roles(
+        self, *, limit: int, cursor: str | None, include_archived: bool
+    ) -> PageView[AgentRole]:
+        if not isinstance(self._store, AgentRoleStore):
+            return PageView((), None)
+        page = await self._store.list_roles(limit, cursor, include_archived=include_archived)
+        return PageView(page.items, page.cursor)
+
+    async def get_role(self, role_id: str) -> AgentRole | None:
+        if not isinstance(self._store, AgentRoleStore):
+            return None
+        try:
+            return await self._store.get_role(RoleId(role_id))
+        except RoleNotFound:
+            return None
+
+    async def role_assignments(self, role_id: RoleId, cursor: str | None) -> PageView:
+        if not isinstance(self._store, AgentRoleStore):
+            return PageView((), None)
+        visible = []
+        while len(visible) <= 20:
+            page = await self._store.list_role_agents(role_id, 50, cursor)
+            for agent in page.items:
+                if agent.workspace_id in {None, self.scope.workspace_id}:
+                    visible.append(agent)
+            if page.cursor is None:
+                break
+            cursor = page.cursor
+        items = tuple(visible[:20])
+        return PageView(items, items[-1].id if len(visible) > len(items) else None)
 
     # -- Workspaces -----------------------------------------------------
 

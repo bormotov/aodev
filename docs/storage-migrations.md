@@ -89,3 +89,32 @@ the verified `<database>.bak-30` with the matching older binary. Use the origina
 version's backup if the upgrade crossed multiple schema versions. Reconcile
 sessions, roles, assignments and other writes created since the backup before
 reverting. The session backup leaves the separate memory database in place.
+
+## Session database version 32
+
+Version 32 preserves saved proposal grants and denials on agents with layered
+settings by recording them as explicit agent overrides. Other agents retain their
+legacy setting until they adopt layered settings. A missing grant continues
+to resolve to false unless inherited from a role. Stored capability ceilings
+remain in force. To revert an upgrade from version 31, stop the server and
+restore the verified `<database>.bak-31` with the matching older binary.
+
+The same upgrade adds immutable configuration-plan reviews and internal
+revision records to the existing change-plan lifecycle. Existing plans keep
+their creation-only format and history. The two plan families use the same
+reviewer-bound session event sequence.
+
+## Session database version 33
+
+Version 33 extends the change-plan journal with the `updated` outcome. Existing
+entries retain their keys, ordering and contents. Database edits and their
+terminal outcomes commit together. Managed configuration publication records
+recovery hashes before writing the managed file. Recovery preserves later edits
+when the file no longer matches the recorded revision.
+
+To revert from version 33, stop the server and restore the verified
+`<database>.bak-32` with the matching older binary. If an upgrade crossed several
+versions, use the original-version backup. The database backup does not restore
+managed configuration files or workspace directories. Review those separately
+before reverting them. Disable new submissions and finish or decline pending
+plans before downgrading where possible.

@@ -23,6 +23,7 @@ from aodev_core.domain import (
     TextDelta,
     ToolCall,
     ToolCallChunk,
+    ToolMessage,
 )
 from aodev_core.integrations import IntegrationContribution, IntegrationTool
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
@@ -37,7 +38,7 @@ from aodev_server.skill_discovery import resolve_skill_context
 from aodev_server.wiring import build_graph
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from starlette.testclient import TestClient
-from test_api import FakeBackend, _settings
+from test_api import FakeBackend, InspectionBackend, _settings
 from test_branch_continuation import wait_until
 from test_wiring import NoToolsBackend, make_loaded_backends
 
@@ -153,6 +154,134 @@ def test_http_turn_keeps_role_snapshot_and_disabled_features_stay_unavailable(
         }
         assert all(tools.isdisjoint(excluded) for tools in backend.advertised)
         assert all(not name.startswith("system_") for tools in backend.advertised for name in tools)
+
+
+def test_proposal_and_read_permissions_apply_independently_on_next_turn(tmp_path: Path) -> None:
+    backend = BlockingToolBackend()
+    backend.release.set()
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    app = create_app(
+        settings=_settings(),
+        backends={"stub": backend},
+        store=store,
+        turn_store=store,
+        workspace_root=tmp_path,
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+    with TestClient(app) as client:
+        role = client.post("/v1/roles", json={"name": "Operator"})
+        assert role.status_code == 201, role.text
+        agent = client.post(
+            "/v1/agents",
+            json={
+                "name": "Operator",
+                "backend_id": "stub",
+                "settings": {"role_id": role.json()["id"]},
+            },
+        )
+        assert agent.status_code == 201, agent.text
+        response = client.post("/v1/sessions", json={"agent_id": agent.json()["id"]})
+        assert response.status_code == 201, response.text
+        session = response.headers["location"]
+        for read, propose in [(False, False), (False, True), (True, False), (True, True)]:
+            updated = client.patch(
+                role.headers["location"],
+                json={"overrides": {"system_information": read, "change_plans": propose}},
+                headers=PATCH,
+            )
+            assert updated.status_code == 200, updated.text
+            run_turn(client, session, "Next turn")
+            actual = backend.advertised[-1]
+            assert not any("approve" in name or "apply_change_plan" in name for name in actual)
+            assert ("system_describe" in actual) is read
+            assert ("submit_change_plan" in actual) is propose
+
+        updated = client.patch(
+            agent.headers["location"],
+            json={
+                "settings": {
+                    "overrides": {"tools": {"system_describe": False, "submit_change_plan": False}}
+                }
+            },
+            headers=PATCH,
+        )
+        assert updated.status_code == 200, updated.text
+        run_turn(client, session, "Turn after filtering")
+        assert "system_list" in backend.advertised[-1]
+        assert {"system_describe", "submit_change_plan"}.isdisjoint(backend.advertised[-1])
+        assert client.portal is not None
+        client.portal.call(
+            store.create_agent,
+            Agent(
+                "ceiling",
+                "Bounded operator",
+                role_settings=AgentRoleSettings(RoleId(role.json()["id"])),
+                capability_ceiling=("system_list",),
+            ),
+        )
+        bounded = client.post("/v1/sessions", json={"agent_id": "ceiling"})
+        assert bounded.status_code == 201, bounded.text
+        run_turn(client, bounded.headers["location"], "Turn with a stored ceiling")
+        assert backend.advertised[-1] == {"system_list"}
+
+
+def test_system_self_reports_the_turn_backend_limits_and_filtered_tools(tmp_path: Path) -> None:
+    from test_system_tools import _decode
+
+    selected = InspectionBackend([ToolCall("self", "system_self", {})])
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    app = create_app(
+        settings=_settings(),
+        backends={"stub": FakeBackend(), "selected": selected},
+        store=store,
+        turn_store=store,
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+    with TestClient(app) as client:
+        agent = client.post(
+            "/v1/agents",
+            json={
+                "name": "Operator",
+                "backend_id": "stub",
+                "settings": {
+                    "overrides": {
+                        "system_information": True,
+                        "change_plans": True,
+                        "delegation_max_depth": 1,
+                        "delegation_max_active": 0,
+                        "tools": {"system_list": False},
+                    }
+                },
+            },
+        ).json()
+        session = client.post("/v1/sessions", json={"agent_id": agent["id"]})
+        turn = client.post(
+            f"{session.headers['location']}/turns",
+            json={
+                "text": "Which tools can this turn call?",
+                "overrides": {"backend_id": "selected", "max_steps": 12},
+            },
+        )
+        assert turn.status_code == 202, turn.text
+        terminal = wait_until(
+            client, turn.headers["location"], lambda data: data["status"] != "running"
+        )
+        assert terminal["status"] == "finished", terminal
+        result = next(
+            item for item in selected.requests[1].messages if isinstance(item, ToolMessage)
+        )
+        report = _decode(result.text)
+        assert report["backend_id"] == "selected" and report["model_status"] == "unknown"
+        assert report["max_steps"] == 12
+        assert report["delegation"]["max_depth"] == 1 and report["delegation"]["max_active"] == 0
+        statuses = {item["name"]: item["status"] for item in report["tools"]}
+        assert statuses["system_list"] == "disabled"
+        assert statuses["submit_change_plan"] == "callable"
+        assert {name for name, status in statuses.items() if status == "callable"} == {
+            spec.name for spec in selected.requests[0].tools
+        }
 
 
 async def test_cli_graph_resolves_current_project_skills_and_event_memory_policy(

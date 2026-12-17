@@ -44,6 +44,21 @@ test("role reset restores inheritance without moving the switch", async ({
   await expect(current).toBeChecked({ checked: initialValue });
   await expect(reset).toBeHidden();
   expect((await track.boundingBox())?.x).toBe(initialX);
+
+  const proposal = page.getByRole("switch", {
+    name: "Propose change plans Role value",
+  });
+  const resetProposal = page.getByRole("button", {
+    name: "Reset Propose change plans Role value",
+  });
+  await expect(proposal).not.toBeChecked();
+  await proposal.focus();
+  await page.keyboard.press("Space");
+  await expect(proposal).toBeChecked();
+  await expect(current).toBeChecked({ checked: initialValue });
+  await resetProposal.click();
+  await expect(proposal).not.toBeChecked();
+  await expect(resetProposal).toBeHidden();
 });
 
 test("Agents list and detail render at desktop and narrow widths in both themes", async ({

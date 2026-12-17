@@ -1,7 +1,7 @@
 import pytest
 from aodev_core.authors import builtin_tool_author, tool_author_id
 from aodev_core.domain import Skill, ToolCall
-from aodev_core.errors import ToolNotFound
+from aodev_core.errors import ToolArgumentError, ToolNotFound
 from aodev_core.protocols import ToolRegistry as ToolRegistryProtocol
 from aodev_core.tools import LoadSkillTool, StubTool, ToolRegistry
 
@@ -21,6 +21,27 @@ def test_load_skill_labels_an_attached_skill_by_name() -> None:
     assert (
         tool.call_label(ToolCall(id="call-3", name="load_skill", arguments={"skill_id": 1})) is None
     )
+
+
+async def test_load_skill_accepts_attached_names_and_builtin_refs_only() -> None:
+    skill = Skill("disk-id", "understanding-aodev", "Guide", "instructions")
+    tool = LoadSkillTool((skill,), ("built-in",))
+    for value in ("disk-id", "understanding-aodev", "/!/understanding-aodev"):
+        call = ToolCall(id="call", name="load_skill", arguments={"skill_id": value})
+        assert tool.call_label(call) == skill.name
+        assert (await tool.invoke(call)).content == "instructions"
+    with pytest.raises(ToolArgumentError):
+        await tool.invoke(
+            ToolCall(id="call", name="load_skill", arguments={"skill_id": "/!/other"})
+        )
+
+
+async def test_load_skill_requires_id_for_ambiguous_names() -> None:
+    tool = LoadSkillTool((Skill("a", "same", "", "first"), Skill("b", "same", "", "second")))
+    with pytest.raises(ToolArgumentError):
+        await tool.invoke(ToolCall(id="call", name="load_skill", arguments={"skill_id": "same"}))
+    result = await tool.invoke(ToolCall(id="call", name="load_skill", arguments={"skill_id": "b"}))
+    assert result.content == "second"
 
 
 async def test_stub_tool_reports_its_name_and_arguments() -> None:

@@ -372,3 +372,102 @@ test("review cards stay keyboard-operable and usable at desktop and narrow width
     ),
   ).toBe(false);
 });
+
+test("reviews configuration changes safely and applies only after approval", async ({
+  page,
+  request,
+}) => {
+  const suffix = nonce();
+  const role = await request.post("/v1/roles", {
+    headers: AUTH,
+    data: {
+      name: `Review role ${suffix}`,
+      overrides: { system_information: true },
+    },
+  });
+  expect(role.ok()).toBeTruthy();
+  const roleId = ((await role.json()) as { id: string }).id;
+  const agent = await request.post("/v1/agents", {
+    headers: AUTH,
+    data: {
+      name: `Review agent ${suffix}`,
+      backend_id: "conformance",
+      settings: { role_id: roleId, overrides: { system_information: true } },
+    },
+  });
+  expect(agent.ok()).toBeTruthy();
+  const sessionId = await seedProposerSession(request);
+  await page.goto("/#token=e2e-secret");
+  await page.goto(`/#/sessions/${sessionId}`);
+  const items = [
+    {
+      key: "role",
+      kind: "role",
+      operation: "update",
+      target_id: roleId,
+      fields: {
+        name: `Approved <img src=x> ${suffix}`,
+        overrides: { system_information: false },
+      },
+    },
+  ];
+  await submitProposal(page, items);
+  const pending = card(page, "Awaiting review");
+  await expect(pending).toBeVisible();
+  await expect(
+    pending.getByText("Pinned exception", { exact: false }),
+  ).toBeVisible();
+  await expect(pending.locator("img")).toHaveCount(0);
+  const before = await request.get(`/v1/roles/${roleId}`, { headers: AUTH });
+  expect(((await before.json()) as { name: string }).name).toBe(
+    `Review role ${suffix}`,
+  );
+  expect(
+    ((await before.json()) as { overrides: { system_information: boolean } })
+      .overrides.system_information,
+  ).toBe(true);
+  await pending.getByRole("button", { name: "Decline" }).click();
+  await expect(card(page, "Declined")).toBeVisible();
+  await submitProposal(page, items);
+  const stale = card(page, "Awaiting review");
+  await expect(stale).toBeVisible();
+  const changed = await request.patch(`/v1/roles/${roleId}`, {
+    headers: { ...AUTH, "Content-Type": "application/merge-patch+json" },
+    data: { name: `Intervening ${suffix}` },
+  });
+  expect(changed.ok()).toBeTruthy();
+  await stale.getByRole("button", { name: "Apply" }).click();
+  await expect(
+    card(page, "Applied").getByText("conflict", { exact: true }),
+  ).toBeVisible();
+  const preserved = await request.get(`/v1/roles/${roleId}`, { headers: AUTH });
+  expect(((await preserved.json()) as { name: string }).name).toBe(
+    `Intervening ${suffix}`,
+  );
+  await submitProposal(page, items);
+  const next = card(page, "Awaiting review");
+  await expect(next).toBeVisible();
+  await next.getByRole("button", { name: "Apply" }).click();
+  await expect
+    .poll(async () => {
+      const after = await request.get(`/v1/roles/${roleId}`, { headers: AUTH });
+      return ((await after.json()) as { name: string }).name;
+    })
+    .toBe(`Approved <img src=x> ${suffix}`);
+  const after = await request.get(`/v1/roles/${roleId}`, { headers: AUTH });
+  expect(
+    ((await after.json()) as { overrides: { system_information: boolean } })
+      .overrides.system_information,
+  ).toBe(false);
+  const pinned = await request.get(
+    `/v1/agents/${((await agent.json()) as { id: string }).id}`,
+    { headers: AUTH },
+  );
+  expect(
+    (
+      (await pinned.json()) as {
+        settings: { effective: { system_information: boolean } };
+      }
+    ).settings.effective.system_information,
+  ).toBe(true);
+});

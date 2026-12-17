@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "expand-agent-system-management",
+  "from": "1.8.2",
+  "to": "1.9.0",
+  "level": "minor",
+  "rationale": "Add independently inherited system inspection and proposal permissions, scoped diagnostics, and reviewed configuration edits.",
+  "archived_at": "2026-12-17T09:54:55.258509Z"
+}

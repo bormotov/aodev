@@ -110,6 +110,7 @@ from aodev_core.user_input import (
 LOAD_SKILL_AUTHOR = builtin_tool_author(LoadSkillTool.spec.name)
 ASK_USER_AUTHOR = builtin_tool_author(ASK_USER_TOOL_NAME)
 SYSTEM_INFORMATION_TOOL_NAMES = (
+    "system_self",
     "system_describe",
     "system_list",
     "system_get",
@@ -284,6 +285,7 @@ class AgentLoop:
         resume_steps: int | None = None,
         resume_calls: tuple[ToolCall, ...] = (),
         assignment_can_wait: Callable[[], Awaitable[bool]] | None = None,
+        capture_tools: Callable[[tuple[ToolSpec, ...]], None] | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Run one turn and emit its events, ending with exactly one terminal event.
 
@@ -457,7 +459,7 @@ class AgentLoop:
         if ask_user_tool is not None:
             tool_specs += (ask_user_tool.spec,)
         skill_loader = (
-            LoadSkillTool(skills)
+            LoadSkillTool(skills, agent.skill_origins)
             if skills and (allowed is None or allowed(LoadSkillTool.spec.name))
             else None
         )
@@ -493,6 +495,8 @@ class AgentLoop:
             system_prompt = f"{system_prompt}\n\n{catalog}" if system_prompt else catalog
         if allowed is not None:
             tool_specs = tuple(spec for spec in tool_specs if allowed(spec.name))
+        if capture_tools is not None:
+            capture_tools(tool_specs)
         author = agent_author(agent.id)
         native = self._backend.capabilities.tool_mode is ToolMode.native
         steps = 0

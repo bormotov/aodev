@@ -13,6 +13,17 @@ import { BackendsLayout, CatalogListItem } from "../system/BackendsLayout";
 type Role = components["schemas"]["Role"];
 type RoleReference = components["schemas"]["RoleAgentReference"];
 
+function availableBooleanSettings(
+  defaults: components["schemas"]["AgentSettingValues"] | undefined,
+) {
+  return (
+    ["system_information", "change_plans", "memory_save_on_events"] as const
+  ).filter(
+    (key) =>
+      key !== "change_plans" || typeof defaults?.change_plans === "boolean",
+  );
+}
+
 function settingLabel(group: "skills" | "integrations" | "tools", key: string) {
   if (group !== "skills") return key;
   const encodedName = key.split("/").filter(Boolean).at(-1) ?? key;
@@ -27,7 +38,7 @@ function settingLabel(group: "skills" | "integrations" | "tools", key: string) {
     .replace(/^\p{L}/u, (letter) => letter.toLocaleUpperCase());
 }
 
-function SettingSwitch({
+export function SettingSwitch({
   label,
   value,
   overridden,
@@ -165,7 +176,12 @@ export function AgentLayeredSettings({
             </div>
             {keys.map((key) => (
               <div className="layered-setting" key={key}>
-                <span>{settingLabel(group, key)}</span>
+                <span>
+                  {settingLabel(group, key)}
+                  {group === "skills" && (
+                    <small className="session-meta">{key}</small>
+                  )}
+                </span>
                 <Switch
                   label={`${settingLabel(group, key)} ${ui.systemDefaults}`}
                   checked={Boolean(defaults[key])}
@@ -207,7 +223,7 @@ export function AgentLayeredSettings({
         <span>{settings.role_name ?? ui.noRole}</span>
         <span>{ui.agentValue}</span>
       </div>
-      {(["system_information", "memory_save_on_events"] as const).map((key) => {
+      {availableBooleanSettings(settings.defaults.values).map((key) => {
         const defaults = settings.defaults.values[key] ?? false;
         const roleValue = settings.role_values?.[key] ?? defaults;
         const current = settings.effective[key] ?? roleValue;
@@ -269,6 +285,9 @@ export function AgentLayeredSettings({
               ]),
             ),
             system_information: null,
+            ...(Object.hasOwn(settings.overrides, "change_plans")
+              ? { change_plans: null }
+              : {}),
             memory_save_on_events: null,
             access_scope: null,
             delegation_max_active: null,
@@ -485,6 +504,7 @@ export function Roles({
     }
     for (const key of [
       "system_information",
+      "change_plans",
       "memory_save_on_events",
       "delegation_max_active",
       "delegation_max_depth",
@@ -834,7 +854,12 @@ export function Roles({
                     </div>
                     {keys.map((key) => (
                       <div className="role-layer-row" key={key}>
-                        <span>{settingLabel(group, key)}</span>
+                        <span>
+                          {settingLabel(group, key)}
+                          {group === "skills" && (
+                            <small className="session-meta">{key}</small>
+                          )}
+                        </span>
                         <Switch
                           label={`${settingLabel(group, key)} ${ui.systemDefaults}`}
                           checked={Boolean(defaults[key])}
@@ -861,7 +886,7 @@ export function Roles({
                 <span>{ui.systemDefaults}</span>
                 <span>{ui.roleValue}</span>
               </div>
-              {(["system_information", "memory_save_on_events"] as const).map(
+              {availableBooleanSettings(selected.defaults?.values).map(
                 (key) => (
                   <div className="role-layer-row" key={key}>
                     <span>{ui.roleSettingScalar(key)}</span>

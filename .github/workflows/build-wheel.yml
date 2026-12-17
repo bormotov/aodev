@@ -22,6 +22,8 @@ jobs:
           install: false
       - name: Install release build dependencies
         run: uv sync --frozen
+      - name: Verify API and system catalog coverage
+        run: uv run aodev-devtools api lint
       - name: Build wheel
         run: uv run aodev-devtools release-wheel --output dist
       - uses: actions/upload-artifact@v6

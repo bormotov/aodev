@@ -17,6 +17,7 @@ from aodev_core.authors import (
 from aodev_core.domain import Author, Skill, ToolCall, ToolResult, ToolSpec
 from aodev_core.errors import ToolArgumentError, ToolExecutionError, ToolNotFound
 from aodev_core.protocols import Tool
+from aodev_core.skill_refs import built_in_skill_path
 
 
 class StubTool:
@@ -40,7 +41,7 @@ class LoadSkillTool:
 
     spec = ToolSpec(
         name="load_skill",
-        description="Load the Markdown instructions for a skill attached to this session.",
+        description="Load an available Skill by its listed skill_id or unique name.",
         parameters={
             "type": "object",
             "properties": {"skill_id": {"type": "string"}},
@@ -49,18 +50,30 @@ class LoadSkillTool:
         },
     )
 
-    def __init__(self, skills: tuple[Skill, ...]) -> None:
+    def __init__(self, skills: tuple[Skill, ...], origins: tuple[str, ...] = ()) -> None:
         self._skills = {skill.id: skill for skill in skills}
+        self._aliases: dict[str, Skill | None] = {}
+        for index, skill in enumerate(skills):
+            aliases = [skill.name]
+            if index < len(origins) and origins[index] == "built-in":
+                aliases.append(built_in_skill_path(skill.name))
+            for alias in aliases:
+                self._aliases[alias] = None if alias in self._aliases else skill
+
+    def _resolve(self, value: object) -> Skill | None:
+        if not isinstance(value, str):
+            return None
+        return self._skills.get(value) or self._aliases.get(value)
 
     def call_label(self, call: ToolCall) -> str | None:
         """Name the requested Skill for display, or ``None`` when unattached."""
         skill_id = call.arguments.get("skill_id")
-        skill = self._skills.get(skill_id) if isinstance(skill_id, str) else None
+        skill = self._resolve(skill_id)
         return skill.name if skill is not None else None
 
     async def invoke(self, call: ToolCall) -> ToolResult:
         skill_id = call.arguments.get("skill_id")
-        skill = self._skills.get(skill_id) if isinstance(skill_id, str) else None
+        skill = self._resolve(skill_id)
         if skill is None:
             raise ToolArgumentError("requested skill is not attached to this session")
         return ToolResult(tool_call_id=call.id, content=skill.body)

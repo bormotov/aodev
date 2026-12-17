@@ -17,24 +17,33 @@
 
 ## System information tools
 
-- Agent system information: regular Python servers that wire the suite advertise
-  `agent-system-information`. Agent create/read/patch carry the optional strict boolean
-  `system_information_enabled`; omission on create and older records mean false, patch omission
-  preserves it, and null or non-boolean values are rejected atomically. When an enabled Agent runs
-  a tool-capable regular turn, the turn is offered the read-only `system_describe`, `system_list`,
-  `system_get`, `system_list_models`, `system_get_config`, and `system_memory_stats` tools.
+- Regular Python servers with system inspection advertise `agent-system-information`.
+  With `agent-roles`, use `settings.overrides.system_information` and
+  `settings.overrides.change_plans` to control inspection and proposal submission independently.
+  An explicit boolean pins the setting. A null leaf in a merge patch removes that pin.
+  The release default for proposal permission is false. Layered reads include the applicable
+  defaults, role and effective values. Legacy Agent requests continue to accept the optional
+  strict boolean `system_information_enabled`.
+  Eligible regular turns can use the read-only `system_describe`, `system_list`, `system_get`,
+  `system_list_models`, `system_get_config`, `system_memory_stats`, and `system_self` tools.
   CLI, conformance, and non-tool-calling turns never receive them. Inspection reads global state
   plus at most the session's eligible workspace and active project: Agents, workspaces, projects,
   Skills (origin, effective visibility, availability), integrations, capabilities, backends, live
   model catalogs on explicit request, effective startup configuration with edit locations, and
   aggregate contextual memory counts. Project sessions derive workspace ownership from the stored
   project; missing projects or unavailable workspaces fall back to global-only. Unsafe credential
-  fields, unknown options, foreign roots, pending configuration, provider diagnostics, secrets and
+  fields, unknown options, foreign roots, provider diagnostics, secrets and
   signed URL parameters never enter results. Outputs are allowlisted, escaped prompt-data blocks
   bounded to 8 KiB, with authenticated cursors bound to scope, Agent, tool, query and text version.
   Historical system information results are replaced by a fixed placeholder when replaying turns.
-  The installed description projection is generated from `api/schemas` and managed option
-  definitions with `aodev-devtools api gen-system-info`; `just api-lint` rejects a stale file.
+  Use `system_get_config` for sanitized running values and separate staged values.
+  Use `system_get` on a role to see its explicit choices and scoped assignments,
+  or on an agent to see which layer supplies each effective value. Use `system_self` for the
+  actual backend, limits and filtered tool list for the current turn.
+  Eligible agents can submit proposals with `submit_change_plan`. The bound human reviews
+  and decides on the stored plan. See the [change plan workflow](workspace-tools.md).
+  `aodev-devtools api gen-system-info` generates the installed description.
+  `just api-lint` checks it against the HTTP contract, managed option definitions and catalog policies.
 
 ## Managed Skills
 

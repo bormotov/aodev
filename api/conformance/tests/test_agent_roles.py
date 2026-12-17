@@ -56,6 +56,57 @@ def page_all(client: httpx.Client, path: str, schema: str, **filters: str) -> li
         params["cursor"] = cursor
 
 
+def test_proposal_permission_inherits_independently(
+    roles_api: httpx.Client, backend_id: str
+) -> None:
+    client = roles_api
+    defaults = assert_json(client.get("/agent-defaults"), 200, "agent_defaults")["values"]
+    if "change_plans" not in defaults:
+        pytest.skip("implementation does not expose proposal permission in role settings")
+    assert defaults["change_plans"] is False
+
+    role = create_role(client, overrides={"change_plans": True, "system_information": False})
+    role_path = f"/roles/{role['id']}"
+    agent = create_agent(client, backend_id, settings={"role_id": role["id"]})
+    path = f"/agents/{agent['id']}"
+    assert agent["settings"]["effective"]["change_plans"] is True
+    assert agent["settings"]["effective"]["system_information"] is False
+
+    for invalid in ("false", 0, {"allowed": True}):
+        assert_problem(
+            patch(client, role_path, overrides={"change_plans": invalid}), 400, "validation_error"
+        )
+        assert_problem(
+            patch(client, path, settings={"overrides": {"change_plans": invalid}}),
+            400,
+            "validation_error",
+        )
+    assert_problem(
+        patch(client, path, settings={"overrides": {"change_plans_enabled": True}}),
+        400,
+        "validation_error",
+    )
+
+    pinned = assert_json(
+        patch(client, path, settings={"overrides": {"change_plans": False}}), 200, "agent"
+    )["settings"]
+    assert pinned["overrides"] == {"change_plans": False}
+    assert pinned["effective"]["change_plans"] is False
+    reset = assert_json(
+        patch(client, path, settings={"overrides": {"change_plans": None}}), 200, "agent"
+    )["settings"]
+    assert "change_plans" not in reset["overrides"]
+    assert reset["effective"]["change_plans"] is True
+
+    reset_role = assert_json(
+        patch(client, role_path, overrides={"change_plans": None}), 200, "role"
+    )
+    assert "change_plans" not in reset_role["overrides"]
+    effective = assert_json(client.get(path), 200, "agent")["settings"]["effective"]
+    assert effective["change_plans"] is False
+    assert effective["system_information"] is False
+
+
 def test_delete_skill_preserves_explicit_role_and_agent_selections(
     roles_api: httpx.Client, backend_id: str
 ) -> None:

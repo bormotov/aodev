@@ -42,6 +42,7 @@ class Capability(Enum):
     openrouter_backend = "openrouter-backend"
     change_plans = "change-plans"
     change_plan_review = "change-plan-review"
+    change_plan_edits = "change-plan-edits"
     tool_call_labels = "tool-call-labels"
     session_commands = "session-commands"
     session_branching = "session-branching"

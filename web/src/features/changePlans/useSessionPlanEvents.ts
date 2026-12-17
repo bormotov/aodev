@@ -11,10 +11,9 @@ import {
   supportsChangePlanReview,
 } from "./queries";
 
-type PlanEvent = Extract<
-  components["schemas"]["SessionEvent"],
-  { plan_id: string }
->;
+type PlanEvent = components["schemas"]["ChangePlanSessionEvent"];
+type ConfigurationEvent =
+  components["schemas"]["ConfigurationPlanSessionEvent"];
 
 const transitionStatus = {
   "change_plan.submitted": "pending_review",
@@ -22,13 +21,25 @@ const transitionStatus = {
   "change_plan.declined": "declined",
 } satisfies Record<PlanEvent["type"], PlanEvent["status"]>;
 
+const configurationStatus = {
+  "configuration_plan.submitted": "pending_review",
+  "configuration_plan.applied": "applied",
+  "configuration_plan.declined": "declined",
+} satisfies Record<ConfigurationEvent["type"], ConfigurationEvent["status"]>;
+
 function planFromEvent(frame: SSEFrame, sessionId: string) {
-  if (!Object.hasOwn(transitionStatus, frame.event)) return undefined;
+  const statuses: Record<string, string> = {
+    ...transitionStatus,
+    ...configurationStatus,
+  };
+  if (!Object.hasOwn(statuses, frame.event)) return undefined;
   try {
-    const event: Partial<PlanEvent> | null = JSON.parse(frame.data);
+    const event: Partial<PlanEvent | ConfigurationEvent> | null = JSON.parse(
+      frame.data,
+    );
     if (
       event?.type === frame.event &&
-      event.status === transitionStatus[event.type] &&
+      event.status === statuses[event.type] &&
       event.session_id === sessionId &&
       typeof event.plan_id === "string" &&
       event.plan_id

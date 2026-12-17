@@ -40,7 +40,22 @@ class AgentSettingValues(BaseModel):
             "lability and feature gates."
         ),
     )
-    system_information: bool | None = None
+    system_information: bool | None = Field(
+        None,
+        description=("Allow the session-scoped inspection suite subject to runtime eligibility."),
+    )
+    change_plans: bool | None = Field(
+        None,
+        description=(
+            "Allow submitting proposals for h"
+            "uman review, independently of in"
+            "spection. The release default is"
+            " false. Runtime eligibility and "
+            "stored ceilings still apply. Ser"
+            "vers supporting this setting inc"
+            "lude it in agent defaults."
+        ),
+    )
     memory_save_on_events: bool | None = None
     delegation_executors: (
         dict[constr(pattern=r"^[A-Za-z0-9_-]{1,128}$"), DelegationExecutors | Literal[False]] | None

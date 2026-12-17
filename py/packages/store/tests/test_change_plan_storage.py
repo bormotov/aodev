@@ -33,7 +33,7 @@ async def test_change_plan_migration_and_agent_metadata(tmp_path, monkeypatch):
         session = await store.create_for_agent(agent.id)
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 31
+    assert await store.schema_version() == 33
     assert await store.get_agent(agent.id) == agent
     await store.update_agent(replace(agent, change_plans_enabled=True))
     await store.create_agent(Agent("limited", "Limited", capability_ceiling=()))
@@ -451,3 +451,44 @@ async def test_retained_event_replay_uses_scope_and_keeps_live_position(tmp_path
             )
             is None
         )
+
+
+async def test_configuration_outcome_migration_preserves_history_and_backup(tmp_path, monkeypatch):
+    path = tmp_path / "sessions.db"
+    plan = PendingChangePlan(
+        "plan",
+        "session",
+        "turn",
+        "agent",
+        "human",
+        '{"items":[{"key":"one"},{"key":"two"}]}',
+        "2026-01-01T00:00:00Z",
+        review_json="[]",
+        revisions_json="{}",
+    )
+    with monkeypatch.context() as old:
+        old.setattr(sqlite_store, "SCHEMA_VERSION", 32)
+        old.setattr(
+            sqlite_store, "MIGRATIONS", tuple(m for m in sqlite_store.MIGRATIONS if m[0] <= 32)
+        )
+        store = SqliteSessionStore(path)
+        assert await store.create_change_plan(plan)
+        assert await store.record_change_plan_approval(
+            ChangePlanApproval("plan", "human", "2026-01-01T00:01:00Z"), configuration=True
+        )
+        assert await store.append_change_plan_item(
+            PlanJournalEntry("plan", "one", 0, PlanItemState.CREATED, '{"resource_id":"one"}')
+        )
+    upgraded = SqliteSessionStore(path)
+    assert await upgraded.schema_version() == 33
+    assert await upgraded.append_change_plan_item(
+        PlanJournalEntry("plan", "two", 0, PlanItemState.UPDATED, '{"resource_id":"two"}')
+    )
+    assert await upgraded.finalize_change_plan("plan", "human")
+    reopened = SqliteSessionStore(path)
+    detail = await reopened.get_change_plan("plan", "human", configuration=True)
+    assert [entry.state for entry in detail.items] == [PlanItemState.CREATED, PlanItemState.UPDATED]
+    with sqlite3.connect(tmp_path / "sessions.db.bak-32") as backup:
+        assert backup.execute("PRAGMA user_version").fetchone() == (32,)
+        assert backup.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert backup.execute("SELECT state FROM change_plan_items").fetchall() == [("created",)]

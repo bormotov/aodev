@@ -49,11 +49,11 @@ class ChangePlanPageCursor:
     def __init__(self) -> None:
         self._key = secrets.token_bytes(32)
 
-    def encode(self, position: str, binding: tuple[str, str | None, str]) -> str:
+    def encode(self, position: str, binding: tuple[str | None, ...]) -> str:
         data = json.dumps((position, binding), separators=(",", ":")).encode()
         return f"{position}-{hmac.digest(self._key, data, 'sha256')[:16].hex()}"
 
-    def decode(self, cursor: str, binding: tuple[str, str | None, str]) -> str:
+    def decode(self, cursor: str, binding: tuple[str | None, ...]) -> str:
         match = _CURSOR.fullmatch(cursor)
         if match is None or not hmac.compare_digest(cursor, self.encode(match[1], binding)):
             raise ValueError("invalid change plan cursor")
@@ -77,6 +77,46 @@ def plan_metadata(plan: ChangePlanMetadata) -> dict:
         "validation_state": "validated",
         "status": plan.status.value,
     }
+
+
+def configuration_plan_detail(detail: ChangePlanDetail) -> dict:
+    stored = detail.plan
+    if stored.review_json is None:
+        raise StorageError("configuration plan review is missing")
+    result = plan_metadata(
+        ChangePlanMetadata(
+            stored.id,
+            stored.session_id,
+            stored.turn_id,
+            stored.proposer_id,
+            stored.created_at,
+            detail.status,
+        )
+    )
+    result["review"] = json.loads(stored.review_json)
+    if detail.approval is not None:
+        result["approver_id"] = detail.approval.reviewer_id
+        result["approved_at"] = _timestamp(detail.approval.approved_at)
+    if detail.items:
+        operations = {entry["key"]: entry["operation"] for entry in result["review"]}
+        outcomes = []
+        for entry in detail.items:
+            operation = operations[entry.item_key]
+            fields = json.loads(entry.details_json)
+            outcome = {
+                "key": entry.item_key,
+                "kind": operation["kind"],
+                "state": entry.state.value,
+            }
+            if isinstance(fields.get("resource_id"), str) and _ID.fullmatch(fields["resource_id"]):
+                outcome["resource_id"] = fields["resource_id"]
+            if entry.state is PlanItemState.SKIPPED_DEPENDENCY:
+                outcome["dependency_keys"] = fields.get("missing", [])
+            elif isinstance(fields.get("reason"), str):
+                outcome["reason"] = fields["reason"]
+            outcomes.append(outcome)
+        result["items"] = outcomes
+    return result
 
 
 def plan_detail(detail: ChangePlanDetail, plan: ChangePlan | None = None) -> dict:

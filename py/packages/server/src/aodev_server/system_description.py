@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from aodev_server.api.models.system_config import SystemConfig
+from aodev_server.config_redaction import mask_option
 from aodev_server.system_info import InspectionScope
 
 
@@ -33,6 +34,8 @@ class SettingDescription:
     type: str
     ui: dict[str, Any]
     backend_kind: str | None = None
+    default: Any = None
+    policy: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +47,8 @@ class SettingRow:
     location: dict[str, Any]
     editable: bool
     restart_required: bool
+    pending: bool = False
+    pending_value: Any = None
 
 
 def _load() -> dict[str, Any]:
@@ -56,6 +61,7 @@ def _load() -> dict[str, Any]:
 
 
 _DATA = _load()
+AREAS: dict[str, dict[str, Any]] = _DATA.get("areas", {})
 
 ENTITIES: dict[str, EntityDescription] = {
     name: EntityDescription(
@@ -70,7 +76,13 @@ ENTITIES: dict[str, EntityDescription] = {
 }
 
 SETTINGS: tuple[SettingDescription, ...] = tuple(
-    SettingDescription(path=tuple(item["path"]), type=item["type"], ui=dict(item["ui"]))
+    SettingDescription(
+        path=tuple(item["path"]),
+        type=item["type"],
+        ui=dict(item["ui"]),
+        default=item.get("default"),
+        policy=item.get("policy"),
+    )
     for item in _DATA["settings"]
 )
 BACKEND_SETTINGS: tuple[SettingDescription, ...] = tuple(
@@ -79,6 +91,7 @@ BACKEND_SETTINGS: tuple[SettingDescription, ...] = tuple(
         type=item["type"],
         ui=dict(item["ui"]),
         backend_kind=item["kind"],
+        policy=item.get("policy"),
     )
     for item in _DATA["backend_settings"]
 )
@@ -110,10 +123,15 @@ def configuration_rows(
         else:
             path = ("backends", option.backend_id, *option.key)
             description = backend_index.get(("backends", *option.key))
-        value = _scoped_value(path, option.value, scope)
+        if description is None:
+            continue
+        if description.policy and description.policy["inspection"].startswith("Excluded"):
+            continue
+        value = _scoped_value(path, mask_option(path, option.value), scope)
+        pending = "pending_value" in option.model_fields_set
         source = "config" if option.source.startswith("config:") else option.source
-        location = dict(description.ui) if description is not None else {}
-        is_editable = bool(description and description.ui.get("editable"))
+        location = dict(description.ui)
+        is_editable = bool(description.ui.get("editable"))
         if editable is False:
             is_editable = False
             if path[0] == "backends" and len(path) == 3:
@@ -125,10 +143,16 @@ def configuration_rows(
                 path=path,
                 value=value,
                 source=source,
-                type=description.type if description is not None else "value",
+                type=description.type,
                 location=location,
                 editable=is_editable,
-                restart_required=bool(description and description.ui.get("restart_required")),
+                restart_required=bool(description.ui.get("restart_required")),
+                pending=pending,
+                pending_value=(
+                    _scoped_value(path, mask_option(path, option.pending_value), scope)
+                    if pending
+                    else None
+                ),
             )
         )
     return tuple(sorted(rows, key=lambda row: ".".join(row.path)))

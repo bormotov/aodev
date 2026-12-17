@@ -62,6 +62,8 @@ export const text = {
   changePlanDecisionError:
     "Could not confirm the decision. The plan state has been checked.",
   changePlanCreated: "Created",
+  changePlanRestart: "Requires a server restart to take effect.",
+  changePlanPinned: "Pinned exception",
   changePlanConflict: "Skipped: conflict",
   changePlanSkippedDependency: "Skipped: dependency",
   changePlanFailed: "Failed",
@@ -149,9 +151,12 @@ export const text = {
     "Could not load server defaults. Retry before creating this agent.",
   roleSettingGroup: (group: "skills" | "integrations" | "tools") =>
     ({ skills: "Skills", integrations: "Integrations", tools: "Tools" })[group],
-  roleSettingScalar: (key: "system_information" | "memory_save_on_events") =>
+  roleSettingScalar: (
+    key: "system_information" | "change_plans" | "memory_save_on_events",
+  ) =>
     ({
       system_information: "System information",
+      change_plans: "Propose change plans",
       memory_save_on_events: "Save memory events",
     })[key],
   roleSettingNumber: (key: "delegation_max_active" | "delegation_max_depth") =>

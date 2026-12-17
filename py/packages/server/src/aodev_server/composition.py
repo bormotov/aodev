@@ -35,6 +35,7 @@ from aodev_core.protocols import (
 )
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+from aodev_core.skill_refs import built_in_skill_path
 from aodev_core.tools import ToolRegistry as CoreToolRegistry
 
 from aodev_server.config import LoadedBackends
@@ -260,6 +261,11 @@ async def resolve_turn_capabilities(
             for name, tool_name in BOARD_GUIDES.items()
         )
     for name, eligible in automatic_guides:
+        if (
+            agent.captured_role_values is not None
+            and agent.captured_role_values.skills.get(built_in_skill_path(name)) is False
+        ):
+            continue
         if not eligible or any(skill.name.strip() == name for skill in agent.skills):
             continue
         guide = next((item for item in built_in_skills if item.skill.name == name), None)

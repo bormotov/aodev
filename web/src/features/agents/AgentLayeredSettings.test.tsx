@@ -136,6 +136,53 @@ it("keeps the Role column explicit when the agent has no role", () => {
   expect(screen.getAllByText("No role").length).toBeGreaterThan(0);
 });
 
+it("shows enabled and excluded built-in Skills without a role and resets an exclusion", async () => {
+  const skills = { "/!/understanding-aodev": true, "/!/other-guide": true };
+  const configured = {
+    ...agent,
+    settings: {
+      ...baseSettings,
+      role_id: null,
+      role_name: null,
+      defaults: { ...baseSettings.defaults, values: { skills } },
+      role_values: null,
+      overrides: { skills: { "/!/understanding-aodev": false } },
+      effective: { skills: { ...skills, "/!/understanding-aodev": false } },
+    },
+  };
+  mocks.patch.mockResolvedValue({ data: configured });
+  render(
+    <AgentLayeredSettings
+      agent={configured}
+      api={{ PATCH: mocks.patch } as never}
+      onSaved={() => {}}
+    />,
+  );
+  expect(screen.getByText("/!/understanding-aodev")).toBeTruthy();
+  expect(screen.getByText("/!/other-guide")).toBeTruthy();
+  const excluded = screen.getByRole("switch", {
+    name: "Understanding aodev Agent value",
+  }) as HTMLInputElement;
+  expect(excluded.checked).toBe(false);
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "Reset Understanding aodev Agent value",
+    }),
+  );
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/agents/{agent_id}",
+      expect.objectContaining({
+        body: {
+          settings: {
+            overrides: { skills: { "/!/understanding-aodev": null } },
+          },
+        },
+      }),
+    ),
+  );
+});
+
 it("applies group operations to every current tool setting", async () => {
   const tools = { memory_search: true, memory_read: true };
   const configured = {

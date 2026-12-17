@@ -166,7 +166,7 @@ async def test_v27_migrates_v26_sessions_projects_boards_and_panels(
         await store.aclose()
 
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == 31
+    assert await upgraded.schema_version() == 33
     restored = await upgraded.get(session.id)
     assert restored.project_id == project.id
     assert restored.panel == SessionPanel(True, "board")

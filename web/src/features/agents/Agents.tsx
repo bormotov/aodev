@@ -33,7 +33,7 @@ import {
 } from "../skills/useSkills";
 import { BackendsLayout } from "../system/BackendsLayout";
 import { fetchAffectedChats } from "./affectedChats";
-import { AgentLayeredSettings } from "./Roles";
+import { AgentLayeredSettings, SettingSwitch } from "./Roles";
 
 type Agent = components["schemas"]["Agent"];
 type DelegationSettings = components["schemas"]["DelegationSettings"];
@@ -724,6 +724,13 @@ function AgentForm({
       ? (agent.system_information_enabled ?? false)
       : systemInformationSupported,
   );
+  const [proposalPin, setProposalPin] = useState<boolean>();
+  const proposalSettingSupported =
+    typeof releaseDefaults.data?.values.change_plans === "boolean";
+  const inheritedProposal =
+    selectedRole?.effective?.change_plans ??
+    releaseDefaults.data?.values.change_plans ??
+    false;
   const integrationCatalogue = useQuery({
     queryKey: ["integrations", connection.baseUrl],
     enabled: integrationsSupported,
@@ -1326,6 +1333,9 @@ function AgentForm({
           ...(systemInformation !== (parent?.system_information ?? false)
             ? { system_information: systemInformation }
             : {}),
+          ...(proposalSettingSupported && proposalPin !== undefined
+            ? { change_plans: proposalPin }
+            : {}),
           ...(delegation.max_active !== (parent?.delegation_max_active ?? 3)
             ? { delegation_max_active: delegation.max_active }
             : {}),
@@ -1908,6 +1918,18 @@ function AgentForm({
               className="skill-option"
             />
           </fieldset>
+        )}
+        {creating && proposalSettingSupported && (
+          <div className="layered-setting layered-scalar">
+            <span>{ui.roleSettingScalar("change_plans")}</span>
+            <SettingSwitch
+              label={ui.roleSettingScalar("change_plans")}
+              value={proposalPin ?? inheritedProposal}
+              overridden={proposalPin !== undefined}
+              onChange={setProposalPin}
+              onReset={() => setProposalPin(undefined)}
+            />
+          </div>
         )}
         {catalogSupported && (
           <div className="agent-model-catalog" aria-live="polite">

@@ -9,6 +9,7 @@ import os
 import sqlite3
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +36,7 @@ from aodev_core.change_plans import (
     ChangePlanEvent,
     ChangePlanMetadata,
     ChangePlanStatus,
+    ConfigurationSnapshot,
     DirectoryIdentity,
     PendingChangePlan,
     PlanItemState,
@@ -175,7 +177,9 @@ BRANCH_SCHEMA_VERSION = 28
 DELEGATION_SCHEMA_VERSION = 29
 BACKEND_ERROR_HISTORY_SCHEMA_VERSION = 30
 AGENT_ROLE_SCHEMA_VERSION = 31
-SCHEMA_VERSION = AGENT_ROLE_SCHEMA_VERSION
+PROPOSAL_PERMISSION_SCHEMA_VERSION = 32
+CONFIGURATION_OUTCOMES_SCHEMA_VERSION = 33
+SCHEMA_VERSION = CONFIGURATION_OUTCOMES_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT id, column_id, title, description, taker_kind, taker_id
@@ -841,6 +845,47 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         CREATE INDEX agents_role_references ON agents(role_id, id) WHERE role_id IS NOT NULL;
         """,
     ),
+    (
+        PROPOSAL_PERMISSION_SCHEMA_VERSION,
+        """
+        UPDATE agents
+        SET role_settings = json_set(
+            role_settings, '$.overrides.change_plans',
+            json(CASE json_type(config, '$.change_plans_enabled')
+                WHEN 'true' THEN 'true' ELSE 'false' END)
+        )
+        WHERE role_settings IS NOT NULL
+          AND json_type(role_settings, '$.overrides.change_plans') IS NULL
+          AND json_type(config, '$.change_plans_enabled') IN ('true', 'false');
+        ALTER TABLE change_plans ADD COLUMN review_json TEXT
+            CHECK (review_json IS NULL OR json_valid(review_json));
+        ALTER TABLE change_plans ADD COLUMN revisions_json TEXT
+            CHECK ((review_json IS NULL AND revisions_json IS NULL)
+                   OR (review_json IS NOT NULL AND revisions_json IS NOT NULL
+                       AND json_valid(revisions_json)));
+        """,
+    ),
+    (
+        CONFIGURATION_OUTCOMES_SCHEMA_VERSION,
+        """
+        ALTER TABLE change_plan_items RENAME TO old_change_plan_items;
+        CREATE TABLE change_plan_items (
+            plan_id TEXT NOT NULL REFERENCES change_plan_approvals(plan_id),
+            item_key TEXT NOT NULL,
+            sequence INTEGER NOT NULL CHECK (sequence >= 0),
+            state TEXT NOT NULL CHECK (
+                state IN ('in_progress', 'created', 'updated', 'conflict',
+                          'failed', 'skipped_dependency')
+            ),
+            details_json TEXT NOT NULL CHECK (json_valid(details_json)),
+            PRIMARY KEY (plan_id, item_key, sequence)
+        );
+        INSERT INTO change_plan_items SELECT * FROM old_change_plan_items;
+        DROP TABLE old_change_plan_items;
+        CREATE UNIQUE INDEX change_plan_items_terminal ON change_plan_items(plan_id, item_key)
+            WHERE state <> 'in_progress';
+        """,
+    ),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -1205,6 +1250,8 @@ def _stored_change_plan(row: aiosqlite.Row) -> PendingChangePlan:
         reviewer_id=row["reviewer_id"],
         payload_json=row["payload_json"],
         created_at=row["created_at"],
+        review_json=row["review_json"],
+        revisions_json=row["revisions_json"],
     )
 
 
@@ -1235,6 +1282,35 @@ class SqliteSessionStore:
         self._clock = clock or SystemClock()
         self._ids = ids or Uuid4IdGenerator()
         self._setup_lock = asyncio.Lock()
+        self._configuration_connection: ContextVar[
+            tuple[asyncio.Task, aiosqlite.Connection] | None
+        ] = ContextVar("configuration_connection", default=None)
+
+    def _active_configuration_connection(self) -> aiosqlite.Connection | None:
+        active = self._configuration_connection.get()
+        return active[1] if active is not None and active[0] is asyncio.current_task() else None
+
+    @asynccontextmanager
+    async def configuration_transaction(self) -> AsyncIterator[None]:
+        """Serialize reviewed database changes and their journal in one transaction."""
+        if (active := self._active_configuration_connection()) is not None:
+            await active.execute("SAVEPOINT configuration_item")
+            try:
+                yield
+            except BaseException:
+                await active.execute("ROLLBACK TO configuration_item")
+                raise
+            finally:
+                await active.execute("RELEASE configuration_item")
+            return
+        async with self._agent_transaction() as conn:
+            task = asyncio.current_task()
+            assert task is not None
+            token = self._configuration_connection.set((task, conn))
+            try:
+                yield
+            finally:
+                self._configuration_connection.reset(token)
 
     @property
     def db_path(self) -> Path:
@@ -1243,6 +1319,10 @@ class SqliteSessionStore:
 
     @asynccontextmanager
     async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
+        active = self._active_configuration_connection()
+        if active is not None:
+            yield active
+            return
         try:
             self._ensure_permissions()
             conn = await aiosqlite.connect(str(self._path), timeout=5.0)
@@ -1260,6 +1340,10 @@ class SqliteSessionStore:
 
     @asynccontextmanager
     async def _agent_transaction(self) -> AsyncIterator[aiosqlite.Connection]:
+        active = self._active_configuration_connection()
+        if active is not None:
+            yield active
+            return
         async with self._connect() as conn:
             await conn.execute("BEGIN IMMEDIATE")
             try:
@@ -2301,43 +2385,109 @@ class SqliteSessionStore:
 
     async def list_registered_workspaces(self) -> tuple[RegisteredWorkspace, ...]:
         async with self._connect() as conn:
-            result = await conn.execute("SELECT * FROM registered_workspaces ORDER BY id")
-            return tuple(
-                RegisteredWorkspace(
-                    id=row["id"],
-                    name=row["name"],
-                    directory=row["directory"],
-                    parent_path=row["parent_path"],
-                    parent_identity=DirectoryIdentity(
-                        int(row["parent_device"]), int(row["parent_inode"])
-                    ),
-                    directory_identity=DirectoryIdentity(
-                        int(row["directory_device"]), int(row["directory_inode"])
-                    ),
+            return await self._registered_workspaces(conn)
+
+    async def rename_registered_workspace(self, workspace_id: str, name: str) -> None:
+        async with self._agent_transaction() as conn:
+            cursor = await conn.execute(
+                "UPDATE registered_workspaces SET name = ? WHERE id = ?",
+                (name.strip(), workspace_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("workspace unavailable")
+
+    @staticmethod
+    async def _registered_workspaces(conn: aiosqlite.Connection) -> tuple[RegisteredWorkspace, ...]:
+        result = await conn.execute("SELECT * FROM registered_workspaces ORDER BY id")
+        return tuple(
+            RegisteredWorkspace(
+                id=row["id"],
+                name=row["name"],
+                directory=row["directory"],
+                parent_path=row["parent_path"],
+                parent_identity=DirectoryIdentity(
+                    int(row["parent_device"]), int(row["parent_inode"])
+                ),
+                directory_identity=DirectoryIdentity(
+                    int(row["directory_device"]), int(row["directory_inode"])
+                ),
+            )
+            for row in await result.fetchall()
+        )
+
+    async def configuration_plan_snapshot(self, session_id: str) -> ConfigurationSnapshot:
+        async with self._connect() as conn:
+            if not conn.in_transaction:
+                await conn.execute("BEGIN")
+            agent_rows = await (await conn.execute(_agent_select() + "ORDER BY id")).fetchall()
+            role_rows = await (
+                await conn.execute("SELECT * FROM agent_roles ORDER BY id")
+            ).fetchall()
+            project_query = await self._project_select(conn, include_board=True)
+            project_rows = await (await conn.execute(project_query + "ORDER BY id")).fetchall()
+            integrations = await (
+                await conn.execute(
+                    "SELECT id, endpoint, skill_id, credential "
+                    "FROM integration_settings ORDER BY id"
                 )
-                for row in await result.fetchall()
+            ).fetchall()
+            row = await (
+                await conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,))
+            ).fetchone()
+            session = (
+                Session(
+                    id=session_id,
+                    agent_id=row["agent_id"],
+                    title=row["title"],
+                    project_id=row["project_id"],
+                    panel=SessionPanel(bool(row["panel_open"]), row["panel_tab"]),
+                )
+                if row is not None
+                else None
+            )
+            return ConfigurationSnapshot(
+                session=session,
+                agents=tuple(self._agent_from_row(row) for row in agent_rows),
+                roles=tuple(self._row_to_role(row) for row in role_rows),
+                skills=await self._all_skills(conn),
+                projects=tuple(self._row_to_project(row) for row in project_rows),
+                workspaces=await self._registered_workspaces(conn),
+                integrations={
+                    row["id"]: IntegrationSettings(
+                        row["endpoint"], row["skill_id"], row["credential"]
+                    )
+                    for row in integrations
+                },
             )
 
     async def create_change_plan(self, plan: PendingChangePlan) -> bool:
         """Insert the immutable submission; existing IDs keep their original payload."""
+        columns = ""
+        values = (
+            plan.id,
+            plan.session_id,
+            plan.turn_id,
+            plan.proposer_id,
+            plan.reviewer_id,
+            plan.payload_json,
+            plan.created_at,
+            _sortable_timestamp(plan.created_at),
+        )
+        if SCHEMA_VERSION >= PROPOSAL_PERMISSION_SCHEMA_VERSION:
+            columns = ", review_json, revisions_json"
+            values += (plan.review_json, plan.revisions_json)
+        elif plan.review_json is not None or plan.revisions_json is not None:
+            raise StorageError("configuration plans require the current session schema")
+        placeholders = ", ".join("?" for _ in values)
         async with self._agent_transaction() as conn:
             result = await conn.execute(
-                """
+                f"""
                 INSERT INTO change_plans (
                     id, session_id, turn_id, proposer_id, reviewer_id, payload_json, created_at,
-                    sort_created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+                    sort_created_at{columns}
+                ) VALUES ({placeholders}) ON CONFLICT(id) DO NOTHING
                 """,
-                (
-                    plan.id,
-                    plan.session_id,
-                    plan.turn_id,
-                    plan.proposer_id,
-                    plan.reviewer_id,
-                    plan.payload_json,
-                    plan.created_at,
-                    _sortable_timestamp(plan.created_at),
-                ),
+                values,
             )
             if result.rowcount != 1:
                 return False
@@ -2387,7 +2537,8 @@ class SqliteSessionStore:
         async with self._connect() as conn:
             result = await conn.execute(
                 """
-                SELECT * FROM change_plans WHERE session_id = ? AND reviewer_id = ?
+                SELECT * FROM change_plans
+                WHERE session_id = ? AND reviewer_id = ? AND review_json IS NULL
                 ORDER BY created_at, id
                 """,
                 (session_id, reviewer_id),
@@ -2402,6 +2553,7 @@ class SqliteSessionStore:
         session_id: str | None = None,
         limit: int = 50,
         cursor: str | None = None,
+        configuration: bool = False,
     ) -> Page[ChangePlanMetadata]:
         """Page the reviewer's plans by submission time and ID.
 
@@ -2410,10 +2562,10 @@ class SqliteSessionStore:
         """
         if not 1 <= limit <= 200:
             raise ValueError("change plan page limit must be between 1 and 200")
-        if status is None and session_id is None:
+        if status is None and session_id is None and not configuration:
             raise ValueError("all change plan statuses require a session")
-        scope = "reviewer_id = ?"
-        identifiers = (reviewer_id,)
+        scope = "reviewer_id = ? AND (review_json IS NOT NULL) = ?"
+        identifiers = (reviewer_id, configuration)
         if session_id is not None:
             scope += " AND session_id = ?"
             identifiers += (session_id,)
@@ -2459,7 +2611,9 @@ class SqliteSessionStore:
             cursor=str(rows[limit - 1]["cursor_key"]) if len(rows) > limit else None,
         )
 
-    async def get_change_plan(self, plan_id: str, reviewer_id: str) -> ChangePlanDetail | None:
+    async def get_change_plan(
+        self, plan_id: str, reviewer_id: str, *, configuration: bool = False
+    ) -> ChangePlanDetail | None:
         """Read the review record and its terminal outcomes from one snapshot."""
         async with self._connect() as conn:
             await conn.execute("BEGIN")
@@ -2468,9 +2622,9 @@ class SqliteSessionStore:
                 SELECT plan.*, approval.approved_at
                 FROM change_plans AS plan
                 LEFT JOIN change_plan_approvals AS approval ON approval.plan_id = plan.id
-                WHERE plan.id = ? AND plan.reviewer_id = ?
+                WHERE plan.id = ? AND plan.reviewer_id = ? AND (plan.review_json IS NOT NULL) = ?
                 """,
-                (plan_id, reviewer_id),
+                (plan_id, reviewer_id, configuration),
             )
             row = await result.fetchone()
             if row is None:
@@ -2497,7 +2651,11 @@ class SqliteSessionStore:
             return ChangePlanDetail(_stored_change_plan(row), status, approval, items)
 
     async def record_change_plan_approval(
-        self, approval: ChangePlanApproval, *, allow_applied: bool = True
+        self,
+        approval: ChangePlanApproval,
+        *,
+        allow_applied: bool = True,
+        configuration: bool = False,
     ) -> ChangePlanApproval | None:
         """Atomically claim approval or return the original approval on an eligible retry."""
         async with self._agent_transaction() as conn:
@@ -2506,9 +2664,10 @@ class SqliteSessionStore:
                 INSERT INTO change_plan_approvals (plan_id, reviewer_id, approved_at)
                 SELECT id, reviewer_id, ? FROM change_plans
                 WHERE id = ? AND reviewer_id = ? AND status = 'pending_review'
+                  AND (review_json IS NOT NULL) = ?
                 ON CONFLICT(plan_id) DO NOTHING
                 """,
-                (approval.approved_at, approval.plan_id, approval.reviewer_id),
+                (approval.approved_at, approval.plan_id, approval.reviewer_id, configuration),
             )
             if inserted.rowcount == 1:
                 await conn.execute(
@@ -2519,21 +2678,25 @@ class SqliteSessionStore:
                 SELECT approval.* FROM change_plan_approvals AS approval
                 JOIN change_plans AS plan ON plan.id = approval.plan_id
                 WHERE approval.plan_id = ? AND approval.reviewer_id = ?
+                  AND (plan.review_json IS NOT NULL) = ?
                   AND (plan.status = 'applying' OR (plan.status = 'applied' AND ?))
                 """,
-                (approval.plan_id, approval.reviewer_id, allow_applied),
+                (approval.plan_id, approval.reviewer_id, configuration, allow_applied),
             )
             row = await result.fetchone()
             return ChangePlanApproval(**dict(row)) if row is not None else None
 
-    async def decline_change_plan(self, plan_id: str, reviewer_id: str) -> bool:
+    async def decline_change_plan(
+        self, plan_id: str, reviewer_id: str, *, configuration: bool = False
+    ) -> bool:
         async with self._agent_transaction() as conn:
             result = await conn.execute(
                 """
                 UPDATE change_plans SET status = 'declined'
                 WHERE id = ? AND reviewer_id = ? AND status = 'pending_review'
+                  AND (review_json IS NOT NULL) = ?
                 """,
-                (plan_id, reviewer_id),
+                (plan_id, reviewer_id, configuration),
             )
             if result.rowcount != 1:
                 return False
@@ -2647,7 +2810,8 @@ class SqliteSessionStore:
                     return None
             result = await conn.execute(
                 """
-                SELECT event.sequence, event.plan_id, event.session_id, plan.turn_id, event.status
+                SELECT event.sequence, event.plan_id, event.session_id, plan.turn_id, event.status,
+                       (plan.review_json IS NOT NULL) AS configuration_plan
                 FROM change_plan_events AS event
                 JOIN change_plans AS plan ON plan.id = event.plan_id
                 WHERE event.session_id = ? AND event.reviewer_id = ? AND event.sequence > ?
@@ -2662,6 +2826,7 @@ class SqliteSessionStore:
                     row["session_id"],
                     row["turn_id"],
                     ChangePlanStatus(row["status"]),
+                    bool(row["configuration_plan"]),
                 )
                 for row in await result.fetchall()
             )
@@ -4302,7 +4467,8 @@ class SqliteSessionStore:
             result = await conn.execute(
                 _BRANCH_COMMAND_HISTORY
                 + f"""
-                SELECT feed.*, plan.turn_id AS plan_turn_id, invocation.*
+                SELECT feed.*, plan.turn_id AS plan_turn_id,
+                    (plan.review_json IS NOT NULL) AS configuration_plan, invocation.*
                 FROM ({_SESSION_FEED}) AS feed
                 LEFT JOIN change_plans AS plan ON plan.id = feed.plan_id
                 LEFT JOIN command_invocations AS invocation ON invocation.id = feed.invocation_id
@@ -4320,6 +4486,7 @@ class SqliteSessionStore:
                             row["origin_session_id"],
                             row["plan_turn_id"],
                             ChangePlanStatus(row["plan_status"]),
+                            bool(row["configuration_plan"]),
                         )
                     )
                     continue
@@ -5486,7 +5653,8 @@ class SqliteSessionStore:
                 "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
                 (title, now, session_id),
             )
-            await conn.commit()
+            if self._active_configuration_connection() is None:
+                await conn.commit()
 
     async def get_session_panel(self, session_id: str) -> SessionPanel:
         async with self._connect() as conn:
@@ -5506,7 +5674,8 @@ class SqliteSessionStore:
             )
             if cursor.rowcount == 0:
                 raise SessionNotFound(session_id)
-            await conn.commit()
+            if self._active_configuration_connection() is None:
+                await conn.commit()
 
     async def _deletion_members(self, conn: aiosqlite.Connection, session_id: str):
         assignment = (

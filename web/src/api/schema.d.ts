@@ -1771,6 +1771,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/configuration-plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List configuration plans for the bound reviewer
+         * @description Requires change-plan-edits. Ordered by submission time and ID descending. The applied filter retains audits after session deletion in the overall list. Cursors are bound to reviewer, list scope, status and plan family.
+         */
+        get: operations["listConfigurationPlans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/configuration-plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List configuration plans for the bound reviewer
+         * @description Requires change-plan-edits. Ordered by submission time and ID descending. The applied filter retains audits after session deletion in the overall list. Cursors are bound to reviewer, list scope, status and plan family.
+         */
+        get: operations["listSessionConfigurationPlans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/configuration-plans/{plan_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a configuration plan and its audit
+         * @description Requires change-plan-edits. Returns the immutable review and committed lifecycle. Pending reads also assess current conflicts without writing. Unknown, legacy and foreign plan IDs return the same error.
+         */
+        get: operations["getConfigurationPlan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/configuration-plans/{plan_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve and apply the exact configuration plan
+         * @description Requires change-plan-edits. Takes no request body. This route acknowledges configuration edit support and approves the exact stored review for the bound human. Conflicts and partial failures appear as item outcomes. Safe retries can resume the original recorded approval.
+         */
+        post: operations["applyConfigurationPlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/configuration-plans/{plan_id}/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decline a pending configuration plan
+         * @description Requires change-plan-edits. Takes no request body. The bound human declines the pending plan without changing its targets.
+         */
+        post: operations["declineConfigurationPlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/change-plans": {
         parameters: {
             query?: never;
@@ -1880,7 +1980,7 @@ export interface paths {
         };
         /**
          * Stream session events
-         * @description Available with change-plans, session-commands or session-panel. Streams admitted commands and system outcomes visible to the viewer, committed change-plan transitions bound to the viewer, and board.updated events for the session's project. Uses event, id and data SSE fields with SessionEvent JSON in data and heartbeat comments at least every 15 seconds. The stream spans turns. Without Last-Event-ID, delivery starts with new events. A retained Last-Event-ID replays later events. If replay expired, open a fresh stream and read command invocation history or the pending plan list and plan detail, as applicable.
+         * @description Available with change-plans, session-commands or session-panel. Streams configuration plan decisions with change-plan-edits, admitted commands and system outcomes visible to the viewer, committed change-plan transitions bound to the viewer, and board.updated events for the session's project. Uses event, id and data SSE fields with SessionEvent JSON in data and heartbeat comments at least every 15 seconds. The stream spans turns. Without Last-Event-ID, delivery starts with new events. A retained Last-Event-ID replays later events. If replay expired, open a fresh stream and read command invocation history or the pending plan list and plan detail, as applicable.
          */
         get: operations["streamSessionEvents"];
         put?: never;
@@ -1895,6 +1995,400 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Explicit values pin a setting. Null resets it to inheritance. Proposal grants are controlled by operators. */
+        ConfigurationPlanSettingPatch: {
+            /** @description Selections by qualified Skill reference, including retained legacy references. */
+            skills?: {
+                [key: string]: boolean | null;
+            };
+            /** @description Selections by integration ID. */
+            integrations?: {
+                [key: string]: boolean | null;
+            };
+            /** @description Selections by tool name. A grant remains subject to runtime availability and feature gates. */
+            tools?: {
+                [key: string]: boolean | null;
+            };
+            system_information?: boolean | null;
+            memory_save_on_events?: boolean | null;
+            /** @description Executor IDs mapped to a task description or false to disable. */
+            delegation_executors?: {
+                [key: string]: string | false | null;
+            };
+            delegation_max_active?: number | null;
+            delegation_max_depth?: number | null;
+            /** @enum {string|null} */
+            access_scope?: "everywhere" | "workspace" | "project" | null;
+        };
+        ConfigurationPlanAgentSettings: {
+            role?: (components["schemas"]["ChangePlanItemReference"] | components["schemas"]["ChangePlanExistingReference"]) | null;
+            overrides?: components["schemas"]["ConfigurationPlanSettingPatch"];
+        };
+        ConfigurationPlanCreateRoleFields: {
+            name: string;
+            overrides?: components["schemas"]["ConfigurationPlanSettingPatch"];
+        };
+        ConfigurationPlanCreateRole: {
+            key: string;
+            /** @constant */
+            operation: "create";
+            /** @constant */
+            kind: "role";
+            fields: components["schemas"]["ConfigurationPlanCreateRoleFields"];
+        };
+        ConfigurationPlanCreateWorkspaceFields: {
+            name: string;
+            /** @description Canonical relative path of the proposed directory. */
+            directory: string;
+        };
+        ConfigurationPlanCreateWorkspace: {
+            key: string;
+            /** @constant */
+            operation: "create";
+            /** @constant */
+            kind: "workspace";
+            fields: components["schemas"]["ConfigurationPlanCreateWorkspaceFields"];
+        };
+        ConfigurationPlanCreateProjectFields: {
+            name: string;
+            workspace: components["schemas"]["ChangePlanItemReference"] | components["schemas"]["ChangePlanExistingReference"];
+            /** @description Relative to the owning workspace. Null means the project has no directory. */
+            directory?: string | null;
+            /** @description Requires project-kanban-board. Enables the board or suspends access while preserving its data. */
+            board_enabled?: boolean;
+            /** @description Requires openspec. Enables OpenSpec support for a project with a directory containing openspec, after checking the installed CLI. */
+            openspec_enabled?: boolean;
+        };
+        ConfigurationPlanCreateProject: {
+            key: string;
+            /** @constant */
+            operation: "create";
+            /** @constant */
+            kind: "project";
+            fields: components["schemas"]["ConfigurationPlanCreateProjectFields"];
+        };
+        ConfigurationPlanCreateAgentFields: {
+            name: string;
+            workspace: (components["schemas"]["ChangePlanItemReference"] | components["schemas"]["ChangePlanExistingReference"]) | null;
+            backend_id: string;
+            model?: string | null;
+            system_prompt?: string;
+            max_steps?: number;
+            skills?: (components["schemas"]["ChangePlanItemReference"] | components["schemas"]["ChangePlanExistingReference"] | components["schemas"]["ChangePlanQualifiedSkillReference"])[];
+            settings?: components["schemas"]["ConfigurationPlanAgentSettings"];
+        };
+        ConfigurationPlanCreateAgent: {
+            key: string;
+            /** @constant */
+            operation: "create";
+            /** @constant */
+            kind: "agent";
+            fields: components["schemas"]["ConfigurationPlanCreateAgentFields"];
+        };
+        ConfigurationPlanCreateSkillFields: {
+            /** @description Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed writes. */
+            name: string;
+            description: string;
+            body: string;
+        };
+        ConfigurationPlanCreateSkill: {
+            key: string;
+            /** @constant */
+            operation: "create";
+            /** @constant */
+            kind: "skill";
+            fields: components["schemas"]["ConfigurationPlanCreateSkillFields"];
+        };
+        ConfigurationPlanUpdateRoleFields: {
+            name?: string;
+            overrides?: components["schemas"]["ConfigurationPlanSettingPatch"];
+        };
+        ConfigurationPlanUpdateRole: {
+            key: string;
+            /** @constant */
+            operation: "update";
+            /** @constant */
+            kind: "role";
+            fields: components["schemas"]["ConfigurationPlanUpdateRoleFields"];
+            target_id: string;
+        };
+        ConfigurationPlanUpdateAgentFields: {
+            name?: string;
+            backend_id?: string;
+            model?: string | null;
+            system_prompt?: string;
+            max_steps?: number;
+            skills?: (components["schemas"]["ChangePlanItemReference"] | components["schemas"]["ChangePlanExistingReference"] | components["schemas"]["ChangePlanQualifiedSkillReference"])[];
+            settings?: components["schemas"]["ConfigurationPlanAgentSettings"];
+        };
+        ConfigurationPlanUpdateAgent: {
+            key: string;
+            /** @constant */
+            operation: "update";
+            /** @constant */
+            kind: "agent";
+            fields: components["schemas"]["ConfigurationPlanUpdateAgentFields"];
+            target_id: string;
+        };
+        ConfigurationPlanUpdateSkillFields: {
+            name?: string;
+            description?: string;
+            body?: string;
+        };
+        ConfigurationPlanUpdateSkill: {
+            key: string;
+            /** @constant */
+            operation: "update";
+            /** @constant */
+            kind: "skill";
+            fields: components["schemas"]["ConfigurationPlanUpdateSkillFields"];
+            target_id: string;
+        };
+        ConfigurationPlanUpdateWorkspaceFields: {
+            name?: string;
+        };
+        ConfigurationPlanUpdateWorkspace: {
+            key: string;
+            /** @constant */
+            operation: "update";
+            /** @constant */
+            kind: "workspace";
+            fields: components["schemas"]["ConfigurationPlanUpdateWorkspaceFields"];
+            target_id: string;
+        };
+        ConfigurationPlanUpdateProjectFields: {
+            /** @description Display name. Writes trim surrounding whitespace and compare names case-sensitively within the workspace. */
+            name?: string;
+            /** @description Requires project-kanban-board. Enables the board or suspends access while preserving its data. */
+            board_enabled?: boolean;
+            /** @description Requires openspec. Enables OpenSpec support for a project with a directory containing openspec, after checking the installed CLI. */
+            openspec_enabled?: boolean;
+        };
+        ConfigurationPlanUpdateProject: {
+            key: string;
+            /** @constant */
+            operation: "update";
+            /** @constant */
+            kind: "project";
+            fields: components["schemas"]["ConfigurationPlanUpdateProjectFields"];
+            target_id: string;
+        };
+        ConfigurationPlanUpdateSessionFields: {
+            title?: string | null;
+            panel?: components["schemas"]["SessionPanel"];
+        };
+        ConfigurationPlanUpdateSession: {
+            key: string;
+            /** @constant */
+            operation: "update";
+            /** @constant */
+            kind: "session";
+            fields: components["schemas"]["ConfigurationPlanUpdateSessionFields"];
+            target_id: string;
+        };
+        ConfigurationPlanCreateBackendFields: {
+            name?: string | null;
+            /** @description Per-backend startup enablement. Defaults to true; changes take effect after restart. */
+            enabled?: boolean | null;
+            model?: string | null;
+            connect_timeout?: number | null;
+            read_timeout?: number | null;
+            n_ctx?: number | null;
+            n_gpu_layers?: number | null;
+            n_batch?: number | null;
+            n_threads?: number | null;
+            seed?: number | null;
+            max_sessions?: number | null;
+            verbose?: boolean | null;
+            keep_alive?: string | null;
+            think?: string | boolean | null;
+            /** @enum {string} */
+            kind: "stub" | "ollama" | "apple-fm" | "reflection" | "openrouter";
+        };
+        ConfigurationPlanCreateBackend: {
+            key: string;
+            /** @constant */
+            operation: "create";
+            /** @constant */
+            kind: "backend";
+            fields: components["schemas"]["ConfigurationPlanCreateBackendFields"];
+            target_id: string;
+        };
+        ConfigurationPlanUpdateBackendFields: {
+            name?: string | null;
+            /** @description Per-backend startup enablement. Defaults to true; changes take effect after restart. */
+            enabled?: boolean | null;
+            model?: string | null;
+            connect_timeout?: number | null;
+            read_timeout?: number | null;
+            n_ctx?: number | null;
+            n_gpu_layers?: number | null;
+            n_batch?: number | null;
+            n_threads?: number | null;
+            seed?: number | null;
+            max_sessions?: number | null;
+            verbose?: boolean | null;
+            keep_alive?: string | null;
+            think?: string | boolean | null;
+        };
+        ConfigurationPlanUpdateBackend: {
+            key: string;
+            /** @constant */
+            operation: "update";
+            /** @constant */
+            kind: "backend";
+            fields: components["schemas"]["ConfigurationPlanUpdateBackendFields"];
+            target_id: string;
+        };
+        ConfigurationPlanUpdateIntegrationFields: {
+            skill?: (components["schemas"]["ChangePlanItemReference"] | components["schemas"]["ChangePlanExistingReference"] | components["schemas"]["ChangePlanQualifiedSkillReference"]) | null;
+        };
+        ConfigurationPlanUpdateIntegration: {
+            key: string;
+            /** @constant */
+            operation: "update";
+            /** @constant */
+            kind: "integration";
+            fields: components["schemas"]["ConfigurationPlanUpdateIntegrationFields"];
+            target_id: string;
+        };
+        ConfigurationPlanUpdateManagedConfigFields: {
+            memory?: {
+                /** @description Budget for rendered memory in bytes. Zero disables the digest. Null removes the managed setting. */
+                digest_budget_bytes?: number | null;
+                /** @description System default for event-triggered memory saving. Null removes the managed setting. */
+                save_on_events?: boolean | null;
+            };
+            logging?: {
+                level?: string | null;
+            };
+            server?: {
+                /** @enum {string|null} */
+                web_palette?: "blue" | "brown" | "sand" | null;
+                event_retention_seconds?: number | null;
+                max_retained_turns?: number | null;
+                max_events_per_turn?: number | null;
+                cancel_wait_seconds?: number | null;
+                shutdown_grace_seconds?: number | null;
+            };
+            repetition_detection?: {
+                /** @description Minimum length in Unicode code points of the shortest repeating unit. Default 128; range 1-4096. Null removes the managed setting. */
+                min_fragment_length?: number | null;
+                /** @description Number of consecutive exact copies that trigger an interruption. Default 8; range 2-32. Null removes the managed setting. */
+                repeat_count?: number | null;
+            };
+        };
+        ConfigurationPlanUpdateManagedConfig: {
+            key: string;
+            /** @constant */
+            operation: "update";
+            /** @constant */
+            kind: "managed_config";
+            fields: components["schemas"]["ConfigurationPlanUpdateManagedConfigFields"];
+        };
+        ConfigurationPlanOperation: components["schemas"]["ConfigurationPlanCreateRole"] | components["schemas"]["ConfigurationPlanCreateWorkspace"] | components["schemas"]["ConfigurationPlanCreateProject"] | components["schemas"]["ConfigurationPlanCreateAgent"] | components["schemas"]["ConfigurationPlanCreateSkill"] | components["schemas"]["ConfigurationPlanCreateBackend"] | components["schemas"]["ConfigurationPlanUpdateRole"] | components["schemas"]["ConfigurationPlanUpdateAgent"] | components["schemas"]["ConfigurationPlanUpdateSkill"] | components["schemas"]["ConfigurationPlanUpdateWorkspace"] | components["schemas"]["ConfigurationPlanUpdateProject"] | components["schemas"]["ConfigurationPlanUpdateSession"] | components["schemas"]["ConfigurationPlanUpdateBackend"] | components["schemas"]["ConfigurationPlanUpdateIntegration"] | components["schemas"]["ConfigurationPlanUpdateManagedConfig"];
+        /** @description Typed submit_change_plan arguments. Keys and mutation targets must be unique. References to items form an acyclic graph. Encoded submission size is limited to 256 KiB. */
+        ConfigurationPlanSubmission: {
+            items: components["schemas"]["ConfigurationPlanOperation"][];
+        };
+        /** @description Unset values omit value. Staged and running values can appear side by side. */
+        ConfigurationPlanReviewValue: {
+            /** @enum {string} */
+            source: "explicit" | "inherited" | "running" | "staged" | "unset";
+            /** @description Safe JSON value of the reviewed field. Null is a literal value when the field is set. */
+            value?: unknown;
+        };
+        ConfigurationPlanFieldChange: {
+            path: string[];
+            before: components["schemas"]["ConfigurationPlanReviewValue"][];
+            after: components["schemas"]["ConfigurationPlanReviewValue"][];
+        };
+        ConfigurationPlanAffectedResource: {
+            /** @enum {string} */
+            kind: "role" | "agent" | "skill" | "workspace" | "project" | "session" | "backend" | "integration" | "managed_config";
+            id: string;
+            pinned_exception: boolean;
+            changes: components["schemas"]["ConfigurationPlanFieldChange"][];
+        };
+        /** @description Immutable safe review captured at submission. Render all supplied text as literal data. */
+        ConfigurationPlanReviewedItem: {
+            key: string;
+            operation: components["schemas"]["ConfigurationPlanOperation"];
+            dependencies: string[];
+            changes: components["schemas"]["ConfigurationPlanFieldChange"][];
+            affected_resources: components["schemas"]["ConfigurationPlanAffectedResource"][];
+            restart_required: boolean;
+        };
+        ConfigurationPlanOutcome: {
+            key: string;
+            /** @enum {string} */
+            kind: "role" | "agent" | "skill" | "workspace" | "project" | "session" | "backend" | "integration" | "managed_config";
+            /** @enum {string} */
+            state: "created" | "updated" | "conflict" | "failed" | "skipped_dependency";
+            resource_id?: string;
+            reason?: string;
+            dependency_keys?: string[];
+        };
+        /** @description Page of typed configuration plans bound to the reviewer. */
+        ConfigurationPlanPage: {
+            items: components["schemas"]["ChangePlanMetadata"][];
+            /** @description Cursor for the same list and filters, or null on the last page. */
+            next_cursor: string | null;
+        };
+        ConfigurationPlanConflictPreviewItem: {
+            key: string;
+            /** @enum {string} */
+            state: "no_conflict_detected" | "conflict" | "skipped_dependency" | "unavailable";
+            /** @enum {string} */
+            reason?: "agent_conflict" | "directory_exists" | "legacy_attachment_conflict" | "project_name_conflict" | "skill_name_conflict" | "workspace_name_conflict" | "role_name_conflict" | "stale_target" | "stale_dependency";
+            missing_dependencies?: string[];
+        } & (unknown & unknown);
+        /** @description Immutable configuration plan review and durable decision audit for the bound human reviewer. */
+        ConfigurationPlanDetail: {
+            /** @description Opaque change plan identifier. */
+            id: string;
+            /** @description Originating session identifier. */
+            session_id: string;
+            /** @description Originating turn identifier. */
+            turn_id: string;
+            /** @description Identifier of the proposing agent. */
+            proposer_id: string;
+            /**
+             * Format: date-time
+             * @description Time the validated proposal was stored.
+             */
+            created_at: string;
+            /**
+             * @description Validation at submission. Apply rechecks current state.
+             * @constant
+             */
+            validation_state: "validated";
+            /**
+             * @description Review and application lifecycle state.
+             * @enum {string}
+             */
+            status: "pending_review" | "applying" | "applied" | "declined";
+            review: components["schemas"]["ConfigurationPlanReviewedItem"][];
+            /** @description Live advisory conflicts on pending detail reads. Apply revalidates independently. */
+            conflict_preview?: components["schemas"]["ConfigurationPlanConflictPreviewItem"][];
+            approver_id?: string;
+            /** Format: date-time */
+            approved_at?: string;
+            items?: components["schemas"]["ConfigurationPlanOutcome"][];
+        };
+        /** @description Committed configuration plan transition carried on the reviewer session stream. */
+        ConfigurationPlanSessionEvent: {
+            /** @enum {string} */
+            type: "configuration_plan.submitted" | "configuration_plan.applied" | "configuration_plan.declined";
+            /** @description Change plan identifier. */
+            plan_id: string;
+            /** @description Originating session identifier. */
+            session_id: string;
+            /** @description Originating turn identifier. */
+            turn_id: string;
+            /** @enum {string} */
+            status: "pending_review" | "applied" | "declined";
+        } & (unknown & unknown & unknown);
         /** @description Metadata for a visible change plan. */
         ChangePlanMetadata: {
             /** @description Opaque change plan identifier. */
@@ -2251,7 +2745,7 @@ export interface components {
             status: "failed";
             result: components["schemas"]["CommandOutcome"];
         };
-        SessionEvent: components["schemas"]["ChangePlanSessionEvent"] | components["schemas"]["CommandSessionEvent"] | components["schemas"]["BoardSessionEvent"] | components["schemas"]["OpenSpecSessionEvent"];
+        SessionEvent: components["schemas"]["ChangePlanSessionEvent"] | components["schemas"]["ConfigurationPlanSessionEvent"] | components["schemas"]["CommandSessionEvent"] | components["schemas"]["BoardSessionEvent"] | components["schemas"]["OpenSpecSessionEvent"];
         /** @description A project board changed; refresh the receiving session's panel data. */
         BoardSessionEvent: {
             /** @enum {string} */
@@ -2607,7 +3101,10 @@ export interface components {
             tools?: {
                 [key: string]: boolean;
             };
+            /** @description Allow the session-scoped inspection suite subject to runtime eligibility. */
             system_information?: boolean;
+            /** @description Allow submitting proposals for human review, independently of inspection. The release default is false. Runtime eligibility and stored ceilings still apply. Servers supporting this setting include it in agent defaults. */
+            change_plans?: boolean;
             memory_save_on_events?: boolean;
             /** @description Executor IDs mapped to a task description or false to disable. */
             delegation_executors?: {
@@ -2633,6 +3130,8 @@ export interface components {
                 [key: string]: boolean | null;
             };
             system_information?: boolean | null;
+            /** @description Explicitly grant or deny proposal submission, or reset to the parent value with null. */
+            change_plans?: boolean | null;
             memory_save_on_events?: boolean | null;
             /** @description Executor IDs mapped to a task description or false to disable. */
             delegation_executors?: {
@@ -3496,7 +3995,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Agent-roles enables global roles and layered agent settings. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -8738,6 +9237,148 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+        };
+    };
+    listConfigurationPlans: {
+        parameters: {
+            query?: {
+                status?: "pending_review" | "applied" | "declined" | "all";
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor for the next page. */
+                cursor?: components["parameters"]["cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configuration plan metadata page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigurationPlanPage"];
+                };
+            };
+            400: components["responses"]["ChangePlanValidationError"];
+            401: components["responses"]["ChangePlanUnauthorized"];
+            500: components["responses"]["ChangePlanInternalError"];
+        };
+    };
+    listSessionConfigurationPlans: {
+        parameters: {
+            query?: {
+                status?: "pending_review" | "applied" | "declined" | "all";
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor for the next page. */
+                cursor?: components["parameters"]["cursor"];
+            };
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configuration plan metadata page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigurationPlanPage"];
+                };
+            };
+            400: components["responses"]["ChangePlanValidationError"];
+            401: components["responses"]["ChangePlanUnauthorized"];
+            404: components["responses"]["ChangePlanSessionNotFound"];
+            500: components["responses"]["ChangePlanInternalError"];
+        };
+    };
+    getConfigurationPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_id: components["parameters"]["changePlanId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configuration plan review and lifecycle */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigurationPlanDetail"];
+                };
+            };
+            400: components["responses"]["ChangePlanValidationError"];
+            401: components["responses"]["ChangePlanUnauthorized"];
+            404: components["responses"]["ChangePlanNotFound"];
+            500: components["responses"]["ChangePlanInternalError"];
+        };
+    };
+    applyConfigurationPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_id: components["parameters"]["changePlanId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configuration plan review and lifecycle */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigurationPlanDetail"];
+                };
+            };
+            400: components["responses"]["ChangePlanValidationError"];
+            401: components["responses"]["ChangePlanUnauthorized"];
+            404: components["responses"]["ChangePlanNotFound"];
+            409: components["responses"]["ChangePlanNotPending"];
+            500: components["responses"]["ChangePlanInternalError"];
+        };
+    };
+    declineConfigurationPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_id: components["parameters"]["changePlanId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configuration plan review and lifecycle */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigurationPlanDetail"];
+                };
+            };
+            400: components["responses"]["ChangePlanValidationError"];
+            401: components["responses"]["ChangePlanUnauthorized"];
+            404: components["responses"]["ChangePlanNotFound"];
+            409: components["responses"]["ChangePlanNotPending"];
+            500: components["responses"]["ChangePlanInternalError"];
         };
     };
     listChangePlans: {

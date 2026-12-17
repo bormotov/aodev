@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/configuration_plan_submission.json",
+  "title": "ConfigurationPlanSubmission",
+  "description": "Typed submit_change_plan arguments. Keys and mutation targets must be unique. References to items form an acyclic graph. Encoded submission size is limited to 256 KiB.",
+  "type": "object",
+  "required": [
+    "items"
+  ],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/configuration_plan_operation.json"
+      },
+      "minItems": 1,
+      "maxItems": 64
+    }
+  },
+  "additionalProperties": false
+}

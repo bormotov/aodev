@@ -7,6 +7,9 @@
       "$ref": "#/$defs/ChangePlanSessionEvent"
     },
     {
+      "$ref": "https://aodev.dev/schemas/configuration_plan_session_event.json"
+    },
+    {
       "$ref": "https://aodev.dev/schemas/command_session_event.json"
     },
     {

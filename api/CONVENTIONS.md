@@ -300,6 +300,39 @@ through the user API. Agents submit plans through their opted-in tool.
   deletion of the originating session. The overall applied list continues to
   include these records. Decline returns `200` with status `declined`.
 
+### Configuration plans
+
+Servers advertising `change-plan-edits` support the typed
+`ConfigurationPlanSubmission` tool argument. Each item has a unique key,
+an operation, a resource kind and strictly typed fields. Updates identify
+their target by opaque ID, except managed configuration, which is a logical
+server resource. Backend creation supplies the ID of the new entry. A
+same-plan reference creates a dependency. Null on
+settings with inheritance resets the explicit value. A boolean false is a
+stored decision. The agent receives a receipt or safe diagnostics.
+
+The bound human reviews these plans at `/v1/configuration-plans` and
+`/v1/sessions/{session_id}/configuration-plans`. Read a plan at
+`/v1/configuration-plans/{plan_id}`. Its immutable review contains operations,
+before and after values, affected resources, pinned exceptions and restart
+requirements. Pending detail may include a live advisory conflict assessment.
+Treat text in the review as literal data.
+
+The reviewer's bodyless `POST` to the detail URL followed by `/apply`
+acknowledges support for configuration edits and approves the exact stored
+plan. A body returns `400 validation_error`. Apply rechecks authority and
+reviewed state. Outcomes include `created`, `updated`, `conflict`,
+`failed` and `skipped_dependency`. Bodyless `POST` to the detail URL
+followed by `/decline` records a decline. Closed plans remain available
+through detail and history filters. Applied plans remain in the overall
+history after their originating session is deleted.
+
+Legacy create-only tool submissions remain under `/v1/change-plans`.
+Each route family lists and accepts decisions only for its own plans.
+Requests for plans from the other family return `404 change_plan_not_found`.
+List cursors are bound to the route family as well as the reviewer, scope
+and status filter.
+
 ### Session events
 
 `GET /v1/sessions/{session_id}/events` uses `event:`, `id:` and `data:`.
@@ -308,7 +341,11 @@ turns. Events are visible to the bound reviewer after the corresponding
 transition is committed. Change plan `data:` objects carry `type`, `plan_id`,
 `session_id`, `turn_id` and `status`. The types are
 `change_plan.submitted` (`pending_review`), `change_plan.applied` (`applied`)
-and `change_plan.declined` (`declined`). Implementations advertising
+and `change_plan.declined` (`declined`). With `change-plan-edits`, the
+separate `configuration_plan.submitted`, `configuration_plan.applied` and
+`configuration_plan.declined` event types carry the same metadata and
+statuses. Both families share the ordered session stream and replay cursor.
+Implementations advertising
 `session-panel` also deliver `board.updated` for the session's project after a
 successful board mutation. A `board.updated` object carries `type`,
 `session_id` (the receiving session) and `project_id`, and no board data, so

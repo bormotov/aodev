@@ -21,12 +21,13 @@ from aodev_core.change_plans import (
     PendingChangePlan,
     RegisteredWorkspace,
 )
-from aodev_core.domain import AgentConfig, EffectiveSkill, SkillContext
+from aodev_core.domain import AgentConfig, Author, EffectiveSkill, SkillContext
 from aodev_core.errors import StorageError
 from aodev_core.protocols import (
     AgentStore,
     ChangePlanStore,
     Clock,
+    ConfigurationPlanSnapshotStore,
     IdGenerator,
     InferenceBackend,
     ProjectStore,
@@ -34,6 +35,7 @@ from aodev_core.protocols import (
     SkillStore,
 )
 
+from aodev_server.agent_defaults import AgentDefaultsCatalog
 from aodev_server.change_plan_application import (
     ApplicationRequest,
     ChangePlanApplication,
@@ -52,6 +54,14 @@ from aodev_server.change_plans import (
     InvalidChangePlan,
     PlanDiagnostic,
 )
+from aodev_server.configuration_plan_review import (
+    ConfigurationReview,
+    ReviewContext,
+    prepare_review,
+)
+from aodev_server.configuration_plans import ConfigurationPlan
+from aodev_server.errors import ConfigError
+from aodev_server.managed_store import ManagedConfigurationStore
 
 SUBMIT_CHANGE_PLAN_TOOL = "submit_change_plan"
 
@@ -68,6 +78,7 @@ class SubmissionRequest:
     workspace_roots: Mapping[str, Path]
     registered_workspaces: tuple[RegisteredWorkspace, ...]
     visible_skills: tuple[EffectiveSkill, ...]
+    visible_skill_refs: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +199,89 @@ class ChangePlanService:
             raise StorageError("change plan identifier already exists")
         return SubmissionResult(plan_id=plan_id)
 
+    async def submit_configuration(
+        self,
+        payload: object,
+        request: SubmissionRequest,
+        *,
+        defaults: AgentDefaultsCatalog,
+        integration_ids: tuple[str, ...],
+        managed: ManagedConfigurationStore | None,
+    ) -> SubmissionResult:
+        if not isinstance(self._store, ConfigurationPlanSnapshotStore):
+            return SubmissionResult(
+                None, (PlanDiagnostic("configuration_unavailable", ("items",)),)
+            )
+        try:
+            plan = ConfigurationPlan.parse(payload)
+            review = await self.configuration_review(
+                plan, request, defaults=defaults, integration_ids=integration_ids, managed=managed
+            )
+        except InvalidChangePlan as exc:
+            return SubmissionResult(None, exc.diagnostics)
+        except (ConfigError, ValueError, OSError):
+            return SubmissionResult(
+                None, (PlanDiagnostic("configuration_unavailable", ("items",)),)
+            )
+        plan_id = self._ids.new_id()
+        pending = PendingChangePlan(
+            id=plan_id,
+            session_id=request.session_id,
+            turn_id=request.turn_id,
+            proposer_id=request.agent.id,
+            reviewer_id=request.reviewer_id,
+            payload_json=json.dumps(plan.to_dict(), ensure_ascii=True, sort_keys=True),
+            created_at=self._clock.now().isoformat(),
+            review_json=json.dumps(review.items, ensure_ascii=True, sort_keys=True),
+            revisions_json=json.dumps(review.revisions, ensure_ascii=True, sort_keys=True),
+        )
+        if not await self._store.create_change_plan(pending):
+            raise StorageError("change plan identifier already exists")
+        return SubmissionResult(plan_id)
+
+    async def configuration_review(
+        self,
+        plan: ConfigurationPlan,
+        request: SubmissionRequest,
+        *,
+        defaults: AgentDefaultsCatalog,
+        integration_ids: tuple[str, ...],
+        managed: ManagedConfigurationStore | None,
+    ) -> ConfigurationReview:
+        context = await self.configuration_context(
+            request, defaults=defaults, integration_ids=integration_ids, managed=managed
+        )
+        return await prepare_review(plan, context)
+
+    async def configuration_context(
+        self,
+        request: SubmissionRequest,
+        *,
+        defaults: AgentDefaultsCatalog,
+        integration_ids: tuple[str, ...],
+        managed: ManagedConfigurationStore | None,
+    ) -> ReviewContext:
+        if not isinstance(self._store, ConfigurationPlanSnapshotStore):
+            raise ValueError("configuration plan snapshot unavailable")
+        snapshot = await self._store.configuration_plan_snapshot(request.session_id)
+        return ReviewContext(
+            snapshot=snapshot,
+            defaults=defaults,
+            proposer_id=request.agent.id,
+            workspace_id=request.skill_context.workspace_id,
+            project_id=request.skill_context.project_id,
+            global_granted=(
+                request.agent.workspace_id is None
+                and request.agent.id in self._settings.global_proposer_ids
+            ),
+            visible_skill_refs=request.visible_skill_refs,
+            backends=self._backends,
+            backend_models=self._backend_models,
+            integration_ids=integration_ids,
+            managed=managed,
+            workspace_parent=self._settings.workspace_parent,
+        )
+
     async def list_pending(
         self, session_id: str, reviewer_id: str
     ) -> tuple[PendingChangePlan, ...]:
@@ -247,21 +341,52 @@ class ChangePlanService:
     async def apply_reviewed(
         self,
         plan_id: str,
-        reviewer_id: str,
+        reviewer: Author,
         context: Callable[[PendingChangePlan], Awaitable[ApplicationRequest]],
+        *,
+        configuration: bool = False,
+        configuration_context=None,
     ) -> ChangePlanDetail | None:
+        if reviewer.kind != "human":
+            return None
+        reviewer_id = reviewer.id
         lock = self._lock(plan_id)
         joined = lock.locked()
         async with lock:
-            detail = await self._store.get_change_plan(plan_id, reviewer_id)
+            detail = await self._store.get_change_plan(
+                plan_id, reviewer_id, configuration=configuration
+            )
             if detail is None or detail.status is ChangePlanStatus.DECLINED:
                 return None
             if detail.status is ChangePlanStatus.APPLIED:
                 return detail if joined else None
             request = await context(detail.plan)
+            if configuration:
+                if configuration_context is None:
+                    return None
+                return await self._apply_configuration(detail.plan, request, configuration_context)
             if await self._apply(detail.plan, request, allow_applied=False) is None:
                 return None
             return await self._store.get_change_plan(plan_id, reviewer_id)
+
+    async def _apply_configuration(
+        self, stored: PendingChangePlan, request: ApplicationRequest, context
+    ) -> ChangePlanDetail | None:
+        from aodev_server.configuration_plan_application import apply_configuration
+
+        if not isinstance(self._store, ConfigurationPlanSnapshotStore):
+            return None
+        approval = await self._store.record_change_plan_approval(
+            ChangePlanApproval(stored.id, stored.reviewer_id, self._clock.now().isoformat()),
+            allow_applied=False,
+            configuration=True,
+        )
+        if approval is None:
+            return None
+        await apply_configuration(self._store, stored, request, context, self._settings)
+        if not await self._store.finalize_change_plan(stored.id, stored.reviewer_id):
+            raise StorageError("cannot finalize configuration plan with incomplete outcomes")
+        return await self._store.get_change_plan(stored.id, stored.reviewer_id, configuration=True)
 
     async def _apply(
         self, stored: PendingChangePlan, request: ApplicationRequest, *, allow_applied: bool

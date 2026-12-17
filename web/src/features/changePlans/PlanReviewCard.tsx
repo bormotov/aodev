@@ -216,13 +216,15 @@ export function PlanReviewCard({
   const Heading = headingLevel === 2 ? "h2" : "h3";
   const ItemHeading = headingLevel === 2 ? "h3" : "h4";
   const status = reviewedStatus(plan, detail);
-  const items = detail?.proposed_items;
-  const outcomes = status === "applied" ? (detail?.items ?? []) : [];
+  const configuration = detail && "review" in detail ? detail : undefined;
+  const legacy = detail && !("review" in detail) ? detail : undefined;
+  const items = legacy?.proposed_items;
+  const outcomes = status === "applied" ? (legacy?.items ?? []) : [];
   const created = outcomes.filter((item) => item.state === "created").length;
   const outcomeByKey = new Map(outcomes.map((item) => [item.key, item]));
   const itemByKey = new Map(items?.map((item) => [item.key, item]));
   const previewByKey = new Map(
-    detail?.conflict_preview?.map((preview) => [preview.key, preview]),
+    legacy?.conflict_preview?.map((preview) => [preview.key, preview]),
   );
   const idFor = (key: string) => `${headingId}-${key}`;
   const reference = (ref: Reference) => {
@@ -272,9 +274,80 @@ export function PlanReviewCard({
           ]}
         />
       )}
-      {status === "pending_review" && detail?.conflict_preview?.length ? (
+      {status === "pending_review" &&
+      (legacy?.conflict_preview?.length ||
+        configuration?.conflict_preview?.length) ? (
         <p className="plan-review-note">{ui.changePlanAdvisory}</p>
       ) : null}
+      {configuration && (
+        <ol className="plan-items">
+          {configuration.review.map((item) => {
+            const preview = configuration.conflict_preview?.find(
+              (p) => p.key === item.key,
+            );
+            const outcome = configuration.items?.find(
+              (p) => p.key === item.key,
+            );
+            return (
+              <li key={item.key}>
+                <ItemHeading>
+                  {item.operation.kind} · {item.operation.operation} ·{" "}
+                  {item.key}
+                </ItemHeading>
+                {preview && (
+                  <p className="plan-review-note">
+                    {preview.state} {preview.reason}
+                  </p>
+                )}
+                {item.restart_required && <p>{ui.changePlanRestart}</p>}
+                {item.changes.map((change) => (
+                  <div key={JSON.stringify(change.path)}>
+                    <strong>{change.path.join(" / ")}</strong>
+                    <pre className="plan-literal">
+                      {JSON.stringify(change.before, null, 2)} →{" "}
+                      {JSON.stringify(change.after, null, 2)}
+                    </pre>
+                  </div>
+                ))}
+                {item.affected_resources.map((resource) => (
+                  <details key={`${resource.kind}:${resource.id}`}>
+                    <summary>
+                      {resource.kind} · {resource.id}
+                      {resource.pinned_exception
+                        ? ` · ${ui.changePlanPinned}`
+                        : ""}
+                    </summary>
+                    <pre className="plan-literal">
+                      {JSON.stringify(resource.changes, null, 2)}
+                    </pre>
+                  </details>
+                ))}
+                {item.dependencies.length > 0 && (
+                  <p>
+                    {ui.changePlanDependencyLabel}{" "}
+                    {item.dependencies.join(", ")}
+                  </p>
+                )}
+                {outcome && (
+                  <p>
+                    <Badge
+                      tone={
+                        outcome.state === "created" ||
+                        outcome.state === "updated"
+                          ? "success"
+                          : "warning"
+                      }
+                    >
+                      {outcome.state}
+                    </Badge>{" "}
+                    {outcome.reason} {outcome.dependency_keys?.join(", ")}
+                  </p>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
       {outcomes.length > 0 && created < outcomes.length && (
         <p>{created > 0 ? ui.changePlanMixed : ui.changePlanNoneCreated}</p>
       )}
@@ -302,10 +375,10 @@ export function PlanReviewCard({
             );
           })}
         </ol>
-      ) : detail?.summary ? (
+      ) : legacy?.summary ? (
         <LiteralDisclosure
           label={ui.changePlanProposal}
-          text={detail.summary}
+          text={legacy.summary}
         />
       ) : null}
       {outcomes.some((item) => !itemByKey.has(item.key)) && (

@@ -9,9 +9,10 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ApiError } from "../../api/client";
-import { Roles } from "./Roles";
+import { ApiError, createApi } from "../../api/client";
+import { AgentLayeredSettings, Roles } from "./Roles";
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -333,6 +334,9 @@ it("resets a scalar pin back to inheritance", async () => {
     </QueryClientProvider>,
   );
   fireEvent.click(await screen.findByRole("link", { name: "Developer" }));
+  expect(
+    screen.queryByRole("switch", { name: /Propose change plans/ }),
+  ).toBeNull();
   fireEvent.click(
     screen.getByRole("button", { name: "Reset System information Role value" }),
   );
@@ -348,6 +352,66 @@ it("resets a scalar pin back to inheritance", async () => {
       "/roles/{role_id}",
       expect.objectContaining({
         body: { overrides: { system_information: null } },
+      }),
+    ),
+  );
+});
+
+it("keeps proposal inheritance and explicit false independent on an agent", async () => {
+  const values = { system_information: true, change_plans: true };
+  type Agent = ComponentProps<typeof AgentLayeredSettings>["agent"];
+  const settings = {
+    defaults: { values: { ...values, change_plans: false } },
+    role_name: "Developer",
+    role_values: values,
+    overrides: {},
+    effective: values,
+  } as Agent["settings"];
+  const agent = { id: "agent-1", settings } as Agent;
+  const api = createApi(connection.baseUrl, connection.token, () => {});
+  const onSaved = vi.fn();
+  const pinned = {
+    ...agent,
+    settings: {
+      ...settings,
+      overrides: { change_plans: false },
+      effective: { ...values, change_plans: false },
+    },
+  } as Agent;
+  mocks.patch.mockResolvedValue({ data: pinned });
+  const editor = render(
+    <AgentLayeredSettings agent={agent} api={api} onSaved={onSaved} />,
+  );
+  const proposal = () =>
+    screen.getByRole("switch", { name: "Propose change plans Agent value" });
+  expect(proposal().getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(proposal());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith(pinned));
+  expect(mocks.patch).toHaveBeenLastCalledWith(
+    "/agents/{agent_id}",
+    expect.objectContaining({
+      body: { settings: { overrides: { change_plans: false } } },
+    }),
+  );
+  editor.rerender(
+    <AgentLayeredSettings agent={pinned} api={api} onSaved={onSaved} />,
+  );
+  expect(proposal().getAttribute("aria-checked")).toBe("false");
+  expect(
+    screen
+      .getByRole("switch", { name: "System information Agent value" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "Reset Propose change plans Agent value",
+    }),
+  );
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenLastCalledWith(
+      "/agents/{agent_id}",
+      expect.objectContaining({
+        body: { settings: { overrides: { change_plans: null } } },
       }),
     ),
   );

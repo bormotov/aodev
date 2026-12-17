@@ -80,6 +80,7 @@ class AgentDefaultsCatalog:
             integrations=dict.fromkeys(self.integration_ids, True),
             tools=tools,
             system_information=self.system_information,
+            change_plans=False,
             memory_save_on_events=self.memory_save_on_events,
             delegation_max_active=3,
             delegation_max_depth=2,

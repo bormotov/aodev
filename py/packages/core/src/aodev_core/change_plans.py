@@ -7,6 +7,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import PurePosixPath, PureWindowsPath
 
+from aodev_core.agent_roles import AgentRole
+from aodev_core.domain import Agent, Project, Session, Skill
+from aodev_core.integrations import IntegrationSettings
+
 PLAN_ITEM_LIMIT = 64
 PLAN_BYTE_LIMIT = 256 * 1024
 PLAN_ITEM_KEY = r"^[A-Za-z0-9_-]{1,128}$"
@@ -57,6 +61,21 @@ class PendingChangePlan:
     reviewer_id: str
     payload_json: str
     created_at: str
+    review_json: str | None = None
+    revisions_json: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ConfigurationSnapshot:
+    """Configuration data captured under a single store read transaction."""
+
+    session: Session | None
+    agents: tuple[Agent, ...]
+    roles: tuple[AgentRole, ...]
+    skills: tuple[Skill, ...]
+    projects: tuple[Project, ...]
+    workspaces: tuple[RegisteredWorkspace, ...]
+    integrations: dict[str, IntegrationSettings]
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +105,7 @@ class ChangePlanMetadata:
 class PlanItemState(StrEnum):
     IN_PROGRESS = "in_progress"
     CREATED = "created"
+    UPDATED = "updated"
     CONFLICT = "conflict"
     FAILED = "failed"
     SKIPPED_DEPENDENCY = "skipped_dependency"
@@ -115,3 +135,4 @@ class ChangePlanEvent:
     session_id: str
     turn_id: str
     status: ChangePlanStatus
+    configuration: bool = False

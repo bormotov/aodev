@@ -98,6 +98,7 @@ def project_settings(
         "memory_tools": tuple(key for key in values.enabled("tools") if key in MemoryToolName),
         "memory_save_on_events": None if inherited_event_policy else values.memory_save_on_events,
         "system_information_enabled": values.system_information is True,
+        "change_plans_enabled": values.change_plans is True,
         "delegation": values.delegation(),
     }
 
@@ -144,6 +145,7 @@ def legacy_agent_settings(
             if agent.system_information_enabled != defaults.system_information
             else None
         ),
+        change_plans=True if agent.change_plans_enabled else None,
         memory_save_on_events=agent.memory_save_on_events,
         delegation_executors={item.id: item.description for item in agent.delegation.executors},
         delegation_max_active=(

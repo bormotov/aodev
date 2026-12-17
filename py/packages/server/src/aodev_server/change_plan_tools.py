@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from typing import Any
 
 from aodev_core.domain import ToolCall, ToolResult, ToolSpec
 from aodev_core.errors import StorageError, ToolArgumentError, ToolExecutionError
 
+from aodev_server.api.models.configuration_plan_submission import ConfigurationPlanSubmission
 from aodev_server.change_plan_service import SUBMIT_CHANGE_PLAN_TOOL
 
 
@@ -87,8 +89,24 @@ class SubmitChangePlanTool:
         },
     )
 
-    def __init__(self, submit: Callable[[Mapping[str, Any]], Awaitable[str]]) -> None:
+    def __init__(
+        self, submit: Callable[[Mapping[str, Any]], Awaitable[str]], *, configuration: bool = False
+    ) -> None:
         self._submit = submit
+        if configuration:
+            typed = ConfigurationPlanSubmission.model_json_schema()
+            legacy = self.spec.parameters["properties"]["items"]["items"]
+            items = typed["properties"]["items"]
+            items["items"] = {"anyOf": [items["items"], legacy]}
+            self.spec = replace(
+                self.spec,
+                description=(
+                    "Submit keyed creation and configuration edits for human review. "
+                    "The tool stores a proposal and returns a receipt or safe field diagnostics. "
+                    "Use typed operations for all items when proposing an edit."
+                ),
+                parameters=typed,
+            )
 
     async def invoke(self, call: ToolCall) -> ToolResult:
         arguments = call.arguments

@@ -32,7 +32,7 @@ def _has_history_index(db: sqlite3.Connection) -> bool:
 
 async def test_fresh_backend_error_schema(tmp_path):
     path = tmp_path / "sessions.db"
-    assert await SqliteSessionStore(path).schema_version() == 31
+    assert await SqliteSessionStore(path).schema_version() == 33
     with sqlite3.connect(path) as db:
         assert _placement_columns(db) == {
             "backend_error_sequence": "INTEGER",
@@ -90,7 +90,7 @@ async def test_migrate_backend_error_schema_preserves_legacy_rows(
             with pytest.raises(sqlite3.OperationalError, match="missing_table"):
                 await store.schema_version()
     else:
-        assert await store.schema_version() == 31
+        assert await store.schema_version() == 33
 
     backup_path = path.with_suffix(".db.bak-29")
     assert backup_path.is_file()
@@ -109,7 +109,7 @@ async def test_migrate_backend_error_schema_preserves_legacy_rows(
         path = tmp_path / "restored.db"
         shutil.copyfile(backup_path, path)
         store = SqliteSessionStore(path)
-    assert await store.schema_version() == 31
+    assert await store.schema_version() == 33
     assert await store.get_turn("legacy-failure") == original_turn
     assert [message.id for message in (await store.get(session_id)).messages] == ["original-input"]
     with sqlite3.connect(path) as db:

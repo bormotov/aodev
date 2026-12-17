@@ -1450,6 +1450,7 @@ def serve(
         skill_workspace_roots=skill_workspace_roots,
         change_plan_settings=change_plan_settings,
         change_plans_enabled=not conformance,
+        configuration_review_enabled=not conformance,
         built_in_skill_roots=tuple(
             Path(path) for path in resolved.get("disk_skills", "built_in_roots", default=())
         ),

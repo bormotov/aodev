@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from aodev_core.agent_roles import AgentSettingValues
 from aodev_core.domain import (
     Agent,
     AgentConfig,
@@ -35,6 +36,39 @@ from aodev_server.wiring import DEFAULT_BACKEND_ID, build_graph
 from aodev_server.workspace import PwdTool
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from memory_prompt_helpers import recalled_texts
+
+
+@pytest.mark.asyncio
+async def test_automatic_system_guide_respects_skill_exclusion(tmp_path):
+    root = tmp_path / "built-in"
+    guide = root / ".agents/skills/understanding-aodev/SKILL.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("Bundled body", encoding="utf-8")
+    agent = AgentConfig(
+        "agent",
+        "Agent",
+        captured_role_values=AgentSettingValues(skills={"/!/understanding-aodev": False}),
+    )
+    resolved, _ = await resolve_turn_capabilities(
+        agent,
+        SkillContext(),
+        StubInferenceBackend(),
+        ToolRegistry(),
+        None,
+        (root,),
+        system_information_eligible=True,
+    )
+    assert resolved.skills == ()
+    enabled, _ = await resolve_turn_capabilities(
+        AgentConfig("agent", "Agent"),
+        SkillContext(),
+        StubInferenceBackend(),
+        ToolRegistry(),
+        None,
+        (root,),
+        system_information_eligible=True,
+    )
+    assert [skill.name for skill in enabled.skills] == ["understanding-aodev"]
 
 
 class NoToolsBackend:

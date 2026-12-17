@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import secrets
 from dataclasses import dataclass
@@ -72,6 +73,21 @@ class ManagedConfigurationStore:
         validate_file_options(managed, verify_paths=False)
         return self._etag(revision), managed
 
+    def validate_patch(
+        self, stored: dict[str, Any], body: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Resolve and validate the resulting configuration without writing it."""
+        candidate = apply_managed_patch(self.startup, stored, body)
+        effective = resolve_managed_candidate(self.startup, candidate)
+        validate_configuration_relationships(effective, auth_enabled=self._auth_enabled)
+        session_path = Path(effective["storage"].get("path", self.startup.default_db_path))
+        memory_path = effective["memory"]["path"]
+        resolve_memory_path(memory_path, session_path=session_path)
+        staged_path = candidate.get("memory", {}).get("path")
+        if staged_path is not None and staged_path != memory_path:
+            resolve_memory_path(staged_path, session_path=session_path)
+        return candidate, effective
+
     def patch(self, etag: str, body: Any) -> ManagedPatchResult:
         if self.read_only:
             raise PermissionError("managed configuration is read-only")
@@ -80,15 +96,7 @@ class ManagedConfigurationStore:
             if not hmac.compare_digest(self._etag(revision).encode("ascii"), etag.encode()):
                 raise ManagedRevisionConflict("managed configuration revision did not match")
             stored = revision.parse()
-            candidate = apply_managed_patch(self.startup, stored, body)
-            effective = resolve_managed_candidate(self.startup, candidate)
-            validate_configuration_relationships(effective, auth_enabled=self._auth_enabled)
-            session_path = Path(effective["storage"].get("path", self.startup.default_db_path))
-            memory_path = effective["memory"]["path"]
-            resolve_memory_path(memory_path, session_path=session_path)
-            staged_path = candidate.get("memory", {}).get("path")
-            if staged_path is not None and staged_path != memory_path:
-                resolve_memory_path(staged_path, session_path=session_path)
+            candidate, _ = self.validate_patch(stored, body)
             before = dict(config_options(stored))
             after = dict(config_options(candidate))
             changes = tuple(
@@ -120,6 +128,48 @@ class ManagedConfigurationStore:
                 "config write persistence={} backup={}", publication.outcome, publication.backup
             )
             return ManagedPatchResult(self._etag(publication.revision), changes, publication)
+
+    @staticmethod
+    def revision_digest(revision: ManagedFileRevision) -> str:
+        import json
+
+        return hashlib.sha256(
+            json.dumps(
+                (repr(revision.identity), (revision.content or b"").hex()),
+                ensure_ascii=True,
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+
+    def prepare_plan_write(self, expected: str, body: dict) -> dict[str, str]:
+        """Return nonsecret recovery hashes without publishing anything."""
+        with managed_configuration_lock(self.path):
+            revision = read_managed_revision(self.path)
+            if self.read_only or self.revision_digest(revision) != expected:
+                raise ManagedRevisionConflict("managed configuration changed")
+            candidate, _ = self.validate_patch(revision.parse(), body)
+            content = render_managed_toml(candidate).encode("utf-8")
+            return {"before": expected, "after": hashlib.sha256(content).hexdigest()}
+
+    def publish_plan_write(self, intent: dict[str, str], body: dict) -> None:
+        """Publish once under the file lock, preserving any later external edits."""
+        with managed_configuration_lock(self.path):
+            revision = read_managed_revision(self.path)
+            if self.read_only:
+                raise ManagedRevisionConflict("managed configuration is read-only")
+            if (
+                revision.content is not None
+                and hashlib.sha256(revision.content).hexdigest() == intent["after"]
+            ):
+                return
+            if self.revision_digest(revision) != intent["before"]:
+                raise ManagedRevisionConflict("managed configuration changed")
+            candidate, _ = self.validate_patch(revision.parse(), body)
+            content = render_managed_toml(candidate).encode("utf-8")
+            if hashlib.sha256(content).hexdigest() != intent["after"]:
+                raise ManagedRevisionConflict("managed configuration candidate changed")
+            ManagedFileRevision(content).parse()
+            publish_managed_configuration(self.path, revision, content, self._explicit_paths)
 
 
 def option_values_equal(before: Any, after: Any) -> bool:

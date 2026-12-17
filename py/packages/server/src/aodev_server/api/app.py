@@ -160,7 +160,12 @@ from aodev_server.api.agent_roles import (
 from aodev_server.api.agent_roles import (
     dump as dump_role_dto,
 )
-from aodev_server.api.change_plans import ChangePlanPageCursor, plan_detail, plan_metadata
+from aodev_server.api.change_plans import (
+    ChangePlanPageCursor,
+    configuration_plan_detail,
+    plan_detail,
+    plan_metadata,
+)
 from aodev_server.api.mappers import (
     agent_to_dto,
     info_dto,
@@ -865,6 +870,7 @@ def create_app(
     skill_workspace_roots: tuple[Path, ...] = (),
     change_plan_settings: ChangePlanSettings | None = None,
     change_plans_enabled: bool = True,
+    configuration_review_enabled: bool = False,
     subagent_delegation_enabled: bool = True,
     built_in_skill_roots: tuple[Path, ...] = (),
     user_input_guide_enabled: bool = True,
@@ -899,6 +905,9 @@ def create_app(
     captured at startup), the protected ``getSystemConfig`` and
     ``getSystemConfigSources`` routes are registered and the
     ``system-configuration`` capability is advertised.
+    ``configuration_review_enabled`` wires the staged submission and review workflow
+    for integration testing. Production capability advertisement requires approval
+    support as well.
     """
 
     enable_server_error_reporting()
@@ -1085,6 +1094,8 @@ def create_app(
             capabilities.append("stream-repetition-detection")
         if plan_store is not None:
             capabilities.extend(("change-plans", "change-plan-review"))
+            if configuration_review_enabled and role_api is not None:
+                capabilities.append("change-plan-edits")
         if session_commands_supported:
             capabilities.append("session-commands")
         if backend_error_history_supported:
@@ -1103,6 +1114,8 @@ def create_app(
             built_in_roots=built_in_skill_roots,
             memory=memory_service,
             config=system_config,
+            managed_config=managed_config_store,
+            defaults=role_api.catalog if role_api is not None else None,
             integrations=integrations,
             config_editable=(
                 managed_config_store is not None and not managed_config_store.read_only
@@ -1129,6 +1142,8 @@ def create_app(
         change_plans_enabled=False,
         delegation_launch_enabled=delegation_supported,
         change_plan_service=plan_service,
+        configuration_review_enabled=configuration_review_enabled,
+        managed_config=managed_config_store,
         backend_models=backend_bindings,
         built_in_skill_roots=built_in_skill_roots,
         user_input_guide_enabled=user_input_guide_enabled,
@@ -4203,6 +4218,7 @@ def create_app(
         assert plan_store is not None
         reviewer_id = _viewer_author().id
         session_id = request.path_params.get("session_id")
+        configuration = request.url.path.endswith("/configuration-plans")
         if session_id is not None:
             if _OPAQUE_ID.fullmatch(session_id) is None:
                 return _agent_validation_problem(request, "invalid session ID", ["session_id"])
@@ -4212,14 +4228,21 @@ def create_app(
                 return _session_not_found_problem(request, session_id)
         try:
             status_filter = request.query_params.get("status", "pending_review")
-            if status_filter == "all" and session_id is not None:
+            if status_filter == "all" and (session_id is not None or configuration):
                 status = None
             elif status_filter in ("pending_review", "applied"):
                 status = ChangePlanStatus(status_filter)
+            elif configuration and status_filter == "declined":
+                status = ChangePlanStatus.DECLINED
             else:
                 raise ValueError("unsupported change plan filter")
             limit = int(request.query_params.get("limit", "50"))
-            binding = (reviewer_id, session_id, status_filter)
+            binding = (
+                reviewer_id,
+                session_id,
+                status_filter,
+                "configuration" if configuration else "legacy",
+            )
             cursor = request.query_params.get("cursor")
             page = await plan_store.list_change_plans_page(
                 reviewer_id,
@@ -4227,6 +4250,7 @@ def create_app(
                 session_id=session_id,
                 limit=limit,
                 cursor=None if cursor is None else plan_cursor.decode(cursor, binding),
+                configuration=configuration,
             )
         except ValueError:
             return _agent_validation_problem(request, "invalid status, limit or cursor", [])
@@ -4245,9 +4269,17 @@ def create_app(
         plan_id = request.path_params["plan_id"]
         if _OPAQUE_ID.fullmatch(plan_id) is None:
             return _agent_validation_problem(request, "invalid change plan ID", ["plan_id"])
-        detail = await plan_store.get_change_plan(plan_id, _viewer_author().id)
+        configuration = request.url.path.startswith("/v1/configuration-plans/")
+        detail = await plan_store.get_change_plan(
+            plan_id, _viewer_author().id, configuration=configuration
+        )
         if detail is None:
             return _change_plan_not_found(request)
+        if configuration:
+            result = configuration_plan_detail(detail)
+            if detail.status is ChangePlanStatus.PENDING_REVIEW:
+                result["conflict_preview"] = await runner.configuration_plan_preview(detail.plan)
+            return _json_response(request, result)
         if detail.status is not ChangePlanStatus.PENDING_REVIEW:
             return _json_response(request, plan_detail(detail))
         plan = ChangePlan.parse(json.loads(detail.plan.payload_json))
@@ -4264,18 +4296,38 @@ def create_app(
         async for chunk in request.stream():
             if chunk:
                 return _agent_validation_problem(request, "change plan decisions take no body", [])
-        reviewer_id = _viewer_author().id
+        reviewer = _viewer_author()
+        reviewer_id = reviewer.id
+        configuration = request.url.path.startswith("/v1/configuration-plans/")
+        if reviewer.kind != "human":
+            return _change_plan_not_found(request)
         if request.url.path.endswith("/apply"):
             detail = await plan_service.apply_reviewed(
-                plan_id, reviewer_id, runner.change_plan_application_context
+                plan_id,
+                reviewer,
+                runner.change_plan_application_context,
+                configuration=configuration,
+                configuration_context=runner.configuration_application_context,
             )
             if detail is not None:
-                return _json_response(request, plan_detail(detail))
-        elif await plan_store.decline_change_plan(plan_id, reviewer_id):
-            detail = await plan_store.get_change_plan(plan_id, reviewer_id)
+                return _json_response(
+                    request,
+                    configuration_plan_detail(detail) if configuration else plan_detail(detail),
+                )
+        elif await plan_store.decline_change_plan(
+            plan_id, reviewer_id, configuration=configuration
+        ):
+            detail = await plan_store.get_change_plan(
+                plan_id, reviewer_id, configuration=configuration
+            )
             assert detail is not None
-            return _json_response(request, plan_detail(detail))
-        if await plan_store.get_change_plan(plan_id, reviewer_id) is None:
+            return _json_response(
+                request, configuration_plan_detail(detail) if configuration else plan_detail(detail)
+            )
+        if (
+            await plan_store.get_change_plan(plan_id, reviewer_id, configuration=configuration)
+            is None
+        ):
             return _change_plan_not_found(request)
         return _problem_response(
             request,
@@ -4324,6 +4376,8 @@ def create_app(
 
         def _change_plan_frame(event) -> str:
             event_type = _CHANGE_PLAN_EVENT_TYPES[event.status]
+            if event.configuration:
+                event_type = event_type.replace("change_plan.", "configuration_plan.", 1)
             return _sse_frame(
                 event_type,
                 format(event.sequence, "x"),
@@ -5220,6 +5274,28 @@ def create_app(
                 Route("/v1/change-plans/{plan_id}/decline", decide_change_plan, methods=["POST"]),
             ]
         )
+        if configuration_review_enabled:
+            routes.extend(
+                [
+                    Route("/v1/configuration-plans", list_change_plans, methods=["GET"]),
+                    Route(
+                        "/v1/sessions/{session_id}/configuration-plans",
+                        list_change_plans,
+                        methods=["GET"],
+                    ),
+                    Route("/v1/configuration-plans/{plan_id}", get_change_plan, methods=["GET"]),
+                    Route(
+                        "/v1/configuration-plans/{plan_id}/apply",
+                        decide_change_plan,
+                        methods=["POST"],
+                    ),
+                    Route(
+                        "/v1/configuration-plans/{plan_id}/decline",
+                        decide_change_plan,
+                        methods=["POST"],
+                    ),
+                ]
+            )
 
     if plan_store is not None or session_commands_supported:
         routes.append(

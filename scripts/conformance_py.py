@@ -610,6 +610,7 @@ def _serve_authenticated() -> None:
             store, IntegrationCredentials(Path(data_dir) / "conformance.db.integration-key")
         ),
         change_plan_settings=change_plan_settings,
+        configuration_review_enabled=os.environ.get("AODEV_E2E_CHANGE_PLANS") == "1",
         subagent_delegation_enabled=os.environ.get("AODEV_CONFORMANCE_DELEGATION") == "1",
         workspace_root=workspace_root,
         memory_obj=memory,

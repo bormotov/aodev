@@ -7,6 +7,7 @@ inheriting from anything in this package.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
         ChangePlanEvent,
         ChangePlanMetadata,
         ChangePlanStatus,
+        ConfigurationSnapshot,
         PendingChangePlan,
         PlanJournalEntry,
         RegisteredWorkspace,
@@ -271,6 +273,13 @@ class RegisteredWorkspaceStore(Protocol):
 
 
 @runtime_checkable
+class ConfigurationPlanSnapshotStore(Protocol):
+    async def configuration_plan_snapshot(self, session_id: str) -> ConfigurationSnapshot: ...
+
+    def configuration_transaction(self) -> AbstractAsyncContextManager[None]: ...
+
+
+@runtime_checkable
 class ChangePlanStore(Protocol):
     """Persists immutable change plans, approvals, and item journals.
 
@@ -297,19 +306,28 @@ class ChangePlanStore(Protocol):
         session_id: str | None = None,
         limit: int = 50,
         cursor: str | None = None,
+        configuration: bool = False,
     ) -> Page[ChangePlanMetadata]:
         """Page plan metadata. A null status includes all states within a session."""
         ...
 
-    async def get_change_plan(self, plan_id: str, reviewer_id: str) -> ChangePlanDetail | None: ...
+    async def get_change_plan(
+        self, plan_id: str, reviewer_id: str, *, configuration: bool = False
+    ) -> ChangePlanDetail | None: ...
 
     async def record_change_plan_approval(
-        self, approval: ChangePlanApproval, *, allow_applied: bool = True
+        self,
+        approval: ChangePlanApproval,
+        *,
+        allow_applied: bool = True,
+        configuration: bool = False,
     ) -> ChangePlanApproval | None:
         """Claim or resume approval. Optionally allow replay of a completed application."""
         ...
 
-    async def decline_change_plan(self, plan_id: str, reviewer_id: str) -> bool:
+    async def decline_change_plan(
+        self, plan_id: str, reviewer_id: str, *, configuration: bool = False
+    ) -> bool:
         """Close a pending plan and record its event. Return whether the transition won."""
         ...
 

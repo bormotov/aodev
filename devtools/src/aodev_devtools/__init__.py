@@ -211,6 +211,11 @@ def _description_document() -> dict:
     )
     from aodev_server.managed_config import _defaults, config_options
 
+    from aodev_devtools.system_catalog import AREAS, entry_policies, load_policy
+
+    policy = load_policy()
+    field_policies = entry_policies("field", policy)
+    option_policies = entry_policies("option", policy)
     entity_files = {
         "agent": "agent.json",
         "session": "session.json",
@@ -218,6 +223,7 @@ def _description_document() -> dict:
         "skill": "skill.json",
         "integration": "integration.json",
         "backend": "backend.json",
+        "role": "role.json",
     }
     entity_relationships = {
         "agent": [
@@ -250,6 +256,10 @@ def _description_document() -> dict:
             "A Backend may expose a live model catalog and a configured default model.",
             "System's Backends tab exposes managed backend options.",
         ],
+        "role": [
+            "Role overrides apply between the release defaults and agent pins.",
+            "Role assignments returned to an agent are limited to its inspection scope.",
+        ],
     }
     entity_ui = {
         "agent": {"page": "Agents", "route": "#/agents", "editor": "Agent form"},
@@ -267,13 +277,22 @@ def _description_document() -> dict:
             "route": "#/system#backends",
             "editor": "Backend settings",
         },
+        "role": {"page": "Roles", "route": "#/roles", "editor": "Role editor"},
     }
     entities: dict[str, dict] = {}
     for name, filename in entity_files.items():
         fields, description = _entity_fields(SCHEMAS_DIR / filename)
         entities[name] = {
             "description": description or f"{name.capitalize()} resource.",
-            "fields": fields,
+            "fields": [
+                {**field, **classification}
+                for field in fields
+                if (
+                    classification := field_policies.get(
+                        f"{filename.removesuffix('.json')}.{field['name']}"
+                    )
+                )
+            ],
             "relationships": entity_relationships[name],
             "ui": entity_ui[name],
         }
@@ -328,6 +347,11 @@ def _description_document() -> dict:
             {
                 "path": list(path),
                 "type": _EDITOR_TYPES.get(kind or "", _json_type(default_values.get(path))),
+                "default": default_values.get(path)
+                if type(default_values.get(path)) in (bool, int, float)
+                or path == ("server", "web_palette")
+                else None,
+                "policy": option_policies.get(dotted, {}),
                 "ui": {
                     "page": page,
                     "section": tab,
@@ -357,6 +381,7 @@ def _description_document() -> dict:
                 {
                     "kind": kind,
                     "name": name,
+                    "policy": option_policies.get(f"backends.{kind}.{name}", {}),
                     "type": _EDITOR_TYPES.get(
                         editor_kinds.get(f"backends.{name}") or "",
                         _json_type(sample),
@@ -375,6 +400,10 @@ def _description_document() -> dict:
         "entities": entities,
         "settings": settings,
         "backend_settings": backend_settings,
+        "areas": {
+            name: {"description": description, "inspection": inspection, "proposal": proposal}
+            for name, (description, inspection, proposal) in AREAS.items()
+        },
     }
 
 
@@ -437,6 +466,9 @@ def cmd_api_lint(args: argparse.Namespace) -> int:
     errors.extend(_dto_staleness_errors())
 
     # 5. The installed system description must match shipped schemas and options.
+    from aodev_devtools.system_catalog import inventory, load_policy, validate_policy
+
+    errors.extend(validate_policy(inventory(spec, SCHEMAS_DIR, ROOT), load_policy()))
     if not SYSTEM_DESCRIPTION_PATH.exists():
         errors.append(f"system description missing: {SYSTEM_DESCRIPTION_PATH}")
     elif SYSTEM_DESCRIPTION_PATH.read_text(encoding="utf-8") != _system_description_text():

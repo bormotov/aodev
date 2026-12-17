@@ -2,14 +2,16 @@ import json
 from dataclasses import replace
 
 import pytest
-from aodev_core.domain import Agent, AgentConfig, ToolCall
+from aodev_core.agent_roles import AgentRole, AgentRoleSettings, AgentSettingValues, RoleId
+from aodev_core.domain import Agent, AgentConfig, Session, ToolCall, ToolSpec
 from aodev_core.skill_refs import SkillAttachment, SkillRef
+from aodev_server.agent_defaults import AgentDefaultsCatalog
 from aodev_server.system_info import (
     InspectionScope,
     SystemCatalogReader,
     SystemInspectionReader,
 )
-from aodev_server.system_tools import MAX_RESULT_BYTES, SystemToolSuite
+from aodev_server.system_tools import MAX_RESULT_BYTES, SystemToolSuite, TurnToolSelection
 from aodev_server.tools import ToolArgumentError
 from aodev_store.sessions import InMemorySessionStore
 
@@ -50,7 +52,7 @@ async def test_six_tools_reject_unknown_arguments():
         await tools["system_list"].invoke(
             ToolCall("call", "system_list", {"kind": "agents", "extra": True})
         )
-    assert error.value.explanation == "Allowed arguments are kind, cursor, limit."
+    assert error.value.explanation == "Allowed arguments are kind, cursor, limit, include_archived."
 
 
 async def test_list_pagination_is_stable_and_cursors_are_bound():
@@ -96,6 +98,53 @@ async def test_list_pagination_is_stable_and_cursors_are_bound():
         await tools["system_list"].invoke(
             ToolCall("call", "system_list", {"kind": "skills", "cursor": cursor})
         )
+
+
+async def test_role_and_agent_inspection_filters_foreign_assignments_and_executors():
+    store = InMemorySessionStore()
+    role = await store.create_role(
+        AgentRole(
+            RoleId("a"),
+            "Shared",
+            AgentSettingValues(
+                change_plans=True,
+                delegation_executors={"foreign": "Private worker"},
+            ),
+        )
+    )
+    await store.create_role(AgentRole(RoleId("b"), "Archived", archived=True))
+    await store.create_agent(
+        Agent(
+            "visible",
+            "Visible",
+            role_settings=AgentRoleSettings(role.id, AgentSettingValues(change_plans=False)),
+        )
+    )
+    await store.create_agent(
+        Agent(
+            "foreign", "Foreign", workspace_id="outside", role_settings=AgentRoleSettings(role.id)
+        )
+    )
+    suite, _ = await _suite(store)
+    suite = SystemToolSuite(suite._reader, suite._catalog, defaults=AgentDefaultsCatalog(store, {}))
+
+    async def invoke(tool, **arguments):
+        return _decode(await suite.invoke(ToolCall("call", tool, arguments)))
+
+    first = await invoke("system_list", kind="roles", include_archived=True, limit=1)
+    assert [item["id"] for item in first["items"]] == ["a"]
+    second = await invoke(
+        "system_list", kind="roles", include_archived=True, cursor=first["next_cursor"]
+    )
+    assert [item["id"] for item in second["items"]] == ["b"]
+    detail = await invoke("system_get", kind="roles", id=role.id)
+    assert [item["id"] for item in detail["item"]["assignments"]] == ["visible"]
+    assert "foreign" not in json.dumps(detail) and detail["next_cursor"] is None
+    agent = (await invoke("system_get", kind="agents", id="visible"))["item"]["settings"]
+    assert agent["role_values"]["change_plans"] is True
+    assert agent["effective"]["change_plans"] is False
+    assert agent["sources"]["change_plans"] == "overrides"
+    assert "foreign" not in json.dumps(agent)
 
 
 async def test_oversized_agent_prompt_continues_and_detects_changes():
@@ -216,7 +265,7 @@ async def test_output_redacts_secrets_signed_urls_and_untrusted_delimiters():
     assert "<|im_start|>" not in result.content
 
 
-async def test_config_projection_preserves_environment_names_and_redacts_values():
+async def test_config_projection_hides_environment_names_and_redacts_values():
     from aodev_server.api.models.system_config import SystemConfig, SystemConfigOption
 
     store = InMemorySessionStore()
@@ -230,6 +279,12 @@ async def test_config_projection_preserves_environment_names_and_redacts_values(
                 source="managed",
             ),
             SystemConfigOption(key=["api_key"], value="sk-proj-" + "B" * 24, source="managed"),
+            SystemConfigOption(
+                key=["memory", "digest_budget_bytes"],
+                value=640,
+                source="default",
+                pending_value=1280,
+            ),
         ],
     )
     # The key path identity for server options carries both segments.
@@ -238,10 +293,51 @@ async def test_config_projection_preserves_environment_names_and_redacts_values(
     result = await tools["system_get_config"].invoke(ToolCall("call", "system_get_config", {}))
     payload = _decode(result.content)
     rows = {tuple(row["path"]): row for row in payload["items"]}
-    assert rows[("server", "token_env")]["value"] == "AODEV_TOKEN"
+    assert ("server", "token_env") not in rows
     assert "user:pass@" not in rows[("server", "host")]["value"]
     assert "token=abc" not in rows[("server", "host")]["value"]
-    assert "sk-proj-" not in rows[("api_key",)]["value"]
+    assert ("api_key",) not in rows
+    assert rows[("memory", "digest_budget_bytes")]["value"] == 640
+    assert rows[("memory", "digest_budget_bytes")]["pending_value"] == 1280
+
+
+async def test_system_self_reasons_exclude_integration_credentials():
+    from aodev_server.integrations import IntegrationView
+
+    class ConfiguredIntegration:
+        async def list(self):
+            return [
+                IntegrationView(
+                    "exa",
+                    "Exa",
+                    "https://person:secret@example.com",
+                    None,
+                    "private setup",
+                    False,
+                    "needs_api_key",
+                )
+            ]
+
+    store = InMemorySessionStore()
+    agent = AgentConfig("agent", "Agent", integration_ids=("exa",), system_information_enabled=True)
+    catalog = SystemCatalogReader(
+        backends={},
+        configs={},
+        catalog_backend_ids=set(),
+        capabilities=(),
+        agent=agent,
+        integrations=ConfiguredIntegration(),
+    )
+    selection = TurnToolSelection()
+    selection.capture((ToolSpec("system_self"),))
+    suite = SystemToolSuite(
+        SystemInspectionReader(store, InspectionScope(agent.id)),
+        catalog,
+        turn=(Session("session"), agent, selection),
+    )
+    report = await suite.invoke(ToolCall("self", "system_self", {}))
+    assert _decode(report)["integrations"] == [{"id": "exa", "status": "needs_api_key"}]
+    assert all(value not in report for value in ("person", "secret", "private setup"))
 
 
 async def test_model_catalog_drops_unsafe_identifiers_and_hides_diagnostics():

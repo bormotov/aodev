@@ -19,6 +19,7 @@ import {
   refreshChangePlanQueries,
   reviewedStatus,
   sessionPlanHistoryOptions,
+  supportsConfigurationPlans,
 } from "./queries";
 import { useSessionPlanEvents } from "./useSessionPlanEvents";
 
@@ -35,7 +36,13 @@ function PlanEntry({
   plan: ChangePlan;
   proposerLabel: string;
 }) {
-  const options = changePlanDetailOptions(api, connection, plan.id);
+  const configuration = plan.family === "configuration";
+  const options = changePlanDetailOptions(
+    api,
+    connection,
+    plan.id,
+    configuration,
+  );
   const detail = useQuery(options);
   const cache = useQueryClient();
   const inFlight = useRef<AbortController | null>(null);
@@ -73,9 +80,13 @@ function PlanEntry({
       if (action !== "refresh") {
         try {
           const result = await api.POST(
-            action === "apply"
-              ? "/change-plans/{plan_id}/apply"
-              : "/change-plans/{plan_id}/decline",
+            configuration
+              ? action === "apply"
+                ? "/configuration-plans/{plan_id}/apply"
+                : "/configuration-plans/{plan_id}/decline"
+              : action === "apply"
+                ? "/change-plans/{plan_id}/apply"
+                : "/change-plans/{plan_id}/decline",
             {
               params: { path: { plan_id: plan.id } },
               signal: controller.signal,
@@ -88,7 +99,8 @@ function PlanEntry({
       }
       if (controller.signal.aborted) return;
       const fresh =
-        decided ?? (await readChangePlan(api, plan.id, controller.signal));
+        decided ??
+        (await readChangePlan(api, plan.id, controller.signal, configuration));
       await cache.cancelQueries({ queryKey: options.queryKey, exact: true });
       if (controller.signal.aborted) return;
       cache.setQueryData(options.queryKey, (cached) =>
@@ -197,6 +209,16 @@ export function SessionChangePlans({
     ...historyOptions,
     enabled: historyOptions.enabled && events.ready,
   });
+  const configOptions = sessionPlanHistoryOptions(
+    api,
+    connection,
+    sessionId,
+    true,
+  );
+  const configHistory = useInfiniteQuery({
+    ...configOptions,
+    enabled: supportsConfigurationPlans(connection) && events.ready,
+  });
   const [seenPending, setSeenPending] = useState<
     ReadonlyMap<string, ChangePlan>
   >(() => new Map());
@@ -220,12 +242,20 @@ export function SessionChangePlans({
   for (const page of history.data?.pages ?? []) {
     for (const plan of page.items) byId.set(plan.id, plan);
   }
+  for (const page of configHistory.data?.pages ?? []) {
+    for (const plan of page.items) byId.set(plan.id, plan);
+  }
   const plans = [...byId.values()].sort(
     (a, b) =>
       Date.parse(a.created_at) - Date.parse(b.created_at) ||
       a.id.localeCompare(b.id),
   );
-  if (!plans.length && !history.isError && !events.streamError) {
+  if (
+    !plans.length &&
+    !history.isError &&
+    !configHistory.isError &&
+    !events.streamError
+  ) {
     return null;
   }
 
@@ -241,15 +271,17 @@ export function SessionChangePlans({
           </Button>
         </p>
       )}
-      {history.isError && (
+      {(history.isError || configHistory.isError) && (
         <p role="alert">
           {ui.loadChangePlansError}{" "}
           <Button
             size="sm"
             onClick={() =>
-              void (history.isFetchNextPageError
-                ? history.fetchNextPage()
-                : history.refetch())
+              void (configHistory.isError
+                ? configHistory.refetch()
+                : history.isFetchNextPageError
+                  ? history.fetchNextPage()
+                  : history.refetch())
             }
           >
             {ui.retry}
@@ -271,15 +303,20 @@ export function SessionChangePlans({
           ))}
         </ul>
       )}
-      {history.hasNextPage && !history.isFetchNextPageError && (
-        <Button
-          size="sm"
-          disabled={history.isFetching}
-          onClick={() => void history.fetchNextPage()}
-        >
-          {ui.loadOlderChangePlans}
-        </Button>
-      )}
+      {(history.hasNextPage || configHistory.hasNextPage) &&
+        !history.isFetchNextPageError &&
+        !configHistory.isFetchNextPageError && (
+          <Button
+            size="sm"
+            disabled={history.isFetching || configHistory.isFetching}
+            onClick={() => {
+              if (history.hasNextPage) void history.fetchNextPage();
+              if (configHistory.hasNextPage) void configHistory.fetchNextPage();
+            }}
+          >
+            {ui.loadOlderChangePlans}
+          </Button>
+        )}
     </section>
   );
 }

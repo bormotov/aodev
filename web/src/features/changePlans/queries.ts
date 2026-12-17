@@ -11,8 +11,14 @@ import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 
 type Api = ReturnType<typeof createApi>;
-export type ChangePlan = components["schemas"]["ChangePlanMetadata"];
-export type ChangePlanDetail = components["schemas"]["ChangePlanDetail"];
+export type ChangePlan = components["schemas"]["ChangePlanMetadata"] & {
+  family?: "configuration";
+};
+export type ConfigurationPlanDetail =
+  components["schemas"]["ConfigurationPlanDetail"];
+export type ChangePlanDetail =
+  | components["schemas"]["ChangePlanDetail"]
+  | ConfigurationPlanDetail;
 
 export function reviewedStatus(plan: ChangePlan, detail?: ChangePlanDetail) {
   if (plan.status === "applied" || plan.status === "declined")
@@ -41,6 +47,10 @@ export function supportsChangePlanReview(connection: ConnectionInfo) {
   return connection.capabilities.includes("change-plan-review");
 }
 
+export function supportsConfigurationPlans(connection: ConnectionInfo) {
+  return connection.capabilities.includes("change-plan-edits");
+}
+
 export function useChangePlanApi(
   { baseUrl, token }: ConnectionInfo,
   onUnauthorized: () => void,
@@ -64,24 +74,42 @@ export const changePlanKeys = {
 export function appliedChangePlansOptions(
   api: Api | null,
   connection: ConnectionInfo | null,
+  configuration = false,
 ) {
   return infiniteQueryOptions({
     queryKey: connection
-      ? changePlanKeys.applied(changePlanScope(connection))
+      ? [
+          ...changePlanKeys.applied(changePlanScope(connection)),
+          configuration ? "configuration" : "legacy",
+        ]
       : ["change-plans", "disconnected", "applied"],
-    enabled: Boolean(api && connection && supportsChangePlanReview(connection)),
+    enabled: Boolean(
+      api &&
+        connection &&
+        supportsChangePlanReview(connection) &&
+        (!configuration || supportsConfigurationPlans(connection)),
+    ),
     initialPageParam: "",
     queryFn: async ({ pageParam, signal }) => {
       if (!api) throw new Error(ui.loadChangePlansError);
-      const result = await api.GET("/change-plans", {
-        params: {
-          query: { status: "applied", cursor: pageParam || undefined },
+      const result = await api.GET(
+        configuration ? "/configuration-plans" : "/change-plans",
+        {
+          params: {
+            query: { status: "applied", cursor: pageParam || undefined },
+          },
+          signal,
         },
-        signal,
-      });
+      );
       if (!result.data)
         throw new ApiError(result.response.status, result.error);
-      return result.data;
+      return {
+        ...result.data,
+        items: result.data.items.map(
+          (plan): ChangePlan =>
+            configuration ? { ...plan, family: "configuration" } : plan,
+        ),
+      };
     },
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
@@ -132,6 +160,29 @@ export function usePendingChangePlans(
         }
         if (cursor) seenCursors.add(cursor);
       } while (cursor);
+      if (supportsConfigurationPlans(connection)) {
+        cursor = undefined;
+        seenCursors.clear();
+        do {
+          const result: {
+            data?: components["schemas"]["ConfigurationPlanPage"];
+            response: Response;
+            error?: unknown;
+          } = await api.GET("/configuration-plans", {
+            params: { query: { status: "pending_review", cursor } },
+            signal,
+          });
+          if (!result.data) throw new ApiError(result.response.status);
+          for (const plan of result.data.items) {
+            if (plan.status === "pending_review")
+              plans.set(plan.id, { ...plan, family: "configuration" });
+          }
+          cursor = result.data.next_cursor ?? undefined;
+          if (cursor && seenCursors.has(cursor))
+            throw new Error(ui.loadPendingChangePlansError);
+          if (cursor) seenCursors.add(cursor);
+        } while (cursor);
+      }
       return [...plans.values()];
     },
   });
@@ -149,22 +200,39 @@ export function sessionPlanHistoryOptions(
   api: Api,
   connection: ConnectionInfo,
   sessionId: string,
+  configuration?: boolean,
 ) {
   return infiniteQueryOptions({
-    queryKey: changePlanKeys.history(changePlanScope(connection), sessionId),
-    enabled: supportsChangePlanReview(connection),
+    queryKey: [
+      ...changePlanKeys.history(changePlanScope(connection), sessionId),
+      configuration ? "configuration" : "legacy",
+    ],
+    enabled:
+      supportsChangePlanReview(connection) &&
+      (!configuration || supportsConfigurationPlans(connection)),
     initialPageParam: "",
     queryFn: async ({ pageParam, signal }) => {
-      const result = await api.GET("/sessions/{session_id}/change-plans", {
-        params: {
-          path: { session_id: sessionId },
-          query: { status: "all", limit: 20, cursor: pageParam || undefined },
+      const result = await api.GET(
+        configuration
+          ? "/sessions/{session_id}/configuration-plans"
+          : "/sessions/{session_id}/change-plans",
+        {
+          params: {
+            path: { session_id: sessionId },
+            query: { status: "all", limit: 20, cursor: pageParam || undefined },
+          },
+          signal,
         },
-        signal,
-      });
+      );
       if (!result.data)
         throw new ApiError(result.response.status, result.error);
-      return result.data;
+      return {
+        ...result.data,
+        items: result.data.items.map(
+          (plan): ChangePlan =>
+            configuration ? { ...plan, family: "configuration" } : plan,
+        ),
+      };
     },
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
@@ -174,11 +242,39 @@ export function changePlanDetailOptions(
   api: Api,
   connection: ConnectionInfo,
   planId: string,
+  configuration?: boolean,
 ) {
   return queryOptions({
-    queryKey: changePlanKeys.detail(changePlanScope(connection), planId),
-    enabled: supportsChangePlanReview(connection),
-    queryFn: ({ signal }) => readChangePlan(api, planId, signal),
+    queryKey: [
+      ...changePlanKeys.detail(changePlanScope(connection), planId),
+      configuration === undefined
+        ? "auto"
+        : configuration
+          ? "configuration"
+          : "legacy",
+    ],
+    enabled:
+      supportsChangePlanReview(connection) &&
+      (!configuration || supportsConfigurationPlans(connection)),
+    queryFn: async ({ signal }): Promise<ChangePlanDetail> => {
+      try {
+        return await readChangePlan(
+          api,
+          planId,
+          signal,
+          configuration === true,
+        );
+      } catch (error) {
+        if (
+          configuration === undefined &&
+          supportsConfigurationPlans(connection) &&
+          error instanceof ApiError &&
+          error.status === 404
+        )
+          return readChangePlan(api, planId, signal, true);
+        throw error;
+      }
+    },
   });
 }
 
@@ -186,11 +282,17 @@ export async function readChangePlan(
   api: Api,
   planId: string,
   signal: AbortSignal,
+  configuration = false,
 ) {
-  const result = await api.GET("/change-plans/{plan_id}", {
-    params: { path: { plan_id: planId } },
-    signal,
-  });
+  const result = await api.GET(
+    configuration
+      ? "/configuration-plans/{plan_id}"
+      : "/change-plans/{plan_id}",
+    {
+      params: { path: { plan_id: planId } },
+      signal,
+    },
+  );
   if (!result.data) throw new ApiError(result.response.status, result.error);
   return result.data;
 }

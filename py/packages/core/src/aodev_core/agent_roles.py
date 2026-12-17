@@ -31,6 +31,7 @@ class AgentSettingValues:
     integrations: Mapping[str, bool] = field(default_factory=dict)
     tools: Mapping[str, bool] = field(default_factory=dict)
     system_information: bool | None = None
+    change_plans: bool | None = None
     memory_save_on_events: bool | None = None
     delegation_executors: Mapping[str, str | Literal[False]] = field(default_factory=dict)
     delegation_max_active: int | None = None
@@ -55,7 +56,7 @@ class AgentSettingValues:
                 elif type(value) is not bool:
                     raise ValueError(f"{group} choices must be booleans")
             object.__setattr__(self, group, MappingProxyType(values))
-        for name in ("system_information", "memory_save_on_events"):
+        for name in ("system_information", "change_plans", "memory_save_on_events"):
             value = getattr(self, name)
             if value is not None and type(value) is not bool:
                 raise ValueError(f"{name} must be a boolean")

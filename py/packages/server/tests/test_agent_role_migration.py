@@ -9,7 +9,12 @@ from aodev_core.agent_roles import AgentSettingValues
 from aodev_server.agent_defaults import AgentDefaultsCatalog, AgentDefaultsUnavailable
 from aodev_server.agent_role_settings import migrate_role_settings
 from aodev_store import SqliteSessionStore
-from aodev_store.sqlite import BACKEND_ERROR_HISTORY_SCHEMA_VERSION, MIGRATIONS
+from aodev_store.sqlite import (
+    AGENT_ROLE_SCHEMA_VERSION,
+    BACKEND_ERROR_HISTORY_SCHEMA_VERSION,
+    CONFIGURATION_OUTCOMES_SCHEMA_VERSION,
+    MIGRATIONS,
+)
 
 
 def legacy_database(path: Path) -> None:
@@ -36,6 +41,57 @@ def legacy_database(path: Path) -> None:
         db.execute(
             "INSERT INTO agent_skill_attachments(agent_id, kind, reference, position) "
             "VALUES ('archived', 'disk', '/space/missing', 0)"
+        )
+
+
+async def test_layered_proposal_grant_survives_upgrade_and_reset(tmp_path: Path) -> None:
+    path = tmp_path / "sessions.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        for version, sql in MIGRATIONS:
+            if version > AGENT_ROLE_SCHEMA_VERSION:
+                break
+            db.executescript(sql)
+        db.execute(f"PRAGMA user_version={AGENT_ROLE_SCHEMA_VERSION}")
+        for agent_id, granted in (("legacy-grant", True), ("legacy-denial", False)):
+            config = {
+                "id": agent_id,
+                "name": agent_id,
+                "change_plans_enabled": granted,
+                "capability_ceiling": ["submit_change_plan"],
+            }
+            db.execute(
+                "INSERT INTO agents(id, config, role_settings, archived) VALUES (?, ?, ?, 0)",
+                (
+                    agent_id,
+                    json.dumps(config),
+                    '{"overrides":{"system_information":false},"order":{}}',
+                ),
+            )
+    store = SqliteSessionStore(path)
+    grant = await store.get_agent("legacy-grant")
+    denial = await store.get_agent("legacy-denial")
+    assert grant.role_settings.overrides.to_dict() == {
+        "system_information": False,
+        "change_plans": True,
+    }
+    assert denial.role_settings.overrides.change_plans is False
+    assert grant.capability_ceiling == ("submit_change_plan",)
+
+    await store.patch_agent(
+        grant.id,
+        lambda current: replace(
+            current,
+            role_settings=replace(
+                current.role_settings,
+                overrides=current.role_settings.overrides.patch({"change_plans": None}),
+            ),
+        ),
+    )
+    reopened = SqliteSessionStore(path)
+    assert (await reopened.get_agent(grant.id)).role_settings.overrides.change_plans is None
+    with closing(sqlite3.connect(path)) as db:
+        assert (
+            db.execute("PRAGMA user_version").fetchone()[0] == CONFIGURATION_OUTCOMES_SCHEMA_VERSION
         )
 
 

@@ -70,6 +70,12 @@ class AgentSettingOverridesPatch(BaseModel):
         ),
     )
     system_information: bool | None = None
+    change_plans: bool | None = Field(
+        None,
+        description=(
+            "Explicitly grant or deny proposal submission, or reset to the parent value with null."
+        ),
+    )
     memory_save_on_events: bool | None = None
     delegation_executors: (
         dict[constr(pattern=r"^[A-Za-z0-9_-]{1,128}$"), DelegationExecutors | Literal[False] | None]

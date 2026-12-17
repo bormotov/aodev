@@ -36,7 +36,12 @@
       }
     },
     "system_information": {
-      "type": "boolean"
+      "type": "boolean",
+      "description": "Allow the session-scoped inspection suite subject to runtime eligibility."
+    },
+    "change_plans": {
+      "type": "boolean",
+      "description": "Allow submitting proposals for human review, independently of inspection. The release default is false. Runtime eligibility and stored ceilings still apply. Servers supporting this setting include it in agent defaults."
     },
     "memory_save_on_events": {
       "type": "boolean"

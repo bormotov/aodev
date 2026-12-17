@@ -4114,6 +4114,170 @@ paths:
                 code: user_input_not_pending
                 detail: The request was already answered, dismissed or cancelled.
 
+  /configuration-plans:
+    get:
+      tags:
+        - change-plans
+      operationId: listConfigurationPlans
+      summary: List configuration plans for the bound reviewer
+      description: Requires change-plan-edits. Ordered by submission time and ID descending. The applied filter
+        retains audits after session deletion in the overall list. Cursors are bound to reviewer, list scope, status
+        and plan family.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum:
+              - pending_review
+              - applied
+              - declined
+              - all
+            default: pending_review
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: Configuration plan metadata page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigurationPlanPage'
+        '400':
+          $ref: '#/components/responses/ChangePlanValidationError'
+        '401':
+          $ref: '#/components/responses/ChangePlanUnauthorized'
+        '500':
+          $ref: '#/components/responses/ChangePlanInternalError'
+  /sessions/{session_id}/configuration-plans:
+    get:
+      tags:
+        - change-plans
+      operationId: listSessionConfigurationPlans
+      summary: List configuration plans for the bound reviewer
+      description: Requires change-plan-edits. Ordered by submission time and ID descending. The applied filter
+        retains audits after session deletion in the overall list. Cursors are bound to reviewer, list scope, status
+        and plan family.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum:
+              - pending_review
+              - applied
+              - declined
+              - all
+            default: pending_review
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: Configuration plan metadata page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigurationPlanPage'
+        '400':
+          $ref: '#/components/responses/ChangePlanValidationError'
+        '401':
+          $ref: '#/components/responses/ChangePlanUnauthorized'
+        '404':
+          $ref: '#/components/responses/ChangePlanSessionNotFound'
+        '500':
+          $ref: '#/components/responses/ChangePlanInternalError'
+  /configuration-plans/{plan_id}:
+    get:
+      tags:
+        - change-plans
+      operationId: getConfigurationPlan
+      summary: Read a configuration plan and its audit
+      description: Requires change-plan-edits. Returns the immutable review and committed lifecycle. Pending reads
+        also assess current conflicts without writing. Unknown, legacy and foreign plan IDs return the same error.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/changePlanId'
+      responses:
+        '200':
+          description: Configuration plan review and lifecycle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigurationPlanDetail'
+        '400':
+          $ref: '#/components/responses/ChangePlanValidationError'
+        '401':
+          $ref: '#/components/responses/ChangePlanUnauthorized'
+        '404':
+          $ref: '#/components/responses/ChangePlanNotFound'
+        '500':
+          $ref: '#/components/responses/ChangePlanInternalError'
+  /configuration-plans/{plan_id}/apply:
+    post:
+      tags:
+        - change-plans
+      operationId: applyConfigurationPlan
+      summary: Approve and apply the exact configuration plan
+      description: Requires change-plan-edits. Takes no request body. This route acknowledges configuration edit
+        support and approves the exact stored review for the bound human. Conflicts and partial failures appear
+        as item outcomes. Safe retries can resume the original recorded approval.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/changePlanId'
+      responses:
+        '200':
+          description: Configuration plan review and lifecycle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigurationPlanDetail'
+        '400':
+          $ref: '#/components/responses/ChangePlanValidationError'
+        '401':
+          $ref: '#/components/responses/ChangePlanUnauthorized'
+        '404':
+          $ref: '#/components/responses/ChangePlanNotFound'
+        '409':
+          $ref: '#/components/responses/ChangePlanNotPending'
+        '500':
+          $ref: '#/components/responses/ChangePlanInternalError'
+  /configuration-plans/{plan_id}/decline:
+    post:
+      tags:
+        - change-plans
+      operationId: declineConfigurationPlan
+      summary: Decline a pending configuration plan
+      description: Requires change-plan-edits. Takes no request body. The bound human declines the pending plan
+        without changing its targets.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/changePlanId'
+      responses:
+        '200':
+          description: Configuration plan review and lifecycle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigurationPlanDetail'
+        '400':
+          $ref: '#/components/responses/ChangePlanValidationError'
+        '401':
+          $ref: '#/components/responses/ChangePlanUnauthorized'
+        '404':
+          $ref: '#/components/responses/ChangePlanNotFound'
+        '409':
+          $ref: '#/components/responses/ChangePlanNotPending'
+        '500':
+          $ref: '#/components/responses/ChangePlanInternalError'
+
   /change-plans:
     get:
       tags:
@@ -4360,7 +4524,7 @@ paths:
         - change-plans
       operationId: streamSessionEvents
       summary: Stream session events
-      description: Available with change-plans, session-commands or session-panel. Streams admitted commands and system outcomes
+      description: Available with change-plans, session-commands or session-panel. Streams configuration plan decisions with change-plan-edits, admitted commands and system outcomes
         visible to the viewer, committed change-plan transitions bound to the viewer, and board.updated events for the
         session's project. Uses event, id and data SSE fields with SessionEvent JSON in data and heartbeat
         comments at least every 15 seconds. The stream spans turns. Without Last-Event-ID, delivery starts
@@ -4412,6 +4576,1275 @@ paths:
 
 components:
   schemas:
+    ConfigurationPlanSettingPatch:
+      description: Explicit values pin a setting. Null resets it to inheritance. Proposal grants are controlled by
+        operators.
+      type: object
+      properties:
+        skills:
+          type: object
+          description: Selections by qualified Skill reference, including retained legacy references.
+          propertyNames:
+            pattern: ^/.+
+          additionalProperties:
+            type:
+              - boolean
+              - 'null'
+        integrations:
+          type: object
+          description: Selections by integration ID.
+          propertyNames:
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          additionalProperties:
+            type:
+              - boolean
+              - 'null'
+        tools:
+          type: object
+          description: Selections by tool name. A grant remains subject to runtime availability and feature gates.
+          propertyNames:
+            pattern: ^\S+$
+          additionalProperties:
+            type:
+              - boolean
+              - 'null'
+        system_information:
+          type:
+            - boolean
+            - 'null'
+        memory_save_on_events:
+          type:
+            - boolean
+            - 'null'
+        delegation_executors:
+          type: object
+          description: Executor IDs mapped to a task description or false to disable.
+          propertyNames:
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          additionalProperties:
+            oneOf:
+              - type: string
+                pattern: \S
+                maxLength: 256
+              - const: false
+              - type: 'null'
+        delegation_max_active:
+          type:
+            - integer
+            - 'null'
+          minimum: 0
+        delegation_max_depth:
+          type:
+            - integer
+            - 'null'
+          minimum: 0
+        access_scope:
+          type:
+            - string
+            - 'null'
+          enum:
+            - everywhere
+            - workspace
+            - project
+            - null
+      additionalProperties: false
+    ConfigurationPlanAgentSettings:
+      type: object
+      minProperties: 1
+      properties:
+        role:
+          anyOf:
+            - oneOf:
+                - $ref: '#/components/schemas/ChangePlanItemReference'
+                - $ref: '#/components/schemas/ChangePlanExistingReference'
+            - type: 'null'
+        overrides:
+          $ref: '#/components/schemas/ConfigurationPlanSettingPatch'
+      additionalProperties: false
+    ConfigurationPlanCreateRoleFields:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: \S
+        overrides:
+          $ref: '#/components/schemas/ConfigurationPlanSettingPatch'
+      additionalProperties: false
+    ConfigurationPlanCreateRole:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: create
+        kind:
+          type: string
+          const: role
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanCreateRoleFields'
+      additionalProperties: false
+    ConfigurationPlanCreateWorkspaceFields:
+      type: object
+      required:
+        - name
+        - directory
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: \S
+        directory:
+          type: string
+          description: Canonical relative path of the proposed directory.
+          maxLength: 1024
+          pattern: ^[^/\\\x00-\x1f\x7f]+(?:/[^/\\\x00-\x1f\x7f]+)*$
+          not:
+            type: string
+            pattern: ^[A-Za-z]:|(?:^|/)\.{1,2}(?:/|$)
+      additionalProperties: false
+    ConfigurationPlanCreateWorkspace:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: create
+        kind:
+          type: string
+          const: workspace
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanCreateWorkspaceFields'
+      additionalProperties: false
+    ConfigurationPlanCreateProjectFields:
+      type: object
+      required:
+        - name
+        - workspace
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: \S
+        workspace:
+          oneOf:
+            - $ref: '#/components/schemas/ChangePlanItemReference'
+            - $ref: '#/components/schemas/ChangePlanExistingReference'
+        directory:
+          type:
+            - string
+            - 'null'
+          minLength: 1
+          pattern: \S
+          description: Relative to the owning workspace. Null means the project has no directory.
+        board_enabled:
+          type: boolean
+          description: Requires project-kanban-board. Enables the board or suspends access while preserving its data.
+        openspec_enabled:
+          type: boolean
+          description: Requires openspec. Enables OpenSpec support for a project with a directory containing openspec,
+            after checking the installed CLI.
+      additionalProperties: false
+    ConfigurationPlanCreateProject:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: create
+        kind:
+          type: string
+          const: project
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanCreateProjectFields'
+      additionalProperties: false
+    ConfigurationPlanCreateAgentFields:
+      type: object
+      required:
+        - name
+        - backend_id
+        - workspace
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: \S
+        workspace:
+          anyOf:
+            - oneOf:
+                - $ref: '#/components/schemas/ChangePlanItemReference'
+                - $ref: '#/components/schemas/ChangePlanExistingReference'
+            - type: 'null'
+        backend_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        model:
+          anyOf:
+            - type: string
+              minLength: 1
+              maxLength: 256
+              pattern: \S
+            - type: 'null'
+        system_prompt:
+          type: string
+        max_steps:
+          type: integer
+          minimum: 1
+        skills:
+          type: array
+          items:
+            oneOf:
+              - $ref: '#/components/schemas/ChangePlanItemReference'
+              - $ref: '#/components/schemas/ChangePlanExistingReference'
+              - $ref: '#/components/schemas/ChangePlanQualifiedSkillReference'
+          maxItems: 64
+        settings:
+          $ref: '#/components/schemas/ConfigurationPlanAgentSettings'
+      additionalProperties: false
+    ConfigurationPlanCreateAgent:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: create
+        kind:
+          type: string
+          const: agent
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanCreateAgentFields'
+      additionalProperties: false
+    ConfigurationPlanCreateSkillFields:
+      type: object
+      required:
+        - name
+        - description
+        - body
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: \S
+          description: Name trimmed with Python str.strip whitespace semantics. Globally case-sensitive on managed
+            writes.
+        description:
+          type: string
+          minLength: 1
+          pattern: \S
+        body:
+          type: string
+      additionalProperties: false
+    ConfigurationPlanCreateSkill:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: create
+        kind:
+          type: string
+          const: skill
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanCreateSkillFields'
+      additionalProperties: false
+    ConfigurationPlanUpdateRoleFields:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: \S
+        overrides:
+          $ref: '#/components/schemas/ConfigurationPlanSettingPatch'
+      additionalProperties: false
+    ConfigurationPlanUpdateRole:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+        - target_id
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: update
+        kind:
+          type: string
+          const: role
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanUpdateRoleFields'
+        target_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    ConfigurationPlanUpdateAgentFields:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: \S
+        backend_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        model:
+          anyOf:
+            - type: string
+              minLength: 1
+              maxLength: 256
+              pattern: \S
+            - type: 'null'
+        system_prompt:
+          type: string
+        max_steps:
+          type: integer
+          minimum: 1
+        skills:
+          type: array
+          items:
+            oneOf:
+              - $ref: '#/components/schemas/ChangePlanItemReference'
+              - $ref: '#/components/schemas/ChangePlanExistingReference'
+              - $ref: '#/components/schemas/ChangePlanQualifiedSkillReference'
+          maxItems: 64
+        settings:
+          $ref: '#/components/schemas/ConfigurationPlanAgentSettings'
+      additionalProperties: false
+    ConfigurationPlanUpdateAgent:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+        - target_id
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: update
+        kind:
+          type: string
+          const: agent
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanUpdateAgentFields'
+        target_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    ConfigurationPlanUpdateSkillFields:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: \S
+        description:
+          type: string
+        body:
+          type: string
+      additionalProperties: false
+    ConfigurationPlanUpdateSkill:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+        - target_id
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: update
+        kind:
+          type: string
+          const: skill
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanUpdateSkillFields'
+        target_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    ConfigurationPlanUpdateWorkspaceFields:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: \S
+      additionalProperties: false
+    ConfigurationPlanUpdateWorkspace:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+        - target_id
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: update
+        kind:
+          type: string
+          const: workspace
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanUpdateWorkspaceFields'
+        target_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    ConfigurationPlanUpdateProjectFields:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: \S
+          description: Display name. Writes trim surrounding whitespace and compare names case-sensitively within
+            the workspace.
+        board_enabled:
+          type: boolean
+          description: Requires project-kanban-board. Enables the board or suspends access while preserving its data.
+        openspec_enabled:
+          type: boolean
+          description: Requires openspec. Enables OpenSpec support for a project with a directory containing openspec,
+            after checking the installed CLI.
+      additionalProperties: false
+    ConfigurationPlanUpdateProject:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+        - target_id
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: update
+        kind:
+          type: string
+          const: project
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanUpdateProjectFields'
+        target_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    ConfigurationPlanUpdateSessionFields:
+      type: object
+      minProperties: 1
+      properties:
+        title:
+          anyOf:
+            - type: string
+            - type: 'null'
+        panel:
+          $ref: '#/components/schemas/SessionPanel'
+      additionalProperties: false
+    ConfigurationPlanUpdateSession:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+        - target_id
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: update
+        kind:
+          type: string
+          const: session
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanUpdateSessionFields'
+        target_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    ConfigurationPlanCreateBackendFields:
+      type: object
+      properties:
+        name:
+          type:
+            - string
+            - 'null'
+        enabled:
+          type:
+            - boolean
+            - 'null'
+          description: Per-backend startup enablement. Defaults to true; changes take
+            effect after restart.
+        model:
+          type:
+            - string
+            - 'null'
+        connect_timeout:
+          type:
+            - number
+            - 'null'
+        read_timeout:
+          type:
+            - number
+            - 'null'
+        n_ctx:
+          type:
+            - integer
+            - 'null'
+        n_gpu_layers:
+          type:
+            - integer
+            - 'null'
+        n_batch:
+          type:
+            - integer
+            - 'null'
+        n_threads:
+          type:
+            - integer
+            - 'null'
+        seed:
+          type:
+            - integer
+            - 'null'
+        max_sessions:
+          type:
+            - integer
+            - 'null'
+        verbose:
+          type:
+            - boolean
+            - 'null'
+        keep_alive:
+          type:
+            - string
+            - 'null'
+        think:
+          type:
+            - string
+            - boolean
+            - 'null'
+        kind:
+          type: string
+          enum:
+            - stub
+            - ollama
+            - apple-fm
+            - reflection
+            - openrouter
+      additionalProperties: false
+      required:
+        - kind
+    ConfigurationPlanCreateBackend:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+        - target_id
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: create
+        kind:
+          type: string
+          const: backend
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanCreateBackendFields'
+        target_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    ConfigurationPlanUpdateBackendFields:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type:
+            - string
+            - 'null'
+        enabled:
+          type:
+            - boolean
+            - 'null'
+          description: Per-backend startup enablement. Defaults to true; changes take effect after restart.
+        model:
+          type:
+            - string
+            - 'null'
+        connect_timeout:
+          type:
+            - number
+            - 'null'
+        read_timeout:
+          type:
+            - number
+            - 'null'
+        n_ctx:
+          type:
+            - integer
+            - 'null'
+        n_gpu_layers:
+          type:
+            - integer
+            - 'null'
+        n_batch:
+          type:
+            - integer
+            - 'null'
+        n_threads:
+          type:
+            - integer
+            - 'null'
+        seed:
+          type:
+            - integer
+            - 'null'
+        max_sessions:
+          type:
+            - integer
+            - 'null'
+        verbose:
+          type:
+            - boolean
+            - 'null'
+        keep_alive:
+          type:
+            - string
+            - 'null'
+        think:
+          type:
+            - string
+            - boolean
+            - 'null'
+      additionalProperties: false
+    ConfigurationPlanUpdateBackend:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+        - target_id
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: update
+        kind:
+          type: string
+          const: backend
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanUpdateBackendFields'
+        target_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    ConfigurationPlanUpdateIntegrationFields:
+      type: object
+      minProperties: 1
+      properties:
+        skill:
+          anyOf:
+            - oneOf:
+                - $ref: '#/components/schemas/ChangePlanItemReference'
+                - $ref: '#/components/schemas/ChangePlanExistingReference'
+                - $ref: '#/components/schemas/ChangePlanQualifiedSkillReference'
+            - type: 'null'
+      additionalProperties: false
+    ConfigurationPlanUpdateIntegration:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+        - target_id
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: update
+        kind:
+          type: string
+          const: integration
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanUpdateIntegrationFields'
+        target_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    ConfigurationPlanUpdateManagedConfigFields:
+      type: object
+      minProperties: 1
+      properties:
+        memory:
+          type: object
+          minProperties: 1
+          properties:
+            digest_budget_bytes:
+              type:
+                - integer
+                - 'null'
+              minimum: 0
+              description: Budget for rendered memory in bytes. Zero disables the digest. Null removes the managed
+                setting.
+            save_on_events:
+              type:
+                - boolean
+                - 'null'
+              description: System default for event-triggered memory saving. Null removes the managed setting.
+          additionalProperties: false
+        logging:
+          type: object
+          minProperties: 1
+          properties:
+            level:
+              type:
+                - string
+                - 'null'
+          additionalProperties: false
+        server:
+          type: object
+          minProperties: 1
+          properties:
+            web_palette:
+              type:
+                - string
+                - 'null'
+              enum:
+                - blue
+                - brown
+                - sand
+                - null
+            event_retention_seconds:
+              type:
+                - integer
+                - 'null'
+            max_retained_turns:
+              type:
+                - integer
+                - 'null'
+            max_events_per_turn:
+              type:
+                - integer
+                - 'null'
+            cancel_wait_seconds:
+              type:
+                - integer
+                - 'null'
+            shutdown_grace_seconds:
+              type:
+                - integer
+                - 'null'
+          additionalProperties: false
+        repetition_detection:
+          type: object
+          properties:
+            min_fragment_length:
+              type:
+                - integer
+                - 'null'
+              minimum: 1
+              maximum: 4096
+              description: Minimum length in Unicode code points of the shortest repeating unit. Default 128; range
+                1-4096. Null removes the managed setting.
+            repeat_count:
+              type:
+                - integer
+                - 'null'
+              minimum: 2
+              maximum: 32
+              description: Number of consecutive exact copies that trigger an interruption. Default 8; range 2-32.
+                Null removes the managed setting.
+          additionalProperties: false
+          minProperties: 1
+      additionalProperties: false
+    ConfigurationPlanUpdateManagedConfig:
+      type: object
+      required:
+        - key
+        - operation
+        - kind
+        - fields
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          type: string
+          const: update
+        kind:
+          type: string
+          const: managed_config
+        fields:
+          $ref: '#/components/schemas/ConfigurationPlanUpdateManagedConfigFields'
+      additionalProperties: false
+    ConfigurationPlanOperation:
+      oneOf:
+        - $ref: '#/components/schemas/ConfigurationPlanCreateRole'
+        - $ref: '#/components/schemas/ConfigurationPlanCreateWorkspace'
+        - $ref: '#/components/schemas/ConfigurationPlanCreateProject'
+        - $ref: '#/components/schemas/ConfigurationPlanCreateAgent'
+        - $ref: '#/components/schemas/ConfigurationPlanCreateSkill'
+        - $ref: '#/components/schemas/ConfigurationPlanCreateBackend'
+        - $ref: '#/components/schemas/ConfigurationPlanUpdateRole'
+        - $ref: '#/components/schemas/ConfigurationPlanUpdateAgent'
+        - $ref: '#/components/schemas/ConfigurationPlanUpdateSkill'
+        - $ref: '#/components/schemas/ConfigurationPlanUpdateWorkspace'
+        - $ref: '#/components/schemas/ConfigurationPlanUpdateProject'
+        - $ref: '#/components/schemas/ConfigurationPlanUpdateSession'
+        - $ref: '#/components/schemas/ConfigurationPlanUpdateBackend'
+        - $ref: '#/components/schemas/ConfigurationPlanUpdateIntegration'
+        - $ref: '#/components/schemas/ConfigurationPlanUpdateManagedConfig'
+    ConfigurationPlanSubmission:
+      description: Typed submit_change_plan arguments. Keys and mutation targets must be unique. References to items
+        form an acyclic graph. Encoded submission size is limited to 256 KiB.
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigurationPlanOperation'
+          minItems: 1
+          maxItems: 64
+      additionalProperties: false
+    ConfigurationPlanReviewValue:
+      description: Unset values omit value. Staged and running values can appear side by side.
+      type: object
+      required:
+        - source
+      properties:
+        source:
+          type: string
+          enum:
+            - explicit
+            - inherited
+            - running
+            - staged
+            - unset
+        value:
+          description: Safe JSON value of the reviewed field. Null is a literal value when the field is set.
+      additionalProperties: false
+    ConfigurationPlanFieldChange:
+      type: object
+      required:
+        - path
+        - before
+        - after
+      properties:
+        path:
+          type: array
+          items:
+            type: string
+          minItems: 1
+        before:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigurationPlanReviewValue'
+        after:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigurationPlanReviewValue'
+      additionalProperties: false
+    ConfigurationPlanAffectedResource:
+      type: object
+      required:
+        - kind
+        - id
+        - pinned_exception
+        - changes
+      properties:
+        kind:
+          type: string
+          enum:
+            - role
+            - agent
+            - skill
+            - workspace
+            - project
+            - session
+            - backend
+            - integration
+            - managed_config
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        pinned_exception:
+          type: boolean
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigurationPlanFieldChange'
+      additionalProperties: false
+    ConfigurationPlanReviewedItem:
+      description: Immutable safe review captured at submission. Render all supplied text as literal data.
+      type: object
+      required:
+        - key
+        - operation
+        - dependencies
+        - changes
+        - affected_resources
+        - restart_required
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        operation:
+          $ref: '#/components/schemas/ConfigurationPlanOperation'
+        dependencies:
+          type: array
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          uniqueItems: true
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigurationPlanFieldChange'
+        affected_resources:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigurationPlanAffectedResource'
+        restart_required:
+          type: boolean
+      additionalProperties: false
+    ConfigurationPlanOutcome:
+      type: object
+      required:
+        - key
+        - kind
+        - state
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        kind:
+          type: string
+          enum:
+            - role
+            - agent
+            - skill
+            - workspace
+            - project
+            - session
+            - backend
+            - integration
+            - managed_config
+        state:
+          type: string
+          enum:
+            - created
+            - updated
+            - conflict
+            - failed
+            - skipped_dependency
+        resource_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        reason:
+          type: string
+        dependency_keys:
+          type: array
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          uniqueItems: true
+      additionalProperties: false
+    ConfigurationPlanPage:
+      type: object
+      description: Page of typed configuration plans bound to the reviewer.
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/ChangePlanMetadata'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: Cursor for the same list and filters, or null on the last page.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    ConfigurationPlanConflictPreviewItem:
+      type: object
+      required:
+        - key
+        - state
+      properties:
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        state:
+          type: string
+          enum:
+            - no_conflict_detected
+            - conflict
+            - skipped_dependency
+            - unavailable
+        reason:
+          type: string
+          enum:
+            - agent_conflict
+            - directory_exists
+            - legacy_attachment_conflict
+            - project_name_conflict
+            - skill_name_conflict
+            - workspace_name_conflict
+            - role_name_conflict
+            - stale_target
+            - stale_dependency
+        missing_dependencies:
+          type: array
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          minItems: 1
+          maxItems: 64
+          uniqueItems: true
+      additionalProperties: false
+      allOf:
+        - if:
+            properties:
+              state:
+                const: conflict
+          then:
+            required:
+              - reason
+          else:
+            not:
+              required:
+                - reason
+        - if:
+            properties:
+              state:
+                const: skipped_dependency
+          then:
+            required:
+              - missing_dependencies
+          else:
+            not:
+              required:
+                - missing_dependencies
+    ConfigurationPlanDetail:
+      type: object
+      description: Immutable configuration plan review and durable decision audit for the bound human reviewer.
+      required:
+        - id
+        - session_id
+        - turn_id
+        - proposer_id
+        - created_at
+        - validation_state
+        - status
+        - review
+      properties:
+        id:
+          type: string
+          description: Opaque change plan identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        session_id:
+          type: string
+          description: Originating session identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        turn_id:
+          type: string
+          description: Originating turn identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        proposer_id:
+          type: string
+          description: Identifier of the proposing agent.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        created_at:
+          type: string
+          description: Time the validated proposal was stored.
+          format: date-time
+          pattern: Z$
+        validation_state:
+          type: string
+          description: Validation at submission. Apply rechecks current state.
+          const: validated
+        status:
+          type: string
+          description: Review and application lifecycle state.
+          enum:
+            - pending_review
+            - applying
+            - applied
+            - declined
+        review:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigurationPlanReviewedItem'
+          minItems: 1
+          maxItems: 64
+        conflict_preview:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigurationPlanConflictPreviewItem'
+          minItems: 1
+          maxItems: 64
+          description: Live advisory conflicts on pending detail reads. Apply revalidates independently.
+        approver_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        approved_at:
+          type: string
+          format: date-time
+          pattern: Z$
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigurationPlanOutcome'
+          minItems: 1
+          maxItems: 64
+      additionalProperties: false
+    ConfigurationPlanSessionEvent:
+      type: object
+      description: Committed configuration plan transition carried on the reviewer session stream.
+      required:
+        - type
+        - plan_id
+        - session_id
+        - turn_id
+        - status
+      properties:
+        type:
+          type: string
+          enum:
+            - configuration_plan.submitted
+            - configuration_plan.applied
+            - configuration_plan.declined
+        plan_id:
+          type: string
+          description: Change plan identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        session_id:
+          type: string
+          description: Originating session identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        turn_id:
+          type: string
+          description: Originating turn identifier.
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        status:
+          type: string
+          enum:
+            - pending_review
+            - applied
+            - declined
+      additionalProperties: false
+      allOf:
+        - if:
+            properties:
+              type:
+                const: configuration_plan.submitted
+          then:
+            properties:
+              status:
+                const: pending_review
+        - if:
+            properties:
+              type:
+                const: configuration_plan.applied
+          then:
+            properties:
+              status:
+                const: applied
+        - if:
+            properties:
+              type:
+                const: configuration_plan.declined
+          then:
+            properties:
+              status:
+                const: declined
+
     ChangePlanMetadata:
       type: object
       description: Metadata for a visible change plan.
@@ -5517,6 +6950,7 @@ components:
     SessionEvent:
       oneOf:
         - $ref: '#/components/schemas/ChangePlanSessionEvent'
+        - $ref: '#/components/schemas/ConfigurationPlanSessionEvent'
         - $ref: '#/components/schemas/CommandSessionEvent'
         - $ref: '#/components/schemas/BoardSessionEvent'
         - $ref: '#/components/schemas/OpenSpecSessionEvent'
@@ -6429,6 +7863,12 @@ components:
             type: boolean
         system_information:
           type: boolean
+          description: Allow the session-scoped inspection suite subject to runtime eligibility.
+        change_plans:
+          type: boolean
+          description: Allow submitting proposals for human review, independently of inspection.
+            The release default is false. Runtime eligibility and stored ceilings still apply.
+            Servers supporting this setting include it in agent defaults.
         memory_save_on_events:
           type: boolean
         delegation_executors:
@@ -6491,6 +7931,11 @@ components:
           type:
           - boolean
           - 'null'
+        change_plans:
+          type:
+          - boolean
+          - 'null'
+          description: Explicitly grant or deny proposal submission, or reset to the parent value with null.
         memory_save_on_events:
           type:
           - boolean
@@ -8593,7 +10038,7 @@ components:
           description: Agent-roles enables global roles and layered agent settings. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]

@@ -11,9 +11,11 @@ blocking the turn.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
+from graphlib import TopologicalSorter
 from pathlib import Path
 
 from aodev_core.agent_roles import AgentSettingValues
@@ -102,11 +104,15 @@ from aodev_server.change_plan_service import (
     SubmissionRequest,
 )
 from aodev_server.change_plan_tools import SubmitChangePlanTool
+from aodev_server.change_plans import InvalidChangePlan
 from aodev_server.command_templates import CommandTemplate, discover_command_templates
 from aodev_server.composition import build_tools, resolve_turn_capabilities
 from aodev_server.config import ServerSettings
+from aodev_server.configuration_plans import ConfigurationPlan
+from aodev_server.errors import ConfigError
 from aodev_server.integrations import IntegrationService
 from aodev_server.kanban_tools import board_tools_for_turn
+from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.projects import (
     project_workspace_roots,
     resolve_project_workspace_roots,
@@ -125,6 +131,8 @@ from aodev_server.skill_discovery import (
     resolve_effective_agent,
     resolve_skill_context,
 )
+from aodev_server.system_info import SystemInspectionReader, build_inspection_scope
+from aodev_server.system_tools import TurnToolSelection
 from aodev_server.tools import CombinedToolRegistry
 from aodev_server.workspace import Workspace
 
@@ -256,6 +264,8 @@ class TurnRunner:
         change_plans_enabled: bool = True,
         delegation_launch_enabled: bool = True,
         change_plan_service: ChangePlanService | None = None,
+        configuration_review_enabled: bool = False,
+        managed_config: ManagedConfigurationStore | None = None,
         backend_models: Mapping[str, str | None] | None = None,
         built_in_skill_roots: tuple[Path, ...] = (),
         user_input_guide_enabled: bool = True,
@@ -300,6 +310,8 @@ class TurnRunner:
             clock=clock,
             ids=ids,
         )
+        self._configuration_review_enabled = configuration_review_enabled
+        self._managed_config = managed_config
         self._built_in_skill_roots = built_in_skill_roots
         self._exec_enabled = exec_enabled
         self._edit_enabled = edit_enabled
@@ -806,6 +818,92 @@ class TurnRunner:
             self._store, self._skill_workspace_roots, self._change_plan_settings.workspace_parent
         )
 
+    async def configuration_plan_preview(self, stored: PendingChangePlan) -> list[dict]:
+        plan = ConfigurationPlan.parse(json.loads(stored.payload_json))
+        previous = json.loads(stored.revisions_json or "{}")
+        current = await self.change_plan_application_context(stored)
+        service = self._change_plan_service
+        if (
+            service is None
+            or self._role_catalog is None
+            or not _can_submit_change_plan(current.agent)
+        ):
+            return [{"key": item.key, "state": "unavailable"} for item in plan.items]
+        fresh = SubmissionRequest(
+            stored.session_id,
+            stored.turn_id,
+            current.agent,
+            stored.reviewer_id,
+            current.skill_context,
+            current.workspace_roots,
+            current.registered_workspaces,
+            current.visible_skills,
+            frozenset(map(str, current.available_skill_refs or ())),
+        )
+        try:
+            review = await service.configuration_review(
+                plan,
+                fresh,
+                defaults=replace(self._role_catalog, workspace_roots=current.workspace_roots),
+                integration_ids=self._integrations.ids if self._integrations is not None else (),
+                managed=self._managed_config,
+            )
+        except (InvalidChangePlan, ConfigError, ValueError, OSError):
+            return [{"key": item.key, "state": "unavailable"} for item in plan.items]
+        items = {item.key: item for item in plan.items}
+        results = {}
+        order = TopologicalSorter({item.key: item.dependencies for item in plan.items})
+        for key in order.static_order():
+            revision = dict(review.revisions[key])
+            advisory = revision.pop("advisory", None)
+            old = {
+                name: value for name, value in previous.get(key, {}).items() if name != "advisory"
+            }
+            missed = [
+                dep
+                for dep in items[key].dependencies
+                if results[dep]["state"] in {"conflict", "skipped_dependency"}
+            ]
+            if advisory == "unavailable":
+                results[key] = {"key": key, "state": "unavailable"}
+            elif advisory is not None or revision != old:
+                results[key] = {
+                    "key": key,
+                    "state": "conflict",
+                    "reason": advisory or "stale_target",
+                }
+            elif missed:
+                results[key] = {
+                    "key": key,
+                    "state": "skipped_dependency",
+                    "missing_dependencies": missed,
+                }
+            else:
+                results[key] = {"key": key, "state": "no_conflict_detected"}
+        return [results[item.key] for item in plan.items]
+
+    async def configuration_application_context(self, stored, current):
+        """Resolve live policy and configuration for a reviewed application."""
+        if self._change_plan_service is None or self._role_catalog is None:
+            raise ValueError("configuration application unavailable")
+        request = SubmissionRequest(
+            stored.session_id,
+            stored.turn_id,
+            current.agent,
+            stored.reviewer_id,
+            current.skill_context,
+            current.workspace_roots,
+            current.registered_workspaces,
+            current.visible_skills,
+            frozenset(map(str, current.available_skill_refs or ())),
+        )
+        return await self._change_plan_service.configuration_context(
+            request,
+            defaults=replace(self._role_catalog, workspace_roots=current.workspace_roots),
+            integration_ids=self._integrations.ids if self._integrations is not None else (),
+            managed=self._managed_config,
+        )
+
     async def change_plan_application_context(self, plan: PendingChangePlan) -> ApplicationRequest:
         """Resolve the stored proposer's current authority in the originating session."""
         disabled = ApplicationRequest(
@@ -828,14 +926,7 @@ class TurnRunner:
             context = await session_skill_context(self._store, session, self._skill_context, roots)
         except (AgentNotFound, ProjectNotFound, SessionNotFound):
             return disabled
-        if (
-            not proposer.is_eligible_in_workspace(context.workspace_id)
-            or not proposer.change_plans_enabled
-            or (
-                proposer.capability_ceiling is not None
-                and SUBMIT_CHANGE_PLAN_TOOL not in proposer.capability_ceiling
-            )
-        ):
+        if not proposer.is_eligible_in_workspace(context.workspace_id):
             return disabled
         try:
             managed = tuple(
@@ -844,6 +935,12 @@ class TurnRunner:
         except SkillNotFound:
             return disabled
         agent = proposer.snapshot(skills=managed)
+        if self._role_catalog is not None:
+            agent = await capture_turn_role_settings(
+                agent, replace(self._role_catalog, workspace_roots=roots)
+            )
+        if not _can_submit_change_plan(agent):
+            return disabled
         disk = discover_context_skills(context)
         built_in = discover_built_in_skills(self._built_in_skill_roots)
         agent = resolve_effective_agent(
@@ -953,13 +1050,15 @@ class TurnRunner:
                     and backend.capabilities.tool_mode is not ToolMode.none
                 ),
             )
+            turn_tools = None
             if (
                 self._system_information_factory is not None
                 and agent.system_information_enabled
                 and backend.capabilities.tool_mode is not ToolMode.none
             ):
+                turn_tools = TurnToolSelection()
                 extra = await self._system_information_factory.tools(
-                    session, agent, context, backend
+                    session, agent, context, backend, turn_tools
                 )
                 if extra:
                     tools = CombinedToolRegistry(tools, extra)
@@ -1016,6 +1115,7 @@ class TurnRunner:
                 resume_calls=resume_calls,
                 human_input=human_input,
                 assignment_can_wait=assignment_can_wait,
+                capture_tools=turn_tools.capture if turn_tools else None,
             ):
                 if state.terminal:
                     return
@@ -1191,28 +1291,22 @@ class TurnRunner:
     ) -> SubmitChangePlanTool | None:
         """Offer ``submit_change_plan`` only on eligible regular server turns.
 
-        Eligibility requires an explicit per-Agent opt-in, an active durable
+        Eligibility requires effective proposal permission, an active durable
         Agent, a tool-capable backend, durable plan storage, the plan submission
         capability within any stored ceiling, and a bound human reviewer. The
         tool is bound to this session, turn, Agent and reviewer; it never
         selects them from model input.
         """
         service = self._change_plan_service
-        if service is None or not agent.change_plans_enabled:
+        if service is None or not _can_submit_change_plan(agent) or session.assignment is not None:
             return None
         if (
             isinstance(user_message, UserMessage)
-            and user_message.delegation is not None
             and user_message.author is not None
             and user_message.author.kind != HUMAN_KIND
         ):
             return None
         if backend.capabilities.tool_mode in (None, ToolMode.none):
-            return None
-        if (
-            agent.capability_ceiling is not None
-            and SUBMIT_CHANGE_PLAN_TOOL not in agent.capability_ceiling
-        ):
             return None
         if not isinstance(self._store, AgentStore):
             return None
@@ -1243,10 +1337,41 @@ class TurnRunner:
         )
 
         async def submit(payload: Mapping) -> str:
+            items = payload.get("items")
+            if (
+                self._configuration_review_enabled
+                and self._role_catalog is not None
+                and isinstance(items, list)
+                and any(isinstance(item, Mapping) and "operation" in item for item in items)
+            ):
+                scope = await build_inspection_scope(
+                    self._store, session, agent, context, workspace_roots
+                )
+                reader = SystemInspectionReader(
+                    self._store, scope, built_in_roots=self._built_in_skill_roots
+                )
+                refs = set()
+                cursor = None
+                while True:
+                    page = await reader.list_skills(limit=200, cursor=cursor)
+                    refs.update(item.skill_ref for item in page.items)
+                    cursor = page.next_cursor
+                    if cursor is None:
+                        break
+                result = await service.submit_configuration(
+                    payload,
+                    replace(request, visible_skill_refs=frozenset(refs)),
+                    defaults=replace(self._role_catalog, workspace_roots=workspace_roots),
+                    integration_ids=self._integrations.ids
+                    if self._integrations is not None
+                    else (),
+                    managed=self._managed_config,
+                )
+                return result.content()
             result = await service.submit(payload, request)
             return result.content()
 
-        return SubmitChangePlanTool(submit)
+        return SubmitChangePlanTool(submit, configuration=self._configuration_review_enabled)
 
     def _interruption_store(self) -> InterruptionStore | None:
         if isinstance(self._store, InterruptionStore):
@@ -1923,6 +2048,15 @@ class TurnRunner:
             self._active_by_session = {
                 sid: tid for sid, tid in self._active_by_session.items() if tid != turn_id
             }
+
+
+def _can_submit_change_plan(agent: AgentConfig) -> bool:
+    ceiling = agent.capability_ceiling
+    return (
+        agent.change_plans_enabled
+        and SUBMIT_CHANGE_PLAN_TOOL not in agent.disabled_tools
+        and (ceiling is None or SUBMIT_CHANGE_PLAN_TOOL in ceiling)
+    )
 
 
 def _visible_plan_skills(agent: AgentConfig) -> tuple[EffectiveSkill, ...]:

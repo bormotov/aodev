@@ -10,6 +10,7 @@ import { PlanReviewCard } from "./PlanReviewCard";
 import {
   appliedChangePlansOptions,
   changePlanDetailOptions,
+  supportsConfigurationPlans,
   useChangePlanApi,
 } from "./queries";
 
@@ -21,9 +22,15 @@ interface AuditProps {
 export function AppliedChangePlans({ connection, onUnauthorized }: AuditProps) {
   const api = useChangePlanApi(connection, onUnauthorized);
   const plans = useInfiniteQuery(appliedChangePlansOptions(api, connection));
+  const configuration = useInfiniteQuery(
+    appliedChangePlansOptions(api, connection, true),
+  );
   const records = [
     ...new Map(
-      plans.data?.pages.flatMap((page) =>
+      [
+        ...(plans.data?.pages ?? []),
+        ...(configuration.data?.pages ?? []),
+      ].flatMap((page) =>
         page.items
           .filter((plan) => plan.status === "applied")
           .map((plan) => [plan.id, plan] as const),
@@ -34,22 +41,26 @@ export function AppliedChangePlans({ connection, onUnauthorized }: AuditProps) {
   return (
     <Page title={ui.appliedChangePlans}>
       {plans.isPending && <p>{ui.loadingChangePlans}</p>}
-      {plans.isError && (
+      {(plans.isError || configuration.isError) && (
         <ProblemNotice
           message={ui.loadChangePlansError}
           problem={
             plans.error instanceof ApiError ? plans.error.problem : undefined
           }
           onRetry={() =>
-            void (plans.isFetchNextPageError
-              ? plans.fetchNextPage()
-              : plans.refetch())
+            void (configuration.isError
+              ? configuration.refetch()
+              : plans.isFetchNextPageError
+                ? plans.fetchNextPage()
+                : plans.refetch())
           }
         />
       )}
-      {!plans.isPending && !plans.isError && !records.length && (
-        <EmptyState title={ui.noAppliedChangePlans} />
-      )}
+      {!plans.isPending &&
+        (!supportsConfigurationPlans(connection) || !configuration.isPending) &&
+        !plans.isError &&
+        !configuration.isError &&
+        !records.length && <EmptyState title={ui.noAppliedChangePlans} />}
       {records.length > 0 && (
         <ul className="applied-plan-list">
           {records.map((plan) => (
@@ -65,15 +76,20 @@ export function AppliedChangePlans({ connection, onUnauthorized }: AuditProps) {
           ))}
         </ul>
       )}
-      {plans.hasNextPage && !plans.isFetchNextPageError && (
-        <Button
-          size="sm"
-          disabled={plans.isFetching}
-          onClick={() => void plans.fetchNextPage()}
-        >
-          {ui.loadMore}
-        </Button>
-      )}
+      {(plans.hasNextPage || configuration.hasNextPage) &&
+        !plans.isFetchNextPageError &&
+        !configuration.isFetchNextPageError && (
+          <Button
+            size="sm"
+            disabled={plans.isFetching || configuration.isFetching}
+            onClick={() => {
+              if (plans.hasNextPage) void plans.fetchNextPage();
+              if (configuration.hasNextPage) void configuration.fetchNextPage();
+            }}
+          >
+            {ui.loadMore}
+          </Button>
+        )}
     </Page>
   );
 }

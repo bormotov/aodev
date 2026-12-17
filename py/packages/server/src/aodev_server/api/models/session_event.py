@@ -9,6 +9,35 @@ from typing import Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
 
+class Type(Enum):
+    configuration_plan_submitted = "configuration_plan.submitted"
+    configuration_plan_applied = "configuration_plan.applied"
+    configuration_plan_declined = "configuration_plan.declined"
+
+
+class Status(Enum):
+    pending_review = "pending_review"
+    applied = "applied"
+    declined = "declined"
+
+
+class ConfigurationPlanSessionEvent(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    type: Type
+    plan_id: str = Field(
+        ..., description="Change plan identifier.", pattern="^[A-Za-z0-9_-]{1,128}$"
+    )
+    session_id: str = Field(
+        ..., description="Originating session identifier.", pattern="^[A-Za-z0-9_-]{1,128}$"
+    )
+    turn_id: str = Field(
+        ..., description="Originating turn identifier.", pattern="^[A-Za-z0-9_-]{1,128}$"
+    )
+    status: Status
+
+
 class Source(Enum):
     project = "project"
     workspace = "workspace"
@@ -164,30 +193,11 @@ class CommandCompactionResult(BaseModel):
     memory: Memory
 
 
-class Type(Enum):
+class Type1(Enum):
     board_updated = "board.updated"
 
 
 class BoardSessionEvent(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    type: Type
-    session_id: str = Field(
-        ...,
-        description=("Session whose stream delivers this event."),
-        pattern="^[A-Za-z0-9_-]{1,128}$",
-    )
-    project_id: str = Field(
-        ..., description="Project whose board changed.", pattern="^[A-Za-z0-9_-]{1,128}$"
-    )
-
-
-class Type1(Enum):
-    openspec_updated = "openspec.updated"
-
-
-class OpenSpecSessionEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
@@ -198,27 +208,40 @@ class OpenSpecSessionEvent(BaseModel):
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
     project_id: str = Field(
-        ..., description=("Project whose OpenSpec data changed."), pattern="^[A-Za-z0-9_-]{1,128}$"
+        ..., description="Project whose board changed.", pattern="^[A-Za-z0-9_-]{1,128}$"
     )
 
 
 class Type2(Enum):
+    openspec_updated = "openspec.updated"
+
+
+class OpenSpecSessionEvent(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    type: Type2
+    session_id: str = Field(
+        ...,
+        description=("Session whose stream delivers this event."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    project_id: str = Field(
+        ..., description=("Project whose OpenSpec data changed."), pattern="^[A-Za-z0-9_-]{1,128}$"
+    )
+
+
+class Type3(Enum):
     change_plan_submitted = "change_plan.submitted"
     change_plan_applied = "change_plan.applied"
     change_plan_declined = "change_plan.declined"
-
-
-class Status(Enum):
-    pending_review = "pending_review"
-    applied = "applied"
-    declined = "declined"
 
 
 class ChangePlanSessionEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    type: Type2
+    type: Type3
     plan_id: str = Field(
         ..., description="Change plan identifier.", pattern="^[A-Za-z0-9_-]{1,128}$"
     )
@@ -348,9 +371,17 @@ class CommandSessionEvent(
 
 class SessionEvent(
     RootModel[
-        ChangePlanSessionEvent | CommandSessionEvent | BoardSessionEvent | OpenSpecSessionEvent
+        ChangePlanSessionEvent
+        | ConfigurationPlanSessionEvent
+        | CommandSessionEvent
+        | BoardSessionEvent
+        | OpenSpecSessionEvent
     ]
 ):
     root: (
-        ChangePlanSessionEvent | CommandSessionEvent | BoardSessionEvent | OpenSpecSessionEvent
+        ChangePlanSessionEvent
+        | ConfigurationPlanSessionEvent
+        | CommandSessionEvent
+        | BoardSessionEvent
+        | OpenSpecSessionEvent
     ) = Field(..., title="SessionEvent")

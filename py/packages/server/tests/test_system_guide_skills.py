@@ -13,11 +13,12 @@ from aodev_core.domain import (
 from aodev_core.memory import MemoryService
 from aodev_core.memory_tools import session_memory_tools
 from aodev_core.tools import LoadSkillTool
+from aodev_server.change_plan_tools import SubmitChangePlanTool
 from aodev_server.managed_config import config_options, resolve_configuration
 from aodev_server.skill_discovery import build_disk_skill_catalog, discover_built_in_skills
 from aodev_server.system_description import SETTINGS
 from aodev_server.system_info import InspectionScope, SystemCatalogReader, SystemInspectionReader
-from aodev_server.system_tools import SystemToolSuite
+from aodev_server.system_tools import SystemToolSuite, TurnToolSelection
 from aodev_store.memory_sqlite import SqliteMemoryStore
 from aodev_store.sessions import InMemorySessionStore
 
@@ -36,7 +37,7 @@ def configuration(tmp_path):
     # The workspace root is an optional file setting with no default value.
     path = tmp_path / "test.toml"
     path.write_text(f"[workspace]\nroot = {json.dumps(str(tmp_path))}\n", encoding="utf-8")
-    return resolve_configuration(config_paths=(path,), cwd=tmp_path, environ={})
+    return resolve_configuration(config_paths=(path,), cwd=tmp_path, environ={}, data_dir=tmp_path)
 
 
 @pytest.fixture
@@ -131,6 +132,7 @@ def references(configuration, tmp_path):
         SystemCatalogReader(
             backends={}, configs={}, catalog_backend_ids=set(), capabilities=(), agent=agent
         ),
+        turn=(Session("guide-check"), agent, TurnToolSelection()),
     )
     memory = session_memory_tools(
         tuple(MemoryToolName),
@@ -142,7 +144,7 @@ def references(configuration, tmp_path):
     return {
         "setting": settings,
         "section": _web_paths(),
-        "tool": {LoadSkillTool.spec.name}
+        "tool": {LoadSkillTool.spec.name, SubmitChangePlanTool.spec.name}
         | {tool.spec.name for tool in suite.tools()}
         | {spec.name for spec in memory.specs()},
     }
