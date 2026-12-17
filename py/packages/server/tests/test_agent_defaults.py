@@ -3,9 +3,11 @@ from pathlib import Path
 import pytest
 from aodev_core.agent_roles import (
     AccessScope,
+    AgentRole,
     AgentRoleSettings,
     AgentSettingValues,
     ResolvedAgentSettings,
+    RoleId,
 )
 from aodev_core.domain import Project, Skill
 from aodev_server.agent_defaults import AgentDefaultsCatalog, AgentDefaultsUnavailable
@@ -41,14 +43,13 @@ def test_release_defaults_match_global_and_workspace_creation_forms(tmp_path: Pa
     assert globally.enabled("skills") == ("/a", "/z", "/!/starter")
     assert globally.enabled("integrations") == ("linear", "sample")
     assert globally.enabled("tools") == (
-        "memory_search",
         "memory_read",
         "memory_add",
         "memory_update",
         "memory_delete",
     )
     assert globally.system_information is True
-    assert globally.memory_save_on_events is False
+    assert globally.memory_save_on_events is True
     assert globally.access_scope == AccessScope.everywhere
     assert globally.delegation().executors == ()
     assert globally.delegation().max_active == 3
@@ -92,3 +93,28 @@ def test_new_defaults_preserve_unresolved_pins_and_order(tmp_path: Path) -> None
     assert effective.tools == {}
     assert effective.system_information is False
     assert effective.memory_save_on_events is True
+
+
+def test_memory_save_default_can_be_opted_out_by_role_or_agent() -> None:
+    defaults = AgentDefaultsCatalog(InMemorySessionStore(), {}).values(None, (), ())
+    assert defaults.memory_save_on_events is True
+    role = AgentRole(RoleId("role"), "Role", AgentSettingValues(memory_save_on_events=False))
+    inherited = ResolvedAgentSettings.capture(
+        defaults, role, AgentRoleSettings(role_id=role.id)
+    ).effective
+    assert inherited.memory_save_on_events is False
+    agent_override = ResolvedAgentSettings.capture(
+        defaults,
+        role,
+        AgentRoleSettings(
+            role_id=role.id,
+            overrides=AgentSettingValues(memory_save_on_events=True),
+        ),
+    ).effective
+    assert agent_override.memory_save_on_events is True
+    explicit_opt_out = ResolvedAgentSettings.capture(
+        defaults,
+        None,
+        AgentRoleSettings(overrides=AgentSettingValues(memory_save_on_events=False)),
+    ).effective
+    assert explicit_opt_out.memory_save_on_events is False

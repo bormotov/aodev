@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import jsonschema
 import pytest
 
@@ -67,6 +69,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "memory",
         "memory-scope-filter",
         "memory-write-v2",
+        "memory-permissions-v2",
         "stream-repetition-detection",
         "user-input",
         "change-plans",
@@ -101,3 +104,12 @@ def test_info_response_validates_against_schema(base_url: str) -> None:
     with open(schema_path) as fh:
         schema = json.load(fh)
     jsonschema.validate(body, schema)
+
+
+def test_memory_permissions_v2_discovery(base_url: str) -> None:
+    capabilities = set(_get_info(base_url)["capabilities"])
+    if os.getenv("CONFORMANCE_REQUIRE_MEMORY_PERMISSIONS_V2") == "1":
+        assert "memory-permissions-v2" in capabilities
+    elif "memory-permissions-v2" not in capabilities:
+        pytest.skip("implementation does not advertise memory-permissions-v2")
+    assert {"agents", "agent-memory-tools"} <= capabilities

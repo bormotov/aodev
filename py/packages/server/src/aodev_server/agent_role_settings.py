@@ -14,7 +14,7 @@ from aodev_core.agent_roles import (
     ResolvedAgentSettings,
     SettingOrder,
 )
-from aodev_core.domain import Agent, AgentConfig, MemoryToolName, Project, Skill
+from aodev_core.domain import Agent, AgentConfig, MemoryPermission, Project, Skill
 from aodev_core.skill_refs import SkillAttachment, SkillRef, managed_skill_paths
 
 from aodev_server.agent_defaults import AgentDefaultsCatalog
@@ -95,7 +95,7 @@ def project_settings(
     """Common configured fields consumed by legacy reads and turn assembly."""
     return {
         "integration_ids": values.enabled("integrations"),
-        "memory_tools": tuple(key for key in values.enabled("tools") if key in MemoryToolName),
+        "memory_tools": tuple(key for key in values.enabled("tools") if key in MemoryPermission),
         "memory_save_on_events": None if inherited_event_policy else values.memory_save_on_events,
         "system_information_enabled": values.system_information is True,
         "change_plans_enabled": values.change_plans is True,
@@ -135,7 +135,7 @@ def legacy_agent_settings(
     """Translate admitted legacy selections against a single catalog baseline."""
     defaults = keys.normalize(defaults)
     skill_order = legacy_skill_keys(agent, keys)
-    defaults_memory = {key: val for key, val in defaults.tools.items() if key in MemoryToolName}
+    defaults_memory = {key: val for key, val in defaults.tools.items() if key in MemoryPermission}
     overrides = AgentSettingValues(
         skills=selections(defaults.skills, skill_order, pin_matching=False),
         integrations=selections(defaults.integrations, agent.integration_ids, pin_matching=False),
@@ -166,7 +166,7 @@ def legacy_agent_settings(
             skills=skill_order if values.enabled("skills") != skill_order else (),
             tools=(
                 agent.memory_tools
-                if tuple(key for key in values.enabled("tools") if key in MemoryToolName)
+                if tuple(key for key in values.enabled("tools") if key in MemoryPermission)
                 != agent.memory_tools
                 else ()
             ),
@@ -236,7 +236,7 @@ def legacy_patch_settings(
         )
         order["integrations"] = updated.integration_ids
     if "memory_tools" in supplied:
-        memory = {key: value for key, value in parent.tools.items() if key in MemoryToolName}
+        memory = {key: value for key, value in parent.tools.items() if key in MemoryPermission}
         update["tools"] = selections(memory, updated.memory_tools, pin_matching=True)
         order["tools"] = updated.memory_tools
     if "system_information_enabled" in supplied:

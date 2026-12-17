@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from conftest import auth_headers
+from conftest import auth_headers, settings_write_url
 from test_user_input import validator
 
 MERGE_PATCH = {"Content-Type": "application/merge-patch+json"}
@@ -271,7 +271,10 @@ def test_project_session_membership_and_filters(project_api: tuple[httpx.Client,
 
         if "agents" in info["capabilities"]:
             agent = assert_json(
-                client.post("/agents", json={"name": f"Project Agent {uuid4().hex}", **inline}),
+                client.post(
+                    settings_write_url(client, "/agents"),
+                    json={"name": f"Project Agent {uuid4().hex}", **inline},
+                ),
                 201,
                 "agent",
             )

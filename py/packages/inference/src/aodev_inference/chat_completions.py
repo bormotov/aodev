@@ -31,7 +31,7 @@ def chat_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
                     "type": "function",
                     "function": {
                         "name": call.name,
-                        "arguments": json.dumps(dict(call.arguments)),
+                        "arguments": json.dumps(dict(call.arguments), ensure_ascii=False),
                     },
                 }
                 for call in message.tool_calls

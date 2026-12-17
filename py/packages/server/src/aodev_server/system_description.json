@@ -104,7 +104,7 @@
           "name": "memory_tools",
           "type": "array",
           "required": false,
-          "description": "Selected built-in memory tools. Present when agent-memory-tools is advertised.",
+          "description": "Selected memory permissions. Present when agent-memory-tools is advertised.",
           "inspection": "Only the allowlisted scoped projection for this resource.",
           "proposal": "Excluded from configuration proposals."
         },
@@ -663,6 +663,7 @@
         "built-in-documentation",
         "memory-scope-filter",
         "memory-write-v2",
+        "memory-permissions-v2",
         "integrations",
         "agent-memory-tools",
         "agent-memory-save-events",
@@ -745,7 +746,7 @@
         "save_on_events"
       ],
       "type": "boolean",
-      "default": false,
+      "default": true,
       "policy": {
         "inspection": "Sanitized running and staged values within current scope.",
         "proposal": "Typed managed change requires host grant and human approval."

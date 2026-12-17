@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from conftest import auth_headers
+from conftest import auth_headers, settings_write_url
 from test_agents import MERGE_PATCH, create_session
 from test_skills import create_skill
 from test_user_input import TERMINAL_EVENTS, assert_json, assert_problem, validator
@@ -240,7 +240,11 @@ def test_apply_mixed_outcomes_and_read_audit(plans_api: httpx.Client, proposer: 
         "the fixture proposer must start without managed attachments"
     )
     patch = {"skill_ids": [dependency["id"]]}
-    assert_json(client.patch(agent_path, json=patch, headers=MERGE_PATCH), 200, "agent")
+    assert_json(
+        client.patch(settings_write_url(client, agent_path), json=patch, headers=MERGE_PATCH),
+        200,
+        "agent",
+    )
     collision_name = f"Collision {nonce}"
     independent_name = f"Independent {nonce}"
     agent_item = {"kind": "agent", "backend_id": proposer["backend_id"], "workspace": None}
@@ -264,7 +268,11 @@ def test_apply_mixed_outcomes_and_read_audit(plans_api: httpx.Client, proposer: 
         plan = submit(client, session_id, items)
     finally:
         assert_json(
-            client.patch(agent_path, json={"skill_ids": []}, headers=MERGE_PATCH), 200, "agent"
+            client.patch(
+                settings_write_url(client, agent_path), json={"skill_ids": []}, headers=MERGE_PATCH
+            ),
+            200,
+            "agent",
         )
         assert client.delete(f"/skills/{dependency['id']}").status_code == 204
 

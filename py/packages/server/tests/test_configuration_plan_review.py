@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
 
 import pytest
@@ -45,6 +46,8 @@ def parse(*items):
         edit("agent", "agent", "target", settings={"overrides": {"change_plans": True}}),
         edit("agent", "agent", "target", settings={"overrides": {"system_information": "false"}}),
         edit("agent", "agent", "target", settings={"role": {"kind": "existing", "id": "../../x"}}),
+        edit("role", "role", "target", overrides={"tools": {"memory_search": True}}),
+        edit("agent", "agent", "target", settings={"overrides": {"tools": {"memory_list": None}}}),
         edit("workspace", "workspace", "workspace", directory="moved"),
         edit("project", "project", "project", directory=None),
         edit("config", "managed_config", None, workspace={"exec_enabled": True}),
@@ -171,12 +174,12 @@ async def test_workspace_project_session_and_managed_changes_are_inert(tmp_path)
             parse(edit("project", "project", "project", name="Other")),
             replace(current, workspace_id="another"),
         )
-    with pytest.raises(InvalidChangePlan) as error:
-        await prepare_review(
-            parse(edit("memory", "managed_config", None, memory={"save_on_events": True})),
-            current,
-        )
-    assert error.value.diagnostics[0].code == "authority_expansion"
+    staged = await prepare_review(
+        parse(edit("memory", "managed_config", None, memory={"save_on_events": False})),
+        current,
+    )
+    assert staged.items[0]["changes"][0]["after"][-1] == {"source": "staged", "value": False}
+    assert managed.read()[1] == {}
 
 
 async def test_shared_role_and_reset_cannot_expand_proposer_authority(tmp_path):
@@ -227,6 +230,22 @@ async def test_shared_role_review_distinguishes_pinned_exceptions(tmp_path):
     assert affected["target"]["changes"][0]["after"] == [{"source": "inherited", "value": False}]
     assert (await store.get_role(role.id)).overrides.system_information is True
     assert "role_membership" in review.revisions["role"]
+
+
+async def test_utf8_configuration_review_is_deterministic_and_stale_safe(tmp_path):
+    role = AgentRole(RoleId("role"), "Исходная роль 🌟")
+    store, current = await context(tmp_path, role=role)
+    plan = parse(edit("rename", "role", role.id, name="Обновлённая роль 🚀"))
+    first = await prepare_review(plan, current)
+    second = await prepare_review(plan, current)
+    assert first.revisions == second.revisions
+    assert first.items == second.items
+    assert first.items[0]["operation"]["fields"]["name"] == "Обновлённая роль 🚀"
+
+    await store.patch_role(role.id, lambda stored: replace(stored, name="Вмешательство 😀"))
+    refreshed = await store.configuration_plan_snapshot(current.snapshot.session.id)
+    stale = await prepare_review(plan, replace(current, snapshot=refreshed))
+    assert stale.revisions["rename"]["target"] != first.revisions["rename"]["target"]
 
 
 def test_typed_submission_decline_isolated_from_legacy_and_other_reviewers(tmp_path, monkeypatch):
@@ -322,6 +341,28 @@ async def test_configuration_plan_stream_and_reviewer_bound_pagination(tmp_path)
             == 1
         )
 
+        obsolete = {
+            "items": [
+                edit("rename", "role", role.id, name="Must not be applied"),
+                edit("old", "role", role.id, overrides={"tools": {"memory_search": True}}),
+            ]
+        }
+        assert await store.create_change_plan(
+            replace(plan.plan, id="obsolete", payload_json=json.dumps(obsolete))
+        )
+        obsolete_url = "/v1/configuration-plans/obsolete"
+        preview = (await client.get(obsolete_url)).json()
+        assert preview["conflict_preview"] == [
+            {"key": key, "state": "unavailable"} for key in ("rename", "old")
+        ]
+        rejected = await client.post(f"{obsolete_url}/apply")
+        assert rejected.status_code == 409
+        assert rejected.json()["code"] == "change_plan_not_pending"
+        assert (await store.get_role(role.id)).name == "Original"
+        assert not await store.list_change_plan_items("obsolete")
+        assert (
+            await store.get_change_plan("obsolete", "local-human", configuration=True)
+        ).status.value == "pending_review"
         before = (await client.get(plan_url)).json()
         assert before["conflict_preview"] == [{"key": "rename", "state": "no_conflict_detected"}]
         await store.patch_role(role.id, lambda current: replace(current, name="Intervening"))
@@ -334,6 +375,8 @@ async def test_configuration_plan_stream_and_reviewer_bound_pagination(tmp_path)
         async with open_sse(app, path, token="unused", last_event_id=event_id) as replay:
             _, also_submitted = await read_sse_event(replay)
             assert also_submitted["plan_id"] == "second"
+            _, obsolete_event = await read_sse_event(replay)
+            assert obsolete_event["plan_id"] == "obsolete"
             _, declined = await read_sse_event(replay)
             assert declined == {
                 **event,
@@ -377,7 +420,7 @@ def test_configuration_approval_binds_human_and_preserves_stale_targets(tmp_path
         assert client.post(f"/v1/change-plans/{plan_id}/apply").status_code == 404
         assert (
             client.patch(
-                "/v1/roles/stale",
+                "/v2/roles/stale",
                 headers={"Content-Type": "application/merge-patch+json"},
                 json={"name": "Intervening"},
             ).status_code
@@ -516,7 +559,7 @@ def test_changed_membership_skips_dependents_and_keeps_independent_edits(tmp_pat
         plan_id = client.get("/v1/configuration-plans").json()["items"][0]["id"]
         assert (
             client.post(
-                "/v1/agents",
+                "/v2/agents",
                 json={
                     "name": "New assignment",
                     "backend_id": "stub",
@@ -525,7 +568,7 @@ def test_changed_membership_skips_dependents_and_keeps_independent_edits(tmp_pat
             ).status_code
             == 201
         )
-        assert client.post("/v1/roles", json={"name": "New role"}).status_code == 201
+        assert client.post("/v2/roles", json={"name": "New role"}).status_code == 201
         response = client.post(f"/v1/configuration-plans/{plan_id}/apply")
         assert response.status_code == 200, response.text
         states = {item["key"]: item["state"] for item in response.json()["items"]}
@@ -560,7 +603,7 @@ def test_inherited_settings_change_conflicts_with_agent_edit(tmp_path):
         plan_id = client.get("/v1/configuration-plans").json()["items"][0]["id"]
         assert (
             client.patch(
-                "/v1/roles/role",
+                "/v2/roles/role",
                 headers={"Content-Type": "application/merge-patch+json"},
                 json={"overrides": {"system_information": False}},
             ).status_code

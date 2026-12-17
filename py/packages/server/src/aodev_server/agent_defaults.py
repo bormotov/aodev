@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aodev_core.agent_roles import AccessScope, AgentSettingValues
-from aodev_core.domain import MemoryToolName, Project, Skill
+from aodev_core.domain import MemoryPermission, MemoryToolName, Project, Skill
 from aodev_core.protocols import ProjectStore, SkillStore
 from aodev_core.skill_refs import managed_skill_paths
 
@@ -28,7 +28,7 @@ class AgentDefaultsCatalog:
     tool_names: tuple[str, ...] = ()
     memory_tools: bool = True
     system_information: bool = True
-    memory_save_on_events: bool = False
+    memory_save_on_events: bool = True
 
     async def read(
         self,
@@ -72,9 +72,11 @@ class AgentDefaultsCatalog:
                 entries, key=lambda entry: (origin_order[entry.origin.value], entry.id)
             )
         )
-        tools = dict.fromkeys(self.tool_names, True)
+        tools = dict.fromkeys(
+            (name for name in self.tool_names if name not in MemoryToolName), True
+        )
         if self.memory_tools:
-            tools.update(dict.fromkeys((tool.value for tool in MemoryToolName), True))
+            tools.update(dict.fromkeys((tool.value for tool in MemoryPermission), True))
         return AgentSettingValues(
             skills=dict.fromkeys((*paths.values(), *disk), True),
             integrations=dict.fromkeys(self.integration_ids, True),

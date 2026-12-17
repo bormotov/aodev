@@ -29,7 +29,7 @@ def test_delegation_configuration(tmp_path):
 
     with TestClient(app(delegation=False)) as client:
         response = client.post(
-            "/v1/agents", json={"name": "Architect", "backend_id": "conformance"}
+            "/v2/agents", json={"name": "Architect", "backend_id": "conformance"}
         )
         assert response.status_code == 201, response.text
         assert "delegation" not in response.json()
@@ -42,7 +42,7 @@ def test_delegation_configuration(tmp_path):
         assert client.get(architect).json()["delegation"] == defaults
         registration = {"id": architect_id, "description": "  Independently analyze a task  "}
         update = client.patch(
-            architect,
+            architect.replace("/v1/", "/v2/", 1),
             json={"delegation": {"executors": [registration], "max_depth": 4}},
             headers=headers,
         )
@@ -61,12 +61,18 @@ def test_delegation_configuration(tmp_path):
             {"executors": [registration, {**registration, "description": "Another description"}]},
             {"executors": [{"id": "missing", "description": "Unknown agent"}]},
         ):
-            bad = client.patch(architect, json={"delegation": invalid}, headers=headers)
+            bad = client.patch(
+                architect.replace("/v1/", "/v2/", 1), json={"delegation": invalid}, headers=headers
+            )
             assert bad.status_code == 400, bad.text
             assert client.get(architect).json()["delegation"] == settings
 
     with TestClient(app(delegation=True)) as client:
-        partial = client.patch(architect, json={"delegation": {"max_active": 1}}, headers=headers)
+        partial = client.patch(
+            architect.replace("/v1/", "/v2/", 1),
+            json={"delegation": {"max_active": 1}},
+            headers=headers,
+        )
         assert partial.status_code == 200, partial.text
         assert partial.json()["delegation"] == {**settings, "max_active": 1}
 
@@ -106,7 +112,7 @@ def test_worker_uses_executor_prompt_and_project_context(tmp_path):
         assert project_response.status_code == 201, project_response.text
         project = project_response.json()
         worker_response = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Worker",
                 "backend_id": "conformance",
@@ -116,7 +122,7 @@ def test_worker_uses_executor_prompt_and_project_context(tmp_path):
         assert worker_response.status_code == 201, worker_response.text
         worker = worker_response.json()
         architect_response = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Architect",
                 "backend_id": "conformance",
@@ -193,10 +199,10 @@ def test_result_stays_queued_while_parent_awaits_user_input(tmp_path):
         ids=Uuid4IdGenerator(),
     )
     with TestClient(application) as client:
-        worker = client.post("/v1/agents", json={"name": "Worker", "backend_id": "conformance"})
+        worker = client.post("/v2/agents", json={"name": "Worker", "backend_id": "conformance"})
         assert worker.status_code == 201, worker.text
         architect = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Architect",
                 "backend_id": "conformance",

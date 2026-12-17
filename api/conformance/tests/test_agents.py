@@ -7,10 +7,11 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from conftest import auth_headers
+from conftest import auth_headers, settings_write_url
 from test_user_input import SCHEMAS as SCHEMAS
 from test_user_input import validator
 
+MEMORY_PERMISSIONS = {"memory_read", "memory_add", "memory_update", "memory_delete"}
 MERGE_PATCH = {"Content-Type": "application/merge-patch+json"}
 
 
@@ -47,10 +48,11 @@ def backend(agents_client: httpx.Client) -> dict:
 
 def create_agent(client: httpx.Client, backend_id: str, **config: object) -> dict:
     response = client.post(
-        "/agents", json={"name": f"Agent {uuid4().hex}", "backend_id": backend_id, **config}
+        settings_write_url(client, "/agents"),
+        json={"name": f"Agent {uuid4().hex}", "backend_id": backend_id, **config},
     )
     agent = assert_json(response, 201, "agent")
-    assert response.headers["location"].endswith(f"/agents/{agent['id']}")
+    assert response.headers["location"].endswith(f"/v1/agents/{agent['id']}")
     return agent
 
 
@@ -95,7 +97,11 @@ def test_agent_lifecycle(agents_client: httpx.Client, backend: dict) -> None:
     assert assert_json(client.get(path), 200, "agent") == agent
 
     patch = {"name": f"  Renamed {uuid4().hex}  ", "system_prompt": "Be concise.", "model": None}
-    updated = assert_json(client.patch(path, json=patch, headers=MERGE_PATCH), 200, "agent")
+    updated = assert_json(
+        client.patch(settings_write_url(client, path), json=patch, headers=MERGE_PATCH),
+        200,
+        "agent",
+    )
     assert updated == {**agent, **patch, "name": patch["name"].strip()}
 
     archived = {**updated, "archived": True}
@@ -133,8 +139,15 @@ def test_agent_scope_defaults_and_invalid_writes(
     valid_create = {"name": f"Agent {uuid4().hex}", "backend_id": backend["id"]}
     for invalid in ("", 42, other_workspace):
         for response in (
-            client.post("/agents", json={**valid_create, "workspace_id": invalid}),
-            client.patch(path, json={"workspace_id": invalid, "max_steps": 4}, headers=MERGE_PATCH),
+            client.post(
+                settings_write_url(client, "/agents"),
+                json={**valid_create, "workspace_id": invalid},
+            ),
+            client.patch(
+                settings_write_url(client, path),
+                json={"workspace_id": invalid, "max_steps": 4},
+                headers=MERGE_PATCH,
+            ),
         ):
             assert_problem(response, 400, "validation_error")
             assert "workspace_id" in response.json()["errors"]
@@ -157,10 +170,18 @@ def test_workspace_agent_scope_lifecycle(
     assert create_session(client, agent_id=agent_id)["agent_id"] == agent_id
 
     patch = {"max_steps": 4}
-    retained = assert_json(client.patch(path, json=patch, headers=MERGE_PATCH), 200, "agent")
+    retained = assert_json(
+        client.patch(settings_write_url(client, path), json=patch, headers=MERGE_PATCH),
+        200,
+        "agent",
+    )
     assert retained == {**agent, **patch}
     scope = {"workspace_id": None}
-    cleared = assert_json(client.patch(path, json=scope, headers=MERGE_PATCH), 200, "agent")
+    cleared = assert_json(
+        client.patch(settings_write_url(client, path), json=scope, headers=MERGE_PATCH),
+        200,
+        "agent",
+    )
     assert {key: value for key, value in cleared.items() if key != "settings"} == {
         key: value for key, value in {**retained, **scope}.items() if key != "settings"
     }
@@ -169,7 +190,11 @@ def test_workspace_agent_scope_lifecycle(
         assert cleared["settings"]["effective"]["access_scope"] == "everywhere"
         assert cleared["settings"]["overrides"] == retained["settings"]["overrides"]
     scope = {"workspace_id": active_workspace_id}
-    rebound = assert_json(client.patch(path, json=scope, headers=MERGE_PATCH), 200, "agent")
+    rebound = assert_json(
+        client.patch(settings_write_url(client, path), json=scope, headers=MERGE_PATCH),
+        200,
+        "agent",
+    )
     assert rebound == retained
     archived = assert_json(client.post(f"{path}/archive"), 200, "agent")
     assert archived == {**rebound, "archived": True}
@@ -194,19 +219,31 @@ def test_agent_write_errors(agents_client: httpx.Client, backend: dict) -> None:
         {"backend_id": f"missing-{uuid4().hex}"},
         {"model": f"missing-{uuid4().hex}"},
     ):
-        assert_problem(client.post("/agents", json={**valid, **invalid}), 400, "validation_error")
+        assert_problem(
+            client.post(settings_write_url(client, "/agents"), json={**valid, **invalid}),
+            400,
+            "validation_error",
+        )
     assert_problem(
-        client.post("/agents", json={**valid, "name": f" {first['name']} "}),
+        client.post(
+            settings_write_url(client, "/agents"), json={**valid, "name": f" {first['name']} "}
+        ),
         409,
         "agent_name_conflict",
     )
     assert_problem(
-        client.patch(second_path, json={"name": first["name"]}, headers=MERGE_PATCH),
+        client.patch(
+            settings_write_url(client, second_path),
+            json={"name": first["name"]},
+            headers=MERGE_PATCH,
+        ),
         409,
         "agent_name_conflict",
     )
     assert_problem(
-        client.patch(second_path, json={"archived": True}, headers=MERGE_PATCH),
+        client.patch(
+            settings_write_url(client, second_path), json={"archived": True}, headers=MERGE_PATCH
+        ),
         400,
         "validation_error",
     )
@@ -215,12 +252,20 @@ def test_agent_write_errors(agents_client: httpx.Client, backend: dict) -> None:
 
     missing = f"/agents/missing-{uuid4().hex}"
     assert_problem(client.get(missing), 404, "agent_not_found")
-    assert_problem(client.patch(missing, json={}, headers=MERGE_PATCH), 404, "agent_not_found")
+    assert_problem(
+        client.patch(settings_write_url(client, missing), json={}, headers=MERGE_PATCH),
+        404,
+        "agent_not_found",
+    )
     assert_problem(client.post(f"{missing}/archive"), 404, "agent_not_found")
 
     archived = assert_json(client.post(f"{first_path}/archive"), 200, "agent")
     assert_problem(
-        client.patch(first_path, json={"system_prompt": "Change"}, headers=MERGE_PATCH),
+        client.patch(
+            settings_write_url(client, first_path),
+            json={"system_prompt": "Change"},
+            headers=MERGE_PATCH,
+        ),
         409,
         "agent_archived",
     )
@@ -243,7 +288,12 @@ def test_agent_operations_require_configured_bearer_auth(
     if not auth_headers():
         pytest.skip("CONFORMANCE_TOKEN is not configured")
     with httpx.Client(base_url=agents_client.base_url, timeout=10) as unauthenticated:
-        response = unauthenticated.request(method, path)
+        url = (
+            settings_write_url(agents_client, path)
+            if operation in ("createAgent", "updateAgent")
+            else path
+        )
+        response = unauthenticated.request(method, url)
     assert_problem(response, 401, "unauthorized")
     assert response.headers["www-authenticate"].lower().startswith("bearer"), operation
 
@@ -268,7 +318,11 @@ def test_existing_sessions_resolve_live_agent_configuration(
 
     path = f"/agents/{agent_id}"
     patch = {"system_prompt": "Second prompt", "max_steps": 3}
-    assert_json(client.patch(path, json=patch, headers=MERGE_PATCH), 200, "agent")
+    assert_json(
+        client.patch(settings_write_url(client, path), json=patch, headers=MERGE_PATCH),
+        200,
+        "agent",
+    )
     fetched = assert_json(client.get(f"/sessions/{first['id']}"), 200, "session")
     assert fetched["agent"] == {**first["agent"], **patch}
     second = create_session(client, agent_id=agent_id)
@@ -345,8 +399,11 @@ def memory_tools_client(agents_client: httpx.Client) -> httpx.Client:
 def test_agent_memory_tool_selection(memory_tools_client: httpx.Client, backend: dict) -> None:
     client = memory_tools_client
     agent = create_agent(client, backend["id"])
-    assert agent["memory_tools"] == []
-    tools = ["memory_search", "memory_read"]
+    if "memory-permissions-v2" in client.get("/info").raise_for_status().json()["capabilities"]:
+        assert set(agent["memory_tools"]) == MEMORY_PERMISSIONS
+    else:
+        assert agent["memory_tools"] == []
+    tools = ["memory_read"]
     second = create_agent(client, backend["id"], memory_tools=tools)
     assert second["memory_tools"] == tools
     path = f"/agents/{agent['id']}"
@@ -356,7 +413,11 @@ def test_agent_memory_tool_selection(memory_tools_client: httpx.Client, backend:
         ({"max_steps": 4}, tools),
         ({"memory_tools": []}, []),
     ):
-        updated = assert_json(client.patch(path, json=patch, headers=MERGE_PATCH), 200, "agent")
+        updated = assert_json(
+            client.patch(settings_write_url(client, path), json=patch, headers=MERGE_PATCH),
+            200,
+            "agent",
+        )
         assert updated["memory_tools"] == expected
         assert assert_json(client.get(path), 200, "agent") == updated
 
@@ -386,10 +447,18 @@ def test_invalid_agent_memory_tools_are_atomic(
 
     for invalid in (None, "memory_read", ["echo"], ["memory_read", "memory_read"], [1]):
         assert_problem(
-            client.post("/agents", json={**valid, "memory_tools": invalid}), 400, "validation_error"
+            client.post(
+                settings_write_url(client, "/agents"), json={**valid, "memory_tools": invalid}
+            ),
+            400,
+            "validation_error",
         )
         assert_problem(
-            client.patch(path, json={"memory_tools": invalid, "max_steps": 4}, headers=MERGE_PATCH),
+            client.patch(
+                settings_write_url(client, path),
+                json={"memory_tools": invalid, "max_steps": 4},
+                headers=MERGE_PATCH,
+            ),
             400,
             "validation_error",
         )
@@ -415,7 +484,11 @@ def test_agent_memory_save_override(agents_client: httpx.Client, backend: dict) 
         ({"max_steps": 4}, False),
         ({field: None}, None),
     ):
-        updated = assert_json(client.patch(path, json=patch, headers=MERGE_PATCH), 200, "agent")
+        updated = assert_json(
+            client.patch(settings_write_url(client, path), json=patch, headers=MERGE_PATCH),
+            200,
+            "agent",
+        )
         assert updated[field] is expected
         assert assert_json(client.get(path), 200, "agent") == updated
 
@@ -423,10 +496,16 @@ def test_agent_memory_save_override(agents_client: httpx.Client, backend: dict) 
     payload = {"name": f"Agent {uuid4().hex}", "backend_id": backend["id"]}
     for invalid in ("true", 1, []):
         assert_problem(
-            client.post("/agents", json={**payload, field: invalid}), 400, "validation_error"
+            client.post(settings_write_url(client, "/agents"), json={**payload, field: invalid}),
+            400,
+            "validation_error",
         )
         assert_problem(
-            client.patch(path, json={field: invalid, "max_steps": 5}, headers=MERGE_PATCH),
+            client.patch(
+                settings_write_url(client, path),
+                json={field: invalid, "max_steps": 5},
+                headers=MERGE_PATCH,
+            ),
             400,
             "validation_error",
         )
@@ -462,11 +541,15 @@ def test_agent_system_information_opt_in(agents_client: httpx.Client, backend: d
     path = f"/agents/{enabled['id']}"
 
     updated = assert_json(
-        client.patch(path, json={"max_steps": 4}, headers=MERGE_PATCH), 200, "agent"
+        client.patch(settings_write_url(client, path), json={"max_steps": 4}, headers=MERGE_PATCH),
+        200,
+        "agent",
     )
     assert updated[field] is True
     updated = assert_json(
-        client.patch(path, json={field: False}, headers=MERGE_PATCH), 200, "agent"
+        client.patch(settings_write_url(client, path), json={field: False}, headers=MERGE_PATCH),
+        200,
+        "agent",
     )
     assert updated[field] is False
     assert assert_json(client.get(path), 200, "agent") == updated
@@ -475,10 +558,16 @@ def test_agent_system_information_opt_in(agents_client: httpx.Client, backend: d
     payload = {"name": f"Agent {uuid4().hex}", "backend_id": backend["id"]}
     for invalid in (None, "true", 1, []):
         assert_problem(
-            client.post("/agents", json={**payload, field: invalid}), 400, "validation_error"
+            client.post(settings_write_url(client, "/agents"), json={**payload, field: invalid}),
+            400,
+            "validation_error",
         )
         assert_problem(
-            client.patch(path, json={field: invalid, "max_steps": 5}, headers=MERGE_PATCH),
+            client.patch(
+                settings_write_url(client, path),
+                json={field: invalid, "max_steps": 5},
+                headers=MERGE_PATCH,
+            ),
             400,
             "validation_error",
         )

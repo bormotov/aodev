@@ -47,7 +47,7 @@ def test_managed_install_preview_replace_and_stale_conflict():
         assert skill["provenance"]["commit"] == "a" * 40
 
         agent = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={"name": "Uses review", "backend_id": "stub", "skill_ids": [skill["id"]]},
         )
         assert agent.status_code == 201, agent.text
@@ -111,7 +111,7 @@ def test_workspace_install_is_catalogued_and_cancel_is_terminal(tmp_path: Path):
         assert any(item["id"] == disk_skill["id"] for item in page["items"])
 
         agent = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Uses workspace review",
                 "backend_id": "stub",

@@ -22,6 +22,37 @@ SCHEMAS = Path(__file__).resolve().parents[2] / "schemas"
 ENTRIES = "/memory/entries"
 SEARCH = "/memory/search"
 STATS = "/memory/stats"
+SOURCE_FIELDS = {
+    "agent_id",
+    "session_id",
+    "workspace_id",
+    "project_id",
+    "user_id",
+    "turn_id",
+    "backend_id",
+    "model",
+    "method",
+}
+HISTORICAL_MEMORY_TEXT = "conformance historical memory provenance marker"
+HISTORICAL_SOURCE = {
+    "agent_id": "legacy-agent",
+    "session_id": "legacy-session",
+    "workspace_id": "legacy-workspace",
+    "project_id": "legacy-project",
+    "user_id": "legacy-user",
+}
+
+
+def assert_source(source: dict, **expected: str | None) -> None:
+    assert set(source) == SOURCE_FIELDS
+    assert source == {field: expected.get(field) for field in SOURCE_FIELDS}
+
+
+def listed_entry(client: httpx.Client, entry_id: str, **params: str | int) -> dict:
+    for entry in list_entries(client, limit=100, **params):
+        if entry["id"] == entry_id:
+            return entry
+    raise AssertionError(f"memory entry {entry_id} was not listed")
 
 
 @cache
@@ -476,6 +507,8 @@ def test_memory_v2_lifecycle(memory_api: httpx.Client, memory_v2: httpx.Client) 
         assert all(
             entry["source"].get(key) is None for key in ("agent_id", "session_id", "project_id")
         )
+        assert entry["source"]["method"] == "api"
+        assert all(entry["source"][key] is None for key in ("turn_id", "backend_id", "model"))
         assert entry["metadata"] == {}
         assert entry["created_at"] == entry["updated_at"]
         before = stats(memory_api)
@@ -540,6 +573,60 @@ def test_memory_v2_rejects_unknown_session(
         "session_not_found",
     )
     assert search(memory_api, text, mode="all", include_deleted="true") == []
+
+
+def test_memory_v2_stored_source_is_projected_through_reads(
+    memory_api: httpx.Client, memory_v2: httpx.Client
+) -> None:
+    info = assert_json(memory_api.get("/info"), 200, "info")
+    viewer_response = memory_api.get("/me")
+    assert viewer_response.status_code == 200, viewer_response.text
+    viewer = viewer_response.json()
+    term = uuid4().hex
+    entry = assert_json(memory_v2.post(ENTRIES, json={"text": term}), 201, "memory_entry")
+    path = f"{ENTRIES}/{entry['id']}"
+    try:
+        expected = {
+            "workspace_id": info.get("active_workspace_id"),
+            "user_id": viewer["id"],
+            "method": "api",
+        }
+        assert_source(entry["source"], **expected)
+        listed = listed_entry(memory_api, entry["id"], mode="all")
+        assert_source(listed["source"], **expected)
+        assert listed == entry
+        matches = search(memory_api, term, mode="all")
+        match = next(item for item in matches if item["id"] == entry["id"])
+        assert_source(match["source"], **expected)
+        assert match == entry
+        fetched = assert_json(memory_api.get(path, params={"mode": "all"}), 200, "memory_entry")
+        assert_source(fetched["source"], **expected)
+        assert fetched == entry
+    finally:
+        assert_deleted(memory_api.delete(path))
+
+
+def test_memory_historical_source_is_projected_through_reads(memory_api: httpx.Client) -> None:
+    # The Memory conformance profile seeds an entry in the older store shape.
+    matches = [
+        entry
+        for entry in search(memory_api, HISTORICAL_MEMORY_TEXT, mode="all", limit=200)
+        if entry["text"] == HISTORICAL_MEMORY_TEXT
+    ]
+    if not matches:
+        pytest.skip("requires a historical memory fixture")
+    entry = matches[0]
+    assert_source(entry["source"], **HISTORICAL_SOURCE)
+    listed = listed_entry(memory_api, entry["id"], mode="all")
+    assert_source(listed["source"], **HISTORICAL_SOURCE)
+    assert listed == entry
+    fetched = assert_json(
+        memory_api.get(f"{ENTRIES}/{entry['id']}", params={"mode": "all"}),
+        200,
+        "memory_entry",
+    )
+    assert_source(fetched["source"], **HISTORICAL_SOURCE)
+    assert fetched == entry
 
 
 @pytest.mark.parametrize("in_session", [False, True], ids=["system", "session"])
@@ -648,7 +735,13 @@ def test_memory_v2_session_entries_are_scoped(
             )
             session_path = f"/sessions/{session['id']}"
             session_paths.append(session_path)
-            metadata = {"project_id": "spoofed"}
+            metadata = {
+                "project_id": "spoofed",
+                "turn_id": "spoofed-turn",
+                "backend_id": "spoofed-backend",
+                "model": "spoofed-model",
+                "method": "automatic",
+            }
             entry = assert_json(
                 memory_v2.post(
                     f"{session_path}{ENTRIES}", json={"text": shared_term, "metadata": metadata}
@@ -659,15 +752,33 @@ def test_memory_v2_session_entries_are_scoped(
             entries.append(entry)
             entry_paths.append(f"{ENTRIES}/{entry['id']}")
             assert entry["scope"] == {"kind": "project", "binding_id": project["id"]}
-            assert entry["source"] == {
-                "workspace_id": workspace,
-                "project_id": project["id"],
-                "agent_id": session.get("agent_id"),
-                "user_id": viewer["id"],
-                "session_id": session["id"],
-            }
+            assert_source(
+                entry["source"],
+                workspace_id=workspace,
+                project_id=project["id"],
+                agent_id=session.get("agent_id"),
+                user_id=viewer["id"],
+                session_id=session["id"],
+                turn_id=None,
+                backend_id=None,
+                model=None,
+                method="api",
+            )
             assert entry["metadata"] == metadata
+            duplicate = memory_v2.post(
+                f"{session_path}{ENTRIES}",
+                json={"text": shared_term, "metadata": {"method": "tool"}},
+            )
+            assert assert_json(duplicate, 200, "memory_entry") == entry
             assert_problem(memory_api.get(entry_paths[-1]), 404, "memory_not_found")
+            assert (
+                assert_json(
+                    memory_api.get(entry_paths[-1], params={"project_id": project["id"]}),
+                    200,
+                    "memory_entry",
+                )
+                == entry
+            )
             assert search(memory_api, shared_term, project_id=project["id"], limit=1) == [entry]
             assert entry in list_entries(memory_api, project_id=project["id"], limit=200)
             if "memory-scope-filter" in info["capabilities"]:
@@ -721,8 +832,27 @@ def documentation_entry(client: httpx.Client) -> dict:
     assert entry["audiences"]
     assert entry["document"] and entry["heading"]
     assert entry["scope"] == {"kind": "system", "binding_id": None}
-    assert all(value is None for value in entry["source"].values())
+    assert_source(entry["source"])
     return entry
+
+
+def test_memory_documentation_source_is_projected_through_reads(
+    documentation_api: httpx.Client,
+) -> None:
+    entry = documentation_entry(documentation_api)
+    listed = listed_entry(documentation_api, entry["id"], origin="built-in")
+    assert listed == entry
+    term = next(part for part in entry["text"].split() if len(part) > 3)
+    match = next(
+        item
+        for item in search(documentation_api, term, audience=entry["audiences"][0], limit=200)
+        if item["id"] == entry["id"]
+    )
+    assert match == entry
+    fetched = assert_json(documentation_api.get(f"{ENTRIES}/{entry['id']}"), 200, "memory_entry")
+    assert fetched == entry
+    for record in (listed, match, fetched):
+        assert_source(record["source"])
 
 
 def test_documentation_default_reads_stay_stored(documentation_api: httpx.Client) -> None:

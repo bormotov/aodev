@@ -13,6 +13,7 @@ from aodev_core.domain import (
     Completion,
     MemoryContext,
     MemoryQuery,
+    MemorySource,
     Project,
     SaveCoverage,
     TextPart,
@@ -100,9 +101,14 @@ async def test_compact_saves_memory_and_the_next_turn_uses_the_summary(tmp_path)
         ).items
         assert record.scope.kind.value == "project"
         assert record.scope.binding_id == "project"
-        assert record.source.session_id == session.id
-        assert record.source.agent_id == "agent"
-        assert record.source.project_id == "project"
+        assert record.source == MemorySource(
+            "agent",
+            session.id,
+            None,
+            "project",
+            ACTOR.id,
+            method="compaction",
+        )
         assert record.metadata["kind"] == "compaction"
 
         repeat = await commands.submit(session.id, ACTOR, "/compact")

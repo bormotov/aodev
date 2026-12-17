@@ -19,17 +19,18 @@ The HTTP API contract SHALL be specified in language-neutral files under `api/`:
 
 ### Requirement: Base path and content conventions
 
-The default API base path SHALL be `/v1`. The versioned Memory write operations and command-aware turn submission SHALL use `/v2`. Request and response bodies SHALL be JSON in UTF-8, except the event stream which uses `text/event-stream`.
+The default API base path SHALL be `/v1`. The versioned Memory writes, Agent and Role create and patch operations, and command-aware turn submission SHALL use `/v2`. Request and response bodies SHALL be JSON in UTF-8, except the event stream which uses `text/event-stream`.
 
 #### Scenario: Base path is /v1
 
 - **WHEN** `openapi.yaml` is parsed
-- **THEN** the versioned Memory write operations and command-aware turn submission resolve under `/v2` and the other operations under `/v1`
+- **THEN** the versioned Memory writes, Agent and Role create and patch operations, and command-aware turn submission resolve under `/v2` and remaining operations including retired routes under `/v1`
 
 #### Scenario: Event stream uses text/event-stream
 
 - **WHEN** the `streamTurnEvents` operation is inspected
 - **THEN** its response content type is `text/event-stream`
+
 ### Requirement: Identifiers are opaque strings
 Identifiers SHALL be opaque strings matching `^[A-Za-z0-9_-]{1,128}$`. Clients MUST NOT parse identifier structure.
 
@@ -57,7 +58,7 @@ List endpoints SHALL support `limit` (1 to 200, default 50) and an opaque `curso
 
 ### Requirement: Evolution inside v1 is additive only
 
-Changes inside `v1` SHALL be additive only, with the explicit retirement of the two superseded Memory write operations at the v2 Memory cutover. Clients MUST ignore unknown response fields, unknown event types and unknown content part types. Request bodies SHALL be strict (`additionalProperties: false`).
+Changes inside `v1` SHALL be additive only, with the explicit retirement of superseded Memory writes and Agent and Role create and patch operations at their respective v2 cutovers. Clients MUST ignore unknown response fields, unknown event types and unknown content part types. Request bodies SHALL be strict (`additionalProperties: false`).
 
 #### Scenario: Clients ignore unknown fields
 
@@ -68,6 +69,7 @@ Changes inside `v1` SHALL be additive only, with the explicit retirement of the 
 
 - **WHEN** a client sends a write payload containing an unknown field to an active operation
 - **THEN** the request is rejected
+
 ### Requirement: Errors use RFC 9457 problem+json
 Errors SHALL use `application/problem+json` (RFC 9457) with an extra machine-readable `code`. Error codes: `validation_error` (400), `unauthorized` (401), `session_not_found`, `turn_not_found`, `backend_not_found`, `agent_not_found` (404), `session_busy`, `session_conflict`, `agent_name_conflict`, `agent_archived` (409), `events_expired` (410), `internal_error` (500).
 
@@ -654,7 +656,7 @@ diagnostic in the linked tool message in the event and in session history.
 The v1 API SHALL advertise `agents` in `getInfo` when it supports Agent operations and session creation by reference. Agent operations SHALL use the existing bearer security. An Agent SHALL expose its server-assigned opaque `id`, `name`, `backend_id`, nullable `model`, `system_prompt`, `max_steps`, and `archived` state.
 
 #### Scenario: Create and read an agent
-- **WHEN** a client sends a valid `POST /v1/agents` (`createAgent`)
+- **WHEN** a client sends a valid `POST /v2/agents` (`createAgent`)
 - **THEN** it receives `201`, the Agent with `archived: false`, and a `Location` header
 - **AND** `GET /v1/agents/{agent_id}` (`getAgent`) returns that Agent
 
@@ -721,7 +723,7 @@ The v1 API SHALL advertise `agents` in `getInfo` when it supports Agent operatio
 
 ### Requirement: Agent update and archive preserve identity
 
-`PATCH /v1/agents/{agent_id}` (`updateAgent`) SHALL return `200` with the updated active Agent. The merge patch SHALL accept only configuration fields, preserve omitted values, and accept null for `model` to select the backend default. `POST /v1/agents/{agent_id}/archive` (`archiveAgent`) SHALL be idempotent and return `200` with the archived Agent. Archive SHALL preserve existing sessions. The API SHALL expose archival as the Agent removal operation.
+`PATCH /v2/agents/{agent_id}` (`updateAgent`) SHALL return `200` with the updated active Agent. The merge patch SHALL accept only configuration fields, preserve omitted values, and accept null for `model` to select the backend default. `POST /v1/agents/{agent_id}/archive` (`archiveAgent`) SHALL be idempotent and return `200` with the archived Agent. Archive SHALL preserve existing sessions. The API SHALL expose archival as the Agent removal operation.
 
 #### Scenario: Update an active agent
 - **WHEN** a client changes the name and sets `model` to null
@@ -1511,3 +1513,31 @@ Agent create and patch SHALL accept an optional layered settings object with opt
 #### Scenario: Reject mixed writes
 - **WHEN** a request combines layered settings and legacy capability selections
 - **THEN** the server returns 400 and no partial update is visible
+
+### Requirement: Version the combined read permission
+
+The server SHALL advertise `memory-permissions-v2` for the cutover. POST on `/v2/agents` and `/v2/roles` and PATCH on their item paths SHALL keep existing authorization, settings validation and response conventions. Memory choices SHALL be limited to `memory_read`, `memory_add`, `memory_update`, `memory_delete`. Existing reads SHALL return canonical choices. The corresponding v1 writes SHALL be retired.
+
+#### Scenario: Invalid permission
+- **WHEN** an authorized settings write supplies `memory_search` or `memory_list` as a permission in a selection or override
+- **THEN** it returns 400 validation_error without persisting any part of the request
+
+#### Scenario: Retired operation
+- **WHEN** an authorized client uses a superseded v1 create or patch operation
+- **THEN** the server returns 410 memory_permissions_version_retired with the replacement route and performs no write
+
+#### Scenario: Observe effective settings
+- **WHEN** a client saves only read and retrieves the agent through v1
+- **THEN** the memory selection contains only `memory_read` and the effective settings reflect the same choice
+
+### Requirement: Memory responses expose creation context
+
+Every HTTP memory entry SHALL include nullable `workspace_id`, `project_id`, `session_id`, `turn_id`, `agent_id`, `user_id`, `backend_id`, `model` and `method` in `source`. New stored entries SHALL identify the method. Clients SHALL have no authority to populate this object.
+
+#### Scenario: Read a record with partial provenance
+- **WHEN** a client lists, searches or fetches a legacy entry or built-in document
+- **THEN** all unknown source fields are null and previously recorded values are preserved
+
+#### Scenario: Create via HTTP
+- **WHEN** a client creates a new session note with misleading model and method metadata
+- **THEN** the response identifies method api with null backend and model and retains metadata separately

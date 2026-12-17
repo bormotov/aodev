@@ -21,7 +21,7 @@ test("observes multiple assignments, stops a worker, and reads separate parent r
 
   const executor = await seedAgent(request, "Delegation worker");
   const parentAgent = await seedAgent(request, "Delegating architect");
-  const configured = await request.patch(`/v1/agents/${parentAgent.id}`, {
+  const configured = await request.patch(`/v2/agents/${parentAgent.id}`, {
     headers: { ...AUTH, "Content-Type": "application/merge-patch+json" },
     data: {
       delegation: {

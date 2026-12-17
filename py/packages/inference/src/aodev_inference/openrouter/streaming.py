@@ -88,7 +88,7 @@ class _ToolFragments:
             raise _bad_response("tool call is missing an id or name")
         try:
             arguments = json.loads(self.arguments)
-            json.dumps(arguments, allow_nan=False)
+            json.dumps(arguments, allow_nan=False, ensure_ascii=False)
         except (ValueError, RecursionError):
             raise _bad_response("tool call arguments are invalid JSON") from None
         if not isinstance(arguments, dict):

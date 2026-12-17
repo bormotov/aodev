@@ -419,7 +419,7 @@ class ChangePlanApplication:
                 item_key=item.key,
                 sequence=sequence,
                 state=state,
-                details_json=json.dumps(dict(details), ensure_ascii=True, sort_keys=True),
+                details_json=json.dumps(dict(details), ensure_ascii=False, sort_keys=True),
             )
         )
         if not recorded:
@@ -448,7 +448,8 @@ class ChangePlanApplication:
                         "inode": publication.identity.inode,
                         "root_device": publication.root_identity.device,
                         "root_inode": publication.root_identity.inode,
-                    }
+                    },
+                    ensure_ascii=False,
                 ),
             )
         )

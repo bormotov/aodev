@@ -62,7 +62,7 @@ class ManagedConfigurationStore:
 
     def _etag(self, revision: ManagedFileRevision) -> str:
         signer = hmac.new(self._signing_key, digestmod="sha256")
-        signer.update(repr(revision.identity).encode("ascii"))
+        signer.update(repr(revision.identity).encode("utf-8"))
         if revision.content is not None:
             signer.update(revision.content)
         return f'"{signer.hexdigest()}"'
@@ -93,7 +93,7 @@ class ManagedConfigurationStore:
             raise PermissionError("managed configuration is read-only")
         with managed_configuration_lock(self.path):
             revision = read_managed_revision(self.path)
-            if not hmac.compare_digest(self._etag(revision).encode("ascii"), etag.encode()):
+            if not hmac.compare_digest(self._etag(revision).encode("utf-8"), etag.encode("utf-8")):
                 raise ManagedRevisionConflict("managed configuration revision did not match")
             stored = revision.parse()
             candidate, _ = self.validate_patch(stored, body)
@@ -136,9 +136,9 @@ class ManagedConfigurationStore:
         return hashlib.sha256(
             json.dumps(
                 (repr(revision.identity), (revision.content or b"").hex()),
-                ensure_ascii=True,
+                ensure_ascii=False,
                 sort_keys=True,
-            ).encode()
+            ).encode("utf-8")
         ).hexdigest()
 
     def prepare_plan_write(self, expected: str, body: dict) -> dict[str, str]:

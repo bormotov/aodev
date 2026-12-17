@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, replace
@@ -179,7 +179,8 @@ BACKEND_ERROR_HISTORY_SCHEMA_VERSION = 30
 AGENT_ROLE_SCHEMA_VERSION = 31
 PROPOSAL_PERMISSION_SCHEMA_VERSION = 32
 CONFIGURATION_OUTCOMES_SCHEMA_VERSION = 33
-SCHEMA_VERSION = CONFIGURATION_OUTCOMES_SCHEMA_VERSION
+MEMORY_PERMISSIONS_SCHEMA_VERSION = 34
+SCHEMA_VERSION = MEMORY_PERMISSIONS_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT id, column_id, title, description, taker_kind, taker_id
@@ -886,6 +887,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             WHERE state <> 'in_progress';
         """,
     ),
+    (MEMORY_PERMISSIONS_SCHEMA_VERSION, ""),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -987,6 +989,26 @@ def _agent_select() -> str:
 """
 
 
+_OLD_MEMORY_READ_KEYS = ("memory_read", "memory_search")
+_OLD_MEMORY_READ_DEFAULTS = dict.fromkeys(_OLD_MEMORY_READ_KEYS, True)
+
+
+def _collapse_memory_read_order(names: Iterable[str]) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys("memory_read" if key in _OLD_MEMORY_READ_KEYS else key for key in names)
+    )
+
+
+def _collapse_memory_read_overrides(values: dict, parent: Mapping[str, bool]) -> bool:
+    tools = values.get("tools", {})
+    if not any(key in tools for key in _OLD_MEMORY_READ_KEYS):
+        return False
+    enabled = any(tools.get(key, parent[key]) for key in _OLD_MEMORY_READ_KEYS)
+    tools.pop("memory_search", None)
+    tools["memory_read"] = enabled
+    return True
+
+
 def _load_role_settings(role_id: str | None, payload: str | None) -> AgentRoleSettings | None:
     if payload is None:
         return None
@@ -1008,7 +1030,10 @@ def _load_selected_role(payload: str | None) -> AgentRole | None:
 
 
 def _dump_role_settings(settings: AgentRoleSettings) -> str:
-    return json.dumps({"overrides": settings.overrides.to_dict(), "order": asdict(settings.order)})
+    return json.dumps(
+        {"overrides": settings.overrides.to_dict(), "order": asdict(settings.order)},
+        ensure_ascii=False,
+    )
 
 
 def _agent_to_json(agent: Agent | AgentConfig) -> str:
@@ -1075,7 +1100,7 @@ def _agent_from_json(text: str | None) -> AgentConfig | None:
         workspace_id=data.get("workspace_id"),
         skill_names=tuple(data.get("skill_names", ())),
         integration_ids=tuple(data.get("integration_ids", ())),
-        memory_tools=tuple(data.get("memory_tools", ())),
+        memory_tools=_collapse_memory_read_order(data.get("memory_tools", ())),
         memory_save_on_events=data.get("memory_save_on_events"),
         system_information_enabled=data.get("system_information_enabled") is True,
         change_plans_enabled=data.get("change_plans_enabled") is True,
@@ -1433,10 +1458,56 @@ class SqliteSessionStore:
                         await self._backfill_agents(conn)
                     if version == CHANGE_PLAN_LIFECYCLE_SCHEMA_VERSION:
                         await self._backfill_change_plan_sort_keys(conn)
+                    if version == MEMORY_PERMISSIONS_SCHEMA_VERSION:
+                        await self._migrate_memory_permissions(conn)
             await conn.commit()
         except BaseException:
             await conn.rollback()
             raise
+
+    @staticmethod
+    async def _migrate_memory_permissions(conn: aiosqlite.Connection) -> None:
+        old_role_read = {}
+        async with conn.execute("SELECT id, overrides FROM agent_roles") as cursor:
+            for row in await cursor.fetchall():
+                overrides = json.loads(row["overrides"])
+                tools = overrides.get("tools", {})
+                old_role_read[row["id"]] = {
+                    key: tools.get(key, default)
+                    for key, default in _OLD_MEMORY_READ_DEFAULTS.items()
+                }
+                if _collapse_memory_read_overrides(overrides, _OLD_MEMORY_READ_DEFAULTS):
+                    await conn.execute(
+                        "UPDATE agent_roles SET overrides = ? WHERE id = ?",
+                        (json.dumps(overrides, ensure_ascii=False), row["id"]),
+                    )
+        async with conn.execute("SELECT id, config, role_id, role_settings FROM agents") as cursor:
+            for row in await cursor.fetchall():
+                config = json.loads(row["config"])
+                previous = tuple(config.get("memory_tools", ()))
+                selection = _collapse_memory_read_order(previous)
+                if selection != previous:
+                    config["memory_tools"] = selection
+                    await conn.execute(
+                        "UPDATE agents SET config = ? WHERE id = ?",
+                        (json.dumps(config, ensure_ascii=False), row["id"]),
+                    )
+                if row["role_settings"] is None:
+                    continue
+                settings = json.loads(row["role_settings"])
+                parent = old_role_read.get(row["role_id"], _OLD_MEMORY_READ_DEFAULTS)
+                changed = _collapse_memory_read_overrides(settings["overrides"], parent)
+                order = settings["order"]
+                previous_order = tuple(order.get("tools", ()))
+                selection_order = _collapse_memory_read_order(previous_order)
+                if selection_order != previous_order:
+                    order["tools"] = selection_order
+                    changed = True
+                if changed:
+                    await conn.execute(
+                        "UPDATE agents SET role_settings = ? WHERE id = ?",
+                        (json.dumps(settings, ensure_ascii=False), row["id"]),
+                    )
 
     @staticmethod
     async def _backfill_change_plan_sort_keys(conn: aiosqlite.Connection) -> None:
@@ -1610,20 +1681,31 @@ class SqliteSessionStore:
         backup = self._path.with_name(f"{self._path.name}.bak-{version}")
         created = False
         try:
-            fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                async with aiosqlite.connect(
+                    backup.resolve().as_uri() + "?mode=ro", uri=True
+                ) as copy:
+                    await self._verify_migration_backup(copy, version)
+                return
             created = True
             os.close(fd)
             async with aiosqlite.connect(str(self._path)) as source:
                 async with aiosqlite.connect(str(backup)) as destination:
                     await source.backup(destination)
-                    row = await (await destination.execute("PRAGMA integrity_check")).fetchone()
-                    current = await (await destination.execute("PRAGMA user_version")).fetchone()
-                    if row is None or row[0] != "ok" or current is None or current[0] != version:
-                        raise StorageError("pre-migration backup verification failed")
+                    await self._verify_migration_backup(destination, version)
         except Exception as exc:
             if created:
                 backup.unlink(missing_ok=True)
             raise StorageError(f"cannot create pre-migration backup: {exc}") from exc
+
+    @staticmethod
+    async def _verify_migration_backup(conn: aiosqlite.Connection, version: int) -> None:
+        row = await (await conn.execute("PRAGMA integrity_check")).fetchone()
+        current = await (await conn.execute("PRAGMA user_version")).fetchone()
+        if row is None or row[0] != "ok" or current is None or current[0] != version:
+            raise StorageError("pre-migration backup verification failed")
 
     @staticmethod
     async def _require_skill(conn: aiosqlite.Connection, skill_id: str) -> Skill:
@@ -1694,7 +1776,8 @@ class SqliteSessionStore:
                 skill.body,
                 skill.project_label,
                 json.dumps(
-                    {"source_url": skill.provenance.source_url, "commit": skill.provenance.commit}
+                    {"source_url": skill.provenance.source_url, "commit": skill.provenance.commit},
+                    ensure_ascii=False,
                 )
                 if skill.provenance
                 else None,
@@ -1751,7 +1834,8 @@ class SqliteSessionStore:
                 skill.body,
                 skill.project_label,
                 json.dumps(
-                    {"source_url": skill.provenance.source_url, "commit": skill.provenance.commit}
+                    {"source_url": skill.provenance.source_url, "commit": skill.provenance.commit},
+                    ensure_ascii=False,
                 )
                 if skill.provenance
                 else None,
@@ -2236,7 +2320,12 @@ class SqliteSessionStore:
     async def _write_role(
         conn: aiosqlite.Connection, role: AgentRole, *, create: bool
     ) -> AgentRole:
-        data = role.name, int(role.archived), json.dumps(role.overrides.to_dict()), role.id
+        data = (
+            role.name,
+            int(role.archived),
+            json.dumps(role.overrides.to_dict(), ensure_ascii=False),
+            role.id,
+        )
         try:
             if create:
                 await conn.execute(
@@ -3479,7 +3568,7 @@ class SqliteSessionStore:
     @staticmethod
     def _branch_hash(value: object) -> str:
         return hashlib.sha256(
-            json.dumps(value, sort_keys=True, ensure_ascii=True).encode("ascii")
+            json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")
         ).hexdigest()
 
     async def branch_boundary(self, source_id: str) -> str:
@@ -3658,7 +3747,7 @@ class SqliteSessionStore:
                 source.actor.kind,
                 source.actor.id,
                 source.history_position,
-                json.dumps(continuation) if continuation is not None else None,
+                json.dumps(continuation, ensure_ascii=False) if continuation is not None else None,
                 now,
                 now,
             ),
@@ -3831,7 +3920,13 @@ class SqliteSessionStore:
             )
             await conn.execute(
                 "INSERT INTO delegation_launch_receipts VALUES (?, ?, ?, ?, ?)",
-                (parent_turn.id, call_id, fingerprint, turn.id, json.dumps(asdict(assignment))),
+                (
+                    parent_turn.id,
+                    call_id,
+                    fingerprint,
+                    turn.id,
+                    json.dumps(asdict(assignment), ensure_ascii=False),
+                ),
             )
             await conn.execute("INSERT INTO delegation_turn_dispatch VALUES (?)", (turn.id,))
             return assignment, turn
@@ -3985,7 +4080,11 @@ class SqliteSessionStore:
             INSERT INTO delegation_results (parent_session_id, assignment_id, outcome_json)
             VALUES (?, ?, ?)
             """,
-            (outcome.parent_session_id, outcome.id, json.dumps(asdict(outcome))),
+            (
+                outcome.parent_session_id,
+                outcome.id,
+                json.dumps(asdict(outcome), ensure_ascii=False),
+            ),
         )
         return outcome
 
@@ -4127,7 +4226,7 @@ class SqliteSessionStore:
             if isinstance(message, UserMessage) and message.delegation is not None:
                 await conn.execute(
                     "UPDATE messages SET delegation_json = ? WHERE session_id = ? AND seq = ?",
-                    (json.dumps(asdict(message.delegation)), session_id, seq),
+                    (json.dumps(asdict(message.delegation), ensure_ascii=False), session_id, seq),
                 )
             stored.append(stored_message(message, now))
         await conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
@@ -4339,7 +4438,7 @@ class SqliteSessionStore:
         self, conn: aiosqlite.Connection, event: CommandEvent, owner: str, finished_at: str
     ) -> bool:
         status = command_status(event.result)
-        result_json = json.dumps(asdict(event.result), allow_nan=False)
+        result_json = json.dumps(asdict(event.result), allow_nan=False, ensure_ascii=False)
         updated = await conn.execute(
             """
             UPDATE command_invocations SET status = ?, result_json = ?, owner = NULL
@@ -4519,7 +4618,7 @@ class SqliteSessionStore:
                     event.id,
                     event.name,
                     event.created_at,
-                    json.dumps(asdict(event.result), allow_nan=False),
+                    json.dumps(asdict(event.result), allow_nan=False, ensure_ascii=False),
                     event.session_id,
                 ),
             )
@@ -4762,7 +4861,7 @@ class SqliteSessionStore:
                         session_id,
                         event.name,
                         event.created_at,
-                        json.dumps(asdict(event.result), allow_nan=False),
+                        json.dumps(asdict(event.result), allow_nan=False, ensure_ascii=False),
                     ),
                 )
                 await conn.commit()

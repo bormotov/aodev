@@ -217,7 +217,7 @@ class ChangePlan(_PlanModel):
 
     def review_text(self) -> str:
         """Return a literal plain-text projection for display in a text control."""
-        review = json.dumps(self.model_dump(mode="json"), ensure_ascii=True, indent=2)
+        review = json.dumps(self.model_dump(mode="json"), ensure_ascii=False, indent=2)
         return review.translate(str.maketrans({"<": r"\u003c", ">": r"\u003e", "&": r"\u0026"}))
 
 

@@ -1099,9 +1099,9 @@
         },
         "tools": {
           "type": "object",
-          "description": "Selections by tool name. A grant remains subject to runtime availability and feature gates.",
+          "description": "Selections by tool or permission key, subject to runtime availability and feature gates. Memory permissions are memory_read (list, search and read), memory_add, memory_update and memory_delete.",
           "propertyNames": {
-            "pattern": "^\\S+$"
+            "pattern": "^(?!memory_(?:search|list)$)\\S+$"
           },
           "additionalProperties": {
             "type": [

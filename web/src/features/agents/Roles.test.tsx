@@ -380,7 +380,12 @@ it("keeps proposal inheritance and explicit false independent on an agent", asyn
   } as Agent;
   mocks.patch.mockResolvedValue({ data: pinned });
   const editor = render(
-    <AgentLayeredSettings agent={agent} api={api} onSaved={onSaved} />,
+    <AgentLayeredSettings
+      agent={agent}
+      api={api}
+      connection={connection}
+      onSaved={onSaved}
+    />,
   );
   const proposal = () =>
     screen.getByRole("switch", { name: "Propose change plans Agent value" });
@@ -394,7 +399,12 @@ it("keeps proposal inheritance and explicit false independent on an agent", asyn
     }),
   );
   editor.rerender(
-    <AgentLayeredSettings agent={pinned} api={api} onSaved={onSaved} />,
+    <AgentLayeredSettings
+      agent={pinned}
+      api={api}
+      connection={connection}
+      onSaved={onSaved}
+    />,
   );
   expect(proposal().getAttribute("aria-checked")).toBe("false");
   expect(

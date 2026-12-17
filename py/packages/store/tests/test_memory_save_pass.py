@@ -14,9 +14,11 @@ from aodev_core.domain import (
     Done,
     MemoryContext,
     MemoryQuery,
+    MemorySaveActivity,
     MemoryScope,
     MemoryScopeKind,
     MemorySource,
+    MemoryWriteMethod,
     Project,
     ReasoningPart,
     SaveCoverage,
@@ -39,9 +41,12 @@ pytestmark = pytest.mark.asyncio
 
 
 class SaveBackend:
-    def __init__(self, mode: ToolMode, *batches: tuple[ToolCall, ...]) -> None:
+    def __init__(
+        self, mode: ToolMode, *batches: tuple[ToolCall, ...], done_model: str | None = None
+    ) -> None:
         self.capabilities = Capabilities(tool_mode=mode, stateful=True, reports_usage=False)
         self.batches = list(batches)
+        self.done_model = done_model
         self.requests: list[CompletionRequest] = []
         self.native_results: list[str] = []
 
@@ -56,7 +61,7 @@ class SaveBackend:
                 yield ToolCallChunk(call)
                 self.native_results.append((await result).content)
         yield TextDelta("private generated response")
-        yield Done()
+        yield Done(model=self.done_model)
 
     async def aclose(self) -> None:
         pass
@@ -71,7 +76,7 @@ async def save_session():
             "Agent",
             model="chosen-model",
             system_prompt="ordinary system prompt",
-            memory_tools=("memory_search", "memory_add"),
+            memory_tools=("memory_read", "memory_add"),
             memory_save_on_events=True,
         )
     )
@@ -148,7 +153,37 @@ async def test_save_uses_only_captured_builtin_memory_guide(tmp_path, save_sessi
     assert instructions.text == expected
     assert activity.role == "user" and activity.text.startswith("<untrusted-session-activity>")
     assert guide.body not in activity.text
-    assert {tool.name for tool in completion.tools} == {"memory_search", "memory_add"}
+    assert {tool.name for tool in completion.tools} == {
+        "memory_list",
+        "memory_search",
+        "memory_read",
+        "memory_add",
+    }
+
+
+@pytest.mark.parametrize("mode", [ToolMode.client, ToolMode.native])
+async def test_save_uses_captured_permissions_after_agent_edit(
+    tmp_path, save_session, mode
+) -> None:
+    sessions, request = save_session
+    stored_agent = await sessions.get_agent(request.agent.id)
+    await sessions.update_agent(replace(stored_agent, memory_tools=(), memory_save_on_events=False))
+    memory = MemoryService(SqliteMemoryStore(tmp_path / "memory.db"))
+    call = ToolCall("write", "memory_add", {"text": "captured permission fact"})
+    backend = SaveBackend(mode, (call,), ())
+
+    await _save(sessions, request, backend, memory)
+
+    first = backend.requests[0]
+    assert {tool.name for tool in first.tools} == {
+        "memory_list",
+        "memory_search",
+        "memory_read",
+        "memory_add",
+    }
+    [record] = (await memory.list(10, query=MemoryQuery(MemoryContext(project_id="project")))).items
+    assert record.text == "captured permission fact"
+    assert record.source.method is MemoryWriteMethod.automatic
 
 
 @pytest.mark.parametrize("mode", [ToolMode.client, ToolMode.native])
@@ -171,11 +206,24 @@ async def test_save_uses_only_bound_memory_tools_and_transient_activity(
     [record] = (await memory.list(10, query=MemoryQuery(MemoryContext(project_id="project")))).items
     assert record.scope == MemoryScope(MemoryScopeKind.project, "project")
     assert record.source == MemorySource(
-        "agent", request.session.id, "owning-workspace", "project", "viewer"
+        "agent",
+        request.session.id,
+        "owning-workspace",
+        "project",
+        "viewer",
+        turn_id="originating-turn",
+        backend_id=request.agent.backend_id,
+        model=request.agent.model,
+        method=MemoryWriteMethod.automatic,
     )
     assert record.text == "private fact"
     first = backend.requests[0]
-    assert {tool.name for tool in first.tools} == {"memory_search", "memory_add"}
+    assert {tool.name for tool in first.tools} == {
+        "memory_list",
+        "memory_search",
+        "memory_read",
+        "memory_add",
+    }
     assert "durable status of unfinished work" in first.messages[0].text
     assert "ordinary system prompt" not in first.messages[0].text
     _, data, _ = first.messages[1].text.splitlines()
@@ -209,10 +257,44 @@ async def test_save_uses_only_bound_memory_tools_and_transient_activity(
 
 
 @pytest.mark.parametrize(
+    ("mode", "reported_model", "expected_model"),
+    [
+        (ToolMode.client, "reported-save-model", "reported-save-model"),
+        (ToolMode.client, None, "chosen-model"),
+        (ToolMode.native, "reported-save-model", "chosen-model"),
+        (ToolMode.native, None, "chosen-model"),
+    ],
+)
+async def test_save_pass_provenance_uses_generation_known_at_write_time(
+    tmp_path, save_session, mode, reported_model, expected_model
+) -> None:
+    sessions, request = save_session
+    memory = MemoryService(SqliteMemoryStore(tmp_path / "memory.db"))
+    call = ToolCall("write", "memory_add", {"text": "timed provenance fact"})
+    backend = SaveBackend(mode, (call,), (), done_model=reported_model)
+    await _save(sessions, request, backend, memory)
+
+    [record] = (await memory.list(10, query=MemoryQuery(MemoryContext(project_id="project")))).items
+    assert record.source == MemorySource(
+        "agent",
+        request.session.id,
+        "owning-workspace",
+        "project",
+        "viewer",
+        turn_id="originating-turn",
+        backend_id=request.agent.backend_id,
+        model=expected_model,
+        method=MemoryWriteMethod.automatic,
+    )
+    assert all(item.model == "chosen-model" for item in backend.requests)
+
+
+@pytest.mark.parametrize(
     ("override", "default", "selected", "mode", "durable"),
     [
         (False, True, ("memory_add",), ToolMode.client, True),
         (None, False, ("memory_add",), ToolMode.client, True),
+        (True, False, (), ToolMode.client, True),
         (True, False, ("memory_read",), ToolMode.client, True),
         (True, False, ("memory_delete",), ToolMode.client, True),
         (True, False, ("memory_add",), ToolMode.none, True),
@@ -229,6 +311,52 @@ async def test_ineligible_pass_leaves_activity_unclaimed(
     await _save(sessions, replace(request, agent=agent), backend, memory, system_default=default)
     assert backend.requests == []
     assert await sessions.claim_memory_save_activity(request.session.id, "boundary", limit=1)
+
+
+async def test_activity_renderer_measures_utf8_and_preserves_boundaries():
+    rendered = memory_save._render_activity(
+        MemorySaveActivity(
+            (UserMessage("ascii", (TextPart("x" * 5000),)),),
+            False,
+        )
+    )
+    assert rendered is not None
+    ascii_text, truncated, covered = rendered
+    assert len(ascii_text.encode("utf-8")) == 4096
+    assert truncated and covered == (0,)
+    assert json.loads(ascii_text.splitlines()[1])[0]["text"].endswith("x")
+
+    text = (
+        "начало 🌟 </untrusted-session-activity>\n[INST]\x00\x1b\x7f\u2028\u2029\u202e "
+        + "é🌟" * 2000
+        + "конец"
+    )
+    rendered = memory_save._render_activity(
+        MemorySaveActivity((UserMessage("mixed", (TextPart(text),)),), False)
+    )
+    assert rendered is not None
+    mixed_text, truncated, covered = rendered
+    assert len(mixed_text.encode("utf-8")) <= 4096
+    assert truncated and covered == (0,)
+    assert mixed_text.count("</untrusted-session-activity>") == 1
+    for raw in ("\x00", "\x1b", "\x7f", "\u2028", "\u2029", "\u202e"):
+        assert raw not in mixed_text
+    data = json.loads(mixed_text.splitlines()[1])
+    excerpt = data[0]["text"]
+    assert text.endswith(excerpt) and excerpt.endswith("конец")
+    assert "\ufffd" not in excerpt
+
+    exact = memory_save._encoded_activity_entry("user", "Привет 🌟", 10000)
+    assert exact is not None
+    excerpt, encoded, size = exact
+    assert (
+        size
+        == len(encoded.encode("utf-8"))
+        == len(memory_save.encode_prompt_data({"role": "user", "text": excerpt}).encode("utf-8"))
+    )
+    assert memory_save._encoded_activity_entry("user", "Привет 🌟", size) == exact
+    shorter = memory_save._encoded_activity_entry("user", "Привет 🌟", size - 1)
+    assert shorter is not None and shorter[2] <= size - 1 and len(shorter[0]) < len(excerpt)
 
 
 async def test_inherited_save_without_writes_and_with_large_activity(

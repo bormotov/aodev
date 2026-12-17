@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from conftest import auth_headers
+from conftest import auth_headers, settings_write_url
 from test_session_branching import finish
 from test_user_input import _messages, assert_json, assert_problem, session_detail
 
@@ -43,7 +43,7 @@ def eventually[T](check: Callable[[], T | None]) -> T:
 def create_agent(client: httpx.Client, prefix: str, **settings: object) -> dict:
     return assert_json(
         client.post(
-            "/agents",
+            settings_write_url(client, "/agents"),
             json={"name": f"{prefix}-{uuid4().hex}", "backend_id": "conformance", **settings},
         ),
         201,
@@ -176,7 +176,7 @@ def test_stop_yielded_assignment_while_its_worker_continues(delegation_api: http
     executor = create_agent(client, "self-executor")
     assert_json(
         client.patch(
-            f"/agents/{executor['id']}",
+            settings_write_url(client, f"/agents/{executor['id']}"),
             headers={"Content-Type": "application/merge-patch+json"},
             json={
                 "delegation": {

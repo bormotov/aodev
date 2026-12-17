@@ -1,7 +1,12 @@
 # HTTP conformance
 
 The tests use `CONFORMANCE_BASE_URL` with the `/v1` suffix and send
-`CONFORMANCE_TOKEN` as a bearer token when supplied.
+`CONFORMANCE_TOKEN` as a bearer token when supplied. Set
+`CONFORMANCE_REQUIRE_MEMORY_PERMISSIONS_V2=1` when the implementation under
+test is expected to advertise the Agent and Role write cutover. The local
+Python conformance launcher requires this capability in its default suite.
+The Memory profile creates its own workspace so scoped session writes exercise
+creation provenance.
 
 ## Session branching fixture
 

@@ -277,7 +277,9 @@ class DocumentationSource:
         next_cursor = None
         if len(rows) > limit:
             last = rows[limit - 1]
-            next_cursor = json.dumps([last["document"], last["ord"], last["id"]])
+            next_cursor = json.dumps(
+                [last["document"], last["ord"], last["id"]], ensure_ascii=False
+            )
         return Page(tuple(self._record(row) for row in rows[:limit]), next_cursor)
 
     async def list(

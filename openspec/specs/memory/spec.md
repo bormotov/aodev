@@ -344,7 +344,7 @@ The statistics operation SHALL report the memory storage location and size in by
 
 ### Requirement: Memory write provenance is harness-owned
 
-The shared memory boundary SHALL derive creation provenance from trusted runtime workspace, project, agent, user and session context and creation time from a trusted clock. Missing dimensions SHALL remain absent. Write payloads and free-form metadata SHALL have no authority to set scope, provenance or timestamps.
+The shared memory boundary SHALL derive creation provenance from trusted runtime workspace, project, agent, user and session context and creation time from a trusted clock. The harness SHALL snapshot method, originating turn, backend and model when applicable at creation. Unknown values SHALL remain unknown. Write payloads and free-form metadata SHALL have no authority to set scope, provenance or timestamps.
 
 #### Scenario: Provenance follows the stored session and request identity
 
@@ -356,7 +356,17 @@ The shared memory boundary SHALL derive creation provenance from trusted runtime
 
 - **WHEN** the harness reads an existing entry after upgrade
 - **THEN** the entry retains its original scope, text, metadata, IDs, timestamps and any recorded source values
-- **AND** previously unrecorded provenance is absent
+- **AND** previously unrecorded source fields are null on the wire
+
+#### Scenario: Distinguish writers
+- **WHEN** an ordinary tool, lifecycle pass, explicit compaction or HTTP request creates a stored entry
+- **THEN** its method is respectively `tool`, `automatic`, `compaction` or `api`
+- **AND** a session HTTP write does not attribute inference to the configured model
+
+#### Scenario: Preserve generation evidence
+- **WHEN** a model creates an entry in a turn
+- **THEN** the source includes its turn ID, backend ID and model reported by write time, or the requested model when no reported model is available
+- **AND** later agent edits, duplicate adds and memory updates leave the creation source intact
 
 ### Requirement: Adding identical active memory is idempotent within a scope
 
@@ -496,6 +506,10 @@ Memory tool descriptions SHALL explain that durable entries may contain decision
 - **WHEN** the harness advertises any memory-writing tool
 - **THEN** the model receives durable-use guidance in the tool descriptions without depending on an attached Skill
 
+#### Scenario: Decide how to recall
+- **WHEN** a model receives the read tools
+- **THEN** descriptions distinguish browsing without keywords, targeted search and full reads by relevant ID, and explain when to use each
+
 ### Requirement: The digest selects active contextual memory by recency
 
 The digest SHALL include only active entries eligible in relevant mode. It SHALL rank eligible entries by descending update time with ascending opaque entry ID as a stable tie-break. Selection SHALL be independent of the user's message text and read-only.
@@ -515,7 +529,7 @@ The digest SHALL include only active entries eligible in relevant mode. It SHALL
 
 ### Requirement: The digest fits whole escaped entries within its budget
 
-The digest SHALL use the shared model-facing memory presentation rules. It SHALL include the longest contiguous prefix of ranked entries whose complete rendered block fits the configured UTF-8 byte budget. The limit SHALL include the trusted instruction, delimiters, serialization, and escaping. An empty prefix SHALL produce no block.
+The digest SHALL use the shared model-facing memory presentation rules. It SHALL consider eligible entries in order and include each whole entry that fits the remaining UTF-8 byte budget. The limit SHALL include the trusted instruction, delimiters, serialization, and escaping. An empty selection SHALL produce no block.
 
 #### Scenario: Escaping and delimiters count toward the budget
 
@@ -526,8 +540,8 @@ The digest SHALL use the shared model-facing memory presentation rules. It SHALL
 #### Scenario: The next entry would exceed the limit
 
 - **WHEN** adding the next ranked entry would exceed the budget
-- **THEN** the digest ends at the last entry that fits
-- **AND** it omits the section if even the first entry cannot fit
+- **THEN** the harness skips it and considers later records in order, including across page boundaries
+- **AND** the recall event reflects only selected records and an empty selection produces no section
 
 ### Requirement: The harness offers memory saving at session lifecycle boundaries
 
@@ -580,7 +594,7 @@ Explicit compaction SHALL use the harness memory write path with session-derived
 
 ### Requirement: Memory saving inherits its system setting by default
 
-The harness SHALL resolve the per-agent override against the system startup default `memory.save_on_events`. The default SHALL be false when unconfigured. The setting SHALL follow the existing startup configuration precedence and managed configuration rules.
+The harness SHALL resolve the agent and role overrides against the system startup default `memory.save_on_events`. The default SHALL be true when unconfigured. The setting SHALL follow the existing startup configuration precedence and managed configuration rules.
 
 #### Scenario: An agent inherits or overrides the default
 
@@ -594,14 +608,19 @@ The harness SHALL resolve the per-agent override against the system startup defa
 - **WHEN** an operator stages `memory.save_on_events` through managed configuration on a supporting server
 - **THEN** the pending value is visible and the running default changes only after restart under normal precedence
 
+#### Scenario: No explicit choice
+- **WHEN** startup, role and agent have no explicit save policy
+- **THEN** eligible regular server and persistent CLI boundaries offer the save pass
+- **AND** an inherited explicit false still prevents it
+
 ### Requirement: A memory save pass uses the agent's authorized memory tools
 
 The pass SHALL ask the agent to save durable decisions, agreements, facts, and unfinished work worth resuming. It SHALL use only selected memory tools available to the runtime and require at least one tool capable of saving content. All memory reads and writes SHALL follow the existing scope, provenance, validation, escaping, and exact-duplicate rules.
 
 #### Scenario: Only selected memory tools can run
 
-- **WHEN** the pass runs for an agent with memory search and add selected and other tools available in its ordinary turn
-- **THEN** only memory search and add are callable in the pass
+- **WHEN** the pass runs for an agent with read and add selected and other tools available in its ordinary turn
+- **THEN** only list, search, read and add are callable in the pass
 - **AND** an add derives scope and provenance from the originating session and user
 
 #### Scenario: No eligible memory write is available
@@ -671,6 +690,15 @@ The application SHALL ship a short English `using-memory` Skill with a descripti
 
 - **WHEN** the agent consults the guide during a save pass
 - **THEN** it explains that the pass reviews only the offered new committed activity for durable knowledge, can finish with no write, and does not continue or reply to the ordinary conversation
+
+#### Scenario: Resume work without a known term
+- **WHEN** the agent sees the Skill catalog for a resumed task
+- **THEN** the description encourages loading the guide for prior work, corrections and decisions
+- **AND** the guide recommends listing recent context when keywords are unknown, reading promising entries and verifying them against current evidence
+
+#### Scenario: A durable correction
+- **WHEN** the user corrects an agreement that may already be stored
+- **THEN** the guide recommends checking for existing notes, updating a confirmed match when permitted and avoiding semantic duplicates or unsupported conclusions
 
 ### Requirement: Lifecycle saves receive built-in memory guidance
 
@@ -839,3 +867,36 @@ The built-in `using-memory` guide SHALL explain that built-in documentation is r
 - **WHEN** the agent loads `using-memory` without built-in documentation
 - **THEN** the guide retains its existing stored-memory guidance
 - **AND** it does not claim that a documentation source is available
+
+### Requirement: Agents can browse recent stored memory
+
+`memory_list` SHALL return compact previews of live stored entries using existing list ordering and session context. It SHALL accept only optional integer `limit` (1–50, default 10), opaque `cursor` and `mode` (default `relevant`, optionally `all`). Results SHALL include ID, scope, creation and update times, available source, text preview, truncation flag and an opaque continuation cursor when more entries remain. Shared untrusted-data rules apply.
+
+#### Scenario: Browse and continue
+- **WHEN** the agent lists eleven matching records without arguments in a stable store
+- **THEN** it receives ten previews and can retrieve the remaining one exactly once by following the cursor
+- **AND** the last page has no continuation and a query with no eligible records returns an empty collection
+
+#### Scenario: Widen one list
+- **WHEN** the agent explicitly lists in all mode
+- **THEN** existing all-memory priority groups apply for that call and subsequent direct reads still require relevant IDs
+
+#### Scenario: Reject invalid calls
+- **WHEN** a call supplies an invalid cursor, unsupported mode, boolean or out-of-range limit, identity selector or deletion flag
+- **THEN** it fails as a tool argument error without disclosure or mutation
+
+### Requirement: Memory uses UTF-8 byte budgets
+
+Memory rendering and automatic save activity SHALL preserve ordinary Unicode in UTF-8 JSON while escaping structural and control boundaries. All byte budgets SHALL count the complete encoded payload with wrappers and separators.
+
+#### Scenario: Mixed scripts and delimiters
+- **WHEN** Cyrillic, emoji and delimiter-like text approach a digest or save activity limit
+- **THEN** ordinary letters and emoji remain readable, structural data stays escaped and the result fits without splitting a character or JSON value
+
+### Requirement: Configuration guidance reflects effective memory access
+
+The built-in `configuring-memory` Skill SHALL explain shared read permission, independent digest eligibility, inherited event saving, runtime prerequisites and explicit opt-outs.
+
+#### Scenario: Diagnose missing saves
+- **WHEN** an operator consults the guide about a read-only agent
+- **THEN** it explains why default-on saving still requires add or update and how to check inherited settings

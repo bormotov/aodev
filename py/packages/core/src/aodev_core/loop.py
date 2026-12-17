@@ -31,6 +31,7 @@ from aodev_core.domain import (
     GenerationInfo,
     Interruption,
     MemoryToolName,
+    MemoryWriteMethod,
     Message,
     ReasoningDelta,
     ReasoningPart,
@@ -434,13 +435,21 @@ class AgentLoop:
             log.info("memory recalled records={}", len(records))
 
         system_prompt = agent.system_prompt
-        memory_tools = session_memory_tools(
-            agent.memory_tools,
-            self._memory_tools_service,
-            session,
-            memory_context,
-            self._backend.capabilities.tool_mode,
-        )
+
+        def build_memory_tools(model: str | None) -> ToolRegistry:
+            return session_memory_tools(
+                agent.memory_tools,
+                self._memory_tools_service,
+                session,
+                memory_context,
+                self._backend.capabilities.tool_mode,
+                method=MemoryWriteMethod.tool,
+                turn_id=resolved_turn_id,
+                backend_id=agent.backend_id,
+                model=model,
+            )
+
+        memory_tools = build_memory_tools(agent.model)
         # Registration gate: ask_user is turn-scoped and never taken from the
         # shared registry, so it is advertised only with a turn-scoped human
         # input adapter on a resumable client-mode execution path.
@@ -802,6 +811,9 @@ class AgentLoop:
                 return
 
             duration_ms = self._elapsed_ms(started)
+            memory_tools = build_memory_tools(
+                completion.model if completion.model is not None else agent.model
+            )
 
             labeled_calls = self._labeled_calls(
                 completion.tool_calls, skill_loader, memory_tools, ask_user_tool, allowed

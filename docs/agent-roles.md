@@ -23,6 +23,17 @@ settings. That explicit off choice stays in effect when the role changes.
 Reset the agent's choice to inherit the role's grant again. Individual tool
 switches and runtime permissions still apply to both groups.
 
+## Memory permissions
+
+The four memory permissions are independent. **List, search and read memory**
+(`memory_read`) grants `memory_list`, `memory_search` and `memory_read`. **Add**,
+**Update** and **Delete** each control only that mutation; read access never grants
+writes. All four are enabled by default for supported Agents and Roles. The automatic
+digest and counts-only built-in documentation catalog remain independent of `memory_read`;
+explicit memory tools require it. A read-only Agent can browse, search and read but skips
+lifecycle save passes unless Add or Update is granted, and an explicit false on a role or
+agent overrides inherited values.
+
 ## Worked configurations
 
 These are starting points, not seeded roles. Select available Skills and tools in the Roles editor;
@@ -32,12 +43,12 @@ pin for exceptions.
 
 | Role | Scope and shared choices | Typical agent exception |
 |---|---|---|
-| **Architect** | Workspace scope; enable project Skills, read-only system information and memory search/read. Leave file-changing tools and delegation off unless the team needs them. | Pin a particular project Skill off for an agent working in a different service. |
-| **Developer** | Project scope; enable workspace tools, relevant project Skills and memory search/read. Add memory write tools only when the workflow requires them. | Pin one risky tool off for an agent assigned to review production changes. |
-| **Tester** | Project scope; enable test-related Skills, workspace tools and memory search/read. Keep broad system access off. | Pin a single integration on for an agent that uses a test environment. |
-| **Reviewer** | Workspace scope; enable review Skills, memory search/read and read-only system information. Leave write tools off. | Pin memory search off when the assignment must use only supplied context. |
-| **Project manager** | Project scope; enable planning Skills, delegation with a small executor set, and memory search/read. | Pin delegation off for a lightweight status agent. |
-| **Researcher** | Everywhere scope only when cross-workspace research is intended; enable research Skills, approved integrations and memory search/read. | Pin an integration off when its credentials or data source are not appropriate for one agent. |
+| **Architect** | Workspace scope; enable project Skills, read-only system information and memory read access. Leave memory writes, file-changing tools and delegation off unless the team needs them. | Pin a particular project Skill off for an agent working in a different service. |
+| **Developer** | Project scope; enable workspace tools, relevant project Skills and memory read access. Add memory write permissions only when the workflow requires them. | Pin one risky tool off for an agent assigned to review production changes. |
+| **Tester** | Project scope; enable test-related Skills, workspace tools and memory read access. Keep broad system access off. | Pin a single integration on for an agent that uses a test environment. |
+| **Reviewer** | Workspace scope; enable review Skills, memory read access and read-only system information. Leave memory writes off. | Pin memory read access off when the assignment must use only supplied context. |
+| **Project manager** | Project scope; enable planning Skills, delegation with a small executor set, and memory read access. | Pin delegation off for a lightweight status agent. |
+| **Researcher** | Everywhere scope only when cross-workspace research is intended; enable research Skills, approved integrations and memory read access. | Pin an integration off when its credentials or data source are not appropriate for one agent. |
 
 To change one inherited item, toggle it and save. The choice remains pinned even if it matches the
 parent value. Use **Reset** to remove that pin and follow the role or server default again. **Disable

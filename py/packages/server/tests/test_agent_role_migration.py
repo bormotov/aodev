@@ -13,6 +13,7 @@ from aodev_store.sqlite import (
     AGENT_ROLE_SCHEMA_VERSION,
     BACKEND_ERROR_HISTORY_SCHEMA_VERSION,
     CONFIGURATION_OUTCOMES_SCHEMA_VERSION,
+    MEMORY_PERMISSIONS_SCHEMA_VERSION,
     MIGRATIONS,
 )
 
@@ -90,9 +91,7 @@ async def test_layered_proposal_grant_survives_upgrade_and_reset(tmp_path: Path)
     reopened = SqliteSessionStore(path)
     assert (await reopened.get_agent(grant.id)).role_settings.overrides.change_plans is None
     with closing(sqlite3.connect(path)) as db:
-        assert (
-            db.execute("PRAGMA user_version").fetchone()[0] == CONFIGURATION_OUTCOMES_SCHEMA_VERSION
-        )
+        assert db.execute("PRAGMA user_version").fetchone()[0] == MEMORY_PERMISSIONS_SCHEMA_VERSION
 
 
 async def test_upgrade_keeps_legacy_on_failed_discovery_and_preserves_later_pins(
@@ -122,7 +121,7 @@ async def test_upgrade_keeps_legacy_on_failed_discovery_and_preserves_later_pins
             "memory_delete": False,
         }
         assert agent.role_settings.overrides.integrations == {"linear": False, "unknown": True}
-        assert agent.role_settings.order.tools == ("memory_read", "memory_search")
+        assert agent.role_settings.order.tools == ()
     assert archived.archived and archived.workspace_id == "space"
     assert archived.role_settings.overrides.skills == {"/space/missing": True}
     assert active.role_settings.overrides.memory_save_on_events is None
@@ -149,3 +148,104 @@ async def test_upgrade_keeps_legacy_on_failed_discovery_and_preserves_later_pins
             ("archived",),
         ]
         assert "role_settings" not in {row[1] for row in db.execute("PRAGMA table_info(agents)")}
+
+
+async def test_memory_permissions_migrate_old_effective_values_atomically(tmp_path, monkeypatch):
+    path = tmp_path / "sessions.db"
+    pairs = ((False, False), (False, True), (True, False), (True, True))
+    with closing(sqlite3.connect(path)) as db, db:
+        for version, sql in MIGRATIONS:
+            if version > CONFIGURATION_OUTCOMES_SCHEMA_VERSION:
+                break
+            db.executescript(sql)
+        db.execute(f"PRAGMA user_version={CONFIGURATION_OUTCOMES_SCHEMA_VERSION}")
+        for index, (read, search) in enumerate(pairs):
+            role_id = f"role-{index}"
+            overrides = {"tools": {"memory_read": read, "memory_search": search, "exec": False}}
+            db.execute(
+                "INSERT INTO agent_roles(id, name, overrides, archived) VALUES (?, ?, ?, ?)",
+                (role_id, role_id, json.dumps(overrides), index == 0),
+            )
+            for kind, tools in (
+                ("inherit", {"memory_update": False}),
+                ("single-pin", {"memory_search": False, "memory_update": False}),
+                ("pair-pin", {"memory_read": search, "memory_search": read}),
+            ):
+                agent_id = f"{role_id}-{kind}"
+                config = {
+                    "id": agent_id,
+                    "memory_tools": ["memory_add", "memory_search", "memory_delete", "memory_read"],
+                }
+                settings = {
+                    "overrides": {"tools": tools},
+                    "order": {"tools": ["exec", "memory_search", "memory_delete", "memory_read"]},
+                }
+                db.execute(
+                    "INSERT INTO agents(id, config, role_id, role_settings, archived) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (agent_id, json.dumps(config), role_id, json.dumps(settings), index == 0),
+                )
+        for name, selected in (
+            ("legacy-order", ["memory_add", "memory_search", "memory_delete", "memory_read"]),
+            ("legacy-empty", []),
+        ):
+            db.execute(
+                "INSERT INTO agents(id, config, role_settings_pending, archived) "
+                "VALUES (?, ?, 1, 0)",
+                (name, json.dumps({"id": name, "memory_tools": selected})),
+            )
+
+    original = SqliteSessionStore._migrate_memory_permissions
+
+    async def fail_after_updates(conn):
+        await original(conn)
+        raise RuntimeError("interrupted memory permissions migration")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            SqliteSessionStore, "_migrate_memory_permissions", staticmethod(fail_after_updates)
+        )
+        with pytest.raises(RuntimeError, match="interrupted memory permissions migration"):
+            await SqliteSessionStore(path).schema_version()
+    backup = path.with_name(f"{path.name}.bak-{CONFIGURATION_OUTCOMES_SCHEMA_VERSION}")
+    before = backup.read_bytes()
+    with closing(sqlite3.connect(path)) as db:
+        assert (
+            db.execute("PRAGMA user_version").fetchone()[0] == CONFIGURATION_OUTCOMES_SCHEMA_VERSION
+        )
+        assert (
+            '"memory_search"'
+            in db.execute("SELECT overrides FROM agent_roles WHERE id='role-0'").fetchone()[0]
+        )
+
+    store = SqliteSessionStore(path)
+    catalog = AgentDefaultsCatalog(store, {})
+    await migrate_role_settings(store, catalog)
+    for index, (read, search) in enumerate(pairs):
+        role_id = f"role-{index}"
+        role = await store.get_role(role_id)
+        assert role.archived == (index == 0)
+        assert role.overrides.tools == {"memory_read": read or search, "exec": False}
+        inherited = await store.get_agent(f"{role_id}-inherit")
+        assert inherited.archived == role.archived
+        assert inherited.role_settings.role_id == role.id
+        assert inherited.role_settings.overrides.tools == {"memory_update": False}
+        assert inherited.role_settings.order.tools == ("exec", "memory_read", "memory_delete")
+        assert inherited.memory_tools == ("memory_add", "memory_read", "memory_delete")
+        single = await store.get_agent(f"{role_id}-single-pin")
+        assert single.role_settings.overrides.tools == {"memory_read": read, "memory_update": False}
+        paired = await store.get_agent(f"{role_id}-pair-pin")
+        assert paired.role_settings.overrides.tools == {"memory_read": read or search}
+
+    ordered = await store.get_agent("legacy-order")
+    assert ordered.role_settings.order.tools == ("memory_add", "memory_read", "memory_delete")
+    assert ordered.role_settings.overrides.tools == {"memory_update": False}
+    empty = await store.get_agent("legacy-empty")
+    assert empty.role_settings.overrides.tools == dict.fromkeys(
+        ("memory_read", "memory_add", "memory_update", "memory_delete"), False
+    )
+    reopened = SqliteSessionStore(path)
+    assert await reopened.schema_version() == MEMORY_PERMISSIONS_SCHEMA_VERSION
+    assert await reopened.get_agent("legacy-order") == ordered
+    assert await reopened.get_agent("legacy-empty") == empty
+    assert backup.read_bytes() == before

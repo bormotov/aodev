@@ -247,6 +247,22 @@ default_audience = "user"
     assert not artifact_is_current(_build(tmp_path, body), output)
 
 
+def test_docs_artifact_writes_utf8_json_without_ascii_escapes(tmp_path: Path) -> None:
+    _write(tmp_path, "doc.md", "# Заголовок\n\nПривет, мир 🌟\n")
+    result = _build(
+        tmp_path,
+        """
+version = 1
+[[documents]]
+path = "doc.md"
+default_audience = "user"
+""",
+    )
+    assert "Привет, мир 🌟".encode() in result.entries_bytes
+    assert "Заголовок".encode() in result.entries_bytes
+    assert b"\\u041f" not in result.entries_bytes
+
+
 def test_unclassified_document_fails_and_names_the_source(tmp_path: Path) -> None:
     _write(tmp_path, "doc.md", "# Title\n\nBody.\n")
     with pytest.raises(DocsBuildError) as error:

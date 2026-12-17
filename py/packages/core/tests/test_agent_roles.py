@@ -19,7 +19,7 @@ def test_agent_identity_and_model_configuration_are_excluded(key: str) -> None:
 
 def test_resolution_keeps_matching_pins_until_reset() -> None:
     defaults = AgentSettingValues(
-        tools={"memory_search": True, "memory_delete": True},
+        tools={"memory_read": True, "memory_delete": True},
         delegation_max_depth=2,
         access_scope=AccessScope.everywhere,
     )
@@ -34,7 +34,7 @@ def test_resolution_keeps_matching_pins_until_reset() -> None:
     choices = AgentRoleSettings(role.id, AgentSettingValues(tools={"memory_delete": False}))
     initial = ResolvedAgentSettings.capture(defaults, role, choices)
     assert role.name == "Developer"
-    assert initial.effective.tools == {"memory_search": True, "memory_delete": False}
+    assert initial.effective.tools == {"memory_read": True, "memory_delete": False}
     assert initial.effective.access_scope == AccessScope.workspace
     assert initial.effective.delegation_max_depth == 2
 
@@ -70,3 +70,20 @@ def test_new_items_inherit_and_enabled_additions_append() -> None:
         "/c",
         "/extra",
     )
+
+
+def test_memory_read_reset_follows_role_without_resetting_mutations() -> None:
+    defaults = AgentSettingValues(tools={"memory_read": True, "memory_add": True})
+    role = AgentRole(RoleId("role"), "Role", AgentSettingValues(tools={"memory_read": False}))
+    settings = AgentRoleSettings(
+        role.id, AgentSettingValues(tools={"memory_read": True, "memory_add": False})
+    )
+    assert ResolvedAgentSettings.capture(defaults, role, settings).effective.tools == {
+        "memory_read": True,
+        "memory_add": False,
+    }
+    reset = replace(settings, overrides=settings.overrides.patch({"tools": {"memory_read": None}}))
+    assert ResolvedAgentSettings.capture(defaults, role, reset).effective.tools == {
+        "memory_read": False,
+        "memory_add": False,
+    }

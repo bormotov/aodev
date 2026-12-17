@@ -264,7 +264,7 @@ def _build_runner(
     tools=None,
     workspace_root=None,
     memory=None,
-    memory_save_on_events=False,
+    memory_save_on_events=True,
     memory_tools_enabled=True,
     built_in_skill_roots=(),
     user_input_guide_enabled=True,
@@ -418,7 +418,7 @@ async def test_server_keeps_effective_asking_the_user_namesake():
 @pytest.mark.asyncio
 async def test_server_advertises_memory_guide_and_loads_body_on_demand(tmp_path):
     store = SqliteSessionStore(tmp_path / "sessions.db")
-    agent = await store.create_agent(Agent("agent", "Agent", memory_tools=("memory_search",)))
+    agent = await store.create_agent(Agent("agent", "Agent", memory_tools=("memory_read",)))
     session = await store.create_for_agent(agent.id)
     roots = (Path(managed_config.__file__).with_name("built_in_skills"),)
     guide = next(
@@ -459,7 +459,7 @@ async def test_server_advertises_memory_guide_and_loads_body_on_demand(tmp_path)
 )
 async def test_server_omits_automatic_memory_guide_when_ineligible(tmp_path, case):
     store = InMemorySessionStore()
-    selected = () if case == "unselected" else ("memory_search",)
+    selected = () if case == "unselected" else ("memory_read",)
     session = await store.create(AgentConfig("agent", "Agent", memory_tools=selected))
     backend = ScriptedBackend(Completion(content="reply"))
     if case == "no-tool-backend":
@@ -497,7 +497,6 @@ async def test_successful_turn_publishes_terminal_before_detached_memory_save(tm
             name="aodev",
             backend_id="stub",
             memory_tools=("memory_add",),
-            memory_save_on_events=True,
         )
     )
     backend = ScriptedBackend(
@@ -536,6 +535,46 @@ async def test_successful_turn_publishes_terminal_before_detached_memory_save(tm
         assert "# Using memory" in request.messages[0].text
         assert {tool.name for tool in request.tools} == {"memory_add"}
     await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
+async def test_hanging_memory_save_does_not_block_turns(monkeypatch, tmp_path):
+    import aodev_server.runtime.turn_runner as runner_module
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_save(*args, **kwargs):
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(runner_module, "save_session_memory", slow_save)
+    store = InMemorySessionStore()
+    session = await store.create(
+        AgentConfig(
+            id="agent-1",
+            name="aodev",
+            backend_id="stub",
+            memory_tools=("memory_add",),
+        )
+    )
+    backend = ScriptedBackend(Completion(content="reply"), Completion(content="next reply"))
+    runner = _build_runner(
+        store=store,
+        backends={"stub": backend},
+        memory=MemoryService(SqliteMemoryStore(tmp_path / "memory.db")),
+    )
+    try:
+        turn = await runner.start_turn(session.id, _user_message())
+        assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
+        await asyncio.wait_for(started.wait(), 1)
+        later = await runner.start_turn(session.id, _user_message("next", "msg-2"))
+        assert (await _wait_for_terminal(runner, later.id)).status == "finished"
+        assert backend.calls == 2
+    finally:
+        release.set()
+        await asyncio.gather(*runner._memory_saves.values())
+        await runner.shutdown(grace_seconds=0)
 
 
 @pytest.mark.asyncio

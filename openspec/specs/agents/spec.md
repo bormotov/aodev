@@ -149,12 +149,12 @@ An agent SHALL be global or bound to exactly one workspace. Existing global agen
 
 ### Requirement: Agents retain explicit memory tool selections
 
-Each agent SHALL persist an independently selectable subset of `memory_search`, `memory_read`, `memory_add`, `memory_update`, and `memory_delete`. A missing selection on create or in older records SHALL mean an empty set. Omission on update SHALL preserve the selection and an empty array SHALL clear it. Unknown or duplicate names and null SHALL be rejected atomically.
+Each agent SHALL persist an independently selectable subset of `memory_read`, `memory_add`, `memory_update`, and `memory_delete`. Omission on create SHALL inherit role or release defaults. Omission on update SHALL preserve the selection and an empty array SHALL clear it. Unknown or duplicate names and null SHALL be rejected atomically.
 
 #### Scenario: Agents have different permissions in the same project
 
-- **WHEN** one agent has search and read selected and another agent has all five tools selected
-- **THEN** the first agent can only search and read through memory tools while the second can also mutate memory
+- **WHEN** one agent has only read selected and another agent has all four permissions selected
+- **THEN** the first agent can only list, search and read through memory tools while the second can also mutate memory
 
 #### Scenario: A selection survives reopening
 
@@ -189,12 +189,12 @@ A supporting server SHALL advertise `agent-memory-save-events` and expose nullab
 
 ### Requirement: Operators can configure memory tools through Agent management
 
-A supporting server SHALL advertise `agent-memory-tools` in discovery and expose `memory_tools` on Agent create, read, list, and patch through the existing authenticated Agent operations. The WebUI agent editor SHALL offer individual choices when that capability is advertised and retain edit compatibility with servers that omit it.
+A supporting server SHALL advertise `agent-memory-tools` in discovery and expose `memory_tools` on Agent create, read, list, and patch through the existing authenticated Agent operations. The WebUI agent editor SHALL offer one read choice and individual add, update and delete choices when that capability is advertised and retain edit compatibility with servers that omit it.
 
 #### Scenario: An operator enables a read-only subset
 
-- **WHEN** the operator selects the search and read tools in the agent editor and saves
-- **THEN** reopening the editor shows those choices and only those memory tools are selected
+- **WHEN** the operator selects only the read permission in the agent editor and saves
+- **THEN** reopening the editor shows that choice and only list, search and read are selected
 
 #### Scenario: A legacy server omits the capability
 
@@ -252,8 +252,20 @@ Existing active and archived agents SHALL gain no role. Only settings differing 
 
 #### Scenario: Default-on item absent from old selection
 - **WHEN** a legacy agent selected only memory read and search
-- **THEN** the other three memory tools are explicitly disabled and read and search inherit
+- **THEN** the other three memory tools are explicitly disabled and the combined read permission inherits
 
 #### Scenario: Restart after a later pin
 - **WHEN** an operator pins an inherited value and the store reopens
 - **THEN** the pin remains present and a subsequent role change cannot replace it
+
+### Requirement: Consolidate stored read choices once
+
+Upgrades SHALL give active and archived agents and roles the logical OR of their former effective read and search choices, preserving inheritance where neither was overridden and keeping explicit choices pinned. They SHALL remove the search key and preserve unrelated settings, ordering of unrelated items and role membership.
+
+#### Scenario: A child differs from its parent
+- **WHEN** both parent permissions are false and the agent enabled only search
+- **THEN** the role denies read and the agent retains an explicit read grant after reopening
+
+#### Scenario: Both disabled
+- **WHEN** an agent previously disabled both operations
+- **THEN** it keeps an explicit read denial and a subsequent restart preserves later edits

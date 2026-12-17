@@ -11,6 +11,7 @@ from contextlib import closing
 from dataclasses import replace
 
 import pytest
+from aodev_core.command_history import CommandEvent, CommandResult
 from aodev_core.domain import (
     Agent,
     AgentConfig,
@@ -97,6 +98,44 @@ async def test_data_survives_close_and_reopen(db_path: str) -> None:
     got = await reopened.get(session.id)
     assert [m.text for m in got.messages] == ["hello"]
     assert got.title == "T"
+    await reopened.aclose()
+
+
+async def test_utf8_json_persists_readable_text(db_path: str) -> None:
+    store = SqliteSessionStore(db_path)
+    session = await store.create(AgentConfig("agent-1", "Агент 🌟"), title="Заметка 🌟")
+    call = ToolCall("call-1", "echo", {"text": "Привет 🌟"})
+    await store.append(
+        session.id,
+        [AssistantMessage(id="m1", content=(), tool_calls=(call,))],
+        expected_count=0,
+    )
+    event = CommandEvent(
+        "event-1",
+        session.id,
+        "search",
+        "2026-01-01T00:00:00Z",
+        CommandResult("ok", "Сводка 🚀", {"note": "Привет 🌟"}),
+    )
+    await store.append_command_event(event)
+    await store.aclose()
+
+    with closing(sqlite3.connect(db_path)) as db:
+        tool_calls = db.execute("SELECT tool_calls FROM messages WHERE id = 'm1'").fetchone()[0]
+        result_json = db.execute(
+            "SELECT result_json FROM command_events WHERE id = 'event-1'"
+        ).fetchone()[0]
+    assert "Привет 🌟" in tool_calls and "\\u041f" not in tool_calls
+    assert "Сводка 🚀" in result_json and "Привет 🌟" in result_json
+    assert "\\u0421" not in result_json
+
+    reopened = SqliteSessionStore(db_path)
+    stored = await reopened.get(session.id)
+    assert stored.title == "Заметка 🌟"
+    assert stored.messages[0].tool_calls == (call,)
+    assert [item.result for item in (await reopened.list_command_events(session.id, 10)).items] == [
+        event.result
+    ]
     await reopened.aclose()
 
 
@@ -335,7 +374,7 @@ async def test_fresh_database_gets_current_version(db_path: str) -> None:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert version == 33
+    assert version == 34
 
 
 async def test_newer_schema_is_refused(db_path: str) -> None:

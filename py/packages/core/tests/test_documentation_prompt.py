@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import pytest
 from aodev_core.domain import (
     AgentConfig,
     Completion,
     MemoryAudience,
     MemoryOrigin,
     MemoryRecord,
+    MemoryToolName,
     Skill,
     TextPart,
     ToolCall,
 )
 from aodev_core.loop import AgentLoop
-from aodev_core.memory import MemoryService
+from aodev_core.memory import MemoryPromptMessage, MemoryService
 from helpers import (
     FakeClock,
     FakeDocumentation,
@@ -24,14 +26,19 @@ from helpers import (
 )
 
 
-def builtin(memory_id: str, *, text: str) -> MemoryRecord:
+def builtin(
+    memory_id: str,
+    *,
+    text: str,
+    audiences: tuple[MemoryAudience, ...] = (MemoryAudience.user,),
+) -> MemoryRecord:
     return MemoryRecord(
         id=memory_id,
         text=text,
         created_at="2026-01-01T00:00:00+00:00",
         updated_at="2026-01-01T00:00:00+00:00",
         origin=MemoryOrigin.built_in,
-        audiences=(MemoryAudience.user,),
+        audiences=audiences,
         document="README.md",
         heading="README",
     )
@@ -116,3 +123,64 @@ async def test_no_catalog_without_documentation() -> None:
     messages = backend.requests[0].messages
     assert "Built-in documentation" not in "".join(message.text for message in messages)
     assert [message.role for message in messages] == ["system", "system", "user"]
+
+
+class ToolMemory(FakeMemory):
+    """A fake memory store that supports agent memory tools without writes."""
+
+    async def add_if_absent(self, entry, *, timestamp):
+        raise AssertionError("unexpected memory write")
+
+
+@pytest.mark.parametrize(
+    ("selected", "expected"),
+    [
+        ((), set()),
+        (("memory_add",), {"memory_add"}),
+        (("memory_read",), {"memory_list", "memory_search", "memory_read"}),
+    ],
+)
+async def test_documentation_catalog_and_digest_do_not_depend_on_read_permission(
+    selected: tuple[str, ...], expected: set[str]
+) -> None:
+    stored = MemoryRecord("stored", "stored digest fact", "created", "updated")
+    docs = FakeDocumentation(
+        (
+            builtin("doc_user", text="user documentation body"),
+            builtin(
+                "doc_developer",
+                text="developer documentation body",
+                audiences=(MemoryAudience.developer,),
+            ),
+        )
+    )
+    service = MemoryService(ToolMemory([stored]), documentation=docs)
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
+    store = FakeStore()
+    agent = AgentConfig(
+        id="agent",
+        name="agent",
+        system_prompt="Be helpful.",
+        memory_tools=selected,
+    )
+    session = await store.create(agent)
+
+    events = [
+        event
+        async for event in loop_for(backend, store, service).run(agent, session.id, user_input="go")
+    ]
+
+    assert type(events[-1]).__name__ == "TurnFinished"
+    messages = backend.requests[0].messages
+    system = messages[0].text
+    assert "- user: 1 chunks" in system
+    assert "- developer: 1 chunks" in system
+    assert "documentation body" not in system
+    digest = next(message.text for message in messages if isinstance(message, MemoryPromptMessage))
+    assert "stored digest fact" in digest
+    assert "documentation body" not in digest
+    assert docs.list_calls == [] and docs.search_calls == []
+    memory_names = {tool.name for tool in backend.requests[0].tools} & {
+        name.value for name in MemoryToolName
+    }
+    assert memory_names == expected

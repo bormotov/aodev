@@ -283,4 +283,4 @@ def attach_exact_schema(func: Callable[..., Any], spec: ToolSpec) -> None:
 def json_arguments(arguments: Mapping[str, Any]) -> str:
     """Render tool call arguments deterministically for fingerprints."""
 
-    return json.dumps(dict(arguments), sort_keys=True, default=str)
+    return json.dumps(dict(arguments), sort_keys=True, ensure_ascii=False, default=str)

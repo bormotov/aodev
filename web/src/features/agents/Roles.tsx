@@ -9,6 +9,7 @@ import { Button, EmptyState, Switch } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { BackendsLayout, CatalogListItem } from "../system/BackendsLayout";
+import { settingsWriteOptions, visibleSettingKey } from "./settingsWrites";
 
 type Role = components["schemas"]["Role"];
 type RoleReference = components["schemas"]["RoleAgentReference"];
@@ -80,10 +81,12 @@ export function SettingSwitch({
 export function AgentLayeredSettings({
   agent,
   api,
+  connection,
   onSaved,
 }: {
   agent: components["schemas"]["Agent"];
   api: ReturnType<typeof createApi>;
+  connection: ConnectionInfo;
   onSaved: (agent: components["schemas"]["Agent"]) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -96,6 +99,7 @@ export function AgentLayeredSettings({
     setError("");
     try {
       const result = await api.PATCH("/agents/{agent_id}", {
+        ...settingsWriteOptions(connection),
         params: { path: { agent_id: agent.id } },
         headers: { "Content-Type": "application/merge-patch+json" },
         body: { settings: { overrides } },
@@ -127,7 +131,9 @@ export function AgentLayeredSettings({
             ...Object.keys(current),
             ...Object.keys(overrides),
           ]),
-        ].sort();
+        ]
+          .filter((key) => visibleSettingKey(group, key, connection))
+          .sort();
         return keys.length ? (
           <fieldset className="layered-group" key={group}>
             <legend>{ui.roleSettingGroup(group)}</legend>
@@ -279,10 +285,9 @@ export function AgentLayeredSettings({
               ]),
             ),
             tools: Object.fromEntries(
-              Object.keys(settings.overrides.tools ?? {}).map((key) => [
-                key,
-                null,
-              ]),
+              Object.keys(settings.overrides.tools ?? {})
+                .filter((key) => visibleSettingKey("tools", key, connection))
+                .map((key) => [key, null]),
             ),
             system_information: null,
             ...(Object.hasOwn(settings.overrides, "change_plans")
@@ -448,6 +453,7 @@ export function Roles({
     setBusy(true);
     try {
       const result = await api.POST("/roles", {
+        ...settingsWriteOptions(connection),
         body: { name: newRoleName.trim() },
       });
       if (!result.data)
@@ -471,6 +477,7 @@ export function Roles({
     setBusy(true);
     try {
       const result = await api.PATCH("/roles/{role_id}", {
+        ...settingsWriteOptions(connection),
         params: { path: { role_id: selected.id } },
         headers: { "Content-Type": "application/merge-patch+json" },
         body: { name: name.trim() },
@@ -498,7 +505,11 @@ export function Roles({
         ...Object.keys(values),
         ...Object.keys(before),
       ])) {
-        if (values[key] !== before[key]) delta[key] = values[key] ?? null;
+        if (
+          visibleSettingKey(group, key, connection) &&
+          values[key] !== before[key]
+        )
+          delta[key] = values[key] ?? null;
       }
       if (Object.keys(delta).length) overrides[group] = delta;
     }
@@ -536,6 +547,7 @@ export function Roles({
     try {
       const body = { overrides } as components["schemas"]["RolePatch"];
       const result = await api.PATCH("/roles/{role_id}", {
+        ...settingsWriteOptions(connection),
         params: { path: { role_id: selected.id } },
         headers: { "Content-Type": "application/merge-patch+json" },
         body,
@@ -804,7 +816,9 @@ export function Roles({
                     ...Object.keys(effective),
                     ...Object.keys(values),
                   ]),
-                ].sort();
+                ]
+                  .filter((key) => visibleSettingKey(group, key, connection))
+                  .sort();
                 return keys.length ? (
                   <fieldset className="layered-group" key={group}>
                     <legend>{ui.roleSettingGroup(group)}</legend>

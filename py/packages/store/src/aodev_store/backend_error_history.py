@@ -28,7 +28,9 @@ def legacy_failure_timestamp(value: str | None) -> str:
 
 
 def encode_failure_cursor(session_id: str, key: FailureKey) -> str:
-    payload = json.dumps([session_id, *key], separators=(",", ":")).encode()
+    payload = json.dumps([session_id, *key], ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8"
+    )
     return base64.urlsafe_b64encode(payload).decode().rstrip("=")
 
 

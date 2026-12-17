@@ -147,9 +147,16 @@
       "type": "object",
       "required": [
         "agent_id",
-        "session_id"
+        "session_id",
+        "workspace_id",
+        "project_id",
+        "user_id",
+        "turn_id",
+        "backend_id",
+        "model",
+        "method"
       ],
-      "description": "Harness-assigned creation provenance independent of scope. Unknown IDs are absent or null.",
+      "description": "Harness-assigned creation provenance independent of scope and client metadata. All fields are present. Unknown values are null, including unrecorded history and built-in sources. New stored entries identify their creation method.",
       "properties": {
         "agent_id": {
           "type": [
@@ -185,6 +192,39 @@
             "null"
           ],
           "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "turn_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "backend_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "tool",
+            "automatic",
+            "compaction",
+            "api",
+            null
+          ]
         }
       },
       "additionalProperties": false

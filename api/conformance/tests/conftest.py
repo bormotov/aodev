@@ -1,5 +1,6 @@
 import os
 
+import httpx
 import pytest
 
 
@@ -17,3 +18,13 @@ def base_url() -> str:
     if not url:
         pytest.skip("set CONFORMANCE_BASE_URL to run conformance tests")
     return url.rstrip("/")
+
+
+def settings_write_url(client: httpx.Client, path: str) -> str | httpx.URL:
+    """Select the Agent or Role write route using public discovery."""
+    response = client.get("/info").raise_for_status()
+    if "memory-permissions-v2" not in response.json()["capabilities"]:
+        return path
+    base_path = client.base_url.path.rstrip("/")
+    assert base_path.endswith("/v1"), base_path
+    return client.base_url.copy_with(path=f"{base_path[:-1]}2{path}")

@@ -162,8 +162,8 @@ SCENARIOS = (
         "How do I stop automatic recall but still let this agent search memory when I ask?",
         ("system_get_config", {"section": "memory"}),
         (
-            "Set memory.digest_budget_bytes to zero in startup TOML and restart, and select "
-            "Search memory in Agents → Memory tools."
+            "Set memory.digest_budget_bytes to zero in startup TOML and restart, and enable "
+            "List, search and read memory in Agents → Memory tools."
         ),
     ),
     Scenario(

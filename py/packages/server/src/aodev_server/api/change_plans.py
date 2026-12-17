@@ -50,7 +50,9 @@ class ChangePlanPageCursor:
         self._key = secrets.token_bytes(32)
 
     def encode(self, position: str, binding: tuple[str | None, ...]) -> str:
-        data = json.dumps((position, binding), separators=(",", ":")).encode()
+        data = json.dumps((position, binding), ensure_ascii=False, separators=(",", ":")).encode(
+            "utf-8"
+        )
         return f"{position}-{hmac.digest(self._key, data, 'sha256')[:16].hex()}"
 
     def decode(self, cursor: str, binding: tuple[str | None, ...]) -> str:

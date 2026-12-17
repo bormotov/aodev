@@ -83,14 +83,13 @@
       "items": {
         "type": "string",
         "enum": [
-          "memory_search",
           "memory_read",
           "memory_add",
           "memory_update",
           "memory_delete"
         ]
       },
-      "description": "Requires agent-memory-tools. Omission defaults to an empty array."
+      "description": "Requires agent-memory-tools. Omission inherits role or release defaults. An empty array clears the selection."
     },
     "integration_ids": {
       "type": "array",

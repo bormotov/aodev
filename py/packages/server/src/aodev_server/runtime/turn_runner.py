@@ -255,7 +255,7 @@ class TurnRunner:
         memory: MemoryList | None = None,
         memory_tools_enabled: bool = True,
         memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
-        memory_save_on_events: bool = False,
+        memory_save_on_events: bool = True,
         role_catalog: AgentDefaultsCatalog | None = None,
         workspace_root: Path | None = None,
         skill_context: SkillContext | None = None,
@@ -819,7 +819,11 @@ class TurnRunner:
         )
 
     async def configuration_plan_preview(self, stored: PendingChangePlan) -> list[dict]:
-        plan = ConfigurationPlan.parse(json.loads(stored.payload_json))
+        payload = json.loads(stored.payload_json)
+        try:
+            plan = ConfigurationPlan.parse(payload)
+        except InvalidChangePlan:
+            return [{"key": item["key"], "state": "unavailable"} for item in payload["items"]]
         previous = json.loads(stored.revisions_json or "{}")
         current = await self.change_plan_application_context(stored)
         service = self._change_plan_service

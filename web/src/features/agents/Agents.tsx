@@ -34,6 +34,7 @@ import {
 import { BackendsLayout } from "../system/BackendsLayout";
 import { fetchAffectedChats } from "./affectedChats";
 import { AgentLayeredSettings, SettingSwitch } from "./Roles";
+import { settingsWriteOptions } from "./settingsWrites";
 
 type Agent = components["schemas"]["Agent"];
 type DelegationSettings = components["schemas"]["DelegationSettings"];
@@ -149,7 +150,6 @@ function sameSelection(a: readonly string[], b: readonly string[]) {
 }
 
 const memoryToolOptions = [
-  ["memory_search", ui.memorySearchTool],
   ["memory_read", ui.memoryReadTool],
   ["memory_add", ui.memoryAddTool],
   ["memory_update", ui.memoryUpdateTool],
@@ -157,6 +157,7 @@ const memoryToolOptions = [
 ] as const;
 
 const defaultMemoryTools = memoryToolOptions.map(([tool]) => tool);
+type MemoryPermission = (typeof defaultMemoryTools)[number];
 
 function legacyManagedId(ref: string): string | undefined {
   const separator = ref.lastIndexOf("~");
@@ -655,6 +656,7 @@ function AgentForm({
     setSavingRole(true);
     try {
       const result = await api.PATCH("/agents/{agent_id}", {
+        ...settingsWriteOptions(connection),
         params: { path: { agent_id: agent.id } },
         headers: { "Content-Type": "application/merge-patch+json" },
         body: { settings: { role_id: roleId || null } },
@@ -851,18 +853,32 @@ function AgentForm({
     creating && integrationsSupported && !integrationCatalogue.isPending
       ? integrationCatalogue.isError
       : false;
-  const originalMemoryTools = agent
-    ? (agent.memory_tools ?? [])
-    : memoryToolsSupported
-      ? defaultMemoryTools
-      : [];
-  const [memoryToolSelection, setMemoryToolSelection] =
-    useState(originalMemoryTools);
-  const memoryToolsChanged =
-    memoryToolSelection.length !== originalMemoryTools.length ||
-    memoryToolSelection.some(
-      (tool, index) => tool !== originalMemoryTools[index],
-    );
+  const inheritedMemoryTools = defaultMemoryTools.filter(
+    (tool) =>
+      selectedRole?.effective?.tools?.[tool] ??
+      releaseDefaults.data?.values.tools?.[tool] ??
+      true,
+  );
+  const originalMemoryTools = !memoryToolsSupported
+    ? []
+    : agent
+      ? (agent.memory_tools ?? []).filter((tool) =>
+          defaultMemoryTools.includes(tool),
+        )
+      : inheritedMemoryTools;
+  const [memoryPins, setMemoryPins] = useState<
+    Partial<Record<MemoryPermission, boolean>>
+  >({});
+  const memoryToolSelection = [
+    ...originalMemoryTools.filter((tool) => memoryPins[tool] !== false),
+    ...(Object.keys(memoryPins) as MemoryPermission[]).filter(
+      (tool) => memoryPins[tool] && !originalMemoryTools.includes(tool),
+    ),
+  ];
+  const memoryToolsChanged = !sameSelection(
+    memoryToolSelection,
+    originalMemoryTools,
+  );
   const skillRefsSupported =
     connection.capabilities.includes("skill-references");
   const diskSkillsSupported =
@@ -1257,24 +1273,6 @@ function AgentForm({
     try {
       if (!agent) {
         const parent = selectedRole?.effective ?? releaseDefaults.data?.values;
-        function booleanDeltas(
-          parentValues: Record<string, boolean> | undefined,
-          selected: readonly string[],
-        ) {
-          const values = Object.fromEntries(
-            selected.map((value) => [value, true]),
-          );
-          return Object.fromEntries(
-            [
-              ...new Set([...Object.keys(parentValues ?? {}), ...selected]),
-            ].flatMap((key) => {
-              const value = Boolean(values[key]);
-              return value === (parentValues?.[key] ?? false)
-                ? []
-                : [[key, value]];
-            }),
-          );
-        }
         const delegationExecutors = Object.fromEntries(
           delegation.executors.map(({ id, description }) => [id, description]),
         );
@@ -1294,10 +1292,15 @@ function AgentForm({
               : [[id, value]];
           }),
         );
-        const inheritedTools = parent?.tools ?? {};
-        const memoryDeltas = booleanDeltas(
-          inheritedTools as Record<string, boolean>,
-          memoryToolSelection,
+        const memoryDeltas = Object.fromEntries(
+          defaultMemoryTools.flatMap((tool) => {
+            const value = memoryPins[tool];
+            return memoryToolsSupported &&
+              value !== undefined &&
+              value !== inheritedMemoryTools.includes(tool)
+              ? [[tool, value]]
+              : [];
+          }),
         );
         const inheritedSkills = parent?.skills ?? {};
         const skillDeltas = Object.fromEntries(
@@ -1372,6 +1375,7 @@ function AgentForm({
             : {}),
         };
         const result = await api.POST("/agents", {
+          ...settingsWriteOptions(connection),
           body,
         });
         if (!result.data)
@@ -1415,6 +1419,7 @@ function AgentForm({
           body.system_information_enabled = systemInformation;
         if (Object.keys(body).length) {
           const result = await api.PATCH("/agents/{agent_id}", {
+            ...settingsWriteOptions(connection),
             params: { path: { agent_id: agent.id } },
             headers: { "Content-Type": "application/merge-patch+json" },
             body,
@@ -1506,7 +1511,12 @@ function AgentForm({
           </fieldset>
         )}
         {rolesSupported && agent?.settings && (
-          <AgentLayeredSettings agent={agent} api={api} onSaved={onSaved} />
+          <AgentLayeredSettings
+            agent={agent}
+            api={api}
+            connection={connection}
+            onSaved={onSaved}
+          />
         )}
         <label>
           {ui.agentName}
@@ -1895,13 +1905,13 @@ function AgentForm({
                 <input
                   type="checkbox"
                   checked={memoryToolSelection.includes(tool)}
-                  onChange={(event) =>
-                    setMemoryToolSelection((current) =>
-                      event.target.checked
-                        ? [...current, tool]
-                        : current.filter((item) => item !== tool),
-                    )
-                  }
+                  onChange={(event) => {
+                    const checked = event.target.checked;
+                    setMemoryPins((current) => ({
+                      ...current,
+                      [tool]: checked,
+                    }));
+                  }}
                 />
                 <span>{label}</span>
               </label>

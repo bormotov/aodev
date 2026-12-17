@@ -15,6 +15,7 @@ from typing import Any, Protocol, runtime_checkable
 from aodev_core.command_history import CommandEvent, CommandInvocation, CommandResult
 from aodev_core.domain import (
     AssistantMessage,
+    MemoryWriteMethod,
     Message,
     SaveCoverage,
     Session,
@@ -331,7 +332,11 @@ class CompactionService:
         try:
             try:
                 memory_result = await self._save_uncovered(
-                    session, plan, user_id=user_id, workspace_id=workspace_id
+                    session,
+                    plan,
+                    user_id=user_id,
+                    workspace_id=workspace_id,
+                    turn_id=invocation.turn_id if invocation is not None else None,
                 )
             except Exception as exc:  # noqa: BLE001
                 report_server_error("runtime", "command_compact", error=exc)
@@ -399,6 +404,7 @@ class CompactionService:
         *,
         user_id: str | None,
         workspace_id: str | None,
+        turn_id: str | None = None,
     ) -> dict[str, Any] | CommandResult:
         coverage: tuple[SaveCoverage, ...] = ()
         if self.memory is not None:
@@ -446,6 +452,8 @@ class CompactionService:
                 workspace_id=workspace_id,
                 user_id=user_id,
                 agent_id=session.agent_id,
+                turn_id=turn_id,
+                method=MemoryWriteMethod.compaction,
             ),
             coverage=receipts,
             metadata={"kind": "compaction"},

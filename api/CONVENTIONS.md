@@ -7,8 +7,8 @@ them; all clients MAY rely on them.
 
 ## Base Path
 
-The default API base path is `/v1`. Versioned Memory create and edit operations
-and command-aware turn submission use `/v2`. The contract is node-agnostic
+The default API base path is `/v1`. Versioned Memory, Agent and Role create
+and patch operations and command-aware turn submission use `/v2`. The contract is node-agnostic
 across paths and request and response fields.
 
 ## Content Types
@@ -47,8 +47,8 @@ Changes inside `v1` are additive only:
 - Request bodies are strict (`additionalProperties: false`); unknown request
   fields are rejected rather than silently ignored.
 - A breaking change requires a new API version (for example `/v2`).
-- At the Memory v2 cutover, the two superseded v1 operations are retired as
-  documented below.
+- The Memory and memory permissions v2 cutovers retire their superseded v1
+  writes as documented below.
 
 ## Errors
 
@@ -64,6 +64,7 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `backend_not_found` | 404 | Backend does not exist |
 | `agent_not_found` | 404 | Agent does not exist |
 | `agent_name_conflict` | 409 | Another active agent uses the requested name |
+| `memory_permissions_version_retired` | 410 | The v1 Agent or Role write was retired. Problem detail gives the replacement route. |
 | `agent_archived` | 409 | An archived agent cannot be updated or selected for a new session |
 | `session_busy` | 409 | A running or suspended turn or a compaction blocks admission |
 | `session_conflict` | 409 | Concurrent write conflict on the session |
@@ -366,15 +367,30 @@ detail to recover current state.
 
 Implementations that support the Agent lifecycle and session creation by agent
 reference advertise `agents` in `getInfo`. Agent operations use bearer security.
-`createAgent` returns `201` and a `Location` header. `getAgent` returns the record
-by ID. `listAgents` returns records in ascending ID order with opaque cursor
+`POST /v2/agents` (`createAgent`) returns `201` and a `Location` header for
+`/v1/agents/{agent_id}`. `getAgent` returns the record by ID. `listAgents` returns records in ascending ID order with opaque cursor
 pagination, including archived records.
 
-`updateAgent` accepts a JSON merge patch containing configuration fields.
+`PATCH /v2/agents/{agent_id}` (`updateAgent`) accepts a JSON merge patch
+containing configuration fields.
 Omitted values are preserved, and `model: null` selects the backend default.
 Names are trimmed and compared case-sensitively among active agents. Archival
 releases the name for reuse. `archiveAgent` is idempotent and returns the
 archived record. Existing sessions can still run turns after archival.
+
+Servers advertising `memory-permissions-v2` use v2 Agent and Role create and
+patch routes. Their corresponding v1 POST and PATCH return
+`410 memory_permissions_version_retired` after authorization. The problem
+detail gives the replacement route and the retired request performs no write.
+Reads, archival, role duplication and role restoration use v1.
+
+The four memory permissions are `memory_read`, `memory_add`, `memory_update`
+and `memory_delete`. Read grants listing, search and direct reading. Use these
+keys in `memory_tools`, in the `tools` settings map and in settings read-back.
+`memory_search` and `memory_list` in selections or overrides return
+`400 validation_error`. An omitted Agent selection inherits on create and
+preserves the selection on patch. An explicit empty array clears the selection.
+Null, duplicates and unknown keys in the array are invalid.
 
 Memory is available through the turn lifecycle. Servers advertising
 `memory-write-v2` accept text and optional metadata at
@@ -385,6 +401,15 @@ scope is reused. `PATCH /v2/memory/entries/{entry_id}` accepts text or metadata.
 On those servers the corresponding v1 POST and PATCH return
 `410 memory_write_version_retired`. Existing v1 Memory reads and soft
 deletion address the same store.
+
+Every Memory entry response includes `source` with nullable `workspace_id`,
+`project_id`, `session_id`, `turn_id`, `agent_id`, `user_id`, `backend_id`,
+`model` and `method`. Null denotes unavailable or unrecorded context, including
+unknown fields on historical entries and built-in documents. New stored records
+identify their creation method as `tool`, `automatic`, `compaction` or `api`.
+HTTP creates record `api` and leave the inference fields and turn ID null.
+Client metadata is stored separately. Reusing an entry, updating it or
+soft-deleting it preserves its creation source.
 
 ## Event Stream
 
@@ -512,15 +537,17 @@ edits and attachment changes apply from the next turn.
 Check `GET /v1/info` for `agent-roles`. Roles are global. All role operations
 use the deployment's normal bearer authentication policy.
 
-| Method | Path under `/v1` | Use |
+| Method | Path | Use |
 | --- | --- | --- |
-| GET, POST | `/roles` | List active roles or create a role with a trimmed, case-sensitive name |
-| GET, PATCH | `/roles/{role_id}` | Read an active or archived role or edit an active role |
-| GET | `/roles/{role_id}/agents` | List references, including archived agents and agents in other workspaces |
-| POST | `/roles/{role_id}/duplicate` | Copy explicit choices from either an active or archived role under a new name |
-| POST | `/roles/{role_id}/archive` | Archive an unreferenced role |
-| POST | `/roles/{role_id}/restore` | Restore a role with its original ID and an optional replacement name |
-| GET | `/agent-defaults` | Read applicable release defaults and the event-saving policy fallback |
+| GET | `/v1/roles` | List active roles |
+| POST | `/v2/roles` | Create a role with a trimmed, case-sensitive name and return its v1 URL in `Location` |
+| GET | `/v1/roles/{role_id}` | Read an active or archived role |
+| PATCH | `/v2/roles/{role_id}` | Edit an active role |
+| GET | `/v1/roles/{role_id}/agents` | List references, including archived agents and agents in other workspaces |
+| POST | `/v1/roles/{role_id}/duplicate` | Copy explicit choices from either an active or archived role under a new name |
+| POST | `/v1/roles/{role_id}/archive` | Archive an unreferenced role |
+| POST | `/v1/roles/{role_id}/restore` | Restore a role with its original ID and an optional replacement name |
+| GET | `/v1/agent-defaults` | Read applicable release defaults and the event-saving policy fallback |
 
 Role and reference lists use standard pagination. Use `include_archived=true`
 to include archived roles. The defaults and role detail reads accept an
@@ -531,10 +558,9 @@ An archived role cannot be edited or assigned (`409 role_archived`).
 
 Create an agent with `{"name":"Reviewer","backend_id":"stub","settings":{}}`
 to inherit defaults without a role. The same create body with `settings`
-omitted uses legacy defaults. The Skill, integration and memory selections
-start empty in a legacy create, and that agent keeps legacy selection behavior
-until it uses layered settings. Older clients continue to read the existing
-selection fields. A write may supply layered settings or legacy selections.
+omitted uses legacy defaults for Skill, integration and other settings.
+The memory selection still inherits when omitted on the v2 route. The v1 reads
+continue to expose the selection fields. A write may supply layered settings or legacy selections.
 Combining them returns `400 validation_error`.
 
 On PATCH, send a merge patch like

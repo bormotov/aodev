@@ -2,8 +2,8 @@
 
 ## Agents and workspace scope
 
-- Agent HTTP API: the authenticated `POST /v1/agents`, `GET /v1/agents`, `GET /v1/agents/{agent_id}`,
-  `PATCH /v1/agents/{agent_id}` and `POST /v1/agents/{agent_id}/archive` operations manage durable agent
+- Agent HTTP API: the authenticated `POST /v2/agents`, `GET /v1/agents`, `GET /v1/agents/{agent_id}`,
+  `PATCH /v2/agents/{agent_id}` and `POST /v1/agents/{agent_id}/archive` operations manage durable agent
   records with a paginated list, merge patch and idempotent archive; archived records remain readable.
   `createSession` accepts `agent_id` for creation by reference alongside the deprecated inline form;
   sessions retain the agent reference and reads resolve its current configuration. Turns resolve settings
@@ -14,6 +14,10 @@
   The `agent-scope` capability adds a nullable Agent `workspace_id` and Info `active_workspace_id`.
   Global agents use null. Lists and new sessions by reference include global agents and agents in the
   active workspace. Scope edits preserve existing chat references and history.
+  The `memory-permissions-v2` capability selects these versioned Agent writes
+  and `POST /v2/roles` and `PATCH /v2/roles/{role_id}` for Role writes.
+  The v1 write paths return `410 memory_permissions_version_retired` after authorization.
+  Successful creates return the v1 resource URL in `Location`.
 
 ## System information tools
 

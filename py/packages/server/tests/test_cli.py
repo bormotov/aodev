@@ -88,6 +88,7 @@ def test_persistent_cli_success_offers_one_memory_save_at_normal_exit(
     result = runner.invoke(cli.app, args, input=input_text)
     assert result.exit_code == 0, result.output
     assert len(offered) == 1
+    assert offered[0]["system_default"] is True
 
 
 @pytest.mark.parametrize(("command", "input_text"), [("run", None), ("chat", "hello\n\n")])
@@ -100,9 +101,7 @@ def test_cli_exit_offers_builtin_memory_guidance(tmp_path, monkeypatch, command,
     async def seed():
         store = SqliteSessionStore(db)
         try:
-            await store.create_agent(
-                Agent("agent", "Agent", memory_tools=("memory_add",), memory_save_on_events=True)
-            )
+            await store.create_agent(Agent("agent", "Agent", memory_tools=("memory_add",)))
             return (await store.create_for_agent("agent")).id
         finally:
             await store.aclose()
@@ -132,8 +131,77 @@ def test_cli_exit_offers_builtin_memory_guidance(tmp_path, monkeypatch, command,
     assert "using-memory" in ordinary.messages[0].text
     assert "# Using memory" not in ordinary.messages[0].text
     assert "# Using memory" in save.messages[0].text
+    assert "offered new committed activity" in save.messages[0].text
     assert save.messages[-1].text.startswith("<untrusted-session-activity>")
     assert {tool.name for tool in save.tools} == {"memory_add"}
+
+
+@pytest.mark.parametrize(("command", "input_text"), [("run", None), ("chat", "hello\n\n")])
+@pytest.mark.parametrize("opt_out", ["agent", "role"])
+def test_cli_exit_respects_inherited_memory_save_opt_out(
+    tmp_path, monkeypatch, command, input_text, opt_out
+):
+    from aodev_core.agent_roles import (
+        AgentRole,
+        AgentRoleSettings,
+        AgentSettingValues,
+        RoleId,
+    )
+    from aodev_core.domain import Done, TextDelta
+    from aodev_store import SqliteSessionStore
+
+    db = tmp_path / "sessions.db"
+
+    async def seed():
+        store = SqliteSessionStore(db)
+        try:
+            if opt_out == "role":
+                role = await store.create_role(
+                    AgentRole(
+                        RoleId("role"),
+                        "Role",
+                        AgentSettingValues(memory_save_on_events=False),
+                    )
+                )
+                agent = await store.create_agent(
+                    Agent(
+                        "agent",
+                        "Agent",
+                        memory_tools=("memory_add",),
+                        role_settings=AgentRoleSettings(role_id=role.id),
+                    )
+                )
+            else:
+                agent = await store.create_agent(
+                    Agent(
+                        "agent",
+                        "Agent",
+                        memory_tools=("memory_add",),
+                        memory_save_on_events=False,
+                    )
+                )
+            return (await store.create_for_agent(agent.id)).id
+        finally:
+            await store.aclose()
+
+    requests = []
+
+    async def stream(self, request):
+        requests.append(request)
+        yield TextDelta("ordinary reply")
+        yield Done()
+
+    session_id = asyncio.run(seed())
+    monkeypatch.setattr(StubInferenceBackend, "stream", stream)
+    args = [command, "hello"] if command == "run" else [command]
+    result = runner.invoke(
+        cli.app,
+        [*args, "--session", session_id, "--log-file", str(tmp_path / "aodev.log")],
+        input=input_text,
+        env=_aodev_db_env(tmp_path, db),
+    )
+    assert result.exit_code == 0, result.output
+    assert len(requests) == 1
 
 
 @pytest.mark.parametrize(("command", "input_text"), [("run", None), ("chat", "hello\n\n")])
@@ -460,7 +528,7 @@ def test_serve_rejects_external_bind_without_auth(tmp_path, monkeypatch):
 
 
 class FailingLoop:
-    async def run(self, agent, session_id, user_input):
+    async def run(self, agent, session_id, user_input, *, turn_id=None):
         yield TurnFailed(reason=TurnFailureReason.BACKEND_ERROR, detail="boom")
 
 
@@ -470,7 +538,7 @@ class ScriptedLoop:
     def __init__(self, text: str = "hello back"):
         self._text = text
 
-    async def run(self, agent, session_id, user_input):
+    async def run(self, agent, session_id, user_input, *, turn_id=None):
         yield TurnStarted(turn_id="t-1", session_id=session_id, agent_id=agent.id)
         for chunk in self._text.split(" "):
             yield ModelDelta(step=1, text=chunk + " ", author=agent_author("a-1"))
@@ -1600,7 +1668,7 @@ def test_cli_workspace_starts_at_project_and_chat_resets_each_turn(tmp_path, mon
     project_session, root_session = asyncio.run(seed())
     starts: list[Path] = []
 
-    async def capture(graph, user_input, *, show_events, store=None):
+    async def capture(graph, user_input, *, show_events, store=None, turn_id=None):
         pwd = next(tool for tool in graph.loop._tools._tools.values() if isinstance(tool, PwdTool))
         cd = next(tool for tool in graph.loop._tools._tools.values() if isinstance(tool, CdTool))
         starts.append(pwd._workspace.absolute_cwd)
@@ -1845,7 +1913,7 @@ def test_db_info(tmp_path):
     result = _run_cli(tmp_path, db, "db", "info")
     assert result.exit_code == 0
     assert str(db) in result.output
-    assert "schema version: 33" in result.output
+    assert "schema version: 34" in result.output
     assert "sessions: 1" in result.output
     assert "messages: 2" in result.output
 
@@ -2429,6 +2497,10 @@ def test_cli_continuation_invokes_selected_memory_tool(tmp_path, monkeypatch):
     assert saved.source.session_id == session_id
     assert saved.source.agent_id == "agent"
     assert saved.source.user_id == "local-human"
+    assert saved.source.turn_id
+    assert saved.source.backend_id == "stub"
+    assert saved.source.model is None
+    assert saved.source.method == "tool"
 
     async def check_agent():
         store = SqliteSessionStore(db)
@@ -2442,6 +2514,125 @@ def test_cli_continuation_invokes_selected_memory_tool(tmp_path, monkeypatch):
     asyncio.run(check_agent())
 
 
+def test_cli_read_permission_exposes_list_search_and_read(tmp_path, monkeypatch):
+    from aodev_core.domain import Agent, Done, TextDelta, ToolCall, ToolCallChunk
+    from aodev_store import SqliteSessionStore
+
+    db = tmp_path / "sessions.db"
+    memory_path = tmp_path / "data" / "memory.db"
+
+    async def seed():
+        store = SqliteSessionStore(db)
+        try:
+            await store.create_agent(Agent("agent", "Agent", memory_tools=("memory_read",)))
+            session = await store.create_for_agent("agent")
+            await SqliteMemoryStore(memory_path).add(
+                MemoryInput("cli browseable marker", MemoryScope())
+            )
+            return session.id
+        finally:
+            await store.aclose()
+
+    session_id = asyncio.run(seed())
+
+    async def stream(self, request):
+        names = {tool.name for tool in request.tools}
+        assert {"memory_list", "memory_search", "memory_read"} <= names
+        assert {"memory_add", "memory_update", "memory_delete"}.isdisjoint(names)
+        if request.messages[-1].role == "user":
+            yield ToolCallChunk(ToolCall("browse", "memory_list", {"limit": 1}))
+        else:
+            assert "cli browseable marker" in request.messages[-1].text
+            yield TextDelta("Browse complete.")
+        yield Done()
+
+    monkeypatch.setattr(StubInferenceBackend, "stream", stream)
+    result = _run_cli(tmp_path, db, "run", "Browse memory", "--session", session_id)
+    assert result.exit_code == 0, result.output
+    assert "Browse complete." in result.stdout
+
+
+def test_cli_rejects_direct_call_to_disabled_memory_tool_without_write(tmp_path, monkeypatch):
+    from aodev_core.domain import Agent, Done, ToolCall, ToolCallChunk
+    from aodev_store import SqliteSessionStore
+
+    db = tmp_path / "sessions.db"
+    memory_path = tmp_path / "data" / "memory.db"
+
+    async def seed():
+        store = SqliteSessionStore(db)
+        try:
+            await store.create_agent(Agent("agent", "Agent", memory_tools=("memory_read",)))
+            session = await store.create_for_agent("agent")
+            return session.id
+        finally:
+            await store.aclose()
+
+    session_id = asyncio.run(seed())
+
+    async def stream(self, request):
+        assert "memory_add" not in {tool.name for tool in request.tools}
+        yield ToolCallChunk(ToolCall("write", "memory_add", {"text": "should not persist"}))
+        yield Done()
+
+    monkeypatch.setattr(StubInferenceBackend, "stream", stream)
+    result = _run_cli(tmp_path, db, "run", "Write memory", "--session", session_id)
+    assert result.exit_code == 1
+    assert "tool_error" in result.stderr
+    assert "should not persist" not in result.stderr
+    assert asyncio.run(SqliteMemoryStore(memory_path).list(10)).items == ()
+
+
+def test_cli_turn_keeps_captured_memory_permissions_after_store_edit(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from aodev_core.domain import Agent, Done, TextDelta, ToolCall, ToolCallChunk
+    from aodev_store import SqliteSessionStore
+
+    db = tmp_path / "sessions.db"
+    memory_path = tmp_path / "data" / "memory.db"
+    stored_agent = Agent("agent", "Agent", memory_tools=("memory_add",))
+
+    async def seed():
+        store = SqliteSessionStore(db)
+        try:
+            await store.create_agent(stored_agent)
+            session = await store.create_for_agent("agent")
+            return session.id
+        finally:
+            await store.aclose()
+
+    session_id = asyncio.run(seed())
+
+    async def stream(self, request):
+        if request.messages[-1].role == "user":
+            store = SqliteSessionStore(db)
+            try:
+                await store.update_agent(replace(stored_agent, memory_tools=()))
+            finally:
+                await store.aclose()
+            yield ToolCallChunk(ToolCall("write", "memory_add", {"text": "mid-turn captured fact"}))
+        else:
+            assert "Memory entry created." in request.messages[-1].text
+            yield TextDelta("Captured.")
+        yield Done()
+
+    monkeypatch.setattr(StubInferenceBackend, "stream", stream)
+    result = _run_cli(tmp_path, db, "run", "Capture memory", "--session", session_id)
+    assert result.exit_code == 0, result.output
+    entries = asyncio.run(SqliteMemoryStore(memory_path).list(10)).items
+    assert [entry.text for entry in entries] == ["mid-turn captured fact"]
+
+    async def stored_tools():
+        store = SqliteSessionStore(db)
+        try:
+            return (await store.get_agent("agent")).memory_tools
+        finally:
+            await store.aclose()
+
+    assert asyncio.run(stored_tools()) == ()
+
+
 def test_ephemeral_cli_omits_automatic_memory_guide_even_when_selected(tmp_path, monkeypatch):
     from dataclasses import replace
 
@@ -2451,7 +2642,7 @@ def test_ephemeral_cli_omits_automatic_memory_guide_even_when_selected(tmp_path,
     make_agent = wiring.inline_agent_config
 
     def selected_agent(*args, **kwargs):
-        return replace(make_agent(*args, **kwargs), memory_tools=("memory_search",))
+        return replace(make_agent(*args, **kwargs), memory_tools=("memory_read",))
 
     async def stream(self, request):
         assert all("using-memory" not in message.text for message in request.messages)
@@ -2512,7 +2703,7 @@ def test_cli_reads_server_redactions_from_shared_memory_database(tmp_path, monke
 
     async def seed_session():
         sessions = SqliteSessionStore(session_db)
-        await sessions.create_agent(Agent("agent", "Agent", memory_tools=("memory_search",)))
+        await sessions.create_agent(Agent("agent", "Agent", memory_tools=("memory_read",)))
         session = await sessions.create_for_agent("agent")
         await sessions.aclose()
         return session.id

@@ -66,7 +66,9 @@ def _ollama_fixture() -> Iterator[str]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             if self.path == "/requests":
-                payload = json.dumps({"models": requested_models}).encode()
+                payload = json.dumps({"models": requested_models}, ensure_ascii=False).encode(
+                    "utf-8"
+                )
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload)))
@@ -76,7 +78,9 @@ def _ollama_fixture() -> Iterator[str]:
             if self.path != "/api/tags":
                 self.send_error(404)
                 return
-            payload = json.dumps({"models": [{"name": model} for model in models]}).encode()
+            payload = json.dumps(
+                {"models": [{"name": model} for model in models]}, ensure_ascii=False
+            ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -98,7 +102,9 @@ def _ollama_fixture() -> Iterator[str]:
                 return
             requested_models.append(model)
             if model not in models:
-                payload = json.dumps({"error": f"model '{model}' not found"}).encode()
+                payload = json.dumps(
+                    {"error": f"model '{model}' not found"}, ensure_ascii=False
+                ).encode("utf-8")
                 self.send_response(404)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload)))
@@ -112,8 +118,9 @@ def _ollama_fixture() -> Iterator[str]:
                         "message": {"role": "assistant", "content": "fixture reply"},
                         "done": True,
                         "done_reason": "stop",
-                    }
-                ).encode()
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
                 + b"\n"
             )
             self.send_response(200)
@@ -172,7 +179,11 @@ def _reflection_chunk(model: str, delta: dict, *, finish: str | None = None) -> 
 
 
 def _reflection_frame(payload: dict[str, object] | str) -> str:
-    data = payload if isinstance(payload, str) else json.dumps(payload, separators=(",", ":"))
+    data = (
+        payload
+        if isinstance(payload, str)
+        else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    )
     return f"data: {data}\n\n"
 
 
@@ -249,7 +260,7 @@ def _reflection_fixture() -> Iterator[str]:
 
     class Handler(BaseHTTPRequestHandler):
         def _send_json(self, payload: dict, status: int = 200) -> None:
-            body = json.dumps(payload).encode()
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -466,7 +477,7 @@ def _seed_openspec_fixtures(workspace_root: Path) -> None:
 def _serve_authenticated() -> None:
     """Compose the test backend with normal bearer authentication."""
     import uvicorn
-    from aodev_core.domain import BackendConfig, MemoryInput
+    from aodev_core.domain import BackendConfig, MemoryInput, MemorySource
     from aodev_core.protocols import InferenceBackend
     from aodev_core.runtime import SystemClock, Uuid4IdGenerator
     from aodev_server.api.app import create_app
@@ -494,7 +505,8 @@ def _serve_authenticated() -> None:
         Path(data_dir).mkdir(parents=True, exist_ok=True)
     workspace_root = None
     openspec_fixtures = os.environ.get("AODEV_CONFORMANCE_OPENSPEC") == "1"
-    if os.environ.get("AODEV_E2E_PROJECTS") == "1" or openspec_fixtures:
+    memory_fixture = os.environ.get("AODEV_CONFORMANCE_MEMORY") == "1"
+    if memory_fixture or os.environ.get("AODEV_E2E_PROJECTS") == "1" or openspec_fixtures:
         workspace_root = Path(data_dir) / "workspace"
         workspace_root.mkdir(exist_ok=True)
     if openspec_fixtures and workspace_root is not None:
@@ -509,11 +521,25 @@ def _serve_authenticated() -> None:
             encoding="utf-8",
         )
     store = SqliteSessionStore(Path(data_dir) / "conformance.db")
-    memory = (
-        SqliteMemoryStore(Path(data_dir) / "memory.db")
-        if os.environ.get("AODEV_CONFORMANCE_MEMORY") == "1"
-        else None
-    )
+    memory = SqliteMemoryStore(Path(data_dir) / "memory.db") if memory_fixture else None
+    if memory is not None:
+        history_marker = Path(data_dir) / "memory-history-id"
+        if not history_marker.exists():
+            historical = asyncio.run(
+                memory.add(
+                    MemoryInput(
+                        "conformance historical memory provenance marker",
+                        source=MemorySource(
+                            agent_id="legacy-agent",
+                            session_id="legacy-session",
+                            workspace_id="legacy-workspace",
+                            project_id="legacy-project",
+                            user_id="legacy-user",
+                        ),
+                    )
+                )
+            )
+            history_marker.write_text(historical.id)
     if memory is not None and os.environ.get("AODEV_CONFORMANCE_MEMORY_SEED") == "1":
         seed_marker = Path(data_dir) / "memory-seed-id"
         if seed_marker.exists():
@@ -700,7 +726,7 @@ def _run_openrouter_suite(base_url: str, port: str, env: dict[str, str]) -> int:
         workspace.mkdir()
         (workspace / "fixture.txt").write_text("OpenRouter conformance fixture\n", encoding="utf-8")
         (data_dir / "aodev.toml").write_text(
-            f"[workspace]\nroot = {json.dumps(str(workspace))}\n\n"
+            f"[workspace]\nroot = {json.dumps(str(workspace), ensure_ascii=False)}\n\n"
             '[[backends]]\nid = "legacy-stub"\nkind = "stub"\n',
             encoding="utf-8",
         )
@@ -878,7 +904,11 @@ def _run_suite(base_url: str, port: str, env: dict[str, str]) -> int:
         result = subprocess.run(
             ["uv", "run", "--package", "aodev-conformance", "pytest", *tests],
             cwd=ROOT,
-            env={**env, "CONFORMANCE_BASE_URL": base_url},
+            env={
+                **env,
+                "CONFORMANCE_BASE_URL": base_url,
+                "CONFORMANCE_REQUIRE_MEMORY_PERMISSIONS_V2": "1",
+            },
         )
         if result.returncode != 0 or env.get("AODEV_CONFORMANCE_RESTART_CHECK") != "1":
             return result.returncode

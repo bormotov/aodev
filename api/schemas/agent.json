@@ -90,14 +90,13 @@
       "items": {
         "type": "string",
         "enum": [
-          "memory_search",
           "memory_read",
           "memory_add",
           "memory_update",
           "memory_delete"
         ]
       },
-      "description": "Selected built-in memory tools. Present when agent-memory-tools is advertised."
+      "description": "Selected memory permissions. Present when agent-memory-tools is advertised."
     },
     "integration_ids": {
       "type": "array",

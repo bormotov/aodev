@@ -28,6 +28,7 @@ from aodev_core.domain import (
     MemoryInput,
     MemoryQuery,
     MemoryRecord,
+    MemorySource,
     Message,
     Page,
     ReasoningDelta,
@@ -287,6 +288,45 @@ async def test_successful_turn_emits_events_and_composes_the_prompt() -> None:
     assert session.messages[-1].text == "hello back"
 
 
+async def test_digest_recall_event_reports_exact_included_entries_across_pages() -> None:
+    class PagedMemory(FakeMemory):
+        async def list(self, limit, cursor=None, *, query):
+            self.list_calls.append((limit, cursor, query))
+            start = int(cursor) if cursor is not None else 0
+            end = min(len(self.records), start + 1)
+            return Page(
+                items=self.records[start:end],
+                cursor=str(end) if end < len(self.records) else None,
+            )
+
+    huge_one = MemoryRecord("huge-1", "x" * 5000, "created", "updated")
+    small_one = MemoryRecord("small-1", "short one", "created", "updated")
+    huge_two = MemoryRecord("huge-2", "y" * 5000, "created", "updated")
+    small_two = MemoryRecord("small-2", "short two", "created", "updated")
+    memory = PagedMemory([huge_one, small_one, huge_two, small_two])
+    expected = render_memory([small_one, small_two])
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
+    store = FakeStore()
+    loop = build_loop(
+        backend,
+        store=store,
+        memory=memory,
+        memory_digest_budget_bytes=len(expected.encode("utf-8")),
+    )
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session = await store.create(agent)
+
+    events = [event async for event in loop.run(agent, session.id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFinished)
+    recalled = next(event for event in events if isinstance(event, MemoryRecalled))
+    assert recalled.records == (small_one, small_two)
+    assert any(
+        isinstance(message, MemoryPromptMessage) and message.text == expected
+        for message in backend.requests[0].messages
+    )
+
+
 @pytest.mark.parametrize("project_id", ["project-a", None])
 async def test_turn_digest_uses_stored_session_context(
     project_id: str | None,
@@ -310,6 +350,57 @@ async def test_turn_digest_uses_stored_session_context(
     assert recalled.records == ()
     assert [message.role for message in backend.requests[0].messages] == ["user"]
     assert memory.remembered == []
+
+
+@pytest.mark.parametrize(
+    ("selected", "expected_tools"),
+    [
+        ((), set()),
+        (("memory_add",), {"memory_add"}),
+        (("memory_update",), {"memory_update"}),
+        (("memory_delete",), {"memory_delete"}),
+    ],
+)
+async def test_disabled_read_permission_keeps_digest_and_mutation_tools(
+    selected: tuple[str, ...], expected_tools: set[str]
+) -> None:
+    class ReadableMemory(FakeMemory):
+        async def add_if_absent(self, entry, *, timestamp):
+            raise AssertionError("unexpected memory write")
+
+    record = MemoryRecord("digest", "always recalled fact", "created", "updated")
+    memory = ReadableMemory([record])
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
+    store = FakeStore()
+    loop = build_loop(
+        backend,
+        store=store,
+        memory=memory,
+        memory_digest_budget_bytes=DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
+        memory_tools_service=MemoryService(memory),
+    )
+    agent = AgentConfig(id="agent", name="aodev", memory_tools=selected)
+    session = await store.create(agent)
+
+    events = [event async for event in loop.run(agent, session.id, user_input="go")]
+
+    assert isinstance(events[-1], TurnFinished)
+    assert memory.list_calls == [
+        (
+            memory.list_calls[0][0],
+            None,
+            MemoryQuery(MemoryContext(agent_id=agent.id, user_id="local-human")),
+        )
+    ]
+    recalled = next(event for event in events if isinstance(event, MemoryRecalled))
+    assert recalled.records == (record,)
+    assert any(
+        isinstance(message, MemoryPromptMessage) and message.text == render_memory([record])
+        for message in backend.requests[0].messages
+    )
+    names = {tool.name for tool in backend.requests[0].tools}
+    assert {"memory_list", "memory_search", "memory_read"}.isdisjoint(names)
+    assert names == expected_tools
 
 
 @pytest.mark.parametrize("digest_enabled", [True, False])
@@ -362,6 +453,81 @@ async def test_memory_tool_write_only_refreshes_digest_on_next_turn(digest_enabl
         assert memory.list_calls == []
         assert prompts == [[], [], []]
         assert not any(isinstance(event, MemoryRecalled) for event in first + second)
+
+
+class ProvenanceBackend:
+    """Streams one memory write then a closing reply in the selected tool mode."""
+
+    def __init__(self, mode: ToolMode, done_model: str | None) -> None:
+        self.capabilities = Capabilities(tool_mode=mode, stateful=False, reports_usage=False)
+        self.done_model = done_model
+        self.requests: list[CompletionRequest] = []
+
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        self.requests.append(request)
+        if len(self.requests) == 1:
+            yield ToolCallChunk(
+                ToolCall("call-1", "memory_add", {"text": "durable provenance fact"})
+            )
+            yield Done(model=self.done_model)
+            return
+        yield TextDelta("saved")
+        yield Done(model=self.done_model)
+
+
+@pytest.mark.parametrize(
+    ("mode", "reported_model", "expected_model"),
+    [
+        (ToolMode.client, "reported-model", "reported-model"),
+        (ToolMode.client, None, "requested-model"),
+        (ToolMode.native, "reported-model", "requested-model"),
+        (ToolMode.native, None, "requested-model"),
+    ],
+)
+async def test_memory_tool_provenance_uses_generation_known_at_write_time(
+    mode: ToolMode, reported_model: str | None, expected_model: str
+) -> None:
+    class WritableMemory(FakeMemory):
+        async def add_if_absent(self, entry: MemoryInput, *, timestamp: str) -> MemoryAddResult:
+            return MemoryAddResult(await self.add(entry), created=True)
+
+    memory = WritableMemory()
+    store = FakeStore()
+    backend = ProvenanceBackend(mode, reported_model)
+    loop = build_loop(
+        backend,
+        store=store,
+        memory=memory,
+        memory_digest_budget_bytes=0,
+        memory_tools_service=MemoryService(memory),
+        workspace_id="workspace-a",
+    )
+    stored_agent = AgentConfig(
+        id="agent",
+        name="aodev",
+        backend_id="stored-backend",
+        model="stored-model",
+        memory_tools=("memory_add",),
+    )
+    turn_agent = replace(stored_agent, backend_id="turn-backend", model="requested-model")
+    session = await store.create(stored_agent)
+    user = UserMessage(id="m1", content=(TextPart("keep this"),), author=Author("human", "user-a"))
+
+    events = [event async for event in loop.run(turn_agent, session.id, user, turn_id="fixed-turn")]
+
+    assert isinstance(events[-1], TurnFinished)
+    [entry] = memory.remembered
+    assert entry.source == MemorySource(
+        "agent",
+        session.id,
+        "workspace-a",
+        None,
+        "user-a",
+        turn_id="fixed-turn",
+        backend_id="turn-backend",
+        model=expected_model,
+        method="tool",
+    )
 
 
 async def test_second_turn_prompt_contains_the_first_exchange() -> None:
@@ -1057,6 +1223,42 @@ class SubmittingNativeBackend:
         yield Done()
 
 
+@pytest.mark.parametrize("mode", [ToolMode.client, ToolMode.native])
+async def test_direct_call_to_disabled_memory_tool_is_rejected(mode: ToolMode) -> None:
+    class ReadableMemory(FakeMemory):
+        async def add_if_absent(self, entry, *, timestamp):
+            raise AssertionError("unexpected memory write")
+
+    memory = ReadableMemory()
+    store = FakeStore()
+    call = ToolCall("disabled-call", "memory_search", {"query": "private query"})
+    backend = (
+        ScriptedBackend(Completion(tool_calls=(call,)))
+        if mode is ToolMode.client
+        else NativeChunkBackend(ToolCallChunk(call), Done())
+    )
+    loop = build_loop(
+        backend,
+        store=store,
+        memory=memory,
+        memory_digest_budget_bytes=0,
+        memory_tools_service=MemoryService(memory),
+    )
+    agent = AgentConfig(id="agent", name="aodev", memory_tools=("memory_add",))
+    session = await store.create(agent)
+
+    events = [event async for event in loop.run(agent, session.id, user_input="search")]
+
+    returned = next(event for event in events if isinstance(event, ToolReturned))
+    assert returned.result.content == "[tool error] The requested tool is unknown."
+    if mode is ToolMode.client:
+        assert isinstance(events[-1], TurnFailed)
+        assert events[-1].reason is TurnFailureReason.TOOL_ERROR
+    else:
+        assert isinstance(events[-1], TurnFinished)
+    assert memory.recalls == [] and memory.remembered == []
+
+
 async def test_native_turn_interleaves_text_calls_and_results() -> None:
     call = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
     backend = NativeChunkBackend(
@@ -1132,6 +1334,62 @@ async def test_native_tool_submission_blocks_the_caller_until_executed() -> None
     ]
     assert session.messages[1].text == "before 0"
     assert session.messages[3].text == "after 0"
+
+
+async def test_native_memory_list_result_is_stored_and_replayed() -> None:
+    class ReadableMemory(FakeMemory):
+        async def add_if_absent(self, entry, *, timestamp):
+            raise AssertionError("unexpected memory write")
+
+    record = MemoryRecord(
+        "memory-list",
+        "durable native preview",
+        "created",
+        "updated",
+        source=MemorySource(agent_id="agent"),
+    )
+    memory = ReadableMemory([record])
+    store = FakeStore()
+    backend = SubmittingNativeBackend(ToolCall("list-call", "memory_list", {}))
+    agent = AgentConfig(id="agent", name="aodev", memory_tools=("memory_read",))
+    loop = build_loop(
+        backend,
+        store=store,
+        memory=memory,
+        memory_digest_budget_bytes=0,
+        memory_tools_service=MemoryService(memory),
+    )
+    session = await store.create(agent)
+
+    events = [event async for event in loop.run(agent, session.id, user_input="browse")]
+
+    assert isinstance(events[-1], TurnFinished)
+    [result] = backend.results
+    assert result.author == builtin_tool_author("memory_list")
+    assert "durable native preview" in result.content
+    [tool_message] = [
+        message
+        for message in (await store.get(session.id)).messages
+        if isinstance(message, ToolMessage)
+    ]
+    assert tool_message.text == result.content
+    assert tool_message.author == result.author
+
+    replay_backend = ScriptedBackend(Completion(content=(TextPart("next reply"),)))
+    replay_loop = build_loop(
+        replay_backend,
+        store=store,
+        memory=memory,
+        memory_digest_budget_bytes=0,
+        memory_tools_service=MemoryService(memory),
+    )
+    replayed = [event async for event in replay_loop.run(agent, session.id, user_input="follow up")]
+    assert isinstance(replayed[-1], TurnFinished)
+    assert [
+        message.text
+        for message in replay_backend.requests[0].messages
+        if isinstance(message, ToolMessage)
+    ] == [result.content]
 
 
 async def test_native_call_without_budget_is_rejected_and_fails_the_turn() -> None:

@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from conftest import settings_write_url
 from test_agent_roles import create_role
 from test_agents import MERGE_PATCH, create_session
 from test_change_plans import open_events, run_proposal
@@ -123,7 +124,11 @@ def test_only_stored_plan_applies_and_stale_targets_conflict(edits_api, proposer
     intervening = f"Intervening {uuid4().hex}"
     stale_path = f"/roles/{stale['id']}"
     assert_json(
-        client.patch(stale_path, headers=MERGE_PATCH, json={"name": intervening}), 200, "role"
+        client.patch(
+            settings_write_url(client, stale_path), headers=MERGE_PATCH, json={"name": intervening}
+        ),
+        200,
+        "role",
     )
     after = lookup(client, plan["id"])
     assert after["review"] == before["review"]

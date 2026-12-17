@@ -178,7 +178,7 @@ def archive_change(
         for path, content in staged.items():
             _atomic_write(path, content)
             replaced.append(path)
-        _atomic_write(receipt_path, json.dumps(receipt, indent=2) + "\n")
+        _atomic_write(receipt_path, json.dumps(receipt, indent=2, ensure_ascii=False) + "\n")
         receipt_written = True
     except Exception:
         if receipt_written:

@@ -139,15 +139,27 @@ class BoundMemoryScope(BaseModel):
     binding_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
+class Method(Enum):
+    tool = "tool"
+    automatic = "automatic"
+    compaction = "compaction"
+    api = "api"
+    NoneType_None = None
+
+
 class MemorySource(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
     agent_id: str | None = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     session_id: str | None = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    workspace_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
-    project_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
-    user_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    workspace_id: str | None = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_id: str | None = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    user_id: str | None = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    turn_id: str | None = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    backend_id: str | None = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    model: str | None
+    method: Method | None
 
 
 class Compaction(BaseModel):

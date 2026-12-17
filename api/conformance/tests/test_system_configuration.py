@@ -530,6 +530,24 @@ def test_patch_system_config_stages_memory_digest_budget(writable_config) -> Non
     assert response.json()["changes"] == [{**expected, "stored_value": None}]
 
 
+def test_system_config_memory_save_default_is_enabled_when_unconfigured(base_url: str) -> None:
+    if not _supports_configuration(_info(base_url)):
+        pytest.skip("server does not advertise system-configuration capability")
+    response = _get(base_url, "/system/config")
+    assert response.status_code == 200, response.text
+    rows = {
+        tuple(option["key"]): option
+        for option in response.json()["options"]
+        if option.get("backend_id") is None
+    }
+    running = rows.get(("memory", "save_on_events"))
+    if running is None:
+        pytest.skip("server does not expose memory.save_on_events")
+    assert type(running["value"]) is bool
+    if running["source"] == "default":
+        assert running["value"] is True
+
+
 def test_patch_system_config_stages_memory_save_default(writable_config) -> None:
     if os.environ.get("CONFORMANCE_CONFIG_WRITE") != "1":
         pytest.skip("set CONFORMANCE_CONFIG_WRITE=1 for a disposable regular server")
@@ -543,6 +561,8 @@ def test_patch_system_config_stages_memory_save_default(writable_config) -> None
     assert baseline.status_code == 200, baseline.text
     running = next(row for row in baseline.json()["options"] if row["key"] == key)
     assert type(running["value"]) is bool
+    if running["source"] == "default":
+        assert running["value"] is True
     tag = baseline.headers["ETag"]
     for invalid in (1, "true"):
         response = writable_config.patch(

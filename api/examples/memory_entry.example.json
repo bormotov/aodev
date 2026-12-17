@@ -10,7 +10,11 @@
     "session_id": "session-13",
     "workspace_id": "workspace-1",
     "project_id": "project-42",
-    "user_id": "local-human"
+    "user_id": "local-human",
+    "turn_id": null,
+    "backend_id": null,
+    "model": null,
+    "method": "api"
   },
   "metadata": {
     "topic": "release"

@@ -150,7 +150,7 @@ def _defaults(data_dir: Path) -> dict[str, Any]:
         "memory": {
             "path": str(data_dir / "memory.db"),
             "digest_budget_bytes": DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
-            "save_on_events": False,
+            "save_on_events": True,
         },
         "logging": {"file": str(DEFAULT_LOG_FILE), "level": DEFAULT_LOG_LEVEL},
         "repetition_detection": {
@@ -374,7 +374,12 @@ def _log_identifier(value: str) -> str:
 
     import json
 
-    return json.dumps(str(value), ensure_ascii=True)
+    return (
+        json.dumps(str(value), ensure_ascii=False)
+        .replace("\x7f", r"\u007f")
+        .replace("\u2028", r"\u2028")
+        .replace("\u2029", r"\u2029")
+    )
 
 
 def replay_configuration_logs(resolved: ResolvedConfiguration) -> None:

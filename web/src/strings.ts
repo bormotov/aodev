@@ -213,8 +213,7 @@ export const text = {
   agentSystemInformation: "System information tools",
   agentSystemInformationReadOnly:
     "Read-only system inspection, scoped to this chat",
-  memorySearchTool: "Search memory",
-  memoryReadTool: "Read memory entry",
+  memoryReadTool: "List, search and read memory",
   memoryAddTool: "Add memory entry",
   memoryUpdateTool: "Update memory entry",
   memoryDeleteTool: "Delete memory entry",

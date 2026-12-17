@@ -197,6 +197,8 @@ export interface paths {
          *     With agent-scope or projects, active_workspace_id identifies the active workspace.
          *     With projects, an active workspace is required.
          *     With memory, the Memory API is available independently of the active workspace.
+         *     With memory-permissions-v2, use the v2 Agent and Role create and patch
+         *     operations. Settings reads expose the four canonical memory permissions.
          */
         get: operations["getInfo"];
         put?: never;
@@ -238,6 +240,8 @@ export interface paths {
          * @description Available when memory-write-v2 is advertised. The stored session and
          *     resolved viewer determine source and scope. Scope is the stored project
          *     when present and system otherwise. Metadata defaults to an empty object.
+         *     New entries have source.method api and null turn_id, backend_id and model.
+         *     Reused entries retain their original source and metadata.
          */
         post: operations["createSessionMemoryEntryV2"];
         delete?: never;
@@ -275,6 +279,8 @@ export interface paths {
          * @description Available when memory-write-v2 is advertised. Creates or reuses an entry
          *     in system scope using the resolved viewer and configured workspace
          *     when available. Metadata defaults to an empty object.
+         *     New entries have source.method api and null turn_id, backend_id and model.
+         *     Reused entries retain their original source and metadata.
          */
         post: operations["createMemoryEntryV2"];
         delete?: never;
@@ -663,9 +669,30 @@ export interface paths {
         put?: never;
         /**
          * Create a role
-         * @description Requires agent-roles. Names are trimmed and compared case-sensitively among active roles.
+         * @description Requires agent-roles and memory-permissions-v2. Names are trimmed and compared case-sensitively among active roles.
          */
         post: operations["createRole"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retired v1 Role write
+         * @deprecated
+         * @description On servers advertising memory-permissions-v2, use POST /v2/roles.
+         */
+        post: operations["createRoleRetired"];
         delete?: never;
         options?: never;
         head?: never;
@@ -691,8 +718,32 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Update an active role */
+        /**
+         * Update an active role
+         * @description Requires agent-roles and memory-permissions-v2. Omit leaves to preserve them, or send null to inherit.
+         */
         patch: operations["updateRole"];
+        trace?: never;
+    };
+    "/v1/roles/{role_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Retired v1 Role write
+         * @deprecated
+         * @description On servers advertising memory-permissions-v2, use PATCH /v2/roles/{role_id}.
+         */
+        patch: operations["updateRoleRetired"];
         trace?: never;
     };
     "/roles/{role_id}/agents": {
@@ -820,9 +871,10 @@ export interface paths {
         put?: never;
         /**
          * Create an agent
-         * @description With agent-roles, an empty settings object opts into release defaults. Omitting settings
-         *     uses legacy defaults including empty Skill, integration and memory selections. Combining
-         *     settings with a legacy capability field returns validation_error.
+         * @description Requires memory-permissions-v2. Omit memory_tools to inherit role or release defaults.
+         *     With agent-roles, settings opts into layered configuration. Omitting settings keeps the
+         *     legacy defaults for other capability fields. Combining settings with a legacy capability
+         *     field returns validation_error.
          *     An unknown role returns role_not_found. An archived role returns role_archived.
          *     The backend must be configured. An explicit model must match its configured binding or an
          *     exact identifier in its live catalog when discovery is supported. Null selects the backend default.
@@ -830,6 +882,27 @@ export interface paths {
          *     An invalid workspace_id or an ID that does not match the active workspace returns validation_error.
          */
         post: operations["createAgent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retired v1 Agent write
+         * @deprecated
+         * @description On servers advertising memory-permissions-v2, use POST /v2/agents.
+         */
+        post: operations["createAgentRetired"];
         delete?: never;
         options?: never;
         head?: never;
@@ -858,7 +931,8 @@ export interface paths {
         head?: never;
         /**
          * Update an active agent
-         * @description With agent-roles, null override leaves reset them and false pins them off. Omitted leaves
+         * @description Requires memory-permissions-v2.
+         *     With agent-roles, null override leaves reset them and false pins them off. Omitted leaves
          *     preserve pins. Null role_id clears membership without clearing pins. Legacy capability fields
          *     replace the supplied groups only and cannot be combined with settings. An unknown role
          *     returns role_not_found and an archived role returns role_archived.
@@ -870,6 +944,27 @@ export interface paths {
          *     An invalid workspace_id or an ID that does not match the active workspace returns validation_error.
          */
         patch: operations["updateAgent"];
+        trace?: never;
+    };
+    "/v1/agents/{agent_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Retired v1 Agent write
+         * @deprecated
+         * @description On servers advertising memory-permissions-v2, use PATCH /v2/agents/{agent_id}.
+         */
+        patch: operations["updateAgentRetired"];
         trace?: never;
     };
     "/agents/{agent_id}/archive": {
@@ -2005,7 +2100,7 @@ export interface components {
             integrations?: {
                 [key: string]: boolean | null;
             };
-            /** @description Selections by tool name. A grant remains subject to runtime availability and feature gates. */
+            /** @description Selections by tool or permission key, subject to runtime availability and feature gates. Memory permissions are memory_read (list, search and read), memory_add, memory_update and memory_delete. */
             tools?: {
                 [key: string]: boolean | null;
             };
@@ -2789,13 +2884,18 @@ export interface components {
             kind: "workspace" | "project" | "agent" | "user";
             binding_id: string;
         };
-        /** @description Harness-assigned creation provenance independent of scope. Unknown IDs are absent or null. */
+        /** @description Harness-assigned creation provenance independent of scope and client metadata. All fields are present. Unknown values are null, including unrecorded history and built-in sources. New stored entries identify their creation method. */
         MemorySource: {
             agent_id: string | null;
             session_id: string | null;
-            workspace_id?: string | null;
-            project_id?: string | null;
-            user_id?: string | null;
+            workspace_id: string | null;
+            project_id: string | null;
+            user_id: string | null;
+            turn_id: string | null;
+            backend_id: string | null;
+            model: string | null;
+            /** @enum {string|null} */
+            method: "tool" | "automatic" | "compaction" | "api" | null;
         };
         MemoryEntry: {
             /** @description Opaque memory entry identifier. */
@@ -3097,7 +3197,7 @@ export interface components {
             integrations?: {
                 [key: string]: boolean;
             };
-            /** @description Selections by tool name. A grant remains subject to runtime availability and feature gates. */
+            /** @description Selections by tool or permission key, subject to runtime availability and feature gates. Memory permissions are memory_read (list, search and read), memory_add, memory_update and memory_delete. */
             tools?: {
                 [key: string]: boolean;
             };
@@ -3125,7 +3225,7 @@ export interface components {
             integrations?: {
                 [key: string]: boolean | null;
             };
-            /** @description Selections by tool name. A grant remains subject to runtime availability and feature gates. */
+            /** @description Selections by tool or permission key, subject to runtime availability and feature gates. Memory permissions are memory_read (list, search and read), memory_add, memory_update and memory_delete. */
             tools?: {
                 [key: string]: boolean | null;
             };
@@ -3225,8 +3325,8 @@ export interface components {
             skill_ids?: string[];
             /** @description Ordered logical Skill attachments. Built-in references use /!/<encoded-name>. Present when skill-references is advertised. */
             skill_refs?: string[];
-            /** @description Selected built-in memory tools. Present when agent-memory-tools is advertised. */
-            memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
+            /** @description Selected memory permissions. Present when agent-memory-tools is advertised. */
+            memory_tools?: ("memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
             /** @description Agent override for event-triggered memory saving. Null inherits the system default. Present when agent-memory-save-events is advertised. */
             memory_save_on_events?: boolean | null;
             /** @description Whether the read-only, session-scoped system information tools are enabled. Present when agent-system-information is advertised. */
@@ -3275,8 +3375,8 @@ export interface components {
             skill_ids?: string[];
             /** @description Requires skill-references. Ordered logical Skill attachments. Built-in references use /!/<encoded-name> when built-in-skills is advertised. Use one attachment field per request. */
             skill_refs?: string[];
-            /** @description Requires agent-memory-tools. Omission defaults to an empty array. */
-            memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
+            /** @description Requires agent-memory-tools. Omission inherits role or release defaults. An empty array clears the selection. */
+            memory_tools?: ("memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
             /** @description Requires agent-memory-save-events. Null or omission inherits the system default. */
             memory_save_on_events?: boolean | null;
             /** @description Requires agent-system-information. Omission defaults to false. */
@@ -3305,7 +3405,7 @@ export interface components {
             /** @description Requires skill-references. Replaces the full ordered attachment list. Built-in references use /!/<encoded-name> when built-in-skills is advertised. Use one attachment field per request. */
             skill_refs?: string[];
             /** @description Requires agent-memory-tools. Omission preserves the selection. An empty array clears it. */
-            memory_tools?: ("memory_search" | "memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
+            memory_tools?: ("memory_read" | "memory_add" | "memory_update" | "memory_delete")[];
             /** @description Requires agent-memory-save-events. Null inherits the system default. Omission preserves the override. */
             memory_save_on_events?: boolean | null;
             /** @description Requires agent-system-information. Omission preserves the setting. Null is rejected. */
@@ -3342,7 +3442,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "role_not_found" | "role_archived" | "role_name_conflict" | "role_in_use" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_read_only" | "session_busy" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "role_not_found" | "role_archived" | "role_name_conflict" | "role_in_use" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_permissions_version_retired" | "memory_read_only" | "session_busy" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
             /** @description Accessible active assignment sessions blocking deletion. */
             blocking_session_ids?: string[];
             /** @description Active turn blocking session admission, when known. */
@@ -3995,7 +4095,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description Agent-roles enables global roles and layered agent settings. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -4420,6 +4520,24 @@ export interface components {
                  *       "status": 410,
                  *       "code": "memory_write_version_retired",
                  *       "detail": "Use the corresponding v2 Memory write operation."
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The v1 Agent or Role write was retired (memory_permissions_version_retired). Detail gives the replacement route. */
+        MemoryPermissionsVersionRetired: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Memory permissions version retired",
+                 *       "status": 410,
+                 *       "code": "memory_permissions_version_retired",
+                 *       "detail": "Use POST /v2/agents."
                  *     }
                  */
                 "application/problem+json": components["schemas"]["Problem"];
@@ -6287,6 +6405,7 @@ export interface operations {
             /** @description Create a role */
             201: {
                 headers: {
+                    /** @description The resource URL under /v1/roles. */
                     Location: string;
                     [name: string]: unknown;
                 };
@@ -6322,6 +6441,19 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+        };
+    };
+    createRoleRetired: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            410: components["responses"]["MemoryPermissionsVersionRetired"];
         };
     };
     getRole: {
@@ -6420,6 +6552,21 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+        };
+    };
+    updateRoleRetired: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            410: components["responses"]["MemoryPermissionsVersionRetired"];
         };
     };
     listRoleAgents: {
@@ -6711,6 +6858,7 @@ export interface operations {
             /** @description Created agent */
             201: {
                 headers: {
+                    /** @description The resource URL under /v1/agents. */
                     Location: string;
                     [name: string]: unknown;
                 };
@@ -6748,6 +6896,19 @@ export interface operations {
             };
             502: components["responses"]["BackendModelCatalogBadResponse"];
             503: components["responses"]["BackendModelCatalogUnavailable"];
+        };
+    };
+    createAgentRetired: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            410: components["responses"]["MemoryPermissionsVersionRetired"];
         };
     };
     getAgent: {
@@ -6833,6 +6994,22 @@ export interface operations {
             };
             502: components["responses"]["BackendModelCatalogBadResponse"];
             503: components["responses"]["BackendModelCatalogUnavailable"];
+        };
+    };
+    updateAgentRetired: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque agent identifier. */
+                agent_id: components["parameters"]["agentIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            410: components["responses"]["MemoryPermissionsVersionRetired"];
         };
     };
     archiveAgent: {

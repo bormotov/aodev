@@ -96,7 +96,7 @@ def test_answered_branch_recovers_saved_batch_and_budget(
             branch = f"/v1/sessions/{receipt['session']['id']}"
             branch_turn = receipt["turn"]["id"]
             edit = client.patch(
-                agent,
+                agent.replace("/v1/", "/v2/", 1),
                 json={"max_steps": 1},
                 headers={"Content-Type": "application/merge-patch+json"},
             )

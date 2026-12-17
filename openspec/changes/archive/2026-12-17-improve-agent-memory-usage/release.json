@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "improve-agent-memory-usage",
+  "from": "1.9.0",
+  "to": "2.0.0",
+  "level": "major",
+  "rationale": "Consolidate memory read permissions with versioned Agent/Role writes, add browsable memory and UTF-8 recall, record write provenance, and enable event saves by default.",
+  "archived_at": "2026-12-17T15:33:35.447292Z"
+}

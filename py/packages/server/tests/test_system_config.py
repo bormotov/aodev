@@ -66,6 +66,26 @@ def test_memory_digest_budget_defaults_and_environment_source(tmp_path: Path) ->
     assert (option.value, option.source) == (2048, "default")
 
 
+def test_memory_save_option_reports_default_true_and_environment_source(tmp_path: Path) -> None:
+    resolved = resolve_configuration(data_dir=tmp_path, environ={})
+    option = next(
+        option
+        for option in build_system_config(resolved).options
+        if option.key == ["memory", "save_on_events"]
+    )
+    assert (option.value, option.source) == (True, "default")
+
+    resolved = resolve_configuration(
+        data_dir=tmp_path, environ={"AODEV_MEMORY_SAVE_ON_EVENTS": "false"}
+    )
+    option = next(
+        option
+        for option in build_system_config(resolved).options
+        if option.key == ["memory", "save_on_events"]
+    )
+    assert (option.value, option.source) == (False, "env")
+
+
 def test_repetition_detection_options_report_sources(tmp_path: Path) -> None:
     managed = tmp_path / "aodev.toml"
     managed.write_text("[repetition_detection]\nmin_fragment_length = 64\n", encoding="utf-8")

@@ -75,8 +75,9 @@ n_gpu_layers = -1
 # [memory]
 # path = "/var/lib/aodev/memory.db"
 # digest_budget_bytes = 2048
-# System default for the agent memory save pass. AODEV_MEMORY_SAVE_ON_EVENTS overrides it.
-# save_on_events = false
+# System default for the agent memory save pass. Enabled when unconfigured; an agent or role
+# can opt out with memory_save_on_events = false. AODEV_MEMORY_SAVE_ON_EVENTS overrides it.
+# save_on_events = true
 
 # Streamed repetition detection thresholds. The harness stops a generation that
 # repeats one exact fragment of at least min_fragment_length Unicode code points

@@ -185,7 +185,7 @@ class RoleRoutes:
             detail=str(error),
         )
 
-    def routes(self) -> list[Route]:
+    def routes(self, retired: Callable[[Request], Awaitable[Response]]) -> list[Route]:
         def endpoint(handler: Callable[[Request], Awaitable[Response]]):
             async def invoke(request: Request) -> Response:
                 if not self.ready:
@@ -208,9 +208,11 @@ class RoleRoutes:
         detail = "/v1/roles/{role_id}"
         return [
             Route("/v1/roles", endpoint(self.list_roles), methods=["GET"]),
-            Route("/v1/roles", endpoint(self.create_role), methods=["POST"]),
+            Route("/v2/roles", endpoint(self.create_role), methods=["POST"]),
+            Route("/v1/roles", retired, methods=["POST"]),
             Route(detail, endpoint(self.get_role), methods=["GET"]),
-            Route(detail, endpoint(self.update_role), methods=["PATCH"]),
+            Route("/v2/roles/{role_id}", endpoint(self.update_role), methods=["PATCH"]),
+            Route(detail, retired, methods=["PATCH"]),
             Route(f"{detail}/agents", endpoint(self.list_agents), methods=["GET"]),
             Route(f"{detail}/duplicate", endpoint(self.duplicate), methods=["POST"]),
             Route(f"{detail}/archive", endpoint(self.archive), methods=["POST"]),

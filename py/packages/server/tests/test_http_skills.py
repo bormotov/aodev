@@ -187,7 +187,7 @@ def test_disk_skill_catalog_is_read_only_stable_and_paginated() -> None:
         assert (
             checked(
                 client.post(
-                    "/v1/agents",
+                    "/v2/agents",
                     json={"name": "Catalog ID", "backend_id": "stub", "skill_ids": [disk_id]},
                 ),
                 404,
@@ -240,7 +240,7 @@ def test_built_in_disk_catalog_is_opt_in_and_attachable() -> None:
         assert problem["errors"] == ["include_built_in"]
         created = checked(
             client.post(
-                "/v1/agents",
+                "/v2/agents",
                 json={"name": "Built-in", "backend_id": "stub", "skill_refs": ["/!/Guide"]},
             ),
             201,
@@ -275,7 +275,7 @@ def test_built_in_restart_refresh_preserves_managed_skills_and_attachments(tmp_p
         )
         agent = checked(
             client.post(
-                "/v1/agents",
+                "/v2/agents",
                 json={"name": "Guide agent", "backend_id": "stub", "skill_refs": ["/!/Guide"]},
             ),
             201,
@@ -336,7 +336,7 @@ def test_agent_skill_validation_and_live_session_values(skill_client: TestClient
     first, second = create(client), create(client, "Other")
     agent = checked(
         client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={"name": "Agent", "backend_id": "stub", "skill_ids": [first["id"], second["id"]]},
         ),
         201,
@@ -359,7 +359,11 @@ def test_agent_skill_validation_and_live_session_values(skill_client: TestClient
     ):
         assert (
             checked(
-                client.patch(path, json={"name": "Changed", "skill_ids": ids}, headers=MERGE),
+                client.patch(
+                    path.replace("/v1/", "/v2/", 1),
+                    json={"name": "Changed", "skill_ids": ids},
+                    headers=MERGE,
+                ),
                 status,
                 "problem",
             )["code"]
@@ -369,7 +373,7 @@ def test_agent_skill_validation_and_live_session_values(skill_client: TestClient
         assert (
             checked(
                 client.post(
-                    "/v1/agents", json={"name": "New", "backend_id": "stub", "skill_ids": ids}
+                    "/v2/agents", json={"name": "New", "backend_id": "stub", "skill_ids": ids}
                 ),
                 status,
                 "problem",
@@ -389,8 +393,15 @@ def test_agent_skill_validation_and_live_session_values(skill_client: TestClient
         {key: value for key, value in skill.items() if key != "skill_ref"}
         for skill in (changed, second)
     ]
-    assert checked(client.patch(path, json={}, headers=MERGE), 200, "agent") == agent
-    detached = checked(client.patch(path, json={"skill_ids": []}, headers=MERGE), 200, "agent")
+    assert (
+        checked(client.patch(path.replace("/v1/", "/v2/", 1), json={}, headers=MERGE), 200, "agent")
+        == agent
+    )
+    detached = checked(
+        client.patch(path.replace("/v1/", "/v2/", 1), json={"skill_ids": []}, headers=MERGE),
+        200,
+        "agent",
+    )
     assert detached["skill_ids"] == []
     fetched = checked(client.get(f"/v1/sessions/{session['id']}"), 200, "session")
     assert fetched["agent"]["skills"] == []
@@ -407,14 +418,18 @@ def test_agent_skill_validation_and_live_session_values(skill_client: TestClient
         ]["skills"]
         == []
     )
-    client.patch(path, json={"skill_ids": [second["id"]]}, headers=MERGE)
+    client.patch(path.replace("/v1/", "/v2/", 1), json={"skill_ids": [second["id"]]}, headers=MERGE)
     client.post(path + "/archive")
     assert (
         checked(client.delete(f"/v1/skills/{second['id']}"), 409, "problem")["code"]
         == "skill_in_use"
     )
     assert (
-        checked(client.patch(path, json={"skill_ids": []}, headers=MERGE), 409, "problem")["code"]
+        checked(
+            client.patch(path.replace("/v1/", "/v2/", 1), json={"skill_ids": []}, headers=MERGE),
+            409,
+            "problem",
+        )["code"]
         == "agent_archived"
     )
 
@@ -455,32 +470,56 @@ def test_qualified_attachments_keep_unavailable_refs_and_validate_scope(tmp_path
         )
         path = "/v1/agents/agent"
         mixed = ["/other/missing", managed["skill_ref"], "/here/Guide"]
-        agent = checked(client.patch(path, json={"skill_refs": mixed}, headers=MERGE), 200, "agent")
+        agent = checked(
+            client.patch(
+                path.replace("/v1/", "/v2/", 1), json={"skill_refs": mixed}, headers=MERGE
+            ),
+            200,
+            "agent",
+        )
         assert agent["skill_refs"] == mixed
         assert agent["skill_ids"] == [managed["id"]]
-        error = client.patch(path, json={"workspace_id": "here", "name": "New"}, headers=MERGE)
+        error = client.patch(
+            path.replace("/v1/", "/v2/", 1),
+            json={"workspace_id": "here", "name": "New"},
+            headers=MERGE,
+        )
         assert checked(error, 400, "problem")["code"] == "validation_error"
         assert client.get(path).json() == agent
-        error = client.patch(path, json={"skill_refs": ["/*/Guide"]}, headers=MERGE)
+        error = client.patch(
+            path.replace("/v1/", "/v2/", 1), json={"skill_refs": ["/*/Guide"]}, headers=MERGE
+        )
         assert checked(error, 400, "problem")["code"] == "validation_error"
 
         scoped = checked(
             client.patch(
-                path, json={"workspace_id": "here", "skill_refs": mixed[1:]}, headers=MERGE
+                path.replace("/v1/", "/v2/", 1),
+                json={"workspace_id": "here", "skill_refs": mixed[1:]},
+                headers=MERGE,
             ),
             200,
             "agent",
         )
         assert scoped["skill_refs"] == mixed[1:]
         legacy = checked(
-            client.patch(path, json={"skill_ids": [managed["id"]]}, headers=MERGE), 200, "agent"
+            client.patch(
+                path.replace("/v1/", "/v2/", 1), json={"skill_ids": [managed["id"]]}, headers=MERGE
+            ),
+            200,
+            "agent",
         )
         assert legacy == scoped
-        cleared = checked(client.patch(path, json={"skill_ids": []}, headers=MERGE), 200, "agent")
+        cleared = checked(
+            client.patch(path.replace("/v1/", "/v2/", 1), json={"skill_ids": []}, headers=MERGE),
+            200,
+            "agent",
+        )
         assert cleared["skill_refs"] == ["/here/Guide"]
 
         client.post(path + "/archive")
-        archived = client.patch(path, json={"skill_refs": []}, headers=MERGE)
+        archived = client.patch(
+            path.replace("/v1/", "/v2/", 1), json={"skill_refs": []}, headers=MERGE
+        )
         assert checked(archived, 409, "problem")["code"] == "agent_archived"
 
 
@@ -511,7 +550,7 @@ def test_project_skill_attachments_follow_agent_workspace_scope(tmp_path: Path) 
         )
     ) as client:
         local = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Local",
                 "backend_id": "stub",
@@ -521,7 +560,7 @@ def test_project_skill_attachments_follow_agent_workspace_scope(tmp_path: Path) 
         )
         assert local.status_code == 201, local.text
         rejected = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Wrong scope",
                 "backend_id": "stub",
@@ -532,7 +571,7 @@ def test_project_skill_attachments_follow_agent_workspace_scope(tmp_path: Path) 
         assert rejected.status_code == 400
         assert rejected.json()["code"] == "validation_error"
         global_agent = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Global",
                 "backend_id": "stub",
@@ -553,7 +592,7 @@ def test_legacy_skill_ref_round_trips(skill_client: TestClient) -> None:
     managed = create(skill_client, "Guide")
     agent = checked(
         skill_client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={"name": "Legacy", "backend_id": "stub", "skill_ids": [managed["id"]]},
         ),
         201,
@@ -561,6 +600,6 @@ def test_legacy_skill_ref_round_trips(skill_client: TestClient) -> None:
     )
     assert agent["skill_refs"] == [f"/*/Guide~{managed['id']}"]
     response = skill_client.patch(
-        f"/v1/agents/{agent['id']}", json={"skill_refs": agent["skill_refs"]}, headers=MERGE
+        f"/v2/agents/{agent['id']}", json={"skill_refs": agent["skill_refs"]}, headers=MERGE
     )
     assert checked(response, 200, "agent") == agent

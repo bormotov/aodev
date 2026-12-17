@@ -38,7 +38,7 @@ from aodev_core.memory import ContextualMemoryCounts
 from aodev_core.protocols import Clock, IdGenerator
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _INITIAL_SCHEMA = (
     """
     CREATE TABLE memory_entries (
@@ -93,6 +93,12 @@ _ADD_SAVE_COVERAGE = (
     """,
     "CREATE INDEX memory_save_receipts_session ON memory_save_receipts(session_id, from_position)",
 )
+_ADD_CREATION_SOURCE = (
+    "ALTER TABLE memory_entries ADD COLUMN source_turn_id TEXT",
+    "ALTER TABLE memory_entries ADD COLUMN source_backend_id TEXT",
+    "ALTER TABLE memory_entries ADD COLUMN source_model TEXT",
+    "ALTER TABLE memory_entries ADD COLUMN source_method TEXT",
+)
 
 _CONTEXT_GROUP = """
     CASE
@@ -137,6 +143,10 @@ def _record(row: aiosqlite.Row) -> MemoryRecord:
             workspace_id=row["source_workspace_id"],
             project_id=row["source_project_id"],
             user_id=row["source_user_id"],
+            turn_id=row["source_turn_id"],
+            backend_id=row["source_backend_id"],
+            model=row["source_model"],
+            method=row["source_method"],
         ),
         metadata=json.loads(row["metadata"]),
         deleted_at=row["deleted_at"],
@@ -221,6 +231,13 @@ class SqliteMemoryStore:
             for statement in _ADD_SAVE_COVERAGE:
                 await conn.execute(statement)
             await conn.execute("PRAGMA user_version = 3")
+            version = 3
+        if original_version == 3:
+            await self._backup_version(conn, 3)
+        if version < 4:
+            for statement in _ADD_CREATION_SOURCE:
+                await conn.execute(statement)
+            await conn.execute("PRAGMA user_version = 4")
         # Access the virtual table on every adapter's first open to detect
         # missing FTS5 support even when the file was initialized elsewhere.
         await conn.execute("SELECT rowid FROM memory_fts LIMIT 0")
@@ -419,8 +436,9 @@ class SqliteMemoryStore:
             INSERT INTO memory_entries (
                 id, text, created_at, updated_at, scope_kind, binding_id,
                 source_agent_id, source_session_id, source_workspace_id, source_project_id,
-                source_user_id, metadata
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                source_user_id, source_turn_id, source_backend_id, source_model,
+                source_method, metadata
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *
             """,
             (
@@ -435,7 +453,11 @@ class SqliteMemoryStore:
                 entry.source.workspace_id,
                 entry.source.project_id,
                 entry.source.user_id,
-                json.dumps(dict(entry.metadata), allow_nan=False),
+                entry.source.turn_id,
+                entry.source.backend_id,
+                entry.source.model,
+                entry.source.method.value if entry.source.method is not None else None,
+                json.dumps(dict(entry.metadata), allow_nan=False, ensure_ascii=False),
             ),
         ) as cursor:
             row = await cursor.fetchone()
@@ -493,7 +515,7 @@ class SqliteMemoryStore:
                     updated.text,
                     updated.scope.kind,
                     updated.scope.binding_id,
-                    json.dumps(dict(updated.metadata), allow_nan=False),
+                    json.dumps(dict(updated.metadata), allow_nan=False, ensure_ascii=False),
                     updated.updated_at,
                     memory_id,
                 ),
@@ -576,7 +598,9 @@ class SqliteMemoryStore:
         next_cursor = None
         if len(rows) > limit:
             last = rows[limit - 1]
-            next_cursor = json.dumps([last["priority"], last["updated_at"], last["id"]])
+            next_cursor = json.dumps(
+                [last["priority"], last["updated_at"], last["id"]], ensure_ascii=False
+            )
         return Page(tuple(_record(row) for row in rows[:limit]), next_cursor)
 
     async def statistics(self) -> dict[str, object]:

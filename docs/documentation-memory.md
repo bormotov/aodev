@@ -23,7 +23,7 @@
   A missing, unreadable or invalid artifact logs one safe warning and leaves stored memory
   available while omitting `built-in-documentation`. Memory reads stay stored-only unless a
   client selects `origin=built-in` or an `audience`; a dual-audience chunk has one ID and text
-  and matches each audience. Built-in records use system scope with no invented provenance and
+  and matches each audience. Built-in records use system scope with every `source` field null and
   `doc_` IDs; `memory_read` and the HTTP detail read resolve them, while updates and deletes
   fail with `409 memory_read_only` (the tools report the read-only error). Memory statistics add
   a separate `documentation` object with availability and per-audience chunk counts; stored

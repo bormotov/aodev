@@ -316,6 +316,10 @@ def test_memory_http_reads_harness_owned_provenance(tmp_path: Path) -> None:
         "workspace_id": "workspace",
         "project_id": None,
         "user_id": "viewer",
+        "turn_id": None,
+        "backend_id": None,
+        "model": None,
+        "method": None,
     }
 
 
@@ -333,7 +337,7 @@ def test_memory_v2_session_write_is_readable_through_v1(tmp_path: Path) -> None:
     workspace_id = client.get("/v1/info").json()["active_workspace_id"]
     project = client.post(f"/v1/workspaces/{workspace_id}/projects", json={"name": "Project"})
     assert project.status_code == 201, project.text
-    agent = client.post("/v1/agents", json={"name": "Agent", "backend_id": "stub"})
+    agent = client.post("/v2/agents", json={"name": "Agent", "backend_id": "stub"})
     assert agent.status_code == 201, agent.text
     session = client.post(
         "/v1/sessions",
@@ -343,7 +347,10 @@ def test_memory_v2_session_write_is_readable_through_v1(tmp_path: Path) -> None:
 
     created = client.post(
         f"/v2/sessions/{session.json()['id']}/memory/entries",
-        json={"text": "cross-version memory", "metadata": {"tag": "kept"}},
+        json={
+            "text": "cross-version memory",
+            "metadata": {"tag": "kept", "method": "tool", "model": "spoofed"},
+        },
     )
     assert created.status_code == 201, created.text
     entry = created.json()
@@ -354,7 +361,12 @@ def test_memory_v2_session_write_is_readable_through_v1(tmp_path: Path) -> None:
         "agent_id": agent.json()["id"],
         "session_id": session.json()["id"],
         "user_id": "local-human",
+        "turn_id": None,
+        "backend_id": None,
+        "model": None,
+        "method": "api",
     }
+    assert entry["metadata"] == {"tag": "kept", "method": "tool", "model": "spoofed"}
     read = client.get(f"/v1/memory/entries/{entry['id']}", params={"mode": "all"})
     assert read.status_code == 200 and read.json() == entry
     assert client.delete(f"/v1/memory/entries/{entry['id']}").status_code == 204
@@ -519,17 +531,17 @@ def test_agent_catalog_model_binding_and_disabled_backend():
         _build_app(backends={"ollama": backend}, backend_configs=configs, store=store)
     )
     created = client.post(
-        "/v1/agents", json={"name": "Custom", "backend_id": "ollama", "model": "custom:tag"}
+        "/v2/agents", json={"name": "Custom", "backend_id": "ollama", "model": "custom:tag"}
     )
     assert created.status_code == 201, created.text
     session = client.post("/v1/sessions", json={"agent_id": created.json()["id"]})
     assert session.json()["agent"]["model"] == "custom:tag"
     missing = client.post(
-        "/v1/agents", json={"name": "Missing", "backend_id": "ollama", "model": "gone"}
+        "/v2/agents", json={"name": "Missing", "backend_id": "ollama", "model": "gone"}
     )
     assert missing.status_code == 400 and missing.json()["errors"] == ["model"]
     retained = client.patch(
-        f"/v1/agents/{created.json()['id']}", json={"system_prompt": "new"}, headers=MERGE_PATCH
+        f"/v2/agents/{created.json()['id']}", json={"system_prompt": "new"}, headers=MERGE_PATCH
     )
     assert retained.status_code == 200 and retained.json()["model"] == "custom:tag"
     disabled = TestClient(
@@ -557,7 +569,7 @@ def test_agent_workspace_scope_persists_and_preserves_global_rows(tmp_path):
         )
 
     with TestClient(app()) as client:
-        response = client.post("/v1/agents", json=config)
+        response = client.post("/v2/agents", json=config)
         assert response.status_code == 201, response.text
         global_agent = response.json()
         assert global_agent["workspace_id"] is None
@@ -566,7 +578,11 @@ def test_agent_workspace_scope_persists_and_preserves_global_rows(tmp_path):
     with TestClient(app(workspace)) as client:
         assert client.get(path).json() == global_agent
         workspace_id = client.get("/v1/info").json()["active_workspace_id"]
-        response = client.patch(path, json={"workspace_id": workspace_id}, headers=MERGE_PATCH)
+        response = client.patch(
+            path.replace("/v1/", "/v2/", 1),
+            json={"workspace_id": workspace_id},
+            headers=MERGE_PATCH,
+        )
         assert response.status_code == 200, response.text
         bound = response.json()
         assert {key: value for key, value in bound.items() if key != "settings"} == {
@@ -580,15 +596,21 @@ def test_agent_workspace_scope_persists_and_preserves_global_rows(tmp_path):
     with TestClient(app(workspace)) as client:
         assert client.get(path).json() == bound
         response = client.patch(
-            path, json={"workspace_id": "wrong-workspace", "max_steps": 4}, headers=MERGE_PATCH
+            path.replace("/v1/", "/v2/", 1),
+            json={"workspace_id": "wrong-workspace", "max_steps": 4},
+            headers=MERGE_PATCH,
         )
         assert response.status_code == 400, response.text
         assert response.json()["errors"] == ["workspace_id"]
         assert client.get(path).json() == bound
-        response = client.patch(path, json={"max_steps": 4}, headers=MERGE_PATCH)
+        response = client.patch(
+            path.replace("/v1/", "/v2/", 1), json={"max_steps": 4}, headers=MERGE_PATCH
+        )
         assert response.status_code == 200, response.text
         assert response.json() == {**bound, "max_steps": 4}
-        response = client.patch(path, json={"workspace_id": None}, headers=MERGE_PATCH)
+        response = client.patch(
+            path.replace("/v1/", "/v2/", 1), json={"workspace_id": None}, headers=MERGE_PATCH
+        )
         assert response.status_code == 200, response.text
         assert response.json() == {**global_agent, "max_steps": 4}
 
@@ -600,13 +622,13 @@ def test_agent_patch_binds_discovered_model_and_keeps_stored_model():
     client = TestClient(
         _build_app(backends={"ollama": backend}, backend_configs=configs, store=store)
     )
-    created = client.post("/v1/agents", json={"name": "Patchable", "backend_id": "ollama"})
+    created = client.post("/v2/agents", json={"name": "Patchable", "backend_id": "ollama"})
     assert created.status_code == 201, created.text
     agent_id = created.json()["id"]
 
     # A discovered model other than the configured binding is stored on patch.
     patched = client.patch(
-        f"/v1/agents/{agent_id}", json={"model": "custom:tag"}, headers=MERGE_PATCH
+        f"/v2/agents/{agent_id}", json={"model": "custom:tag"}, headers=MERGE_PATCH
     )
     assert patched.status_code == 200, patched.text
     assert patched.json()["model"] == "custom:tag"
@@ -619,14 +641,14 @@ def test_agent_patch_binds_discovered_model_and_keeps_stored_model():
 
     backend.list_models = fail_catalog
     retained = client.patch(
-        f"/v1/agents/{agent_id}", json={"model": "custom:tag", "max_steps": 7}, headers=MERGE_PATCH
+        f"/v2/agents/{agent_id}", json={"model": "custom:tag", "max_steps": 7}, headers=MERGE_PATCH
     )
     assert retained.status_code == 200, retained.text
     assert retained.json()["model"] == "custom:tag"
     assert retained.json()["max_steps"] == 7
 
     backend.list_models = original_catalog
-    unknown = client.patch(f"/v1/agents/{agent_id}", json={"model": "gone"}, headers=MERGE_PATCH)
+    unknown = client.patch(f"/v2/agents/{agent_id}", json={"model": "gone"}, headers=MERGE_PATCH)
     assert unknown.status_code == 400 and unknown.json()["errors"] == ["model"]
     assert asyncio.run(store.get_agent(agent_id)).model == "custom:tag"
 
@@ -638,9 +660,9 @@ def test_agent_patch_binds_discovered_model_and_keeps_stored_model():
             store=InMemorySessionStore(),
         )
     )
-    plain_agent = plain.post("/v1/agents", json={"name": "Plain", "backend_id": "stub"}).json()
+    plain_agent = plain.post("/v2/agents", json={"name": "Plain", "backend_id": "stub"}).json()
     rejected = plain.patch(
-        f"/v1/agents/{plain_agent['id']}", json={"model": "unbound"}, headers=MERGE_PATCH
+        f"/v2/agents/{plain_agent['id']}", json={"model": "unbound"}, headers=MERGE_PATCH
     )
     assert rejected.status_code == 400 and rejected.json()["errors"] == ["model"]
 
@@ -656,7 +678,7 @@ def test_llamacpp_agent_accepts_explicit_model_ids_on_create_and_patch():
     )
 
     created = client.post(
-        "/v1/agents",
+        "/v2/agents",
         json={
             "name": "Local model",
             "backend_id": "llamacpp-local",
@@ -668,27 +690,27 @@ def test_llamacpp_agent_accepts_explicit_model_ids_on_create_and_patch():
 
     agent_id = created.json()["id"]
     changed = client.patch(
-        f"/v1/agents/{agent_id}",
+        f"/v2/agents/{agent_id}",
         json={"model": "org/second-gguf"},
         headers=MERGE_PATCH,
     )
     assert changed.status_code == 200, changed.text
     assert changed.json()["model"] == "org/second-gguf"
 
-    retained = client.patch(f"/v1/agents/{agent_id}", json={"max_steps": 7}, headers=MERGE_PATCH)
+    retained = client.patch(f"/v2/agents/{agent_id}", json={"max_steps": 7}, headers=MERGE_PATCH)
     assert retained.status_code == 200, retained.text
     assert retained.json()["model"] == "org/second-gguf"
     assert retained.json()["max_steps"] == 7
 
     invalid = client.post(
-        "/v1/agents",
+        "/v2/agents",
         json={"name": "Invalid model", "backend_id": "llamacpp-local", "model": 123},
     )
     assert invalid.status_code == 400
     assert invalid.json()["errors"] == ["model"]
 
     blank = client.post(
-        "/v1/agents",
+        "/v2/agents",
         json={"name": "Blank model", "backend_id": "llamacpp-local", "model": "  "},
     )
     assert blank.status_code == 400
@@ -702,7 +724,7 @@ def test_agent_patch_rejects_catalog_result_if_binding_changes_concurrently():
     client = TestClient(
         _build_app(backends={"ollama": backend}, backend_configs=configs, store=store)
     )
-    agent = client.post("/v1/agents", json={"name": "Concurrent", "backend_id": "ollama"}).json()
+    agent = client.post("/v2/agents", json={"name": "Concurrent", "backend_id": "ollama"}).json()
 
     async def change_binding_during_validation():
         current = await store.get_agent(agent["id"])
@@ -711,7 +733,7 @@ def test_agent_patch_rejects_catalog_result_if_binding_changes_concurrently():
 
     backend.list_models = change_binding_during_validation
     response = client.patch(
-        f"/v1/agents/{agent['id']}", json={"model": "selected"}, headers=MERGE_PATCH
+        f"/v2/agents/{agent['id']}", json={"model": "selected"}, headers=MERGE_PATCH
     )
     assert response.status_code == 409
     assert response.json()["code"] == "agent_model_binding_conflict"
@@ -731,7 +753,7 @@ def test_llamacpp_agent_patch_rejects_concurrent_backend_change():
         )
     )
     agent = client.post(
-        "/v1/agents",
+        "/v2/agents",
         json={"name": "Concurrent local", "backend_id": "llamacpp-local"},
     ).json()
     original_patch = store.patch_agent
@@ -743,7 +765,7 @@ def test_llamacpp_agent_patch_rejects_concurrent_backend_change():
 
     store.patch_agent = change_backend_before_patch
     response = client.patch(
-        f"/v1/agents/{agent['id']}",
+        f"/v2/agents/{agent['id']}",
         json={"model": "org/model"},
         headers=MERGE_PATCH,
     )
@@ -772,7 +794,7 @@ def test_agent_lifecycle():
     store = InMemorySessionStore()
     client = TestClient(_agent_app(store=store))
 
-    response = client.post("/v1/agents", json={"name": "Helper", "backend_id": "stub"})
+    response = client.post("/v2/agents", json={"name": "Helper", "backend_id": "stub"})
     assert response.status_code == 201, response.text
     agent = response.json()
     assert response.headers["location"].endswith(f"/v1/agents/{agent['id']}")
@@ -793,7 +815,7 @@ def test_agent_lifecycle():
     assert page["next_cursor"] is None
 
     patch = {"name": "  Renamed  ", "system_prompt": "Be concise.", "model": None}
-    updated = client.patch(path, json=patch, headers=MERGE_PATCH)
+    updated = client.patch(path.replace("/v1/", "/v2/", 1), json=patch, headers=MERGE_PATCH)
     assert updated.status_code == 200, updated.text
     body = updated.json()
     assert body["name"] == "Renamed"
@@ -813,13 +835,20 @@ def test_agent_memory_tool_selection_is_exposed_and_atomic():
     client = TestClient(_agent_app())
     assert "agent-memory-tools" in client.get("/v1/info").json()["capabilities"]
 
-    created = client.post("/v1/agents", json={"name": "Memory", "backend_id": "stub"})
+    created = client.post("/v2/agents", json={"name": "Memory", "backend_id": "stub"})
     assert created.status_code == 201, created.text
-    assert created.json()["memory_tools"] == []
+    assert set(created.json()["memory_tools"]) == {
+        "memory_read",
+        "memory_add",
+        "memory_update",
+        "memory_delete",
+    }
     agent_id = created.json()["id"]
     path = f"/v1/agents/{agent_id}"
-    selected = ["memory_search", "memory_read"]
-    response = client.patch(path, json={"memory_tools": selected}, headers=MERGE_PATCH)
+    selected = ["memory_read"]
+    response = client.patch(
+        path.replace("/v1/", "/v2/", 1), json={"memory_tools": selected}, headers=MERGE_PATCH
+    )
     assert response.status_code == 200, response.text
     assert response.json()["memory_tools"] == selected
     assert client.get(path).json()["memory_tools"] == selected
@@ -831,7 +860,7 @@ def test_agent_memory_tool_selection_is_exposed_and_atomic():
 
     for invalid in (["unknown"], ["memory_read", "memory_read"], None):
         rejected = client.patch(
-            path,
+            path.replace("/v1/", "/v2/", 1),
             json={"memory_tools": invalid, "max_steps": 4},
             headers=MERGE_PATCH,
         )
@@ -839,15 +868,17 @@ def test_agent_memory_tool_selection_is_exposed_and_atomic():
         assert client.get(path).json()["memory_tools"] == selected
         assert client.get(path).json()["max_steps"] == 100
 
-    cleared = client.patch(path, json={"memory_tools": []}, headers=MERGE_PATCH)
+    cleared = client.patch(
+        path.replace("/v1/", "/v2/", 1), json={"memory_tools": []}, headers=MERGE_PATCH
+    )
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["memory_tools"] == []
 
 
 def test_agent_write_errors():
     client = TestClient(_agent_app())
-    first = client.post("/v1/agents", json={"name": "First", "backend_id": "stub"}).json()
-    second = client.post("/v1/agents", json={"name": "Second", "backend_id": "stub"}).json()
+    first = client.post("/v2/agents", json={"name": "First", "backend_id": "stub"}).json()
+    second = client.post("/v2/agents", json={"name": "Second", "backend_id": "stub"}).json()
 
     for invalid in (
         {"name": "  "},
@@ -858,17 +889,17 @@ def test_agent_write_errors():
         {"model": "missing-model"},
     ):
         response = client.post(
-            "/v1/agents", json={"name": "Valid", "backend_id": "stub", **invalid}
+            "/v2/agents", json={"name": "Valid", "backend_id": "stub", **invalid}
         )
         assert response.status_code == 400, (invalid, response.text)
         assert response.json()["code"] == "validation_error"
 
-    response = client.post("/v1/agents", json={"name": " First ", "backend_id": "stub"})
+    response = client.post("/v2/agents", json={"name": " First ", "backend_id": "stub"})
     assert response.status_code == 409
     assert response.json()["code"] == "agent_name_conflict"
 
     response = client.patch(
-        f"/v1/agents/{second['id']}",
+        f"/v2/agents/{second['id']}",
         json={"name": first["name"]},
         headers=MERGE_PATCH,
     )
@@ -876,7 +907,7 @@ def test_agent_write_errors():
     assert response.json()["code"] == "agent_name_conflict"
 
     response = client.patch(
-        f"/v1/agents/{second['id']}",
+        f"/v2/agents/{second['id']}",
         json={"archived": True},
         headers=MERGE_PATCH,
     )
@@ -886,12 +917,15 @@ def test_agent_write_errors():
     missing = "/v1/agents/missing-xyz"
     assert client.get(missing).status_code == 404
     assert client.get(missing).json()["code"] == "agent_not_found"
-    assert client.patch(missing, json={}, headers=MERGE_PATCH).status_code == 404
+    assert (
+        client.patch(missing.replace("/v1/", "/v2/", 1), json={}, headers=MERGE_PATCH).status_code
+        == 404
+    )
     assert client.post(f"{missing}/archive").status_code == 404
 
     client.post(f"/v1/agents/{first['id']}/archive")
     response = client.patch(
-        f"/v1/agents/{first['id']}",
+        f"/v2/agents/{first['id']}",
         json={"system_prompt": "Change"},
         headers=MERGE_PATCH,
     )
@@ -905,8 +939,10 @@ def test_agent_operations_require_bearer_auth():
     for method, path in (
         ("GET", "/v1/agents"),
         ("POST", "/v1/agents"),
+        ("POST", "/v2/agents"),
         ("GET", "/v1/agents/missing"),
         ("PATCH", "/v1/agents/missing"),
+        ("PATCH", "/v2/agents/missing"),
         ("POST", "/v1/agents/missing/archive"),
     ):
         json_body = {} if method in ("POST", "PATCH") else None
@@ -926,7 +962,7 @@ def test_create_session_by_agent_reference():
         _build_app(backends=backends, backend_configs=backend_configs, store=InMemorySessionStore())
     )
     agent = client.post(
-        "/v1/agents",
+        "/v2/agents",
         json={
             "name": "Helper",
             "backend_id": "ollama",
@@ -953,13 +989,13 @@ def test_existing_session_resolves_live_agent_configuration():
     store = InMemorySessionStore()
     client = TestClient(_agent_app(store=store))
     agent = client.post(
-        "/v1/agents",
+        "/v2/agents",
         json={"name": "Live", "backend_id": "stub", "system_prompt": "First", "max_steps": 5},
     ).json()
     session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()
 
     updated = client.patch(
-        f"/v1/agents/{agent['id']}",
+        f"/v2/agents/{agent['id']}",
         json={"system_prompt": "Second", "max_steps": 12},
         headers=MERGE_PATCH,
     )
@@ -977,7 +1013,7 @@ def test_existing_session_resolves_live_agent_configuration():
 
 def test_create_session_rejects_mixed_modes():
     client = TestClient(_agent_app())
-    agent = client.post("/v1/agents", json={"name": "Mixed", "backend_id": "stub"}).json()
+    agent = client.post("/v2/agents", json={"name": "Mixed", "backend_id": "stub"}).json()
     for mixed in (
         {"backend_id": "stub"},
         {"system_prompt": ""},
@@ -996,7 +1032,7 @@ def test_create_session_by_reference_errors():
     response = client.post("/v1/sessions", json={"agent_id": "missing-xyz"})
     assert response.status_code == 404
     assert response.json()["code"] == "agent_not_found"
-    agent = client.post("/v1/agents", json={"name": "Arch", "backend_id": "stub"}).json()
+    agent = client.post("/v2/agents", json={"name": "Arch", "backend_id": "stub"}).json()
     client.post(f"/v1/agents/{agent['id']}/archive")
     response = client.post("/v1/sessions", json={"agent_id": agent["id"]})
     assert response.status_code == 409
@@ -1006,7 +1042,7 @@ def test_create_session_by_reference_errors():
 def test_session_filter_by_agent_and_survive_archive():
     store = InMemorySessionStore()
     client = TestClient(_agent_app(store=store))
-    agent = client.post("/v1/agents", json={"name": "Filter", "backend_id": "stub"}).json()
+    agent = client.post("/v2/agents", json={"name": "Filter", "backend_id": "stub"}).json()
     first = client.post("/v1/sessions", json={"agent_id": agent["id"], "title": "One"}).json()
     second = client.post("/v1/sessions", json={"agent_id": agent["id"], "title": "Two"}).json()
 
@@ -1045,7 +1081,7 @@ def test_by_reference_session_resolves_current_agent_model():
     }
     backends = {"stub": FakeBackend(), "ollama": FakeBackend(backend_id="ollama")}
     client = TestClient(_build_app(backends=backends, backend_configs=backend_configs))
-    agent = client.post("/v1/agents", json={"name": "Bind", "backend_id": "ollama"}).json()
+    agent = client.post("/v2/agents", json={"name": "Bind", "backend_id": "ollama"}).json()
     assert agent["model"] is None
     session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()
     assert session["agent"]["model"] is None
@@ -1055,7 +1091,7 @@ def test_session_turn_works_after_agent_archive():
     store = InMemorySessionStore()
     backend = FakeBackend(completions=[Completion(content="reply")])
     client = TestClient(_build_app(backends={"stub": backend}, store=store))
-    agent = client.post("/v1/agents", json={"name": "Resume", "backend_id": "stub"}).json()
+    agent = client.post("/v2/agents", json={"name": "Resume", "backend_id": "stub"}).json()
     session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()
     client.post(f"/v1/agents/{agent['id']}/archive")
     response = client.post(f"/v1/sessions/{session['id']}/turns", json={"text": "hello"})
@@ -1080,7 +1116,7 @@ def test_agent_scope_limits_new_chats_across_shared_workspaces(tmp_path):
         )
 
     def create_agent(client, name, **scope):
-        response = client.post("/v1/agents", json={"name": name, "backend_id": "stub", **scope})
+        response = client.post("/v2/agents", json={"name": name, "backend_id": "stub", **scope})
         assert response.status_code == 201, response.text
         return response.json()["id"]
 
@@ -1117,7 +1153,7 @@ def test_agent_scope_limits_new_chats_across_shared_workspaces(tmp_path):
         history = client.get(f"{chat_path}/messages").json()["items"]
         workspace_id = client.get("/v1/info").json()["active_workspace_id"]
         response = client.patch(
-            f"/v1/agents/{first_id}", json={"workspace_id": workspace_id}, headers=MERGE_PATCH
+            f"/v2/agents/{first_id}", json={"workspace_id": workspace_id}, headers=MERGE_PATCH
         )
         assert response.status_code == 200, response.text
         assert list_ids(client) == sorted([global_id, first_id])
@@ -1177,6 +1213,7 @@ def test_get_info(client_and_store):
         "agent-roles",
         "agent-scope",
         "agent-memory-tools",
+        "memory-permissions-v2",
         "agent-system-information",
         "skills",
         "skill-references",
@@ -1734,7 +1771,7 @@ def test_list_messages_resolves_old_load_skill_labels_without_rewriting(tmp_path
         ids=Uuid4IdGenerator(),
     )
     with TestClient(app) as client:
-        agent = client.post("/v1/agents", json={"name": "Reader", "backend_id": "stub"}).json()
+        agent = client.post("/v2/agents", json={"name": "Reader", "backend_id": "stub"}).json()
         session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()
         old_call = ToolCall(id="call-old", name="load_skill", arguments={"skill_id": disk_id})
         stored_label_call = ToolCall(
@@ -2921,7 +2958,7 @@ def test_existing_sessions_resolve_integration_tools_and_skills_per_turn(mode, t
     with TestClient(app) as client:
         assert "integrations" in client.get("/v1/info").json()["capabilities"]
         agent = client.post(
-            "/v1/agents", json={"name": "Tester", "backend_id": "stub", "integration_ids": ["fake"]}
+            "/v2/agents", json={"name": "Tester", "backend_id": "stub", "integration_ids": ["fake"]}
         ).json()
         agent_path = f"/v1/agents/{agent['id']}"
         session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()
@@ -2991,7 +3028,12 @@ def test_existing_sessions_resolve_integration_tools_and_skills_per_turn(mode, t
         assert_unavailable()
         assert client.get(agent_path).json()["integration_ids"] == ["fake"]
         assert client.patch(integration_path, json={"api_key": secret}).status_code == 200
-        assert client.patch(agent_path, json={"integration_ids": []}).status_code == 200
+        assert (
+            client.patch(
+                agent_path.replace("/v1/", "/v2/", 1), json={"integration_ids": []}
+            ).status_code
+            == 200
+        )
         assert_unavailable()
 
 
@@ -3076,7 +3118,7 @@ def test_exa_end_to_end_search_skill_and_detach(tmp_path, monkeypatch):
         skill_id = saved_integration["skill_id"]
         assert saved_integration["skill_body"] == sample_skill
         agent = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={"name": "Researcher", "backend_id": "stub", "integration_ids": ["exa"]},
         ).json()
         session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).json()
@@ -3259,7 +3301,7 @@ def test_tavily_end_to_end_catalog_skill_and_tools(tmp_path, monkeypatch):
         )
 
         agent = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Researcher",
                 "backend_id": "stub",
@@ -3366,7 +3408,12 @@ def test_tavily_end_to_end_catalog_skill_and_tools(tmp_path, monkeypatch):
 
         # Removing the selection does the same while the key is stored again.
         assert client.patch("/v1/integrations/tavily", json={"api_key": key}).status_code == 200
-        assert client.patch(agent_path, json={"integration_ids": ["exa"]}).status_code == 200
+        assert (
+            client.patch(
+                agent_path.replace("/v1/", "/v2/", 1), json={"integration_ids": ["exa"]}
+            ).status_code
+            == 200
+        )
         backend.requests.clear()
         _run_turn_to_completion(client, session_id, "Continue with Exa only")
         assert all(
@@ -3442,7 +3489,9 @@ def test_turn_memory_tools_use_captured_context_and_selection(
                 yield Done()
                 return
             if len(self.requests) == 1 and enabled:
-                await store.update_agent(replace(agent, memory_tools=()))
+                await store.update_agent(
+                    replace(agent, memory_tools=(), model="reconfigured-model")
+                )
                 call = ToolCall("save-call", "memory_add", {"text": text})
                 if mode is ToolMode.native:
                     execute = request.tool_executor
@@ -3478,10 +3527,10 @@ def test_turn_memory_tools_use_captured_context_and_selection(
                 response = client.get(event_path)
                 assert response.status_code == 200, response.text
                 if "event: turn.finished" in response.text or "event: turn.failed" in response.text:
-                    return event_path, response
+                    return started.json()["id"], event_path, response
             pytest.fail(f"No terminal event: {response.text}")
 
-        event_path, response = run_turn("record a decision")
+        turn_id, event_path, response = run_turn("record a decision")
         names = [tool.name for tool in backend.requests[0].tools]
         expected = ["memory_add"] if enabled else []
         if mode is ToolMode.client:
@@ -3532,9 +3581,13 @@ def test_turn_memory_tools_use_captured_context_and_selection(
             "workspace_id": workspace_id,
             "session_id": session.id,
             "user_id": viewer.id,
+            "turn_id": turn_id,
+            "backend_id": agent.backend_id,
+            "model": None,
+            "method": "tool",
         }
 
-        _, resumed = run_turn("next turn")
+        _, _, resumed = run_turn("next turn")
         assert "event: turn.finished" in resumed.text
         expected_last = ["ask_user"] if mode is ToolMode.client else []
         assert [tool.name for tool in backend.requests[-1].tools] == expected_last
@@ -3574,11 +3627,11 @@ def test_managed_memory_tool_is_shared_with_cli_on_resumed_session(tmp_path, mon
     app = _build_app(backends={"stub": api_backend}, store=store, memory_obj=memory)
     with TestClient(app) as client:
         created = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Shared memory agent",
                 "backend_id": "stub",
-                "memory_tools": ["memory_add", "memory_search"],
+                "memory_tools": ["memory_add", "memory_read"],
             },
         )
         assert created.status_code == 201, created.text
@@ -3602,6 +3655,7 @@ def test_managed_memory_tool_is_shared_with_cli_on_resumed_session(tmp_path, mon
         yield Done()
 
     monkeypatch.setattr(StubInferenceBackend, "stream", cli_stream)
+    monkeypatch.setenv("AODEV_MEMORY_SAVE_ON_EVENTS", "false")
     result = CliRunner().invoke(
         cli.app,
         [
@@ -3630,15 +3684,15 @@ def test_agent_memory_save_override_is_unavailable_without_runtime_memory_tools(
     )
     assert "agent-memory-save-events" not in client.get("/v1/info").json()["capabilities"]
     payload = {"name": "Agent", "backend_id": "stub"}
-    created = client.post("/v1/agents", json=payload)
+    created = client.post("/v2/agents", json=payload)
     assert created.status_code == 201, created.text
     assert "memory_save_on_events" not in created.json()
     assert (
-        client.post("/v1/agents", json={**payload, "memory_save_on_events": True}).status_code
+        client.post("/v2/agents", json={**payload, "memory_save_on_events": True}).status_code
         == 400
     )
     response = client.patch(
-        f"/v1/agents/{created.json()['id']}",
+        f"/v2/agents/{created.json()['id']}",
         headers=MERGE_PATCH,
         json={"memory_save_on_events": None},
     )
@@ -3653,11 +3707,11 @@ def test_agent_system_information_is_hidden_in_conformance_mode():
         )
     )
     assert "agent-system-information" not in client.get("/v1/info").json()["capabilities"]
-    created = client.post("/v1/agents", json={"name": "Agent", "backend_id": "stub"})
+    created = client.post("/v2/agents", json={"name": "Agent", "backend_id": "stub"})
     assert created.status_code == 201, created.text
     assert "system_information_enabled" not in created.json()
     response = client.post(
-        "/v1/agents",
+        "/v2/agents",
         json={
             "name": "Other",
             "backend_id": "stub",
@@ -3673,41 +3727,48 @@ def test_agent_system_information_opt_in():
     assert "agent-system-information" in capabilities
 
     payload = {"name": "Agent", "backend_id": "stub"}
-    created = client.post("/v1/agents", json=payload)
+    created = client.post("/v2/agents", json=payload)
     assert created.status_code == 201, created.text
     assert created.json()["system_information_enabled"] is False
     agent_id = created.json()["id"]
 
     enabled = client.post(
-        "/v1/agents", json={**payload, "name": "Enabled", "system_information_enabled": True}
+        "/v2/agents", json={**payload, "name": "Enabled", "system_information_enabled": True}
     )
     assert enabled.status_code == 201, enabled.text
     assert enabled.json()["system_information_enabled"] is True
     path = f"/v1/agents/{enabled.json()['id']}"
 
-    preserved = client.patch(path, headers=MERGE_PATCH, json={"max_steps": 4})
+    preserved = client.patch(
+        path.replace("/v1/", "/v2/", 1), headers=MERGE_PATCH, json={"max_steps": 4}
+    )
     assert preserved.status_code == 200, preserved.text
     assert preserved.json()["system_information_enabled"] is True
     assert (
-        client.patch(path, headers=MERGE_PATCH, json={"system_information_enabled": False}).json()[
-            "system_information_enabled"
-        ]
+        client.patch(
+            path.replace("/v1/", "/v2/", 1),
+            headers=MERGE_PATCH,
+            json={"system_information_enabled": False},
+        ).json()["system_information_enabled"]
         is False
     )
     assert client.get(path).json()["system_information_enabled"] is False
 
     invalid = {"name": "Still fine", "system_information_enabled": None}
-    assert client.patch(path, headers=MERGE_PATCH, json=invalid).status_code == 400
+    assert (
+        client.patch(path.replace("/v1/", "/v2/", 1), headers=MERGE_PATCH, json=invalid).status_code
+        == 400
+    )
     for value in (None, "true", 1, []):
         assert (
             client.post(
-                "/v1/agents",
+                "/v2/agents",
                 json={**payload, "name": f"Bad {value}", "system_information_enabled": value},
             ).status_code
             == 400
         )
         response = client.patch(
-            path,
+            path.replace("/v1/", "/v2/", 1),
             headers=MERGE_PATCH,
             json={"system_information_enabled": value, "name": "Should not apply"},
         )
@@ -4609,7 +4670,7 @@ def test_linear_end_to_end_catalog_tools_guide_and_credentials(tmp_path, monkeyp
         skill_id = saved["skill_id"]
         assert saved["has_api_key"] is True and saved["status"] == "ready"
         agent = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={"name": "Planner", "backend_id": "stub", "integration_ids": ["linear"]},
         ).json()
         agent_path = f"/v1/agents/{agent['id']}"
@@ -4714,7 +4775,12 @@ def test_linear_end_to_end_catalog_tools_guide_and_credentials(tmp_path, monkeyp
         )
 
         assert client.patch("/v1/integrations/linear", json={"api_key": key}).status_code == 200
-        assert client.patch(agent_path, json={"integration_ids": []}).status_code == 200
+        assert (
+            client.patch(
+                agent_path.replace("/v1/", "/v2/", 1), json={"integration_ids": []}
+            ).status_code
+            == 200
+        )
         backend.requests.clear()
         _run_turn_to_completion(client, session_id, "Without the selection")
         assert all(

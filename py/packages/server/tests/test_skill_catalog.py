@@ -253,13 +253,19 @@ def test_agent_writes_accept_live_catalog_references(tmp_path: Path) -> None:
             "workspace_id": "local",
             "skill_refs": [selected["workspace"], selected["project"]],
         }
-        agent = checked(client.post("/v1/agents", json=agent_payload), 201, "agent")
+        agent = checked(client.post("/v2/agents", json=agent_payload), 201, "agent")
         assert agent["skill_refs"] == agent_payload["skill_refs"]
 
         existing_path = "/v1/agents/existing"
         retained = [str(legacy_ref), selected["project"]]
         patched = checked(
-            client.patch(existing_path, json={"skill_refs": retained}, headers=MERGE), 200, "agent"
+            client.patch(
+                existing_path.replace("/v1/", "/v2/", 1),
+                json={"skill_refs": retained},
+                headers=MERGE,
+            ),
+            200,
+            "agent",
         )
         assert patched["skill_refs"] == retained
         session = checked(
@@ -292,7 +298,9 @@ def test_agent_writes_accept_live_catalog_references(tmp_path: Path) -> None:
         assert (
             checked(
                 client.patch(
-                    existing_path, json={"name": "Retained", "skill_refs": retained}, headers=MERGE
+                    existing_path.replace("/v1/", "/v2/", 1),
+                    json={"name": "Retained", "skill_refs": retained},
+                    headers=MERGE,
                 ),
                 200,
                 "agent",
@@ -301,7 +309,7 @@ def test_agent_writes_accept_live_catalog_references(tmp_path: Path) -> None:
         )
         assert (
             checked(
-                client.post("/v1/agents", json={**agent_payload, "name": "Unavailable"}),
+                client.post("/v2/agents", json={**agent_payload, "name": "Unavailable"}),
                 404,
                 "problem",
             )["code"]

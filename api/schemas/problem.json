@@ -97,6 +97,7 @@
         "project_in_use",
         "memory_not_found",
         "memory_write_version_retired",
+        "memory_permissions_version_retired",
         "memory_read_only",
         "user_input_not_found",
         "user_input_not_pending",

@@ -70,7 +70,7 @@ async def build_graph(
     memory: Memory | None = None,
     documentation: DocumentationSource | None = None,
     memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
-    memory_save_on_events: bool = False,
+    memory_save_on_events: bool = True,
     repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
     repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
 ) -> Graph:

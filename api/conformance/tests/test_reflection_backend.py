@@ -21,7 +21,7 @@ from uuid import uuid4
 import httpx
 import jsonschema
 import pytest
-from conftest import auth_headers
+from conftest import auth_headers, settings_write_url
 from test_agents import assert_json, assert_problem, create_agent, create_session
 from test_system_configuration import CONFIG_SCHEMA, SCHEMA_REGISTRY
 
@@ -231,7 +231,9 @@ def test_reflection_catalog_binds_agent_model(reflection_client: httpx.Client) -
     rebound = create_agent(reflection_client, backend["id"])
     patched = assert_json(
         reflection_client.patch(
-            f"/agents/{rebound['id']}", json={"model": selected}, headers=MERGE_PATCH
+            settings_write_url(reflection_client, f"/agents/{rebound['id']}"),
+            json={"model": selected},
+            headers=MERGE_PATCH,
         ),
         200,
         "agent",
@@ -239,7 +241,7 @@ def test_reflection_catalog_binds_agent_model(reflection_client: httpx.Client) -
     assert patched["model"] == selected
 
     missing = reflection_client.post(
-        "/agents",
+        settings_write_url(reflection_client, "/agents"),
         json={
             "name": f"Missing {uuid4().hex}",
             "backend_id": backend["id"],

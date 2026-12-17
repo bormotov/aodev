@@ -10,21 +10,33 @@ from aodev_store import SqliteMemoryStore, memory_sqlite
 
 async def test_v2_memory_migration_adds_coverage_with_backup(tmp_path: Path, monkeypatch):
     path = tmp_path / "memory.db"
-    store = SqliteMemoryStore(path)
-    await store.initialize()
-    await store.add_if_absent(MemoryInput("existing"), timestamp="2026-12-05")
-
     with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        for statement in (
+            *memory_sqlite._INITIAL_SCHEMA,
+            *memory_sqlite._ADD_PROVENANCE,
+        ):
+            db.execute(statement)
         db.execute("PRAGMA user_version = 2")
-        db.execute("DROP TABLE memory_save_receipts")
+        db.execute(
+            """INSERT INTO memory_entries (
+                id, text, created_at, updated_at, scope_kind, binding_id,
+                source_agent_id, source_session_id, source_workspace_id, source_project_id,
+                source_user_id, metadata, deleted_at
+            ) VALUES ('existing', 'existing', '2026-12-05', '2026-12-05', 'system', NULL,
+                NULL, NULL, NULL, NULL, NULL, '{}', NULL)"""
+        )
         db.commit()
 
     upgraded = SqliteMemoryStore(path)
     await upgraded.initialize()
     assert upgraded._path == path
     assert await upgraded.list_save_coverage("session") == ()
+    assert [entry.text for entry in (await upgraded.list(10)).items] == ["existing"]
     with closing(sqlite3.connect(f"{path}.bak-2")) as backup:
         assert backup.execute("PRAGMA user_version").fetchone() == (2,)
+        columns = {row[1] for row in backup.execute("PRAGMA table_info(memory_entries)")}
+        assert "source_turn_id" not in columns
 
 
 async def test_coverage_commits_with_entry_and_is_idempotent(tmp_path: Path):

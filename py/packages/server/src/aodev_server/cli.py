@@ -555,6 +555,7 @@ async def _run_turn(
     *,
     show_events: bool,
     store=None,
+    turn_id: str | None = None,
 ) -> str | None:
     """Consume one turn, stream the reply to stdout, and return it (or None on failure)."""
 
@@ -564,7 +565,9 @@ async def _run_turn(
         agent = resolve_effective_agent(
             graph.agent, getattr(graph, "skill_context", SkillContext())
         )
-    async for event in graph.loop.run(agent, graph.session_id, user_input=user_input):
+    async for event in graph.loop.run(
+        agent, graph.session_id, user_input=user_input, turn_id=turn_id
+    ):
         if show_events:
             _echo_service(_format_event(event))
         if isinstance(event, ModelInterrupted):
@@ -605,6 +608,7 @@ async def _save_cli_memory(
     memory_store: SqliteMemoryStore,
     *,
     system_default: bool,
+    turn_id: str | None = None,
 ) -> None:
     """Offer the final successful persistent CLI boundary to memory saving."""
     session = await store.get(graph.session_id)
@@ -625,6 +629,7 @@ async def _save_cli_memory(
                 else None
             ),
             workspace_id=graph.skill_context.workspace_id,
+            turn_id=turn_id,
         ),
         backend=loaded.select(agent.backend_id),
         sessions=store,
@@ -697,7 +702,10 @@ def run(
         _echo_service(f"session {graph.session_id}")
 
     async def _main() -> str | None:
-        reply = await _run_turn(graph, prompt, show_events=show_events, store=_store)
+        turn_id = Uuid4IdGenerator().new_id()
+        reply = await _run_turn(
+            graph, prompt, show_events=show_events, store=_store, turn_id=turn_id
+        )
         if reply is not None and not ephemeral and isinstance(_store, SqliteSessionStore):
             await _save_cli_memory(
                 graph,
@@ -705,6 +713,7 @@ def run(
                 _store,
                 _memory,
                 system_default=resolved.values["memory"]["save_on_events"],
+                turn_id=turn_id,
             )
         return reply
 
@@ -785,6 +794,7 @@ def chat(
 
     async def _main() -> int:
         last_successful_graph = None
+        last_turn_id = None
         for line in sys.stdin:
             text = line.rstrip("\n")
             if not text.strip():
@@ -815,10 +825,14 @@ def chat(
                     edit_enabled=edit_enabled,
                     write_enabled=write_enabled,
                 )
-            reply = await _run_turn(turn_graph, text, show_events=show_events, store=store)
+            turn_id = Uuid4IdGenerator().new_id()
+            reply = await _run_turn(
+                turn_graph, text, show_events=show_events, store=store, turn_id=turn_id
+            )
             if reply is None:
                 return 1
             last_successful_graph = turn_graph
+            last_turn_id = turn_id
         if (
             last_successful_graph is not None
             and not ephemeral
@@ -830,6 +844,7 @@ def chat(
                 store,
                 memory,
                 system_default=resolved.values["memory"]["save_on_events"],
+                turn_id=last_turn_id,
             )
         return 0
 

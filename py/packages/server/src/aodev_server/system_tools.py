@@ -92,7 +92,9 @@ def _scope_binding(reader: SystemInspectionReader) -> dict[str, str | None]:
 
 
 def _sign(token: Mapping[str, Any]) -> str:
-    raw = json.dumps(token, sort_keys=True, separators=(",", ":")).encode()
+    raw = json.dumps(token, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+        "utf-8"
+    )
     signature = hmac.new(_CURSOR_KEY, raw, hashlib.sha256).digest()
     return base64.urlsafe_b64encode(raw + b"." + signature).decode().rstrip("=")
 

@@ -255,7 +255,9 @@ def validate_file_options(data: Any, *, patch: bool = False, verify_paths: bool 
             raise ConfigOptionError((section,), "expected a configuration section")
     modeled = known if patch else {key: value for key, value in known.items() if key != "backends"}
     try:
-        SystemConfigPatch.model_validate_json(json.dumps(modeled, allow_nan=False), strict=True)
+        SystemConfigPatch.model_validate_json(
+            json.dumps(modeled, allow_nan=False, ensure_ascii=False), strict=True
+        )
     except ValidationError as exc:
         error = exc.errors(include_input=False, include_context=False)[0]
         reason = {

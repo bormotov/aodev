@@ -14,7 +14,7 @@ from collections.abc import Iterator
 import httpx
 import jsonschema
 import pytest
-from conftest import auth_headers
+from conftest import auth_headers, settings_write_url
 from referencing import Registry, Resource
 from test_agents import MERGE_PATCH, SCHEMAS, assert_json, create_agent
 
@@ -104,7 +104,11 @@ def test_built_in_attachment_round_trip(built_in_api: tuple[httpx.Client, list[s
         assert agent["skill_ids"] == []
         assert assert_json(client.get(path), 200, "agent")["skill_refs"] == [ref]
         assert assert_json(
-            client.patch(path, json={"skill_refs": [ref]}, headers=MERGE_PATCH), 200, "agent"
+            client.patch(
+                settings_write_url(client, path), json={"skill_refs": [ref]}, headers=MERGE_PATCH
+            ),
+            200,
+            "agent",
         )["skill_refs"] == [ref]
     finally:
         assert_json(client.post(f"{path}/archive"), 200, "agent")

@@ -41,7 +41,7 @@ async def test_upgrade_from_27_and_restore_verified_backup(tmp_path, monkeypatch
         await store.append(source.id, [UserMessage("before", (TextPart("before"),))])
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 33
+    assert await store.schema_version() == 34
     assert (await store.get(source.id)).lineage is None
     child = await text_branch(store, source.id, "after")
     backup = path.with_suffix(".db.bak-27")
@@ -100,6 +100,53 @@ async def test_nested_history_paginates_and_deletion_rechecks_membership(tmp_pat
 
 
 async def test_concurrent_same_operation_admits_one_branch(tmp_path):
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    root = await store.create(AgentConfig("agent", "Агент 🌟"), title="Заметка 🌟")
+    await store.append(root.id, [UserMessage("m1", (TextPart("Привет 🌟"),))])
+    boundary = await store.branch_boundary(root.id)
+    assert boundary == await store.branch_boundary(root.id)
+    payload = {
+        "kind": "text",
+        "operation_id": "utf8-branch",
+        "expected_boundary": boundary,
+        "text": "Продолжение 🚀",
+    }
+    child = await store.admit_branch(
+        root.id,
+        local_human_author(),
+        payload,
+        workspace_id=None,
+        backend_ids=frozenset({"stub"}),
+    )
+    replay = await store.admit_branch(
+        root.id,
+        local_human_author(),
+        payload,
+        workspace_id=None,
+        backend_ids=frozenset({"stub"}),
+    )
+    assert replay.id == child.id
+    with pytest.raises(SessionBranchError, match="session_branch_operation_conflict"):
+        await store.admit_branch(
+            root.id,
+            local_human_author(),
+            {**payload, "text": "Другое содержание 😀"},
+            workspace_id=None,
+            backend_ids=frozenset({"stub"}),
+        )
+    await store.append(root.id, [UserMessage("m2", (TextPart("Ещё одна запись 🌈"),))])
+    assert await store.branch_boundary(root.id) != boundary
+    with pytest.raises(SessionBranchError, match="session_branch_stale"):
+        await store.admit_branch(
+            root.id,
+            local_human_author(),
+            {**payload, "operation_id": "stale-utf8", "expected_boundary": boundary},
+            workspace_id=None,
+            backend_ids=frozenset({"stub"}),
+        )
+
+
+async def test_concurrent_same_operation_admits_one_branch_ascii(tmp_path):
     store = SqliteSessionStore(tmp_path / "sessions.db")
     root = await store.create(AgentConfig("agent", "Agent"))
     boundary = await store.branch_boundary(root.id)

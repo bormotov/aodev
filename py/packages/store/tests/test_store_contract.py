@@ -1573,7 +1573,7 @@ async def test_agent_memory_tool_selection_survives_inline_session_creation(
     assert initial.agent is not None
     assert initial.agent.memory_tools == ()
     agent = await session_store.get_agent(AGENT.id)
-    tools = ("memory_search", "memory_add")
+    tools = ("memory_read", "memory_add")
     await session_store.update_agent(replace(agent, memory_tools=tools))
     await session_store.create(AGENT)
     resumed = await session_store.get(initial.id)

@@ -7,7 +7,7 @@ from aodev_core.domain import (
     Agent,
     AgentConfig,
     MemoryContext,
-    MemoryToolName,
+    MemoryPermission,
     Project,
     Session,
     Skill,
@@ -52,7 +52,7 @@ def test_shipped_memory_skill_names_registered_tools(tmp_path, suffix):
     assert guide.description and guide.body.strip()
 
     registry = session_memory_tools(
-        tuple(MemoryToolName),
+        tuple(MemoryPermission),
         MemoryService(SqliteMemoryStore(tmp_path / "memory.db")),
         Session("session"),
         MemoryContext(),

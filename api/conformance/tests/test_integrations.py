@@ -8,7 +8,7 @@ from uuid import uuid4
 import httpx
 import jsonschema
 import pytest
-from conftest import auth_headers
+from conftest import auth_headers, settings_write_url
 from test_agents import MERGE_PATCH, SCHEMAS, assert_json, assert_problem, create_agent
 
 OPERATIONS = ("listIntegrations", "getIntegration", "updateIntegration")
@@ -126,12 +126,14 @@ def test_agent_integration_selection(integration_client, connection):
     agent = create_agent(client, backend_id, integration_ids=[integration_id])
     assert agent["integration_ids"] == [integration_id]
     path = f"/agents/{agent['id']}"
-    response = client.patch(path, json={"max_steps": 42}, headers=MERGE_PATCH)
+    response = client.patch(
+        settings_write_url(client, path), json={"max_steps": 42}, headers=MERGE_PATCH
+    )
     current = assert_json(response, 200, "agent")
     assert current["integration_ids"] == [integration_id]
     for invalid in (["unknown"], [integration_id, integration_id], None):
         rejected = client.post(
-            "/agents",
+            settings_write_url(client, "/agents"),
             json={
                 "name": f"Agent {uuid4().hex}",
                 "backend_id": backend_id,
@@ -140,9 +142,13 @@ def test_agent_integration_selection(integration_client, connection):
         )
         assert_problem(rejected, 400, "validation_error")
         response = client.patch(
-            path, json={"integration_ids": invalid, "max_steps": 43}, headers=MERGE_PATCH
+            settings_write_url(client, path),
+            json={"integration_ids": invalid, "max_steps": 43},
+            headers=MERGE_PATCH,
         )
         assert_problem(response, 400, "validation_error")
         assert assert_json(client.get(path), 200, "agent") == current
-    response = client.patch(path, json={"integration_ids": []}, headers=MERGE_PATCH)
+    response = client.patch(
+        settings_write_url(client, path), json={"integration_ids": []}, headers=MERGE_PATCH
+    )
     assert assert_json(response, 200, "agent")["integration_ids"] == []

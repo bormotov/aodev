@@ -69,7 +69,7 @@ class ConfigurationPlan:
     @classmethod
     def parse(cls, payload: object) -> ConfigurationPlan:
         try:
-            encoded = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode()
+            encoded = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode("utf-8")
         except (TypeError, ValueError, RecursionError, UnicodeError):
             raise InvalidChangePlan((PlanDiagnostic("invalid_json", ("items",)),)) from None
         if len(encoded) > PLAN_BYTE_LIMIT:
@@ -89,7 +89,7 @@ class ConfigurationPlan:
                 # preserves enum checks without weakening booleans or numeric types.
                 dto = (
                     ConfigurationPlanSubmission.model_validate_json(
-                        json.dumps({"items": [raw]}), strict=True
+                        json.dumps({"items": [raw]}, ensure_ascii=False), strict=True
                     )
                     .items[0]
                     .root
@@ -182,7 +182,7 @@ def _resolve_dependencies(
         path = ("items", index)
         if item.key not in by_key or by_key[item.key] is not item:
             errors.append(PlanDiagnostic("duplicate_key", (*path, "key")))
-        scope = json.dumps(item.fields.get("workspace"), sort_keys=True)
+        scope = json.dumps(item.fields.get("workspace"), sort_keys=True, ensure_ascii=False)
         target = (item.kind, item.target_id or item.fields.get("name", ""), scope)
         if target in targets:
             errors.append(PlanDiagnostic("duplicate_target", path))
@@ -195,7 +195,7 @@ def _resolve_dependencies(
         dependencies: dict[str, None] = {}
         seen: set[tuple[str, str]] = set()
         for kind, ref in _references(item):
-            signature = kind, json.dumps(ref, sort_keys=True)
+            signature = kind, json.dumps(ref, sort_keys=True, ensure_ascii=False)
             if signature in seen:
                 errors.append(PlanDiagnostic("duplicate_reference", (*path, "fields", kind)))
             seen.add(signature)

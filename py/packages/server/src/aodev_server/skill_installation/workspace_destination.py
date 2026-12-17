@@ -326,7 +326,8 @@ class WorkspaceSkillDestination:
                             "destination": str(destination),
                             "backup": str(backup),
                             "original": str(existing.path) if existing is not None else None,
-                        }
+                        },
+                        ensure_ascii=False,
                     ),
                     encoding="utf-8",
                 )

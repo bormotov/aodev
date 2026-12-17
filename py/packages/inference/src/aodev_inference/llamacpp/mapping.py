@@ -592,7 +592,8 @@ def _normalized(call: ToolCall) -> tuple[str, tuple[tuple[str, str], ...]]:
         call.name,
         tuple(
             sorted(
-                (key, json.dumps(value, sort_keys=True)) for key, value in call.arguments.items()
+                (key, json.dumps(value, sort_keys=True, ensure_ascii=False))
+                for key, value in call.arguments.items()
             )
         ),
     )

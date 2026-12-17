@@ -404,7 +404,7 @@ async def test_automatic_memory_skill_preserves_effective_namesake(tmp_path, sou
         "Agent",
         skills=skills,
         integration_ids=("integration",) if source == "integration" else (),
-        memory_tools=("memory_search",),
+        memory_tools=("memory_read",),
     )
 
     async def contributions(ids):

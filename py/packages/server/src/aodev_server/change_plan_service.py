@@ -95,14 +95,14 @@ class SubmissionResult:
     def content(self) -> str:
         if self.diagnostics:
             return render_diagnostics(self.diagnostics)
-        return json.dumps({"plan_id": self.plan_id, "status": "pending_review"}, ensure_ascii=True)
+        return json.dumps({"plan_id": self.plan_id, "status": "pending_review"}, ensure_ascii=False)
 
 
 def render_diagnostics(diagnostics: tuple[PlanDiagnostic, ...]) -> str:
     """Render stable item/field diagnostics without echoing submitted data."""
     return json.dumps(
         [{"code": diagnostic.code, "path": list(diagnostic.path)} for diagnostic in diagnostics],
-        ensure_ascii=True,
+        ensure_ascii=False,
         separators=(",", ":"),
     )
 
@@ -230,10 +230,10 @@ class ChangePlanService:
             turn_id=request.turn_id,
             proposer_id=request.agent.id,
             reviewer_id=request.reviewer_id,
-            payload_json=json.dumps(plan.to_dict(), ensure_ascii=True, sort_keys=True),
+            payload_json=json.dumps(plan.to_dict(), ensure_ascii=False, sort_keys=True),
             created_at=self._clock.now().isoformat(),
-            review_json=json.dumps(review.items, ensure_ascii=True, sort_keys=True),
-            revisions_json=json.dumps(review.revisions, ensure_ascii=True, sort_keys=True),
+            review_json=json.dumps(review.items, ensure_ascii=False, sort_keys=True),
+            revisions_json=json.dumps(review.revisions, ensure_ascii=False, sort_keys=True),
         )
         if not await self._store.create_change_plan(pending):
             raise StorageError("change plan identifier already exists")
@@ -376,6 +376,10 @@ class ChangePlanService:
 
         if not isinstance(self._store, ConfigurationPlanSnapshotStore):
             return None
+        try:
+            plan = ConfigurationPlan.parse(json.loads(stored.payload_json))
+        except InvalidChangePlan:
+            return None
         approval = await self._store.record_change_plan_approval(
             ChangePlanApproval(stored.id, stored.reviewer_id, self._clock.now().isoformat()),
             allow_applied=False,
@@ -383,7 +387,7 @@ class ChangePlanService:
         )
         if approval is None:
             return None
-        await apply_configuration(self._store, stored, request, context, self._settings)
+        await apply_configuration(self._store, stored, plan, request, context, self._settings)
         if not await self._store.finalize_change_plan(stored.id, stored.reviewer_id):
             raise StorageError("cannot finalize configuration plan with incomplete outcomes")
         return await self._store.get_change_plan(stored.id, stored.reviewer_id, configuration=True)

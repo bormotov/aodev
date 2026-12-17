@@ -6,7 +6,7 @@ export async function seedAgent(
   request: APIRequestContext,
   name = `E2E agent ${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
 ): Promise<{ id: string; name: string }> {
-  const res = await request.post("/v1/agents", {
+  const res = await request.post("/v2/agents", {
     headers: AUTH,
     data: {
       name,

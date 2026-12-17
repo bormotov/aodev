@@ -94,6 +94,19 @@ def test_archive_change_updates_versions_and_writes_receipt(tmp_path: Path) -> N
     assert (tmp_path / "VERSION").read_text(encoding="utf-8").strip() == "1.2.4"
 
 
+def test_archive_change_writes_utf8_receipt(tmp_path: Path) -> None:
+    _make_repository(tmp_path)
+    rationale = "Исправление отклонения 🌟"
+    receipt, created = archive_change(
+        tmp_path, "sample-change", "patch", rationale, today="2026-12-10"
+    )
+    assert created and receipt["rationale"] == rationale
+    archived = tmp_path / "openspec" / "changes" / "archive" / "2026-12-10-sample-change"
+    raw = (archived / "release.json").read_bytes()
+    assert rationale.encode("utf-8") in raw
+    assert b"\\u0418" not in raw
+
+
 def test_archive_change_rolls_back_versions_when_commit_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

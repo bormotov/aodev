@@ -22,6 +22,7 @@ class AccessScope(Enum):
 class AgentSettingValues(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
+        regex_engine="python-re",
     )
     skills: dict[constr(pattern=r"^/.+"), bool] | None = Field(
         None,
@@ -32,12 +33,16 @@ class AgentSettingValues(BaseModel):
     integrations: dict[constr(pattern=r"^[A-Za-z0-9_-]{1,128}$"), bool] | None = Field(
         None, description="Selections by integration ID."
     )
-    tools: dict[constr(pattern=r"^\S+$"), bool] | None = Field(
+    tools: dict[constr(pattern=r"^(?!memory_(?:search|list)$)\S+$"), bool] | None = Field(
         None,
         description=(
-            "Selections by tool name. A grant"
-            " remains subject to runtime avai"
-            "lability and feature gates."
+            "Selections by tool or permission"
+            " key, subject to runtime availab"
+            "ility and feature gates. Memory "
+            "permissions are memory_read (lis"
+            "t, search and read), memory_add,"
+            " memory_update and memory_delete"
+            "."
         ),
     )
     system_information: bool | None = Field(

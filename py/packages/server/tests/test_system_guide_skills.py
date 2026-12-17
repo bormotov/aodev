@@ -6,7 +6,7 @@ import pytest
 from aodev_core.domain import (
     AgentConfig,
     MemoryContext,
-    MemoryToolName,
+    MemoryPermission,
     Session,
     ToolMode,
 )
@@ -78,7 +78,7 @@ def _web_paths():
                 ("agentModel", "backendDefaultModel"),
                 ("agentSkills",),
                 ("agentSystemInformation",),
-                ("agentMemoryTools", "memorySearchTool"),
+                ("agentMemoryTools", "memoryReadTool"),
                 ("agentIntegrations",),
             ),
         ),
@@ -135,7 +135,7 @@ def references(configuration, tmp_path):
         turn=(Session("guide-check"), agent, TurnToolSelection()),
     )
     memory = session_memory_tools(
-        tuple(MemoryToolName),
+        tuple(MemoryPermission),
         MemoryService(SqliteMemoryStore(tmp_path / "memory.db")),
         Session("guide-check"),
         MemoryContext(),
@@ -175,6 +175,35 @@ def test_shipped_system_guides_cite_existing_references(guides, references):
         assert "tool" in found, f"{guide.name} should point to a tool"
         categories.update(found)
     assert categories == references.keys()
+
+
+def test_configuring_memory_guide_covers_permissions_digest_and_saves(guides):
+    guide = next(item for item in guides if item.name == "configuring-memory")
+    assert "automatic recall" in guide.description
+    assert "event saving" in guide.description
+    for expected in (
+        "`memory_read`",
+        "`memory_list`",
+        "`memory_search`",
+        "`memory_add`",
+        "`memory_update`",
+        "`memory_delete`",
+        "`memory.digest_budget_bytes`",
+        "`agent.memory_save_on_events`",
+        "`memory.save_on_events`",
+        "`system_get_config`",
+        "`system_get`",
+        "selecting read never grants writes",
+        "independent",
+        "read-only agent skips saves",
+        "unconfigured startup default is enabled",
+        "null inherits",
+        "explicit false overrides",
+        "durable memory",
+        "tool-capable backend",
+        "on-demand tools",
+    ):
+        assert expected in f"{guide.description}\n{guide.body}"
 
 
 @pytest.mark.parametrize(

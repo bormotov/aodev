@@ -33,7 +33,7 @@ def _stream(model: str, *, tool_result: bool, fail: bool) -> Iterator[str]:
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
             **extra,
         }
-        return f"data: {json.dumps(chunk)}\n\n"
+        return f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
 
     yield ": OPENROUTER PROCESSING\n\n"
     yield choice({"role": "assistant", "reasoning": REASONING})
@@ -105,7 +105,9 @@ def openrouter_fixture(direct_key: str) -> Iterator[str]:
             self.wfile.write(body)
 
         def _json(self, payload: dict, status: int = 200) -> None:
-            self._response(json.dumps(payload).encode(), "application/json", status)
+            self._response(
+                json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json", status
+            )
 
         def _authorized(self, path: str) -> bool:
             requests.append([self.command, path])

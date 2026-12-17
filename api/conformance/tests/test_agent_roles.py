@@ -6,8 +6,15 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from conftest import auth_headers
-from test_agents import MERGE_PATCH, assert_json, assert_problem, create_agent
+from conftest import auth_headers, settings_write_url
+from test_agents import (
+    MEMORY_PERMISSIONS,
+    MERGE_PATCH,
+    assert_json,
+    assert_problem,
+    create_agent,
+    list_agent_ids,
+)
 from test_skills import create_skill
 
 
@@ -29,14 +36,16 @@ def backend_id(roles_api: httpx.Client) -> str:
 
 
 def create_role(client: httpx.Client, **config: object) -> dict:
-    response = client.post("/roles", json={"name": f"Role {uuid4().hex}", **config})
+    response = client.post(
+        settings_write_url(client, "/roles"), json={"name": f"Role {uuid4().hex}", **config}
+    )
     role = assert_json(response, 201, "role")
-    assert response.headers["location"].endswith(f"/roles/{role['id']}")
+    assert response.headers["location"].endswith(f"/v1/roles/{role['id']}")
     return role
 
 
 def patch(client: httpx.Client, path: str, **config: object) -> httpx.Response:
-    return client.patch(path, json=config, headers=MERGE_PATCH)
+    return client.patch(settings_write_url(client, path), json=config, headers=MERGE_PATCH)
 
 
 def page_all(client: httpx.Client, path: str, schema: str, **filters: str) -> list[dict]:
@@ -54,6 +63,49 @@ def page_all(client: httpx.Client, path: str, schema: str, **filters: str) -> li
         assert cursor not in cursors and page["items"]
         cursors.add(cursor)
         params["cursor"] = cursor
+
+
+def test_memory_save_default_and_role_agent_overrides(
+    roles_api: httpx.Client, backend_id: str
+) -> None:
+    client = roles_api
+    info = assert_json(client.get("/info"), 200, "info")
+    if "agent-memory-save-events" not in info["capabilities"]:
+        pytest.skip("implementation does not advertise agent-memory-save-events")
+    defaults = assert_json(client.get("/agent-defaults"), 200, "agent_defaults")["values"]
+    if "memory_save_on_events" not in defaults:
+        pytest.skip("implementation does not expose event saving in role settings")
+    assert defaults["memory_save_on_events"] is True
+
+    role = create_role(client, overrides={"memory_save_on_events": False})
+    role_path = f"/roles/{role['id']}"
+    agent = create_agent(client, backend_id, settings={"role_id": role["id"]})
+    path = f"/agents/{agent['id']}"
+    assert agent["settings"]["effective"]["memory_save_on_events"] is False
+    assert agent["memory_save_on_events"] is False
+
+    enabled = assert_json(
+        patch(client, path, settings={"overrides": {"memory_save_on_events": True}}),
+        200,
+        "agent",
+    )
+    assert enabled["settings"]["effective"]["memory_save_on_events"] is True
+    assert enabled["memory_save_on_events"] is True
+
+    inherited = assert_json(
+        patch(client, path, settings={"overrides": {"memory_save_on_events": None}}),
+        200,
+        "agent",
+    )
+    assert inherited["settings"]["effective"]["memory_save_on_events"] is False
+    assert inherited["memory_save_on_events"] is False
+
+    reset_role = assert_json(
+        patch(client, role_path, overrides={"memory_save_on_events": None}), 200, "role"
+    )
+    assert "memory_save_on_events" not in reset_role["overrides"]
+    effective = assert_json(client.get(path), 200, "agent")["settings"]["effective"]
+    assert effective["memory_save_on_events"] is True
 
 
 def test_proposal_permission_inherits_independently(
@@ -200,7 +252,11 @@ def test_create_role_get_role_list_roles_update_role_duplicate_role_archive_role
     path = f"/roles/{original['id']}"
     assert original["name"] == name
     assert assert_json(client.get(path), 200, "role") == original
-    assert_problem(client.post("/roles", json={"name": name}), 409, "role_name_conflict")
+    assert_problem(
+        client.post(settings_write_url(client, "/roles"), json={"name": name}),
+        409,
+        "role_name_conflict",
+    )
     different_case = create_role(client, name=name.upper())
     assert_problem(patch(client, path, name=name.upper()), 409, "role_name_conflict")
 
@@ -259,7 +315,11 @@ def test_list_role_agents_includes_archived_blockers(
     ),
 )
 def test_reject_malformed_role_writes(roles_api: httpx.Client, payload: dict) -> None:
-    assert_problem(roles_api.post("/roles", json=payload), 400, "validation_error")
+    assert_problem(
+        roles_api.post(settings_write_url(roles_api, "/roles"), json=payload),
+        400,
+        "validation_error",
+    )
 
 
 def test_role_errors_leave_state_unchanged(roles_api: httpx.Client, backend_id: str) -> None:
@@ -274,7 +334,7 @@ def test_role_errors_leave_state_unchanged(roles_api: httpx.Client, backend_id: 
     assert assert_json(client.get(path), 200, "role") == role
     assert_problem(
         client.post(
-            "/agents",
+            settings_write_url(client, "/agents"),
             json={
                 "name": f"Unknown role {uuid4().hex}",
                 "backend_id": backend_id,
@@ -287,7 +347,7 @@ def test_role_errors_leave_state_unchanged(roles_api: httpx.Client, backend_id: 
     assert_json(client.post(f"{path}/archive"), 200, "role")
     assert_problem(
         client.post(
-            "/agents",
+            settings_write_url(client, "/agents"),
             json={
                 "name": f"Archived role {uuid4().hex}",
                 "backend_id": backend_id,
@@ -316,7 +376,10 @@ def test_get_agent_defaults_empty_settings_and_legacy_omissions(
     assert layers["defaults"] == defaults and layers["effective"] == defaults["values"]
 
     legacy = create_agent(client, backend_id)
-    assert not legacy.get("memory_tools")
+    if "memory-permissions-v2" in client.get("/info").raise_for_status().json()["capabilities"]:
+        assert set(legacy["memory_tools"]) == MEMORY_PERMISSIONS
+    else:
+        assert not legacy.get("memory_tools")
     assert not legacy.get("integration_ids")
     assert not legacy.get("skill_refs")
     assert not legacy.get("system_information_enabled")
@@ -413,4 +476,132 @@ def test_role_routes_enforce_deployment_authentication(roles_api: httpx.Client) 
     with httpx.Client(base_url=roles_api.base_url, timeout=10) as unauthenticated:
         for path in ("/roles", "/roles/unknown", "/roles/unknown/agents", "/agent-defaults"):
             assert_problem(unauthenticated.get(path), 401, "unauthorized")
-        assert_problem(unauthenticated.post("/roles", json={"name": "Role"}), 401, "unauthorized")
+        assert_problem(
+            unauthenticated.post(settings_write_url(roles_api, "/roles"), json={"name": "Role"}),
+            401,
+            "unauthorized",
+        )
+
+
+@pytest.fixture
+def permissions_api(roles_api: httpx.Client) -> httpx.Client:
+    info = assert_json(roles_api.get("/info"), 200, "info")
+    if "memory-permissions-v2" not in info["capabilities"]:
+        pytest.skip("implementation does not advertise memory-permissions-v2")
+    return roles_api
+
+
+@pytest.mark.parametrize("resource", ["agents", "roles"])
+def test_retired_memory_permission_writes(
+    permissions_api: httpx.Client, backend_id: str, resource: str
+) -> None:
+    client = permissions_api
+    collection = f"/{resource}"
+    schema = "agent" if resource == "agents" else "role"
+    payload = {"name": f"Retired write {uuid4().hex}"}
+    if resource == "agents":
+        entry = create_agent(client, backend_id, memory_tools=["memory_read"])
+        payload["backend_id"] = backend_id
+        before = list_agent_ids(client)
+    else:
+        entry = create_role(client)
+        before = {role["id"] for role in page_all(client, collection, "role_page")}
+    path = f"{collection}/{entry['id']}"
+    changes = {"name": payload["name"]}
+    for method, target, body in (("POST", collection, payload), ("PATCH", path, changes)):
+        headers = MERGE_PATCH if method == "PATCH" else {}
+        response = client.request(method, target, json=body, headers=headers)
+        assert_problem(response, 410, "memory_permissions_version_retired")
+        assert f"/v2{target}" in response.json()["detail"]
+        if auth_headers():
+            with httpx.Client(base_url=client.base_url, timeout=10) as anonymous:
+                response = anonymous.request(method, target, json=body, headers=headers)
+                assert_problem(response, 401, "unauthorized")
+                assert response.headers["www-authenticate"].lower().startswith("bearer")
+
+    assert assert_json(client.get(path), 200, schema) == entry
+    after = (
+        list_agent_ids(client)
+        if resource == "agents"
+        else {role["id"] for role in page_all(client, collection, "role_page")}
+    )
+    assert after == before
+
+
+@pytest.mark.parametrize("key", ["memory_search", "memory_list"])
+def test_invalid_memory_permission_leaves_are_atomic(
+    permissions_api: httpx.Client, backend_id: str, key: str
+) -> None:
+    client = permissions_api
+    role = create_role(client, overrides={"tools": {"memory_read": True}})
+    agent = create_agent(client, backend_id, settings={"role_id": role["id"]})
+    agent_ids = list_agent_ids(client)
+    role_ids = {item["id"] for item in page_all(client, "/roles", "role_page")}
+    for resource, schema, entry, core_fields in (
+        ("roles", "role", role, {}),
+        ("agents", "agent", agent, {"backend_id": backend_id}),
+    ):
+        collection = f"/{resource}"
+        path = f"{collection}/{entry['id']}"
+        overrides = {"overrides": {"tools": {key: True, "memory_read": False}}}
+        invalid_cases = (
+            [overrides]
+            if resource == "roles"
+            else [{"settings": overrides}, {"memory_tools": [key]}]
+        )
+        for fields in invalid_cases:
+            name = f"Invalid permission {uuid4().hex}"
+            assert_problem(
+                client.post(
+                    settings_write_url(client, collection),
+                    json={"name": name, **core_fields, **fields},
+                ),
+                400,
+                "validation_error",
+            )
+            assert_problem(patch(client, path, name=name, **fields), 400, "validation_error")
+        assert assert_json(client.get(path), 200, schema) == entry
+    assert list_agent_ids(client) == agent_ids
+    assert {item["id"] for item in page_all(client, "/roles", "role_page")} == role_ids
+
+
+def test_memory_read_inherits_and_explicit_empty_stays_cleared(
+    permissions_api: httpx.Client, backend_id: str
+) -> None:
+    client = permissions_api
+    defaults = assert_json(client.get("/agent-defaults"), 200, "agent_defaults")
+    default_permissions = {
+        key
+        for key, enabled in defaults["values"]["tools"].items()
+        if key.startswith("memory_") and enabled
+    }
+    assert default_permissions == MEMORY_PERMISSIONS
+    assert {"memory_search", "memory_list"}.isdisjoint(defaults["values"]["tools"])
+    read_only = {key: key == "memory_read" for key in MEMORY_PERMISSIONS}
+    role = create_role(client, overrides={"tools": read_only})
+    role_path = f"/roles/{role['id']}"
+    agent = create_agent(client, backend_id, settings={"role_id": role["id"]})
+    agent_path = f"/agents/{agent['id']}"
+    assert agent["memory_tools"] == ["memory_read"]
+    assert "memory_read" not in agent["settings"]["overrides"].get("tools", {})
+    assert agent["settings"]["effective"]["tools"]["memory_read"] is True
+
+    cleared = assert_json(patch(client, agent_path, memory_tools=[]), 200, "agent")
+    assert cleared["memory_tools"] == []
+    assert cleared["settings"]["overrides"]["tools"]["memory_read"] is False
+    assert create_agent(client, backend_id, memory_tools=[])["memory_tools"] == []
+
+    assert_json(
+        patch(client, role_path, overrides={"tools": {"memory_read": False, "memory_add": True}}),
+        200,
+        "role",
+    )
+    assert assert_json(client.get(agent_path), 200, "agent")["memory_tools"] == []
+    reset = assert_json(
+        patch(client, agent_path, settings={"overrides": {"tools": {"memory_add": None}}}),
+        200,
+        "agent",
+    )
+    assert reset["memory_tools"] == ["memory_add"]
+    assert reset["settings"]["effective"]["tools"]["memory_read"] is False
+    assert assert_json(client.get(agent_path), 200, "agent") == reset

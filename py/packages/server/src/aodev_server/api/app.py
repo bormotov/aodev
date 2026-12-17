@@ -43,9 +43,11 @@ from aodev_core.domain import (
     MemoryContext,
     MemoryMode,
     MemoryOrigin,
+    MemoryPermission,
     MemoryQuery,
     MemoryRecord,
     MemoryScopeKind,
+    MemoryWriteMethod,
     Message,
     Project,
     Session,
@@ -464,7 +466,11 @@ def _turn_response(request: Request, turn: Turn) -> JSONResponse:
 def _sse_frame(event_type: str, event_id: int | str, data: Any) -> str:
     if hasattr(data, "model_dump"):
         data = data.model_dump(mode="json", exclude_none=True)
-    payload = data if isinstance(data, str) else json.dumps(data, separators=(",", ":"))
+    payload = (
+        data
+        if isinstance(data, str)
+        else json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    )
     return f"event: {event_type}\nid: {event_id}\ndata: {payload}\n\n"
 
 
@@ -881,7 +887,7 @@ def create_app(
     documentation_obj: DocumentationSource | None = None,
     memory_tools_enabled: bool = True,
     memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
-    memory_save_on_events: bool = False,
+    memory_save_on_events: bool = True,
     repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
     repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
     system_information_enabled: bool = True,
@@ -1041,7 +1047,7 @@ def create_app(
             "tool-call-labels",
         ]
         if agents_supported:
-            capabilities.extend(("agents", "agent-scope"))
+            capabilities.extend(("agents", "agent-scope", "memory-permissions-v2"))
             capabilities.append("agent-memory-tools")
         if role_api is not None and role_api.ready:
             capabilities.append("agent-roles")
@@ -1386,7 +1392,9 @@ def create_app(
             result = await memory_service.add(
                 body.text,
                 context=MemoryWriteContext(
-                    workspace_id=active_workspace_id, user_id=_viewer_author().id
+                    workspace_id=active_workspace_id,
+                    user_id=_viewer_author().id,
+                    method=MemoryWriteMethod.api,
                 ),
                 metadata=body.metadata if body.metadata is not None else {},
             )
@@ -1420,7 +1428,10 @@ def create_app(
             result = await memory_service.add(
                 body.text,
                 context=MemoryWriteContext(
-                    session=session, workspace_id=workspace_id, user_id=_viewer_author().id
+                    session=session,
+                    workspace_id=workspace_id,
+                    user_id=_viewer_author().id,
+                    method=MemoryWriteMethod.api,
                 ),
                 metadata=body.metadata if body.metadata is not None else {},
             )
@@ -2601,6 +2612,17 @@ def create_app(
 
         return resolve
 
+    async def retire_memory_permission_write(request: Request) -> Response:
+        replacement = request.url.path.replace("/v1/", "/v2/", 1)
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/memory-permissions-version-retired",
+            title="Memory permissions version retired",
+            status=410,
+            code="memory_permissions_version_retired",
+            detail=f"Use {request.method} {replacement}.",
+        )
+
     async def create_agent(request: Request) -> Response:
         try:
             body = await request.json()
@@ -2695,7 +2717,11 @@ def create_app(
             skill_ids=tuple(item.root for item in (payload.skill_ids or ())),
             workspace_id=payload.workspace_id,
             integration_ids=tuple(item.root for item in (payload.integration_ids or ())),
-            memory_tools=tuple(item.value for item in (payload.memory_tools or ())),
+            memory_tools=(
+                tuple(permission.value for permission in MemoryPermission)
+                if payload.memory_tools is None
+                else tuple(item.value for item in payload.memory_tools)
+            ),
             memory_save_on_events=payload.memory_save_on_events,
             system_information_enabled=payload.system_information_enabled is True,
             delegation=DelegationSettings(**delegation),
@@ -5012,7 +5038,10 @@ def create_app(
 
     async def web_config(request: Request) -> Response:
         """Return the selected public UI palette as a same-origin bootstrap."""
-        script = f"document.documentElement.dataset.palette = {json.dumps(settings.web_palette)};\n"
+        script = (
+            "document.documentElement.dataset.palette = "
+            f"{json.dumps(settings.web_palette, ensure_ascii=False)};\n"
+        )
         return Response(
             script,
             media_type="application/javascript",
@@ -5156,10 +5185,12 @@ def create_app(
     if agents_supported:
         routes.extend(
             [
-                Route("/v1/agents", create_agent, methods=["POST"]),
+                Route("/v2/agents", create_agent, methods=["POST"]),
+                Route("/v1/agents", retire_memory_permission_write, methods=["POST"]),
                 Route("/v1/agents", list_agents_route, methods=["GET"]),
                 Route("/v1/agents/{agent_id}", get_agent, methods=["GET"]),
-                Route("/v1/agents/{agent_id}", update_agent, methods=["PATCH"]),
+                Route("/v2/agents/{agent_id}", update_agent, methods=["PATCH"]),
+                Route("/v1/agents/{agent_id}", retire_memory_permission_write, methods=["PATCH"]),
                 Route("/v1/agents/{agent_id}/archive", archive_agent, methods=["POST"]),
             ]
         )
@@ -5227,7 +5258,7 @@ def create_app(
             )
 
     if role_api is not None:
-        routes.extend(role_api.routes())
+        routes.extend(role_api.routes(retire_memory_permission_write))
 
     if skills_supported:
         routes.extend(

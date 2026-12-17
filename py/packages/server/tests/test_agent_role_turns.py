@@ -94,14 +94,14 @@ def test_http_turn_keeps_role_snapshot_and_disabled_features_stay_unavailable(
     )
     with TestClient(app) as client:
         role_response = client.post(
-            "/v1/roles",
+            "/v2/roles",
             json={
                 "name": "Project",
                 "overrides": {
                     "access_scope": "project",
                     "system_information": True,
                     "tools": dict.fromkeys(
-                        ("pwd", "exec", "shell", "write", "edit", "memory_search", "delegate_task"),
+                        ("pwd", "exec", "shell", "write", "edit", "memory_read", "delegate_task"),
                         True,
                     ),
                 },
@@ -110,7 +110,7 @@ def test_http_turn_keeps_role_snapshot_and_disabled_features_stay_unavailable(
         assert role_response.status_code == 201, role_response.text
         role = role_response.json()
         agent = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Operator",
                 "backend_id": "stub",
@@ -127,7 +127,7 @@ def test_http_turn_keeps_role_snapshot_and_disabled_features_stay_unavailable(
         try:
             assert backend.started.wait(5)
             patch = client.patch(
-                role_response.headers["location"],
+                role_response.headers["location"].replace("/v1/", "/v2/", 1),
                 json={"overrides": {"tools": {"pwd": False}}},
                 headers=PATCH,
             )
@@ -170,10 +170,10 @@ def test_proposal_and_read_permissions_apply_independently_on_next_turn(tmp_path
         ids=Uuid4IdGenerator(),
     )
     with TestClient(app) as client:
-        role = client.post("/v1/roles", json={"name": "Operator"})
+        role = client.post("/v2/roles", json={"name": "Operator"})
         assert role.status_code == 201, role.text
         agent = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Operator",
                 "backend_id": "stub",
@@ -186,7 +186,7 @@ def test_proposal_and_read_permissions_apply_independently_on_next_turn(tmp_path
         session = response.headers["location"]
         for read, propose in [(False, False), (False, True), (True, False), (True, True)]:
             updated = client.patch(
-                role.headers["location"],
+                role.headers["location"].replace("/v1/", "/v2/", 1),
                 json={"overrides": {"system_information": read, "change_plans": propose}},
                 headers=PATCH,
             )
@@ -198,7 +198,7 @@ def test_proposal_and_read_permissions_apply_independently_on_next_turn(tmp_path
             assert ("submit_change_plan" in actual) is propose
 
         updated = client.patch(
-            agent.headers["location"],
+            agent.headers["location"].replace("/v1/", "/v2/", 1),
             json={
                 "settings": {
                     "overrides": {"tools": {"system_describe": False, "submit_change_plan": False}}
@@ -241,7 +241,7 @@ def test_system_self_reports_the_turn_backend_limits_and_filtered_tools(tmp_path
     )
     with TestClient(app) as client:
         agent = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Operator",
                 "backend_id": "stub",
@@ -432,9 +432,9 @@ def test_delegation_captures_the_workers_current_role(tmp_path: Path) -> None:
         ids=Uuid4IdGenerator(),
     )
     with TestClient(app) as client:
-        worker_role = client.post("/v1/roles", json={"name": "Worker"}).json()
+        worker_role = client.post("/v2/roles", json={"name": "Worker"}).json()
         worker = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Worker",
                 "backend_id": "conformance",
@@ -443,14 +443,14 @@ def test_delegation_captures_the_workers_current_role(tmp_path: Path) -> None:
             },
         ).json()
         launcher_role = client.post(
-            "/v1/roles",
+            "/v2/roles",
             json={
                 "name": "Launcher",
                 "overrides": {"delegation_executors": {worker["id"]: "Inspect the project"}},
             },
         ).json()
         launcher = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Launcher",
                 "backend_id": "conformance",
@@ -459,7 +459,7 @@ def test_delegation_captures_the_workers_current_role(tmp_path: Path) -> None:
         ).json()
         session = client.post("/v1/sessions", json={"agent_id": launcher["id"]}).headers["location"]
         edit = client.patch(
-            f"/v1/roles/{worker_role['id']}",
+            f"/v2/roles/{worker_role['id']}",
             json={"overrides": {"tools": {"pwd": False}}},
             headers=PATCH,
         )
@@ -523,10 +523,10 @@ def test_waiting_turn_retains_its_role_values_after_restart(tmp_path: Path) -> N
 
     before = RecordingBackend()
     with TestClient(app(before)) as client:
-        role = client.post("/v1/roles", json={"name": "Role"})
+        role = client.post("/v2/roles", json={"name": "Role"})
         assert role.status_code == 201, role.text
         agent = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Agent",
                 "backend_id": "conformance",
@@ -542,7 +542,9 @@ def test_waiting_turn_retains_its_role_values_after_restart(tmp_path: Path) -> N
         pending = wait_until(client, f"{session}/user-input", lambda data: bool(data["items"]))
         request_id = pending["items"][0]["id"]
         changed = client.patch(
-            role.headers["location"], json={"overrides": {"tools": {"echo": False}}}, headers=PATCH
+            role.headers["location"].replace("/v1/", "/v2/", 1),
+            json={"overrides": {"tools": {"echo": False}}},
+            headers=PATCH,
         )
         assert changed.status_code == 200, changed.text
         assert "echo" in before.advertised[0]
@@ -581,7 +583,7 @@ def test_configured_skills_do_not_enable_tools_on_toolless_backend():
         )
         assert skill.status_code == 201, skill.text
         agent = client.post(
-            "/v1/agents",
+            "/v2/agents",
             json={
                 "name": "Agent",
                 "backend_id": "stub",

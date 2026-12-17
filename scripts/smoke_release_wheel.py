@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 
 def _request(url: str, token: str, *, method: str = "GET", body: dict | None = None):
-    data = None if body is None else json.dumps(body).encode()
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
     request = Request(
         url,
         data=data,

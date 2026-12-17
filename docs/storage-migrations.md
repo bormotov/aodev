@@ -21,13 +21,24 @@ board and OpenSpec event changes. It leaves other stores and filesystem effects 
 
 ## Memory database
 
-Memory database schema version 2 adds nullable workspace, project and user provenance.
-  Memory database schema version 3 adds durable save coverage receipts. A lifecycle pass records
-  coverage only after a successful memory mutation, for the activity it actually offered; a
-  pass with no write or one that times out records nothing. Explicit compaction commits its
-  summary entry and receipts together and reuses matching receipts on retry. To roll back,
-  stop the service and restore the verified `<memory-db>.bak-2` (or `.bak-1` when upgrading from
-  version 1) with matching older code. Restoring the backup discards writes made after the upgrade.
+Memory database schema versions 2 and 3 add nullable workspace, project and user
+provenance and durable save coverage receipts. A lifecycle pass records coverage only
+after a successful memory mutation, for the activity it actually offered; a pass with no
+write or one that times out records nothing. Explicit compaction commits its summary
+entry and receipts together and reuses matching receipts on retry.
+
+Memory database schema version 4 adds nullable `source_turn_id`, `source_backend_id`,
+`source_model` and `source_method` creation provenance columns. Existing rows keep their
+original scope, text, metadata, IDs, timestamps and recorded provenance; the new columns
+are not backfilled and read as null on the wire. New stored entries record their entry
+point method (`tool`, `automatic`, `compaction` or `api`) and, when available at creation,
+the originating turn, generating backend and reported or requested model. Upgrading from
+version 3 writes and verifies `<memory-db>.bak-3` before applying the additive columns.
+
+To roll back, stop the service and restore the verified `<memory-db>.bak-3` with matching
+older code. Restoring discards writes made after the upgrade. Upgrades from version 2 or 1
+use the original-version backup (`.bak-2` or `.bak-1`); if an upgrade crossed several
+versions, restore the backup for the schema version you are returning to.
 
 ## Session database versions 4–11
 
@@ -118,3 +129,23 @@ versions, use the original-version backup. The database backup does not restore
 managed configuration files or workspace directories. Review those separately
 before reverting them. Disable new submissions and finish or decline pending
 plans before downgrading where possible.
+
+
+## Session database version 34
+
+The migration combines the former effective `memory_read` and `memory_search`
+values with logical OR. Both were enabled in the previous release defaults.
+It resolves roles against those defaults and agents against their former
+roles before replacing the keys. A layer that pinned either key pins the
+combined value. A layer with neither pin continues to inherit. This includes
+archived roles and agents.
+
+Ordered selections replace the first occurrence of either key with
+`memory_read` and remove later occurrences. An empty selection still denies
+all four permissions. Pre-role selections use the existing difference
+migration against the consolidated defaults.
+
+To revert an upgrade from version 33, stop the server and restore
+`<session-db>.bak-33` with the matching older binary. Use the backup for the
+original schema when skipping versions. The merged value cannot reconstruct
+the previous pair of settings.

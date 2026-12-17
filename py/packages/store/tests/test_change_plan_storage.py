@@ -33,7 +33,7 @@ async def test_change_plan_migration_and_agent_metadata(tmp_path, monkeypatch):
         session = await store.create_for_agent(agent.id)
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 33
+    assert await store.schema_version() == 34
     assert await store.get_agent(agent.id) == agent
     await store.update_agent(replace(agent, change_plans_enabled=True))
     await store.create_agent(Agent("limited", "Limited", capability_ceiling=()))
@@ -480,7 +480,7 @@ async def test_configuration_outcome_migration_preserves_history_and_backup(tmp_
             PlanJournalEntry("plan", "one", 0, PlanItemState.CREATED, '{"resource_id":"one"}')
         )
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == 33
+    assert await upgraded.schema_version() == 34
     assert await upgraded.append_change_plan_item(
         PlanJournalEntry("plan", "two", 0, PlanItemState.UPDATED, '{"resource_id":"two"}')
     )

@@ -11,7 +11,7 @@ from uuid import uuid4
 import httpx
 import jsonschema
 import pytest
-from conftest import auth_headers
+from conftest import auth_headers, settings_write_url
 from test_agents import assert_json, assert_problem, create_agent, create_session
 from test_system_configuration import SCHEMA_REGISTRY, _load_schema
 
@@ -167,7 +167,7 @@ def test_agent_captures_catalog_model(catalog_client: httpx.Client, catalog_back
                 assert fixture.put("/catalog", json=original_models).status_code == 204
 
     missing = catalog_client.post(
-        "/agents",
+        settings_write_url(catalog_client, "/agents"),
         json={"name": f"Missing {uuid4().hex}", "backend_id": backend_id, "model": uuid4().hex},
     )
     assert_problem(missing, 400, "validation_error")

@@ -53,6 +53,7 @@
           "built-in-documentation",
           "memory-scope-filter",
           "memory-write-v2",
+          "memory-permissions-v2",
           "integrations",
           "agent-memory-tools",
           "agent-memory-save-events",

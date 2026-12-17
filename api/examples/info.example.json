@@ -1,5 +1,5 @@
 {
   "version": "1.0.0",
   "implementation": "python-mvp",
-  "capabilities": ["sessions", "turns", "turn-events-resume", "backends"]
+  "capabilities": ["sessions", "turns", "turn-events-resume", "backends", "agents", "agent-roles", "agent-memory-tools", "memory-permissions-v2"]
 }

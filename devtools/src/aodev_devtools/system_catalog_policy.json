@@ -69,6 +69,16 @@
       ]
     },
     {
+      "inspection": "Retired HTTP operation. Use the documented v2 route.",
+      "proposal": "Operation is outside configuration proposals.",
+      "entries": [
+        "createAgentRetired",
+        "createRoleRetired",
+        "updateAgentRetired",
+        "updateRoleRetired"
+      ]
+    },
+    {
       "inspection": "Use the scoped system reader where supported.",
       "proposal": "Operation is outside configuration proposals.",
       "entries": [
@@ -653,6 +663,7 @@
         "disk-skills",
         "integrations",
         "memory",
+        "memory-permissions-v2",
         "memory-scope-filter",
         "memory-write-v2",
         "openrouter-backend",
@@ -709,6 +720,7 @@
         "ls",
         "memory_add",
         "memory_delete",
+        "memory_list",
         "memory_read",
         "memory_search",
         "memory_update",

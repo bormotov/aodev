@@ -9,7 +9,14 @@
       },
       "source": {
         "agent_id": null,
-        "session_id": null
+        "session_id": null,
+        "turn_id": null,
+        "backend_id": null,
+        "model": null,
+        "method": "api",
+        "workspace_id": null,
+        "project_id": null,
+        "user_id": null
       },
       "metadata": {
         "topic": "release"

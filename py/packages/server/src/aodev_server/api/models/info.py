@@ -34,6 +34,7 @@ class Capability(Enum):
     built_in_documentation = "built-in-documentation"
     memory_scope_filter = "memory-scope-filter"
     memory_write_v2 = "memory-write-v2"
+    memory_permissions_v2 = "memory-permissions-v2"
     integrations = "integrations"
     agent_memory_tools = "agent-memory-tools"
     agent_memory_save_events = "agent-memory-save-events"

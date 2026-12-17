@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from conftest import auth_headers
+from conftest import auth_headers, settings_write_url
 from test_projects import MERGE_PATCH, assert_json, assert_problem, create_project
 from test_projects import project_api as project_api
 
@@ -102,7 +102,10 @@ def test_catalog_live_context_and_attachments(catalog_api: tuple[httpx.Client, s
         assert backend_response.status_code == 200, backend_response.text
         backend = backend_response.json()["backends"][0]["id"]
         agent = assert_json(
-            client.post("/agents", json={"name": f"Catalog-{suffix}", "backend_id": backend}),
+            client.post(
+                settings_write_url(client, "/agents"),
+                json={"name": f"Catalog-{suffix}", "backend_id": backend},
+            ),
             201,
             "agent",
         )
@@ -142,7 +145,9 @@ def test_catalog_live_context_and_attachments(catalog_api: tuple[httpx.Client, s
 
         patched = assert_json(
             client.patch(
-                f"/agents/{agent_id}", headers=MERGE_PATCH, json={"skill_refs": [first_ref]}
+                settings_write_url(client, f"/agents/{agent_id}"),
+                headers=MERGE_PATCH,
+                json={"skill_refs": [first_ref]},
             ),
             200,
             "agent",

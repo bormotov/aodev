@@ -8,11 +8,11 @@ info:
     contract. Specified first, implemented second.
 
     Conventions:
-    - Default base path /v1. Memory writes and command-aware turn submission use /v2. JSON in UTF-8 except the event stream (text/event-stream).
+    - Default base path /v1. Memory, Agent and Role create and patch operations and command-aware turn submission use /v2. JSON in UTF-8 except the event stream (text/event-stream).
     - Identifiers are opaque strings matching ^[A-Za-z0-9_-]{1,128}$.
     - Timestamps are RFC 3339 UTC with a trailing Z.
     - Pagination uses limit (1-200, default 50) and an opaque cursor.
-    - Evolution inside v1 is additive apart from the documented Memory write retirement.
+    - Evolution inside v1 is additive apart from the documented Memory, Agent and Role write retirements.
     - Errors use application/problem+json (RFC 9457) with a code field.
     - The contract is node-agnostic.
 
@@ -687,6 +687,8 @@ paths:
         With agent-scope or projects, active_workspace_id identifies the active workspace.
         With projects, an active workspace is required.
         With memory, the Memory API is available independently of the active workspace.
+        With memory-permissions-v2, use the v2 Agent and Role create and patch
+        operations. Settings reads expose the four canonical memory permissions.
       security: []
       responses:
         '200':
@@ -732,6 +734,8 @@ paths:
         Available when memory-write-v2 is advertised. The stored session and
         resolved viewer determine source and scope. Scope is the stored project
         when present and system otherwise. Metadata defaults to an empty object.
+        New entries have source.method api and null turn_id, backend_id and model.
+        Reused entries retain their original source and metadata.
       security:
         - bearerAuth: []
       parameters:
@@ -790,6 +794,8 @@ paths:
         Available when memory-write-v2 is advertised. Creates or reuses an entry
         in system scope using the resolved viewer and configured workspace
         when available. Metadata defaults to an empty object.
+        New entries have source.method api and null turn_id, backend_id and model.
+        Reused entries retain their original source and metadata.
       security:
         - bearerAuth: []
       requestBody:
@@ -1557,8 +1563,10 @@ paths:
       tags:
       - agents
       operationId: createRole
+      servers:
+        - url: /v2
       summary: Create a role
-      description: Requires agent-roles. Names are trimmed and compared case-sensitively among active roles.
+      description: Requires agent-roles and memory-permissions-v2. Names are trimmed and compared case-sensitively among active roles.
       security:
       - bearerAuth: []
       requestBody:
@@ -1577,6 +1585,7 @@ paths:
           headers:
             Location:
               required: true
+              description: The resource URL under /v1/roles.
               schema:
                 type: string
         '400':
@@ -1599,6 +1608,23 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /v1/roles:
+    post:
+      tags: [agents]
+      operationId: createRoleRetired
+      servers:
+        - url: /
+      deprecated: true
+      summary: Retired v1 Role write
+      description: On servers advertising memory-permissions-v2, use POST /v2/roles.
+      security:
+        - bearerAuth: []
+      responses:
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '410':
+          $ref: '#/components/responses/MemoryPermissionsVersionRetired'
+
   /roles/{role_id}:
     parameters:
     - name: role_id
@@ -1648,7 +1674,10 @@ paths:
       tags:
       - agents
       operationId: updateRole
+      servers:
+        - url: /v2
       summary: Update an active role
+      description: Requires agent-roles and memory-permissions-v2. Omit leaves to preserve them, or send null to inherit.
       security:
       - bearerAuth: []
       requestBody:
@@ -1684,6 +1713,30 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /v1/roles/{role_id}:
+    patch:
+      tags: [agents]
+      operationId: updateRoleRetired
+      servers:
+        - url: /
+      deprecated: true
+      summary: Retired v1 Role write
+      description: On servers advertising memory-permissions-v2, use PATCH /v2/roles/{role_id}.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: role_id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+      responses:
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '410':
+          $ref: '#/components/responses/MemoryPermissionsVersionRetired'
+
   /roles/{role_id}/agents:
     parameters:
     - name: role_id
@@ -1939,11 +1992,14 @@ paths:
       tags:
         - agents
       operationId: createAgent
+      servers:
+        - url: /v2
       summary: Create an agent
       description: |
-        With agent-roles, an empty settings object opts into release defaults. Omitting settings
-        uses legacy defaults including empty Skill, integration and memory selections. Combining
-        settings with a legacy capability field returns validation_error.
+        Requires memory-permissions-v2. Omit memory_tools to inherit role or release defaults.
+        With agent-roles, settings opts into layered configuration. Omitting settings keeps the
+        legacy defaults for other capability fields. Combining settings with a legacy capability
+        field returns validation_error.
         An unknown role returns role_not_found. An archived role returns role_archived.
         The backend must be configured. An explicit model must match its configured binding or an
         exact identifier in its live catalog when discovery is supported. Null selects the backend default.
@@ -1963,6 +2019,7 @@ paths:
           headers:
             Location:
               required: true
+              description: The resource URL under /v1/agents.
               schema:
                 type: string
           content:
@@ -1993,6 +2050,23 @@ paths:
           $ref: '#/components/responses/BackendModelCatalogBadResponse'
         '503':
           $ref: '#/components/responses/BackendModelCatalogUnavailable'
+  /v1/agents:
+    post:
+      tags: [agents]
+      operationId: createAgentRetired
+      servers:
+        - url: /
+      deprecated: true
+      summary: Retired v1 Agent write
+      description: On servers advertising memory-permissions-v2, use POST /v2/agents.
+      security:
+        - bearerAuth: []
+      responses:
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '410':
+          $ref: '#/components/responses/MemoryPermissionsVersionRetired'
+
   /agents/{agent_id}:
     parameters:
       - $ref: '#/components/parameters/agentIdPath'
@@ -2019,8 +2093,11 @@ paths:
       tags:
         - agents
       operationId: updateAgent
+      servers:
+        - url: /v2
       summary: Update an active agent
       description: |
+        Requires memory-permissions-v2.
         With agent-roles, null override leaves reset them and false pins them off. Omitted leaves
         preserve pins. Null role_id clears membership without clearing pins. Legacy capability fields
         replace the supplied groups only and cannot be combined with settings. An unknown role
@@ -2072,6 +2149,25 @@ paths:
           $ref: '#/components/responses/BackendModelCatalogBadResponse'
         '503':
           $ref: '#/components/responses/BackendModelCatalogUnavailable'
+  /v1/agents/{agent_id}:
+    patch:
+      tags: [agents]
+      operationId: updateAgentRetired
+      servers:
+        - url: /
+      deprecated: true
+      summary: Retired v1 Agent write
+      description: On servers advertising memory-permissions-v2, use PATCH /v2/agents/{agent_id}.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/agentIdPath'
+      responses:
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '410':
+          $ref: '#/components/responses/MemoryPermissionsVersionRetired'
+
   /agents/{agent_id}/archive:
     parameters:
       - $ref: '#/components/parameters/agentIdPath'
@@ -4601,9 +4697,9 @@ components:
               - 'null'
         tools:
           type: object
-          description: Selections by tool name. A grant remains subject to runtime availability and feature gates.
+          description: Selections by tool or permission key, subject to runtime availability and feature gates. Memory permissions are memory_read (list, search and read), memory_add, memory_update and memory_delete.
           propertyNames:
-            pattern: ^\S+$
+            pattern: ^(?!memory_(?:search|list)$)\S+$
           additionalProperties:
             type:
               - boolean
@@ -7077,8 +7173,8 @@ components:
       additionalProperties: false
     MemorySource:
       type: object
-      required: [agent_id, session_id]
-      description: Harness-assigned creation provenance independent of scope. Unknown IDs are absent or null.
+      required: [agent_id, session_id, workspace_id, project_id, user_id, turn_id, backend_id, model, method]
+      description: Harness-assigned creation provenance independent of scope and client metadata. All fields are present. Unknown values are null, including unrecorded history and built-in sources. New stored entries identify their creation method.
       properties:
         agent_id:
           type: [string, 'null']
@@ -7095,6 +7191,17 @@ components:
         user_id:
           type: [string, 'null']
           pattern: ^[A-Za-z0-9_-]{1,128}$
+        turn_id:
+          type: [string, 'null']
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        backend_id:
+          type: [string, 'null']
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        model:
+          type: [string, 'null']
+        method:
+          type: [string, 'null']
+          enum: [tool, automatic, compaction, api, null]
       additionalProperties: false
     MemoryEntry:
       type: object
@@ -7856,9 +7963,9 @@ components:
             type: boolean
         tools:
           type: object
-          description: Selections by tool name. A grant remains subject to runtime availability and feature gates.
+          description: Selections by tool or permission key, subject to runtime availability and feature gates. Memory permissions are memory_read (list, search and read), memory_add, memory_update and memory_delete.
           propertyNames:
-            pattern: ^\S+$
+            pattern: ^(?!memory_(?:search|list)$)\S+$
           additionalProperties:
             type: boolean
         system_information:
@@ -7920,9 +8027,9 @@ components:
             - 'null'
         tools:
           type: object
-          description: Selections by tool name. A grant remains subject to runtime availability and feature gates.
+          description: Selections by tool or permission key, subject to runtime availability and feature gates. Memory permissions are memory_read (list, search and read), memory_add, memory_update and memory_delete.
           propertyNames:
-            pattern: ^\S+$
+            pattern: ^(?!memory_(?:search|list)$)\S+$
           additionalProperties:
             type:
             - boolean
@@ -8248,8 +8355,8 @@ components:
           uniqueItems: true
           items:
             type: string
-            enum: [memory_search, memory_read, memory_add, memory_update, memory_delete]
-          description: Selected built-in memory tools. Present when agent-memory-tools is advertised.
+            enum: [memory_read, memory_add, memory_update, memory_delete]
+          description: Selected memory permissions. Present when agent-memory-tools is advertised.
         memory_save_on_events:
           type: [boolean, 'null']
           description: Agent override for event-triggered memory saving. Null inherits the system default. Present when agent-memory-save-events is advertised.
@@ -8354,8 +8461,8 @@ components:
           uniqueItems: true
           items:
             type: string
-            enum: [memory_search, memory_read, memory_add, memory_update, memory_delete]
-          description: Requires agent-memory-tools. Omission defaults to an empty array.
+            enum: [memory_read, memory_add, memory_update, memory_delete]
+          description: Requires agent-memory-tools. Omission inherits role or release defaults. An empty array clears the selection.
         memory_save_on_events:
           type: [boolean, 'null']
           description: Requires agent-memory-save-events. Null or omission inherits the system default.
@@ -8450,7 +8557,7 @@ components:
           uniqueItems: true
           items:
             type: string
-            enum: [memory_search, memory_read, memory_add, memory_update, memory_delete]
+            enum: [memory_read, memory_add, memory_update, memory_delete]
           description: Requires agent-memory-tools. Omission preserves the selection. An empty array clears it.
         memory_save_on_events:
           type: [boolean, 'null']
@@ -8571,6 +8678,7 @@ components:
             - project_in_use
             - memory_not_found
             - memory_write_version_retired
+            - memory_permissions_version_retired
             - memory_read_only
             - session_busy
             - session_conflict
@@ -10038,7 +10146,7 @@ components:
           description: Agent-roles enables global roles and layered agent settings. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -10633,6 +10741,18 @@ components:
             status: 410
             code: memory_write_version_retired
             detail: Use the corresponding v2 Memory write operation.
+    MemoryPermissionsVersionRetired:
+      description: The v1 Agent or Role write was retired (memory_permissions_version_retired). Detail gives the replacement route.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Memory permissions version retired
+            status: 410
+            code: memory_permissions_version_retired
+            detail: Use POST /v2/agents.
     MemoryInternalError:
       description: Memory operation failed (internal_error)
       content:

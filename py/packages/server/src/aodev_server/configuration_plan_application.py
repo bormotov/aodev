@@ -119,13 +119,14 @@ async def _project_available(plan, context, key):
     raise _TargetUnavailable()
 
 
-async def apply_configuration(store, stored, request, context_factory, settings):
+async def apply_configuration(
+    store, stored, plan: ConfigurationPlan, request, context_factory, settings
+):
     """Recheck each item under a write lock and commit its outcome with the edit."""
     from aodev_core.change_plans import DirectoryIdentity
 
     from aodev_server.change_plan_application import _DirectoryPublication
 
-    plan = ConfigurationPlan.parse(json.loads(stored.payload_json))
     expected = json.loads(stored.revisions_json or "{}")
     items = {item.key: item for item in plan.items}
     order = tuple(TopologicalSorter({i.key: i.dependencies for i in plan.items}).static_order())
@@ -220,7 +221,7 @@ async def apply_configuration(store, stored, request, context_factory, settings)
                             key,
                             sequences.get(key, 0),
                             PlanItemState.IN_PROGRESS,
-                            json.dumps({"phase": "managed", "intent": intent}),
+                            json.dumps({"phase": "managed", "intent": intent}, ensure_ascii=False),
                         )
                         if not await store.append_change_plan_item(entry):
                             raise StorageError("cannot record managed publication intent")
@@ -264,7 +265,7 @@ async def apply_configuration(store, stored, request, context_factory, settings)
                             key,
                             sequences.get(key, 0),
                             state,
-                            json.dumps(details, sort_keys=True),
+                            json.dumps(details, ensure_ascii=False, sort_keys=True),
                         )
                         if not await store.append_change_plan_item(entry):
                             raise StorageError("cannot record managed outcome")
@@ -337,7 +338,7 @@ async def apply_configuration(store, stored, request, context_factory, settings)
                         key,
                         sequences.get(key, 0),
                         state,
-                        json.dumps(details, sort_keys=True),
+                        json.dumps(details, ensure_ascii=False, sort_keys=True),
                     )
                     if not await store.append_change_plan_item(entry):
                         raise StorageError("cannot record configuration outcome")
@@ -359,7 +360,11 @@ async def apply_configuration(store, stored, request, context_factory, settings)
                 identities = prior_identities
                 state, details = PlanItemState.FAILED, {"reason": "authority_revoked"}
         entry = PlanJournalEntry(
-            stored.id, key, sequences.get(key, 0), state, json.dumps(details, sort_keys=True)
+            stored.id,
+            key,
+            sequences.get(key, 0),
+            state,
+            json.dumps(details, ensure_ascii=False, sort_keys=True),
         )
         if not await store.append_change_plan_item(entry):
             raise StorageError("cannot record configuration outcome")

@@ -9,9 +9,11 @@ from aodev_core.domain import (
     MemoryContext,
     MemoryMode,
     MemoryOrigin,
+    MemoryPermission,
     MemoryQuery,
     MemoryScopeKind,
     MemoryToolName,
+    MemoryWriteMethod,
     Session,
     ToolCall,
     ToolMode,
@@ -25,18 +27,31 @@ from aodev_core.errors import (
     ToolArgumentError,
     ToolExecutionError,
 )
-from aodev_core.memory import MEMORY_RECALL_LIMIT, MemoryService, MemoryWriteContext, render_memory
+from aodev_core.memory import (
+    MEMORY_RECALL_LIMIT,
+    MemoryService,
+    MemoryWriteContext,
+    render_memory,
+    render_memory_page,
+)
 from aodev_core.tools import ToolRegistry
 
 MEMORY_SKILL_NAME = "using-memory"
 MEMORY_TOOL_GUIDANCE = (
     "Use durable memory for decisions and their reasons, user preferences and agreements, "
     "project facts unavailable from the repository, pitfalls, and the durable status of "
-    "unfinished work. Exclude information available in code or docs, transcripts, secrets, "
+    "unfinished work. Exclude facts available in code or docs, transcripts, secrets, "
     "and temporary task state."
 )
-_ENTRY_ID = {"type": "string", "minLength": 1, "description": "Opaque memory entry ID."}
-_TEXT = {"type": "string", "description": "Text of the durable memory entry."}
+_ENTRY_ID = {
+    "type": "string",
+    "minLength": 1,
+    "description": "Opaque memory entry or documentation ID from list, search or catalog.",
+}
+_TEXT = {
+    "type": "string",
+    "description": "Concise durable memory text; recognized secrets are redacted before storage.",
+}
 
 
 def _spec(
@@ -58,11 +73,36 @@ def _spec(
 
 
 _SPECS = {
+    MemoryToolName.list: _spec(
+        MemoryToolName.list,
+        "Browse recent live stored memory without keywords. Returns compact previews with "
+        "ID, scope, creation and update times, available source, a text preview of at most "
+        "160 code points and a truncation flag, plus an opaque cursor for the next page. "
+        "Defaults to 10 entries (limit 1 to 50) in relevant memory; use mode all to widen "
+        "the list. Use memory_search for targeted keywords and memory_read to read a "
+        "relevant ID in full. An all-mode preview can fall outside direct-read eligibility.",
+        {
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "Page size from 1 to 50; defaults to 10.",
+            },
+            "cursor": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Opaque continuation cursor from a previous memory_list result.",
+            },
+            "mode": {"type": "string", "enum": list(MemoryMode)},
+        },
+    ),
     MemoryToolName.search: _spec(
         MemoryToolName.search,
-        "Search live memory by plain text. Returns up to three entries. "
-        "Defaults to relevant memory. Use all to widen this search. "
-        "Set audience to user, developer or all to search built-in documentation instead.",
+        "Search live memory by plain-text keywords. Returns up to three entries. Use targeted "
+        "terms first and widen with mode all only when the task spans contexts. Use "
+        "memory_list to browse when keywords are unknown and memory_read to read a relevant "
+        "ID in full. Set audience to user, developer or all to search built-in "
+        "documentation instead of stored memory.",
         {
             "query": {"type": "string"},
             "mode": {"type": "string", "enum": list(MemoryMode)},
@@ -72,30 +112,49 @@ _SPECS = {
     ),
     MemoryToolName.read: _spec(
         MemoryToolName.read,
-        "Read one live stored memory entry or built-in documentation chunk by ID.",
+        "Read one live stored memory entry or built-in documentation chunk in full by a "
+        "relevant ID returned by memory_list or memory_search. Direct reads require "
+        "relevant memory scope, so an all-mode list preview can fall outside direct-read "
+        "eligibility.",
         {"entry_id": _ENTRY_ID},
         "entry_id",
     ),
     MemoryToolName.add: _spec(
         MemoryToolName.add,
-        "Save a durable fact or return an exact active duplicate in the same scope. "
-        "The default scope is the session's project, or system for a projectless session.",
+        "Save durable memory or reuse the exact active duplicate in the same scope after "
+        "redaction. The default scope is the session's project, or system for a projectless "
+        "session; choose another available scope only when the intended reuse differs.",
         {"text": _TEXT, "scope": {"type": "string", "enum": list(MemoryScopeKind)}},
         "text",
     ),
     MemoryToolName.update: _spec(
         MemoryToolName.update,
-        "Replace the text of one live, relevant memory entry by ID.",
+        "Update the text of one live, relevant memory entry by ID after confirming the "
+        "existing note. Preserve its scope and source; use memory_add when no existing note "
+        "covers the fact.",
         {"entry_id": _ENTRY_ID, "text": _TEXT},
         "entry_id",
         "text",
     ),
     MemoryToolName.delete: _spec(
         MemoryToolName.delete,
-        "Mark one relevant memory entry deleted by ID.",
+        "Mark one live, relevant memory entry deleted by ID after confirming it is obsolete. "
+        "Prefer memory_update when the fact still applies with corrected text.",
         {"entry_id": _ENTRY_ID},
         "entry_id",
     ),
+}
+
+
+_PERMISSION_TOOLS = {
+    MemoryPermission.read: (
+        MemoryToolName.list,
+        MemoryToolName.search,
+        MemoryToolName.read,
+    ),
+    MemoryPermission.add: (MemoryToolName.add,),
+    MemoryPermission.update: (MemoryToolName.update,),
+    MemoryPermission.delete: (MemoryToolName.delete,),
 }
 
 
@@ -116,11 +175,27 @@ def session_memory_tools(
     session: Session,
     context: MemoryContext,
     mode: ToolMode,
+    *,
+    method: MemoryWriteMethod = MemoryWriteMethod.tool,
+    turn_id: str | None = None,
+    backend_id: str | None = None,
+    model: str | None = None,
 ) -> ToolRegistry:
     if service is None or not memory_tools_available(selected, service, mode):
         return ToolRegistry()
     return ToolRegistry(
-        MemoryTool(MemoryToolName(name), service, session, context) for name in selected
+        MemoryTool(
+            name,
+            service,
+            session,
+            context,
+            method=method,
+            turn_id=turn_id,
+            backend_id=backend_id,
+            model=model,
+        )
+        for permission in selected
+        for name in _PERMISSION_TOOLS[MemoryPermission(permission)]
     )
 
 
@@ -138,6 +213,11 @@ class MemoryTool:
         service: MemoryService,
         session: Session,
         context: MemoryContext,
+        *,
+        method: MemoryWriteMethod = MemoryWriteMethod.tool,
+        turn_id: str | None = None,
+        backend_id: str | None = None,
+        model: str | None = None,
     ) -> None:
         self.spec = _SPECS[name]
         self._name = name
@@ -148,6 +228,10 @@ class MemoryTool:
             workspace_id=context.workspace_id,
             user_id=context.user_id,
             agent_id=context.agent_id,
+            turn_id=turn_id,
+            backend_id=backend_id,
+            model=model,
+            method=method,
         )
 
     async def invoke(self, call: ToolCall) -> ToolResult:
@@ -160,6 +244,17 @@ class MemoryTool:
                 raise ToolArgumentError(f"missing memory tool argument: {key}")
         for key, value in args.items():
             field = properties[key]
+            if field.get("type") == "integer":
+                if (
+                    type(value) is not int
+                    or ("minimum" in field and value < field["minimum"])
+                    or ("maximum" in field and value > field["maximum"])
+                ):
+                    raise ToolArgumentError(
+                        f"{key} must be an integer from {field['minimum']} to {field['maximum']}.",
+                        detail=f"invalid memory tool argument: {key}",
+                    )
+                continue
             if (
                 not isinstance(value, str)
                 or ("enum" in field and value not in field["enum"])
@@ -190,6 +285,20 @@ class MemoryTool:
 
     async def _execute(self, args: Mapping[str, Any]) -> tuple[str, bool]:
         match self._name:
+            case MemoryToolName.list:
+                mode = MemoryMode(args.get("mode", MemoryMode.relevant))
+                try:
+                    page = await self._service.list(
+                        args.get("limit", 10),
+                        args.get("cursor"),
+                        query=MemoryQuery(self._context, mode),
+                    )
+                except ValueError:
+                    raise ToolArgumentError(
+                        "The memory cursor is invalid.",
+                        detail="invalid memory tool argument: cursor",
+                    ) from None
+                return render_memory_page(page), False
             case MemoryToolName.search:
                 mode = MemoryMode(args.get("mode", MemoryMode.relevant))
                 query = MemoryQuery(self._context, mode)

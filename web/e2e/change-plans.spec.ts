@@ -378,7 +378,7 @@ test("reviews configuration changes safely and applies only after approval", asy
   request,
 }) => {
   const suffix = nonce();
-  const role = await request.post("/v1/roles", {
+  const role = await request.post("/v2/roles", {
     headers: AUTH,
     data: {
       name: `Review role ${suffix}`,
@@ -387,7 +387,7 @@ test("reviews configuration changes safely and applies only after approval", asy
   });
   expect(role.ok()).toBeTruthy();
   const roleId = ((await role.json()) as { id: string }).id;
-  const agent = await request.post("/v1/agents", {
+  const agent = await request.post("/v2/agents", {
     headers: AUTH,
     data: {
       name: `Review agent ${suffix}`,
@@ -431,7 +431,7 @@ test("reviews configuration changes safely and applies only after approval", asy
   await submitProposal(page, items);
   const stale = card(page, "Awaiting review");
   await expect(stale).toBeVisible();
-  const changed = await request.patch(`/v1/roles/${roleId}`, {
+  const changed = await request.patch(`/v2/roles/${roleId}`, {
     headers: { ...AUTH, "Content-Type": "application/merge-patch+json" },
     data: { name: `Intervening ${suffix}` },
   });

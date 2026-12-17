@@ -29,16 +29,24 @@ const agent = {
     defaults: {
       version: "v1",
       workspace_id: null,
-      values: { tools: { memory_search: true } },
+      values: { tools: { memory_read: true } },
       order: { skills: [], integrations: [], delegation_executors: [] },
     },
     role_overrides: {},
-    role_values: { tools: { memory_search: true } },
+    role_values: { tools: { memory_read: true } },
     overrides: {},
-    effective: { tools: { memory_search: true } },
+    effective: { tools: { memory_read: true } },
     order: { skills: [], integrations: [], delegation_executors: [] },
   },
 } as components["schemas"]["Agent"];
+const connection = {
+  baseUrl: "http://localhost/v1",
+  token: "",
+  implementation: "test",
+  version: "1",
+  capabilities: ["agent-roles", "agent-memory-tools", "memory-permissions-v2"],
+  active_workspace_id: null,
+};
 const baseSettings = agent.settings as NonNullable<typeof agent.settings>;
 
 afterEach(() => {
@@ -51,6 +59,7 @@ it("shows parent values and saves a sparse explicit agent override", async () =>
   const saved = vi.fn();
   render(
     <AgentLayeredSettings
+      connection={connection}
       agent={agent}
       api={{ PATCH: mocks.patch } as never}
       onSaved={saved}
@@ -58,22 +67,23 @@ it("shows parent values and saves a sparse explicit agent override", async () =>
   );
   expect(screen.getAllByText("Reviewer").length).toBeGreaterThan(0);
   const system = screen.getByRole("switch", {
-    name: "memory_search System defaults",
+    name: "memory_read System defaults",
   }) as HTMLInputElement;
   const roleValue = screen.getByRole("switch", {
-    name: "memory_search Reviewer",
+    name: "memory_read Reviewer",
   }) as HTMLInputElement;
   expect(system.disabled).toBe(true);
   expect(roleValue.disabled).toBe(true);
   const toggle = screen.getByRole("switch", {
-    name: "memory_search Agent value",
+    name: "memory_read Agent value",
   });
   fireEvent.click(toggle);
   await waitFor(() =>
     expect(mocks.patch).toHaveBeenCalledWith(
       "/agents/{agent_id}",
       expect.objectContaining({
-        body: { settings: { overrides: { tools: { memory_search: false } } } },
+        baseUrl: "http://localhost/v2",
+        body: { settings: { overrides: { tools: { memory_read: false } } } },
       }),
     ),
   );
@@ -85,12 +95,12 @@ it("resets every sparse setting on the form", async () => {
     settings: {
       ...baseSettings,
       overrides: {
-        tools: { memory_search: false },
+        tools: { memory_read: false },
         access_scope: "project" as const,
       },
       effective: {
         ...baseSettings.effective,
-        tools: { memory_search: false },
+        tools: { memory_read: false },
         access_scope: "project" as const,
       },
     },
@@ -98,6 +108,7 @@ it("resets every sparse setting on the form", async () => {
   mocks.patch.mockResolvedValue({ data: configured });
   render(
     <AgentLayeredSettings
+      connection={connection}
       agent={configured}
       api={{ PATCH: mocks.patch } as never}
       onSaved={() => {}}
@@ -111,7 +122,7 @@ it("resets every sparse setting on the form", async () => {
         body: {
           settings: {
             overrides: expect.objectContaining({
-              tools: { memory_search: null },
+              tools: { memory_read: null },
               access_scope: null,
             }),
           },
@@ -128,6 +139,7 @@ it("keeps the Role column explicit when the agent has no role", () => {
   };
   render(
     <AgentLayeredSettings
+      connection={connection}
       agent={unassigned}
       api={{ PATCH: mocks.patch } as never}
       onSaved={() => {}}
@@ -153,6 +165,7 @@ it("shows enabled and excluded built-in Skills without a role and resets an excl
   mocks.patch.mockResolvedValue({ data: configured });
   render(
     <AgentLayeredSettings
+      connection={connection}
       agent={configured}
       api={{ PATCH: mocks.patch } as never}
       onSaved={() => {}}
@@ -184,7 +197,14 @@ it("shows enabled and excluded built-in Skills without a role and resets an excl
 });
 
 it("applies group operations to every current tool setting", async () => {
-  const tools = { memory_search: true, memory_read: true };
+  const tools = {
+    memory_read: true,
+    memory_add: true,
+    memory_update: true,
+    memory_delete: true,
+    memory_search: true,
+    memory_list: true,
+  };
   const configured = {
     ...agent,
     settings: {
@@ -197,11 +217,14 @@ it("applies group operations to every current tool setting", async () => {
   mocks.patch.mockResolvedValue({ data: configured });
   render(
     <AgentLayeredSettings
+      connection={connection}
       agent={configured}
       api={{ PATCH: mocks.patch } as never}
       onSaved={() => {}}
     />,
   );
+  expect(screen.queryByText("memory_search")).toBeNull();
+  expect(screen.queryByText("memory_list")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Disable all" }));
   await waitFor(() =>
     expect(mocks.patch).toHaveBeenCalledWith(
@@ -209,10 +232,31 @@ it("applies group operations to every current tool setting", async () => {
       expect.objectContaining({
         body: {
           settings: {
-            overrides: { tools: { memory_search: false, memory_read: false } },
+            overrides: {
+              tools: {
+                memory_read: false,
+                memory_add: false,
+                memory_update: false,
+                memory_delete: false,
+              },
+            },
           },
         },
       }),
     ),
   );
+});
+
+it("hides memory settings when the server omits the memory tools capability", () => {
+  render(
+    <AgentLayeredSettings
+      agent={agent}
+      api={{ PATCH: mocks.patch } as never}
+      connection={{ ...connection, capabilities: ["agent-roles"] }}
+      onSaved={() => {}}
+    />,
+  );
+  expect(
+    screen.queryByRole("switch", { name: "memory_read Agent value" }),
+  ).toBeNull();
 });

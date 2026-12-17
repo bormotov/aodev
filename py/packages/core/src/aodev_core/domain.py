@@ -491,7 +491,15 @@ def _validate_integration_ids(ids: tuple[str, ...]) -> None:
         raise ValueError("integration IDs must be unique")
 
 
+class MemoryPermission(StrEnum):
+    read = "memory_read"
+    add = "memory_add"
+    update = "memory_update"
+    delete = "memory_delete"
+
+
 class MemoryToolName(StrEnum):
+    list = "memory_list"
     search = "memory_search"
     read = "memory_read"
     add = "memory_add"
@@ -501,7 +509,7 @@ class MemoryToolName(StrEnum):
 
 def _validate_memory_tools(tools: tuple[str, ...]) -> None:
     if not isinstance(tools, tuple) or not all(
-        isinstance(name, str) and name in MemoryToolName for name in tools
+        isinstance(name, str) and name in MemoryPermission for name in tools
     ):
         raise ValueError("memory tools must be a tuple of known names")
     if len(set(tools)) != len(tools):
@@ -841,6 +849,15 @@ class MemoryAudience(StrEnum):
     developer = "developer"
 
 
+class MemoryWriteMethod(StrEnum):
+    """The trusted entry point that created a memory record."""
+
+    tool = "tool"
+    automatic = "automatic"
+    compaction = "compaction"
+    api = "api"
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryScope:
     kind: MemoryScopeKind = MemoryScopeKind.system
@@ -892,6 +909,20 @@ class MemorySource:
     workspace_id: str | None = None
     project_id: str | None = None
     user_id: str | None = None
+    turn_id: str | None = None
+    backend_id: str | None = None
+    model: str | None = None
+    method: MemoryWriteMethod | None = None
+
+    def __post_init__(self) -> None:
+        if self.method is None:
+            return
+        if not isinstance(self.method, str):
+            raise ValueError("memory method must be a known write method")
+        try:
+            object.__setattr__(self, "method", MemoryWriteMethod(self.method))
+        except ValueError as exc:
+            raise ValueError("memory method must be a known write method") from exc
 
 
 @dataclass(frozen=True, slots=True)

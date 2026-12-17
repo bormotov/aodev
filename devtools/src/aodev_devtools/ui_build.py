@@ -103,12 +103,14 @@ def ensure_ui_build(root: Path, *, rebuild: bool = False) -> bool:
     commit = commit_override if commit_override is not None else _git_commit(root)
     build_time_override = os.environ.get("BUILD_TIME")
     build_identity = json.dumps(
-        {"commit": commit, "build_time": build_time_override}, sort_keys=True
+        {"commit": commit, "build_time": build_time_override},
+        sort_keys=True,
+        ensure_ascii=False,
     )
     current = hashlib.sha256(f"{_digest(root, inputs)}\0{build_identity}".encode()).hexdigest()
     lock_hash = _digest(root, [lock])
     try:
-        previous = json.loads(stamp.read_text())
+        previous = json.loads(stamp.read_text(encoding="utf-8"))
         if not isinstance(previous, dict):
             previous = {}
     except (OSError, ValueError):
@@ -119,7 +121,7 @@ def ensure_ui_build(root: Path, *, rebuild: bool = False) -> bool:
         _run(["pnpm", "install", "--frozen-lockfile"], cwd=web)
     # Invalidate the old success marker before generation or build can modify output.
     dist.mkdir(parents=True, exist_ok=True)
-    stamp.write_text(json.dumps({"lock": lock_hash}) + "\n")
+    stamp.write_text(json.dumps({"lock": lock_hash}, ensure_ascii=False) + "\n", encoding="utf-8")
     _run(["pnpm", "gen"], cwd=web)
     build_env = os.environ.copy()
     build_env["BUILD_TIME"] = (
@@ -131,5 +133,8 @@ def ensure_ui_build(root: Path, *, rebuild: bool = False) -> bool:
         build_env["COMMIT"] = commit
     _run(["pnpm", "build"], cwd=web, env=build_env)
     dist.mkdir(parents=True, exist_ok=True)
-    stamp.write_text(json.dumps({"inputs": current, "lock": lock_hash}) + "\n")
+    stamp.write_text(
+        json.dumps({"inputs": current, "lock": lock_hash}, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
     return True

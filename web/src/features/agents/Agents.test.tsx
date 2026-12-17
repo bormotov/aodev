@@ -2774,7 +2774,11 @@ it("omits integration controls and requests on servers without the capability", 
 });
 
 it("creates and clears selected memory tools only when the capability is advertised", async () => {
-  connection.capabilities = ["agents", "agent-memory-tools"];
+  connection.capabilities = [
+    "agents",
+    "agent-memory-tools",
+    "memory-permissions-v2",
+  ];
   mocks.post.mockResolvedValue({
     data: agentFixture({ id: "new", name: "Created", max_steps: 100 }),
     response: { status: 201 },
@@ -2792,8 +2796,7 @@ it("creates and clears selected memory tools only when the capability is adverti
     target: { value: "Memory agent" },
   });
   for (const label of [
-    "Search memory",
-    "Read memory entry",
+    "List, search and read memory",
     "Add memory entry",
     "Update memory entry",
     "Delete memory entry",
@@ -2805,13 +2808,9 @@ it("creates and clears selected memory tools only when the capability is adverti
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
     expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      baseUrl: connection.baseUrl.replace(/\/v1$/, "/v2"),
       body: expect.objectContaining({
-        memory_tools: [
-          "memory_search",
-          "memory_read",
-          "memory_add",
-          "memory_update",
-        ],
+        memory_tools: ["memory_read", "memory_add", "memory_update"],
       }),
     }),
   );
@@ -2841,7 +2840,7 @@ it("creates and clears selected memory tools only when the capability is adverti
                   system_prompt: "",
                   max_steps: 10,
                   archived: false,
-                  memory_tools: ["memory_search"],
+                  memory_tools: ["memory_read"],
                 },
               ],
               next_cursor: null,
@@ -2852,15 +2851,19 @@ it("creates and clears selected memory tools only when the capability is adverti
   cleanup();
   renderAgents();
   await openEdit("Memory agent");
-  const search =
-    await screen.findByLabelText<HTMLInputElement>("Search memory");
-  expect(search.checked).toBe(true);
-  fireEvent.click(search);
+  const read = await screen.findByLabelText<HTMLInputElement>(
+    "List, search and read memory",
+  );
+  expect(read.checked).toBe(true);
+  fireEvent.click(read);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
     expect(mocks.patch).toHaveBeenCalledWith(
       "/agents/{agent_id}",
-      expect.objectContaining({ body: { memory_tools: [] } }),
+      expect.objectContaining({
+        baseUrl: connection.baseUrl.replace(/\/v1$/, "/v2"),
+        body: { memory_tools: [] },
+      }),
     ),
   );
 });
