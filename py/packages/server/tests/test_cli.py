@@ -2288,13 +2288,15 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
         assert "agents" in capabilities
         assert ("system-configuration-write" in capabilities) == (profile != "conformance")
         assert ("openrouter-backend" in capabilities) == (profile != "conformance")
+        assert ("opencode-backend" in capabilities) == (profile != "conformance")
         backends = client.get("/v1/backends").json()["backends"]
         # Saving startup seeds the missing kind as a disabled entry; the
         # read-only profiles add nothing to the managed file.
-        seeds = [backend for backend in backends if backend["kind"] == "openrouter"]
-        assert [backend["id"] for backend in seeds] == (
-            ["openrouter"] if profile in {"regular", "legacy"} else []
-        )
+        for kind in ("openrouter", "opencode"):
+            seeds = [backend for backend in backends if backend["kind"] == kind]
+            assert [backend["id"] for backend in seeds] == (
+                [kind] if profile in {"regular", "legacy"} else []
+            )
         if profile == "legacy":
             assert any(backend["id"] == "legacy-stub" for backend in backends)
         if profile == "conformance":

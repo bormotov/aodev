@@ -16,6 +16,7 @@ from aodev_inference.apple_fm.config import AppleFmParams, apple_fm_allowed_keys
 from aodev_inference.chat_completions_config import HOSTED_CHAT_KEYS, HostedChatParams
 from aodev_inference.llamacpp.config import LlamaCppParams
 from aodev_inference.ollama.config import OllamaParams
+from aodev_inference.opencode.config import OPENCODE_KEYS, OpenCodeParams
 from loguru import logger
 from pydantic import ValidationError
 
@@ -50,6 +51,7 @@ _BACKEND_FIELDS = {
     "apple-fm": apple_fm_allowed_keys(),
     "reflection": HOSTED_CHAT_KEYS,
     "openrouter": HOSTED_CHAT_KEYS,
+    "opencode": OPENCODE_KEYS,
 }
 _BACKEND_OPTIONS = frozenset().union(*_BACKEND_FIELDS.values(), {"kind", "enabled"})
 _BACKEND_COMMON_FIELDS = frozenset({"id", "kind", "enabled"})
@@ -458,7 +460,7 @@ def validate_backend_entry(
     ):
         raise ConfigOptionError((*prefix, "api_key"), "must be a non-blank string", source=source)
     secret_name = recognized.pop("api_key_env", None)
-    if kind in {"reflection", "openrouter"}:
+    if kind in {"reflection", "openrouter", "opencode"}:
         enabled = entry.get("enabled", True)
         if secret_name is not None and (
             not isinstance(secret_name, str) or not secret_name.strip()
@@ -479,7 +481,7 @@ def validate_backend_entry(
                     f"environment variable {secret_name!r} is not set",
                     source=source,
                 )
-            if kind == "openrouter" and not environment_presence[secret_name]:
+            if kind in {"openrouter", "opencode"} and not environment_presence[secret_name]:
                 raise ConfigOptionError(
                     (*prefix, "api_key_env"),
                     f"environment variable {secret_name!r} is blank",
@@ -502,6 +504,7 @@ def validate_backend_entry(
         "apple-fm": AppleFmParams,
         "reflection": HostedChatParams,
         "openrouter": HostedChatParams,
+        "opencode": OpenCodeParams,
     }[kind]
     try:
         parser.from_mapping(recognized)

@@ -1489,6 +1489,7 @@ def serve(
         system_config=system_config,
         system_config_sources=system_config_sources,
         openrouter_supported=not conformance,
+        opencode_supported=not conformance,
         openspec_probe=None if conformance else OpenSpecCliProbe(),
         managed_config_store=(
             None

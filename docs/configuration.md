@@ -45,21 +45,23 @@
 
 - Backend configuration: backends are named resources defined in layered TOML files. Each
   [[backends]] entry carries an opaque `id`,
-  a `kind` (`stub`, `ollama`, `llamacpp`, `apple-fm`, `reflection` or `openrouter`), an optional per-ID boolean `enabled` (defaults to true;
+  a `kind` (`stub`, `ollama`, `llamacpp`, `apple-fm`, `reflection`, `openrouter` or `opencode`), an optional per-ID boolean `enabled` (defaults to true;
   managed changes apply after restart), and kind-specific parameters. A disabled backend remains
   discoverable but skips provider initialization and reports unavailable. Secrets can be referenced
-  by environment variable name (`api_key_env`). Reflection and OpenRouter also accept a direct
+  by environment variable name (`api_key_env`). Reflection, OpenRouter and OpenCode also accept a direct
   `api_key` in TOML or through the write-only managed configuration operation. The Reflection
   System editor uses that operation. Direct keys are stored in the managed file when saved there.
   Config responses and audit records mask the key. The built-in `stub` remains the default selection.
   See `docs/aodev.example.toml`.
-  Enabled Reflection and OpenRouter entries require a nonblank key. A direct key takes precedence
-  over the named environment variable. Both kinds accept an optional `model` and positive finite
-  `connect_timeout` and `read_timeout`. Startup makes no requests to these providers. OpenRouter's
+  Enabled Reflection, OpenRouter and OpenCode entries require a nonblank key. A direct key takes precedence
+  over the named environment variable. All three kinds accept an optional `model` and positive finite
+  `connect_timeout` and `read_timeout`. OpenCode also accepts a `base_url` defaulting to
+  `https://opencode.ai/inference` and forwards the turn's conversation identifier as the
+  `x-opencode-session` header. Startup makes no requests to these providers. OpenRouter's
   catalog exposes exact model IDs, and its readiness check verifies the key and configured default
   without generating. Tool-enabled agents need a tool-capable OpenRouter model. Regular servers
   advertise `openrouter-backend` even when no OpenRouter entry is configured.
-  Catalog backends (Ollama, Reflection, OpenRouter) support model discovery without a default: an unset
+  Catalog backends (Ollama, Reflection, OpenRouter, OpenCode) support model discovery without a default: an unset
   `model` means no backend default is set, readiness reports `ok: false` with guidance rather than a
   provider failure, and an agent or standalone turn can still select a catalog model explicitly. A
   standalone turn without an effective model fails with `model_required`, naming the backend option to

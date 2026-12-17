@@ -1877,6 +1877,7 @@ function mockAddSystem(
     "system-configuration",
     "system-configuration-write",
     "openrouter-backend",
+    "opencode-backend",
   ],
   configuration: components["schemas"]["SystemConfig"] = {
     managed_path: "aodev.toml",
@@ -2017,6 +2018,24 @@ it("offers the openrouter kind only when the server advertises the capability", 
   expect(
     within(dialog).getByRole("option", { name: "openrouter" }),
   ).toBeTruthy();
+});
+
+it("offers the opencode kind only when the server advertises the capability", async () => {
+  mockAddSystem([
+    "sessions",
+    "backends",
+    "system-configuration",
+    "system-configuration-write",
+  ]);
+  renderSystem("backends");
+  let dialog = await openAddDialog();
+  expect(within(dialog).queryByRole("option", { name: "opencode" })).toBeNull();
+
+  cleanup();
+  mockAddSystem();
+  renderSystem("backends");
+  dialog = await openAddDialog();
+  expect(within(dialog).getByRole("option", { name: "opencode" })).toBeTruthy();
 });
 
 it("validates the backend id before staging anything", async () => {
@@ -2188,6 +2207,80 @@ it("stages an OpenRouter backend with an environment reference", async () => {
           kind: "openrouter",
           api_key_env: "OPENROUTER_API_KEY",
         },
+      ],
+    },
+  });
+});
+
+it("stages an OpenCode backend with an environment reference and model", async () => {
+  mockAddSystem();
+  mocks.patch.mockResolvedValue({
+    data: { changes: [] },
+    response: new Response(null, { headers: { ETag: '"rev-2"' } }),
+  });
+  renderSystem("backends");
+  const dialog = await openAddDialog();
+  fireEvent.change(within(dialog).getByLabelText("Backend id"), {
+    target: { value: "opencode" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Kind"), {
+    target: { value: "opencode" },
+  });
+  const envInput = within(dialog).getByLabelText(
+    "Environment variable name",
+  ) as HTMLInputElement;
+  expect(envInput.value).toBe("OPENCODE_API_KEY");
+  fireEvent.change(within(dialog).getByLabelText("model"), {
+    target: { value: "deepseek-v4.1-flash" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("base_url"), {
+    target: { value: "https://opencode.ai/inference/go" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(mocks.patch.mock.calls[0][1]).toEqual({
+    params: { header: { "If-Match": '"rev-1"' } },
+    body: {
+      backends: [
+        {
+          id: "opencode",
+          kind: "opencode",
+          base_url: "https://opencode.ai/inference/go",
+          model: "deepseek-v4.1-flash",
+          api_key_env: "OPENCODE_API_KEY",
+        },
+      ],
+    },
+  });
+});
+
+it("stages an OpenCode backend with a direct API key", async () => {
+  mockAddSystem();
+  mocks.patch.mockResolvedValue({
+    data: { changes: [] },
+    response: new Response(null, { headers: { ETag: '"rev-2"' } }),
+  });
+  renderSystem("backends");
+  const dialog = await openAddDialog();
+  fireEvent.change(within(dialog).getByLabelText("Backend id"), {
+    target: { value: "opencode-direct" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Kind"), {
+    target: { value: "opencode" },
+  });
+  fireEvent.click(
+    within(dialog).getByRole("radio", { name: "Direct API key" }),
+  );
+  fireEvent.change(within(dialog).getByLabelText("API key"), {
+    target: { value: "oc-test-key" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(mocks.patch.mock.calls[0][1]).toEqual({
+    params: { header: { "If-Match": '"rev-1"' } },
+    body: {
+      backends: [
+        { id: "opencode-direct", kind: "opencode", api_key: "oc-test-key" },
       ],
     },
   });

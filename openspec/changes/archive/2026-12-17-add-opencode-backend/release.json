@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "add-opencode-backend",
+  "from": "3.1.0",
+  "to": "3.2.0",
+  "level": "minor",
+  "rationale": "Add the opt-in OpenCode inference gateway backend with streaming chat, client tools, model catalog, readiness checks and managed configuration support.",
+  "archived_at": "2026-12-17T19:56:51.672634Z"
+}

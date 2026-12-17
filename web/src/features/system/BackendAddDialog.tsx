@@ -60,16 +60,24 @@ const ADD_FIELDS: Record<string, Record<string, AddFieldSpec>> = {
     connect_timeout: { kind: "number", positive: true },
     read_timeout: { kind: "number", positive: true },
   },
+  opencode: {
+    base_url: { kind: "text", help: ui.backendBaseUrlHelp },
+    model: { kind: "text", help: ui.backendModelHelp },
+    connect_timeout: { kind: "number", positive: true },
+    read_timeout: { kind: "number", positive: true },
+  },
 };
 
-const CREDENTIAL_KINDS = new Set(["reflection", "openrouter"]);
+const CREDENTIAL_KINDS = new Set(["reflection", "openrouter", "opencode"]);
 const CREDENTIAL_ENV_DEFAULTS: Record<string, string> = {
   reflection: "REFLECTION_API_KEY",
   openrouter: "OPENROUTER_API_KEY",
+  opencode: "OPENCODE_API_KEY",
 };
 const CREDENTIAL_ENV_NAMES = new Set([
   "REFLECTION_API_KEY",
   "OPENROUTER_API_KEY",
+  "OPENCODE_API_KEY",
 ]);
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 

@@ -139,6 +139,7 @@ class Kind(Enum):
     apple_fm = "apple-fm"
     reflection = "reflection"
     openrouter = "openrouter"
+    opencode = "opencode"
     NoneType_None = None
 
 
@@ -163,17 +164,18 @@ class Backend(BaseModel):
         description=(
             "Name of the environment variable"
             " used for the backend API key. F"
-            "or Reflection and OpenRouter, a "
-            "direct key takes precedence."
+            "or Reflection, OpenRouter and Op"
+            "enCode, a direct key takes prece"
+            "dence."
         ),
     )
     api_key: str | None = Field(
         None,
         description=(
             "Write-only API key for Reflectio"
-            "n or OpenRouter. Omit to preserv"
-            "e the stored key, or send null t"
-            "o remove it."
+            "n, OpenRouter or OpenCode. Omit "
+            "to preserve the stored key, or s"
+            "end null to remove it."
         ),
         min_length=1,
     )

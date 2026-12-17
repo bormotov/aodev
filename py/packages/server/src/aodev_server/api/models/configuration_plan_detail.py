@@ -412,6 +412,7 @@ class Kind(Enum):
     apple_fm = "apple-fm"
     reflection = "reflection"
     openrouter = "openrouter"
+    opencode = "opencode"
 
 
 class ConfigurationPlanCreateBackendFields(BaseModel):

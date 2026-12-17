@@ -12,6 +12,7 @@ Usage::
     AODEV_CONFORMANCE_OLLAMA=1 uv run python scripts/conformance_py.py
     AODEV_CONFORMANCE_REFLECTION=1 uv run python scripts/conformance_py.py
     AODEV_CONFORMANCE_OPENROUTER=1 uv run python scripts/conformance_py.py
+    AODEV_CONFORMANCE_OPENCODE=1 uv run python scripts/conformance_py.py
     AODEV_CONFORMANCE_CONFIG_SEED=1 uv run python scripts/conformance_py.py
     CONFORMANCE_BASE_URL=http://127.0.0.1:9000/v1 uv run python scripts/conformance_py.py
 
@@ -343,6 +344,223 @@ def _reflection_fixture() -> Iterator[str]:
             thread.join()
 
 
+OPENCODE_MODELS = ("fixture/Default", "fixture/Alternate")
+OPENCODE_DEFAULT_MODEL = OPENCODE_MODELS[0]
+OPENCODE_SELECTED_MODEL = OPENCODE_MODELS[1]
+OPENCODE_TOOL_NAME = "ls"
+OPENCODE_CALL_ID = "call_opencode_fixture"
+OPENCODE_TOOL_RESULT = "fixture.txt"
+OPENCODE_REASONING = "Checking the workspace."
+OPENCODE_FINAL_TEXT = "The fixture file is present."
+OPENCODE_FAILURE_PROMPT = "Trigger the fixture stream error."
+OPENCODE_PRIVATE_ERROR = "upstream error body must stay private"
+OPENCODE_FIXTURE_URL_ENV = "CONFORMANCE_OPENCODE_FIXTURE_URL"
+
+
+def _opencode_stream(model: str, *, tool_result: bool, fail: bool) -> Iterator[str]:
+    def choice(delta: dict, finish: str | None = None, **extra: object) -> str:
+        chunk = {
+            "id": "chatcmpl-opencode-fixture",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+            **extra,
+        }
+        return f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+
+    yield ": OPENCODE PROCESSING\n\n"
+    yield choice({"role": "assistant", "reasoning_content": OPENCODE_REASONING})
+    if tool_result:
+        yield choice({"content": OPENCODE_FINAL_TEXT})
+        finish = "stop"
+    else:
+        for fragment in (
+            {
+                "index": 0,
+                "id": OPENCODE_CALL_ID,
+                "type": "function",
+                "function": {"name": OPENCODE_TOOL_NAME, "arguments": '{"path":'},
+            },
+            {"index": 0, "function": {"arguments": '"."}'}},
+        ):
+            yield choice({"tool_calls": [fragment]})
+        if fail:
+            yield choice({}, "error", error={"code": 429, "message": OPENCODE_PRIVATE_ERROR})
+            yield "data: [DONE]\n\n"
+            return
+        finish = "tool_calls"
+    yield choice({}, finish)
+    yield choice(
+        {},
+        finish,
+        usage={"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18},
+    )
+    yield "data: [DONE]\n\n"
+
+
+def _opencode_summary_stream(model: str) -> Iterator[str]:
+    chunk = {
+        "id": "chatcmpl-opencode-summary",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": model,
+        "choices": [{"index": 0, "delta": {"content": "No summary."}, "finish_reason": "stop"}],
+    }
+    yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+    yield "data: [DONE]\n\n"
+
+
+def _check_opencode_chat(body: dict) -> tuple[bool, bool]:
+    if body["stream"] is not True or body["model"] != OPENCODE_SELECTED_MODEL:
+        raise ValueError("expected a streamed request for the selected nondefault model")
+    messages = body["messages"]
+    last = messages[-1]
+    if last["role"] == "tool":
+        if last["tool_call_id"] != OPENCODE_CALL_ID or OPENCODE_TOOL_RESULT not in last["content"]:
+            raise ValueError("expected the tool result linked to its original call")
+        previous = messages[-2]
+        if previous["role"] != "assistant":
+            raise ValueError("expected the assistant call before its result")
+        call = previous["tool_calls"][0]
+        if (
+            call["id"] != OPENCODE_CALL_ID
+            or call["function"]["name"] != OPENCODE_TOOL_NAME
+            or json.loads(call["function"]["arguments"]) != {"path": "."}
+        ):
+            raise ValueError("expected the original assistant call")
+        return True, False
+    if last["role"] != "user" or not any(
+        tool["function"]["name"] == OPENCODE_TOOL_NAME for tool in body["tools"]
+    ):
+        raise ValueError("expected a user request with the workspace listing tool")
+    return False, last["content"] == OPENCODE_FAILURE_PROMPT
+
+
+@contextmanager
+def _opencode_fixture(direct_key: str) -> Iterator[str]:
+    """Serve OpenCode gateway responses and record requests and session headers."""
+    requests: list[list[str]] = []
+    chat_sessions: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _response(self, body: bytes, content_type: str, status: int = 200) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, payload: dict, status: int = 200) -> None:
+            self._response(
+                json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json", status
+            )
+
+        def _authorized(self) -> bool:
+            if self.headers.get("Authorization") != f"Bearer {direct_key}":
+                self._json({"error": {"code": 401, "message": "Invalid fixture key"}}, 401)
+                return False
+            return True
+
+        def do_GET(self) -> None:
+            path = urlsplit(self.path).path
+            if path == "/__fixture/requests":
+                self._json({"requests": requests.copy(), "chat_sessions": chat_sessions.copy()})
+                return
+            if path != "/inference/v1/models":
+                self.send_error(404)
+                return
+            if not self._authorized():
+                return
+            requests.append([self.command, path])
+            self._json(
+                {
+                    "object": "list",
+                    "data": [
+                        {"id": OPENCODE_DEFAULT_MODEL, "object": "model", "type": "chat"},
+                        {"id": OPENCODE_SELECTED_MODEL, "object": "model"},
+                        {"id": OPENCODE_DEFAULT_MODEL, "object": "model", "type": "chat"},
+                        {"id": "fixture/image", "object": "model", "type": "image"},
+                    ],
+                }
+            )
+
+        def do_POST(self) -> None:
+            path = urlsplit(self.path).path
+            if path != "/inference/openai/v1/chat/completions":
+                self.send_error(404)
+                return
+            if not self._authorized():
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1_000_000:
+                    raise ValueError("invalid request body size")
+                body = json.loads(self.rfile.read(size))
+                messages = body.get("messages") if isinstance(body, dict) else None
+                last = messages[-1] if isinstance(messages, list) and messages else None
+                activity = (
+                    isinstance(last, dict)
+                    and last.get("role") == "user"
+                    and isinstance(last.get("content"), str)
+                    and last["content"].startswith("<untrusted-session-activity>")
+                )
+                if not isinstance(body, dict) or not body.get("tools") or activity:
+                    model = body.get("model") if isinstance(body, dict) else None
+                    if not isinstance(model, str) or not model:
+                        raise ValueError("invalid model")
+                    self._response(
+                        "".join(_opencode_summary_stream(model)).encode(),
+                        "text/event-stream",
+                    )
+                    return
+                requests.append([self.command, path])
+                tool_result, fail = _check_opencode_chat(body)
+            except (KeyError, IndexError, TypeError, ValueError):
+                self._json({"error": {"code": 400, "message": "Invalid fixture request"}}, 400)
+                return
+            chat_sessions.append(self.headers.get("x-opencode-session"))
+            self._response(
+                "".join(
+                    _opencode_stream(body["model"], tool_result=tool_result, fail=fail)
+                ).encode(),
+                "text/event-stream",
+            )
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def _serve_opencode_profile() -> None:
+    """Run the real CLI, redirecting only its OpenCode gateway requests to the fixture."""
+    from unittest.mock import patch
+
+    import httpx
+
+    fixture = httpx.URL(os.environ[OPENCODE_FIXTURE_URL_ENV])
+    if fixture.scheme != "http" or fixture.host != "127.0.0.1" or fixture.port is None:
+        raise ValueError("OpenCode fixture must use an explicit loopback HTTP port")
+    original_send = httpx.AsyncClient.send
+
+    async def send(client: httpx.AsyncClient, request: httpx.Request, **kwargs) -> httpx.Response:
+        if request.url.scheme == "https" and request.url.host == "opencode.ai":
+            request.url = request.url.copy_with(
+                scheme=fixture.scheme, host=fixture.host, port=fixture.port
+            )
+        return await original_send(client, request, **kwargs)
+
+    from aodev_server.cli import app
+
+    with patch.object(httpx.AsyncClient, "send", send):
+        app(args=sys.argv[2:])
+
+
 # Test-deployment convention from ``api/conformance/README.md``: a user message
 # that starts with this prefix carries the complete plan JSON object.
 PLAN_FIXTURE_PREFIX = "/change-plan-fixture "
@@ -669,6 +887,9 @@ def main() -> int:
     if env.get("AODEV_CONFORMANCE_OPENROUTER") == "1":
         return _run_openrouter_suite(base_url, port, env)
 
+    if env.get("AODEV_CONFORMANCE_OPENCODE") == "1":
+        return _run_opencode_suite(base_url, port, env)
+
     if env.get("AODEV_CONFORMANCE_CONFIG_SEED") == "1":
         return _run_config_seed_suite(base_url, port, env)
 
@@ -752,6 +973,70 @@ def _run_openrouter_suite(base_url: str, port: str, env: dict[str, str]) -> int:
         test_file = "api/conformance/tests/test_openrouter_backend.py"
         for phase in ("legacy", "restarted"):
             phase_env = {**env, "CONFORMANCE_OPENROUTER_PHASE": phase}
+            server = subprocess.Popen(command, cwd=ROOT, env=phase_env)
+            try:
+                _wait_for_server(base_url, process=server)
+                result = subprocess.run(
+                    ["uv", "run", "--package", "aodev-conformance", "pytest", test_file],
+                    cwd=ROOT,
+                    env=phase_env,
+                )
+                if result.returncode != 0:
+                    return result.returncode
+            finally:
+                _stop_server(server)
+    return 0
+
+
+def _run_opencode_suite(base_url: str, port: str, env: dict[str, str]) -> int:
+    """Run the OpenCode checks on a disposable regular server across a restart."""
+    env = {
+        key: value
+        for key, value in env.items()
+        if not key.startswith("AODEV_") and not key.lower().endswith("_proxy")
+    }
+    env.update(
+        CONFORMANCE_BASE_URL=base_url,
+        CONFORMANCE_TOKEN=secrets.token_urlsafe(),
+        CONFORMANCE_OPENCODE_DIRECT_KEY=f"opencode-fixture-direct-{secrets.token_hex(16)}",
+        OPENCODE_API_KEY=f"opencode-fixture-env-{secrets.token_hex(16)}",
+    )
+
+    with (
+        tempfile.TemporaryDirectory(prefix="aodev-opencode-conformance-") as temp,
+        _opencode_fixture(env["CONFORMANCE_OPENCODE_DIRECT_KEY"]) as fixture_url,
+    ):
+        data_dir = Path(temp)
+        workspace = data_dir / "workspace"
+        workspace.mkdir()
+        (workspace / "fixture.txt").write_text("OpenCode conformance fixture\n", encoding="utf-8")
+        (data_dir / "aodev.toml").write_text(
+            f"[workspace]\nroot = {json.dumps(str(workspace), ensure_ascii=False)}\n\n"
+            '[[backends]]\nid = "legacy-stub"\nkind = "stub"\n',
+            encoding="utf-8",
+        )
+        env[OPENCODE_FIXTURE_URL_ENV] = fixture_url
+        command = [
+            "uv",
+            "run",
+            "python",
+            __file__,
+            "--serve-opencode",
+            "serve",
+            "--data-dir",
+            str(data_dir),
+            "--log-file",
+            str(data_dir / "aodev.log"),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            port,
+            "--token-env",
+            "CONFORMANCE_TOKEN",
+        ]
+        test_file = "api/conformance/tests/test_opencode_backend.py"
+        for phase in ("legacy", "restarted"):
+            phase_env = {**env, "CONFORMANCE_OPENCODE_PHASE": phase}
             server = subprocess.Popen(command, cwd=ROOT, env=phase_env)
             try:
                 _wait_for_server(base_url, process=server)
@@ -956,5 +1241,7 @@ if __name__ == "__main__":
         from openrouter_conformance_fixture import serve_openrouter_profile
 
         serve_openrouter_profile()
+    elif sys.argv[1:2] == ["--serve-opencode"]:
+        _serve_opencode_profile()
     else:
         sys.exit(main())

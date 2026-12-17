@@ -633,6 +633,7 @@ export function ConfigurationSection({
     ]),
   ].sort();
   const openRouterSupported = info.capabilities?.includes("openrouter-backend");
+  const openCodeSupported = info.capabilities?.includes("opencode-backend");
   const removeRows = removeTarget
     ? options.filter((option) => option.backend_id === removeTarget.id)
     : [];
@@ -652,6 +653,7 @@ export function ConfigurationSection({
     "apple-fm",
     "reflection",
     ...(openRouterSupported ? ["openrouter"] : []),
+    ...(openCodeSupported ? ["opencode"] : []),
   ];
   const selectedIsKnown =
     backendId !== undefined && backendIds.includes(backendId);

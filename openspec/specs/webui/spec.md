@@ -951,7 +951,7 @@ The selected backend's settings SHALL be arranged under titled sections maintain
 
 ### Requirement: The Backends tab adds backends of any kind
 
-With managed editing available, the Backends tab SHALL offer an Add action on the list that stages a new backend in one revision-checked write: an unused id, a kind, and that kind's settings. The openrouter kind SHALL be offered only when the server advertises `openrouter-backend`. Validation, conflict and read-only outcomes SHALL use the existing managed editing flows.
+With managed editing available, the Backends tab SHALL offer an Add action on the list that stages a new backend in one revision-checked write: an unused id, a kind, and that kind's settings. The openrouter kind SHALL be offered only when the server advertises `openrouter-backend`; the opencode kind SHALL be offered only when the server advertises `opencode-backend`. Validation, conflict and read-only outcomes SHALL use the existing managed editing flows.
 
 #### Scenario: Add a backend
 
@@ -962,7 +962,7 @@ With managed editing available, the Backends tab SHALL offer an Add action on th
 
 #### Scenario: A credential kind needs a key
 
-- **WHEN** the chosen kind is reflection or openrouter
+- **WHEN** the chosen kind is reflection, openrouter or opencode
 - **THEN** the form collects a write-only direct API key or an environment variable reference and stages it with the rest of the entry
 
 #### Scenario: An existing backend uses the proposed id
@@ -979,6 +979,11 @@ With managed editing available, the Backends tab SHALL offer an Add action on th
 
 - **WHEN** the server does not advertise `openrouter-backend`
 - **THEN** the kind picker omits the openrouter kind
+
+#### Scenario: The connected server does not support OpenCode
+
+- **WHEN** the server does not advertise `opencode-backend`
+- **THEN** the kind picker omits the opencode kind
 
 ### Requirement: The Backends tab removes backends
 

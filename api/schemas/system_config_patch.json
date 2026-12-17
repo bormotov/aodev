@@ -236,6 +236,7 @@
               "apple-fm",
               "reflection",
               "openrouter",
+              "opencode",
               null
             ]
           },
@@ -275,7 +276,7 @@
               "string",
               "null"
             ],
-            "description": "Name of the environment variable used for the backend API key. For Reflection and OpenRouter, a direct key takes precedence."
+            "description": "Name of the environment variable used for the backend API key. For Reflection, OpenRouter and OpenCode, a direct key takes precedence."
           },
           "api_key": {
             "type": [
@@ -283,7 +284,7 @@
               "null"
             ],
             "minLength": 1,
-            "description": "Write-only API key for Reflection or OpenRouter. Omit to preserve the stored key, or send null to remove it."
+            "description": "Write-only API key for Reflection, OpenRouter or OpenCode. Omit to preserve the stored key, or send null to remove it."
           },
           "chat_format": {
             "type": [

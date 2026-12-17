@@ -896,6 +896,7 @@ def create_app(
     system_config_sources: SystemConfigSources | None = None,
     managed_config_store: ManagedConfigurationStore | None = None,
     openrouter_supported: bool = False,
+    opencode_supported: bool = False,
     openspec_probe: OpenSpecProbe | None = None,
     clock,
     ids,
@@ -1011,7 +1012,9 @@ def create_app(
         backend_id
         for backend_id, config in effective_backend_configs.items()
         if isinstance(backends.get(backend_id), BackendModelCatalog)
-        or (config.kind in {"ollama", "reflection", "openrouter"} and not config.enabled)
+        or (
+            config.kind in {"ollama", "reflection", "openrouter", "opencode"} and not config.enabled
+        )
     }
 
     role_api = None
@@ -1079,6 +1082,8 @@ def create_app(
             capabilities.append("backend-model-catalog")
         if openrouter_supported:
             capabilities.append("openrouter-backend")
+        if opencode_supported:
+            capabilities.append("opencode-backend")
         if system_config is not None:
             capabilities.append("system-configuration")
             if managed_config_store is not None:

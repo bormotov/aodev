@@ -243,3 +243,18 @@ enabled = false
 # The model is optional for catalog discovery. Set it for CLI chat or
 # choose a model for the agent. When the agent has tools, choose a model
 # whose OpenRouter endpoints support tools. Managed edits apply at restart.
+
+# OpenCode is opt-in too. Uncomment the entry and choose a credential line.
+# For api_key_env, set OPENCODE_API_KEY in the aodev process environment.
+# For api_key, replace the placeholder. A direct key takes precedence.
+# base_url defaults to https://opencode.ai/inference; the Go plan is
+# https://opencode.ai/inference/go with the same path layout.
+# [[backends]]
+# id = "opencode"
+# kind = "opencode"
+# base_url = "https://opencode.ai/inference"
+# api_key_env = "OPENCODE_API_KEY"
+# api_key = "<your-opencode-key>"
+# model = "deepseek-v4.1-flash"  # use an exact OpenCode model ID
+# connect_timeout = 5
+# read_timeout = 300

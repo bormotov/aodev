@@ -1436,7 +1436,8 @@
             "ollama",
             "apple-fm",
             "reflection",
-            "openrouter"
+            "openrouter",
+            "opencode"
           ]
         }
       },

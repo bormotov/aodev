@@ -1373,6 +1373,7 @@ def test_existing_and_inert_entries_suppress_seeds(tmp_path: Path) -> None:
         "refl-a",
         "refl-inert",
         "or-a",
+        "opencode",
         "future",
     }
     assert stored["refl-inert"]["future_knob"] == "opaque"

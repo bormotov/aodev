@@ -670,6 +670,7 @@
         "user-input",
         "stream-repetition-detection",
         "openrouter-backend",
+        "opencode-backend",
         "change-plans",
         "change-plan-review",
         "change-plan-edits",
@@ -1577,6 +1578,118 @@
         "proposal": "Typed managed change requires host grant and human approval."
       },
       "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "opencode",
+      "name": "enabled",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
+      "type": "boolean",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "opencode",
+      "name": "api_key",
+      "policy": {
+        "inspection": "Excluded from inspection because it relates to host security or credentials.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "opencode",
+      "name": "api_key_env",
+      "policy": {
+        "inspection": "Excluded from inspection because it relates to host security or credentials.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "opencode",
+      "name": "base_url",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Outside the managed proposal allowlist."
+      },
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "opencode",
+      "name": "connect_timeout",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
+      "type": "number",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "opencode",
+      "name": "model",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
+      "type": "string",
+      "ui": {
+        "page": "System",
+        "section": "backends",
+        "route": "#/system#backends",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "kind": "opencode",
+      "name": "read_timeout",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
+      "type": "number",
       "ui": {
         "page": "System",
         "section": "backends",

@@ -15,6 +15,8 @@ from aodev_inference.llamacpp import LlamaCppBackend
 from aodev_inference.llamacpp.config import LlamaCppParams
 from aodev_inference.ollama import OllamaBackend
 from aodev_inference.ollama.config import OllamaParams
+from aodev_inference.opencode import OpenCodeBackend
+from aodev_inference.opencode.config import OPENCODE_KEYS, OpenCodeParams
 from aodev_inference.openrouter import OpenRouterBackend
 from aodev_inference.reflection import ReflectionBackend
 
@@ -197,11 +199,28 @@ def openrouter_factory(config: BackendConfig) -> InferenceBackend:
     return _hosted_chat_factory(config, OpenRouterBackend)
 
 
-def _hosted_chat_factory(
-    config: BackendConfig, backend: type[ReflectionBackend] | type[OpenRouterBackend]
-) -> InferenceBackend:
-    _reject_unknown_keys(config, HOSTED_CHAT_KEYS)
+def opencode_factory(config: BackendConfig) -> InferenceBackend:
+    """Build an OpenCode inference gateway backend from its configuration."""
+    _reject_unknown_keys(config, OPENCODE_KEYS)
     params = dict(config.params)
+    api_key = _hosted_api_key(config, params)
+    try:
+        opencode_params = OpenCodeParams.from_mapping(params)
+    except ValueError as exc:
+        raise ConfigError(f"backend {config.id!r}: {exc}") from None
+    return OpenCodeBackend(
+        backend_id=config.id,
+        api_key=api_key,
+        model=opencode_params.model,
+        base_url=opencode_params.base_url,
+        connect_timeout=opencode_params.connect_timeout,
+        read_timeout=opencode_params.read_timeout,
+    )
+
+
+def _hosted_api_key(config: BackendConfig, params: dict[str, object]) -> str:
+    """Resolve the direct or environment-backed credential of a hosted backend."""
+
     direct_api_key = params.pop("api_key", None)
     api_key_env = params.pop("api_key_env", None)
     if direct_api_key is not None and (
@@ -212,7 +231,7 @@ def _hosted_chat_factory(
         raise ConfigError(f"backend {config.id!r}: 'api_key_env' must be a non-empty string")
     env_api_key = os.environ.get(api_key_env) if api_key_env is not None else None
     api_key = direct_api_key if direct_api_key is not None else env_api_key
-    if api_key is None or not api_key.strip():
+    if not isinstance(api_key, str) or not api_key.strip():
         if api_key_env is None:
             raise ConfigError(
                 f"backend {config.id!r}: 'api_key' or 'api_key_env' must provide a credential"
@@ -220,6 +239,15 @@ def _hosted_chat_factory(
         raise ConfigError(
             f"backend {config.id!r}: environment variable {api_key_env!r} is not set or blank"
         )
+    return api_key
+
+
+def _hosted_chat_factory(
+    config: BackendConfig, backend: type[ReflectionBackend] | type[OpenRouterBackend]
+) -> InferenceBackend:
+    _reject_unknown_keys(config, HOSTED_CHAT_KEYS)
+    params = dict(config.params)
+    api_key = _hosted_api_key(config, params)
 
     try:
         chat_params = HostedChatParams.from_mapping(params)
@@ -245,4 +273,5 @@ def default_registry() -> BackendRegistry:
     registry.register("apple-fm", apple_fm_factory)
     registry.register("reflection", reflection_factory)
     registry.register("openrouter", openrouter_factory)
+    registry.register("opencode", opencode_factory)
     return registry
