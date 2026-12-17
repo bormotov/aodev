@@ -751,10 +751,7 @@
       "entries": [
         "system_describe",
         "system_get",
-        "system_get_config",
         "system_list",
-        "system_list_models",
-        "system_memory_stats",
         "system_self"
       ]
     }

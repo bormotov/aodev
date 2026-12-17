@@ -28,8 +28,10 @@
   The release default for proposal permission is false. Layered reads include the applicable
   defaults, role and effective values. Legacy Agent requests continue to accept the optional
   strict boolean `system_information_enabled`.
-  Eligible regular turns can use the read-only `system_describe`, `system_list`, `system_get`,
-  `system_list_models`, `system_get_config`, `system_memory_stats`, and `system_self` tools.
+  Eligible regular turns can use the read-only `system_describe`, `system_list`, `system_get`, and
+  `system_self` tools. Kinds are canonical singular identifiers with plural aliases; `system_list`
+  and `system_get` take a `kind`, with per-kind filters and `include` values declared in the part
+  catalog (`aodev_server.system_parts`). See [the tool surface guide](tool-surface.md).
   CLI, conformance, and non-tool-calling turns never receive them. Inspection reads global state
   plus at most the session's eligible workspace and active project: Agents, workspaces, projects,
   Skills (origin, effective visibility, availability), integrations, capabilities, backends, live
@@ -40,9 +42,9 @@
   signed URL parameters never enter results. Outputs are allowlisted, escaped prompt-data blocks
   bounded to 8 KiB, with authenticated cursors bound to scope, Agent, tool, query and text version.
   Historical system information results are replaced by a fixed placeholder when replaying turns.
-  Use `system_get_config` for sanitized running values and separate staged values.
-  Use `system_get` on a role to see its explicit choices and scoped assignments,
-  or on an agent to see which layer supplies each effective value. Use `system_self` for the
+  Use `system_list` with kind `config` for sanitized running values and separate staged values.
+  Use `system_get` with kind `role` to see its explicit choices and scoped assignments,
+  or with kind `agent` to see which layer supplies each effective value. Use `system_self` for the
   actual backend, limits and filtered tool list for the current turn.
   Eligible agents can submit proposals with `submit_change_plan`. The bound human reviews
   and decides on the stored plan. See the [change plan workflow](workspace-tools.md).

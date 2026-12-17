@@ -78,22 +78,22 @@ _SPECS = {
         "Browse recent live stored memory without keywords. Returns compact previews with "
         "ID, scope, creation and update times, available source, a text preview of at most "
         "160 code points and a truncation flag, plus an opaque cursor for the next page. "
-        "Defaults to 10 entries (limit 1 to 50) in relevant memory; use mode all to widen "
+        "Defaults to 20 entries (limit 1 to 50) in relevant memory; use mode all to widen "
         "the list. Use memory_search for targeted keywords and memory_read to read a "
         "relevant ID in full. An all-mode preview can fall outside direct-read eligibility.",
         {
+            "mode": {"type": "string", "enum": list(MemoryMode)},
             "limit": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 50,
-                "description": "Page size from 1 to 50; defaults to 10.",
+                "description": "Page size from 1 to 50; defaults to 20.",
             },
             "cursor": {
                 "type": "string",
                 "minLength": 1,
                 "description": "Opaque continuation cursor from a previous memory_list result.",
             },
-            "mode": {"type": "string", "enum": list(MemoryMode)},
         },
     ),
     MemoryToolName.search: _spec(
@@ -289,7 +289,7 @@ class MemoryTool:
                 mode = MemoryMode(args.get("mode", MemoryMode.relevant))
                 try:
                     page = await self._service.list(
-                        args.get("limit", 10),
+                        args.get("limit", 20),
                         args.get("cursor"),
                         query=MemoryQuery(self._context, mode),
                     )

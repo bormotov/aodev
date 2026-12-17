@@ -2594,7 +2594,10 @@ async def test_native_interruption_releases_blocked_callbacks() -> None:
     assert not any(isinstance(event, ToolCalled) for event in events)
 
 
-async def test_historical_system_information_results_are_replaced_in_prompts() -> None:
+@pytest.mark.parametrize(
+    "tool_name", ["system_list", "system_list_models", "system_get_config", "system_memory_stats"]
+)
+async def test_historical_system_information_results_are_replaced_in_prompts(tool_name) -> None:
     from aodev_core.loop import SYSTEM_INFORMATION_PLACEHOLDER
 
     backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
@@ -2605,7 +2608,7 @@ async def test_historical_system_information_results_are_replaced_in_prompts() -
         id="tool-1",
         tool_call_id="call-1",
         content=(TextPart("previous inspection payload"),),
-        author=builtin_tool_author("system_list"),
+        author=builtin_tool_author(tool_name),
     )
     await store.append(session.id, [stored])
     loop = build_loop(backend, store=store)

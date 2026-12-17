@@ -18,6 +18,7 @@ from aodev_server.managed_config import config_options, resolve_configuration
 from aodev_server.skill_discovery import build_disk_skill_catalog, discover_built_in_skills
 from aodev_server.system_description import SETTINGS
 from aodev_server.system_info import InspectionScope, SystemCatalogReader, SystemInspectionReader
+from aodev_server.system_parts import PARTS
 from aodev_server.system_tools import SystemToolSuite, TurnToolSelection
 from aodev_store.memory_sqlite import SqliteMemoryStore
 from aodev_store.sessions import InMemorySessionStore
@@ -144,6 +145,7 @@ def references(configuration, tmp_path):
     return {
         "setting": settings,
         "section": _web_paths(),
+        "kind": {part.id for part in PARTS} | {alias for part in PARTS for alias in part.aliases},
         "tool": {LoadSkillTool.spec.name, SubmitChangePlanTool.spec.name}
         | {tool.spec.name for tool in suite.tools()}
         | {spec.name for spec in memory.specs()},
@@ -157,6 +159,8 @@ def _check_references(guide_name, prose, references):
     for reference in re.findall(r"`([^`\n]+)`", prose):
         if "." in reference:
             category = "setting"
+        elif reference in references["kind"]:
+            category = "kind"
         elif re.fullmatch(r"[a-z][a-z0-9_]*", reference):
             category = "tool"
         else:
@@ -191,8 +195,10 @@ def test_configuring_memory_guide_covers_permissions_digest_and_saves(guides):
         "`memory.digest_budget_bytes`",
         "`agent.memory_save_on_events`",
         "`memory.save_on_events`",
-        "`system_get_config`",
+        "`system_list`",
         "`system_get`",
+        "`memory-stats`",
+        "`config`",
         "selecting read never grants writes",
         "independent",
         "read-only agent skips saves",

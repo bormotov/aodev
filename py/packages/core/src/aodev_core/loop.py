@@ -115,6 +115,8 @@ SYSTEM_INFORMATION_TOOL_NAMES = (
     "system_describe",
     "system_list",
     "system_get",
+)
+SYSTEM_INFORMATION_LEGACY_TOOL_NAMES = (
     "system_list_models",
     "system_get_config",
     "system_memory_stats",
@@ -123,7 +125,8 @@ SYSTEM_INFORMATION_PLACEHOLDER = (
     "[System information result omitted. Call the tool again to read current state.]"
 )
 SYSTEM_INFORMATION_AUTHORS = frozenset(
-    builtin_tool_author(name) for name in SYSTEM_INFORMATION_TOOL_NAMES
+    builtin_tool_author(name)
+    for name in (*SYSTEM_INFORMATION_TOOL_NAMES, *SYSTEM_INFORMATION_LEGACY_TOOL_NAMES)
 )
 
 

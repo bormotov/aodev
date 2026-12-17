@@ -27,7 +27,7 @@
   API creates inherit all four release defaults unless a role or an explicit selection supplies
   different values; roles and agents inherit or pin each permission independently. The tools use
   session-derived context. `memory_list` browses recent live stored entries in relevant mode by
-  default (10 previews, limit 1-50) or widens with all mode, returns at most 160 code points per
+  default (20 previews, limit 1-50) or widens with all mode, returns at most 160 code points per
   entry with a truncation flag, and provides an opaque continuation cursor. A widened all-mode
   preview can include entries outside direct-read eligibility. `memory_search` performs targeted
   keyword search with up to three results and can select built-in documentation audiences;

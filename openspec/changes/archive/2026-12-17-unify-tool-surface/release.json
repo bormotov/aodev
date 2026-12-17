@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "unify-tool-surface",
+  "from": "2.0.0",
+  "to": "3.0.0",
+  "level": "major",
+  "rationale": "Unify the built-in agent introspection tools around one part catalog and argument vocabulary, replacing system_list_models, system_get_config and system_memory_stats with kind-based system_list and system_get calls.",
+  "archived_at": "2026-12-17T18:35:01.425630Z"
+}

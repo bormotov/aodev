@@ -9,6 +9,7 @@ Keep architecture decisions and ADRs in `docs/`.
 - [Session messages, failures and chat commands](sessions.md)
 - [Memory, recall and save events](memory.md) and [built-in documentation](documentation-memory.md)
 - [Agent, Skill and project APIs](server-resources.md) and [integrations](integrations.md)
+- [Built-in agent tool surface](tool-surface.md)
 - [Workspace tools and change plans](workspace-tools.md)
 - [Storage migrations and recovery](storage-migrations.md)
 - [WebUI behaviour](web-ui.md) and [design guidelines](ui-guidelines.md)

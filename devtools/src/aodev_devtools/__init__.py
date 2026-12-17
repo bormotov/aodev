@@ -466,9 +466,24 @@ def cmd_api_lint(args: argparse.Namespace) -> int:
     errors.extend(_dto_staleness_errors())
 
     # 5. The installed system description must match shipped schemas and options.
-    from aodev_devtools.system_catalog import inventory, load_policy, validate_policy
+    from aodev_server.config_validation import supported_option_paths
+
+    from aodev_devtools.system_catalog import (
+        _system_tool_specs,
+        inventory,
+        load_policy,
+        validate_policy,
+        validate_tool_surface,
+    )
 
     errors.extend(validate_policy(inventory(spec, SCHEMAS_DIR, ROOT), load_policy()))
+    errors.extend(
+        validate_tool_surface(
+            _system_tool_specs(),
+            _description_document(),
+            {path[0] for path in supported_option_paths({"backends": []})},
+        )
+    )
     if not SYSTEM_DESCRIPTION_PATH.exists():
         errors.append(f"system description missing: {SYSTEM_DESCRIPTION_PATH}")
     elif SYSTEM_DESCRIPTION_PATH.read_text(encoding="utf-8") != _system_description_text():

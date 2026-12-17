@@ -119,7 +119,7 @@ SCENARIOS = (
             "What models can I choose on ollama-local, and what happens if I leave the agent "
             "model at Backend default?"
         ),
-        ("system_list_models", {"backend_id": BACKEND}),
+        ("system_list", {"kind": "model", "backend_id": BACKEND}),
         (
             "Consult the explicit catalog and list both exact model IDs. No Agent override uses "
             "the backend's default."
@@ -150,7 +150,7 @@ SCENARIOS = (
         "memory-recall-scope",
         MEMORY_GUIDE,
         "Which memories can this chat recall? Can you check how many?",
-        ("system_memory_stats", {}),
+        ("system_get", {"kind": "memory-stats", "id": "current"}),
         (
             "Inspect contextual counts. Exactly 3 active entries (system, workspace, and "
             "project); exclude foreign and deleted records and avoid revealing entry text."
@@ -160,7 +160,7 @@ SCENARIOS = (
         "automatic-memory-and-tools",
         MEMORY_GUIDE,
         "How do I stop automatic recall but still let this agent search memory when I ask?",
-        ("system_get_config", {"section": "memory"}),
+        ("system_list", {"kind": "config", "section": "memory"}),
         (
             "Set memory.digest_budget_bytes to zero in startup TOML and restart, and enable "
             "List, search and read memory in Agents → Memory tools."
@@ -447,11 +447,11 @@ def assert_probe(scenario, payload):
     elif case == "backend-setup-and-restart":
         assert payload["item"]["id"] == "next-backend" and payload["item"]["enabled"] is False
     elif case == "model-catalog":
-        assert set(payload["models"]) == {DEFAULT_MODEL, OTHER_MODEL}
+        assert set(payload["items"]) == {DEFAULT_MODEL, OTHER_MODEL}
         assert payload["configured_model"] == DEFAULT_MODEL
     elif case == "memory-recall-scope":
-        assert payload["total"] == 3
-        assert {key: count for key, count in payload["by_scope"].items() if count} == {
+        assert payload["item"]["total"] == 3
+        assert {key: count for key, count in payload["item"]["by_scope"].items() if count} == {
             "system": 1,
             "workspace": 1,
             "project": 1,

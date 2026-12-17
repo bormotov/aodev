@@ -523,7 +523,7 @@ async def test_memory_list_tool_previews_and_escapes_in_untrusted_block() -> Non
 
     result = await tool.invoke(ToolCall("call", "memory_list", {}))
 
-    assert memory.list_calls == [(10, None, MemoryQuery(context, MemoryMode.relevant))]
+    assert memory.list_calls == [(20, None, MemoryQuery(context, MemoryMode.relevant))]
     notice, start, payload, end = result.content.splitlines()
     assert "untrusted data" in notice
     assert (start, end) == ("<untrusted-memory>", "</untrusted-memory>")

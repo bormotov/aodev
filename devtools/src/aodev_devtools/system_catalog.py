@@ -17,6 +17,7 @@ from aodev_server.integrations import BUILTIN_INTEGRATIONS
 from aodev_server.kanban_tools import project_board_tools
 from aodev_server.runtime.delegation_tools import DelegateTask, FinishAssignment, YieldAssignment
 from aodev_server.system_info import InspectionScope, SystemCatalogReader, SystemInspectionReader
+from aodev_server.system_parts import PARTS, TOOL_OPERATION, kinds_for
 from aodev_server.system_tools import SystemToolSuite, TurnToolSelection
 from aodev_store import InMemorySessionStore
 
@@ -72,28 +73,45 @@ RESOURCE_SCHEMAS = (
 POLICY_PATH = Path(__file__).with_name("system_catalog_policy.json")
 
 AREAS = {
-    "server": ("server and runtime inventory", "system_describe capability", None),
-    "configuration": (
+    "server": ("server and runtime inventory", "system_describe kind=server", None),
+    "config": (
         "startup sources and staged configuration",
-        "system_get_config",
+        "system_list kind=config",
         "managed_config",
     ),
-    "agent": ("agents and their resolved settings", "system_get agents", "agent"),
-    "role": ("shared roles, overrides and assignments", "system_get roles", "role"),
-    "defaults": ("release defaults and inheritance", "system_get defaults current", None),
+    "agent": ("agents and their resolved settings", "system_get kind=agent", "agent"),
+    "role": ("shared roles, overrides and assignments", "system_get kind=role", "role"),
+    "defaults": (
+        "release defaults and inheritance",
+        "system_get kind=defaults id=current",
+        None,
+    ),
     "delegation": ("executor selection and limits", "system_self", "agent"),
     "tool": ("current tool selections and eligibility", "system_self", "agent"),
-    "skill": ("Skills and effective attachments", "system_get skills", "skill"),
+    "skill": ("Skills and effective attachments", "system_get kind=skill", "skill"),
     "skill-installation": ("installation uses an operator confirmation", "WebUI Skills", None),
-    "integration": ("integration status and selections", "system_get integrations", "integration"),
-    "backend": ("backend selection and configured model", "system_get backends", "backend"),
-    "model": ("exact eligible models", "system_list_models", None),
-    "workspace": ("session-scoped workspace", "system_get workspaces", "workspace"),
-    "project": ("scoped project and feature switches", "system_get projects", "project"),
+    "integration": (
+        "integration status and selections",
+        "system_get kind=integration",
+        "integration",
+    ),
+    "backend": ("backend selection and configured model", "system_get kind=backend", "backend"),
+    "model": ("exact eligible models", "system_list kind=model", None),
+    "workspace": ("session-scoped workspace", "system_get kind=workspace", "workspace"),
+    "project": ("scoped project and feature switches", "system_get kind=project", "project"),
     "board": ("current project board", "project_board_inspect", None),
-    "openspec": ("project OpenSpec availability", "system_get projects", "project"),
-    "session": ("current session settings", "system_get session current", "session"),
-    "memory": ("aggregate memory statistics", "system_memory_stats", None),
+    "openspec": ("project OpenSpec availability", "system_get kind=project", "project"),
+    "session": (
+        "current session settings",
+        "system_get kind=session id=current",
+        "session",
+    ),
+    "memory": ("memory recall, scopes and stored entries", "system_describe kind=memory", None),
+    "memory-stats": (
+        "aggregate memory statistics",
+        "system_get kind=memory-stats id=current",
+        None,
+    ),
     "plan-review": (
         "plan review and decisions are reserved for the bound human",
         "WebUI Change plans",
@@ -113,6 +131,19 @@ def _fields(properties: dict, prefix: str) -> set[str]:
         fields.update(_fields(schema.get("properties", {}), path))
         fields.update(_fields(schema.get("items", {}).get("properties", {}), f"{path}[]"))
     return fields
+
+
+def _system_tool_specs():
+    store = InMemorySessionStore()
+    agent = AgentConfig("catalog", "Catalog")
+    suite = SystemToolSuite(
+        SystemInspectionReader(store, InspectionScope(agent.id)),
+        SystemCatalogReader(
+            backends={}, configs={}, catalog_backend_ids=set(), capabilities=(), agent=agent
+        ),
+        turn=(Session("catalog"), agent, TurnToolSelection()),
+    )
+    return tuple(tool.spec for tool in suite.tools())
 
 
 def _tool_inventory(root: Path) -> set[str]:
@@ -212,6 +243,59 @@ def validate_policy(actual: dict[str, set[str]], policy: dict) -> list[str]:
 
 def load_policy() -> dict:
     return json.loads(POLICY_PATH.read_text())
+
+
+def validate_tool_surface(
+    specs,
+    description: dict,
+    sections: set[str] | None = None,
+) -> list[str]:
+    """Compare registry kinds and operations with description and tool schemas."""
+
+    errors: list[str] = []
+    entities = set(description.get("entities", {}))
+    areas = set(description.get("areas", {}))
+    described = entities | areas
+    part_ids = {part.id for part in PARTS}
+    for kind in sorted(part_ids - described):
+        errors.append(f"system catalog kind missing description: {kind}")
+    for kind in sorted(described - part_ids):
+        errors.append(f"system catalog description kind missing from catalog: {kind}")
+    entity_parts = {part.id for part in PARTS if part.entity}
+    for kind in sorted(entity_parts - entities):
+        errors.append(f"system catalog entity kind missing from OpenAPI entities: {kind}")
+    for kind in sorted(entities - entity_parts):
+        errors.append(f"system catalog OpenAPI entity missing from registry: {kind}")
+    config_part = next((part for part in PARTS if part.id == "config"), None)
+    if config_part is None or not {"describe", "list"} <= set(config_part.operations):
+        errors.append("system catalog config kind requires describe and list operations")
+    elif not any(spec.name == "section" for spec in config_part.filter_specs("list")):
+        errors.append("system catalog config kind requires the section list filter")
+    if sections is not None:
+        known = {
+            row["path"][0]
+            for row in description.get("settings", ())
+            if isinstance(row, dict) and row.get("path")
+        }
+        for section in sorted(sections - known):
+            errors.append(
+                f"system catalog configuration section missing from description: {section}"
+            )
+
+    by_name = {spec.name: spec for spec in specs}
+    for tool_name, operation in TOOL_OPERATION.items():
+        spec = by_name.get(tool_name)
+        if spec is None:
+            errors.append(f"system catalog tool missing registered tool: {tool_name}")
+            continue
+        raw = spec.parameters.get("properties", {}).get("kind", {}).get("enum")
+        advertised = set(raw) if isinstance(raw, list) else set()
+        expected = set(kinds_for(operation))
+        for kind in sorted(expected - advertised):
+            errors.append(f"system catalog tool kind missing from {tool_name}: {kind}")
+        for kind in sorted(advertised - expected):
+            errors.append(f"system catalog tool kind not in registry for {tool_name}: {kind}")
+    return errors
 
 
 def entry_policies(kind: str, policy: dict) -> dict[str, dict]:

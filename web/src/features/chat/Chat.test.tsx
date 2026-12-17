@@ -2299,3 +2299,43 @@ it("applies the backend override once and clears it after acceptance", async () 
   await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(2));
   expect(mocks.post.mock.calls[1][1].body.overrides).toBeUndefined();
 });
+
+it("falls back to the raw name for a legacy system tool call and result", async () => {
+  const original = mocks.get.getMockImplementation();
+  const author = { kind: "agent", id: "agent-1" };
+  const call = {
+    id: "legacy-call",
+    name: "system_list_models",
+    arguments: { backend_id: "stub" },
+  };
+  const callMessage = {
+    ...example,
+    id: "legacy-call-message",
+    role: "assistant",
+    author,
+    content: [],
+    tool_calls: [call],
+  };
+  const resultMessage = {
+    ...example,
+    id: "legacy-result",
+    role: "tool",
+    author: { kind: "tool", id: "system_list_models" },
+    content: [{ type: "text", text: "models" }],
+    tool_call_id: "legacy-call",
+  };
+  mocks.get.mockImplementation(async (path, options) => {
+    if (path === "/sessions/{session_id}")
+      return { data: { id: "s1", title: "", active_turn_id: null } };
+    if (path.endsWith("/messages"))
+      return {
+        data: { items: [callMessage, resultMessage], next_cursor: null },
+      };
+    return original?.(path, options);
+  });
+  renderChat();
+  const toolRow = await screen.findByTitle("Tool", { exact: true });
+  expect(toolRow.textContent).toContain("system_list_models");
+  const resultRow = await screen.findByTitle("Tool result");
+  expect(resultRow.textContent).toContain("system_list_models");
+});

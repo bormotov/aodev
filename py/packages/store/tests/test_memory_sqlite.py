@@ -687,7 +687,7 @@ async def test_memory_list_tool_pages_in_stable_order(tmp_path: Path) -> None:
     context = MemoryContext()
     tool = MemoryTool(MemoryToolName.list, service, session, context)
     records = []
-    for index in range(11):
+    for index in range(21):
         timestamp = f"2026-01-{index + 1:02d}T00:00:00.000000+00:00"
         records.append(
             (
@@ -706,11 +706,11 @@ async def test_memory_list_tool_pages_in_stable_order(tmp_path: Path) -> None:
 
     expected = [record.id for record in reversed(records)]
     first = await page()
-    assert [item["id"] for item in first["items"]] == expected[:10]
+    assert [item["id"] for item in first["items"]] == expected[:20]
     assert first["next_cursor"] is not None
     assert await page() == first
     final = await page(cursor=first["next_cursor"])
-    assert [item["id"] for item in final["items"]] == expected[10:]
+    assert [item["id"] for item in final["items"]] == expected[20:]
     assert final["next_cursor"] is None
     complete = await page(limit=50)
     assert [item["id"] for item in complete["items"]] == expected

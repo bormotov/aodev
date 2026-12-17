@@ -37,22 +37,18 @@ async def _suite(store, agent_id="agent", *, catalog=None, config=None):
     return suite, {tool.spec.name: tool for tool in suite.tools()}
 
 
-async def test_six_tools_reject_unknown_arguments():
+async def test_tools_reject_unknown_arguments():
     store = InMemorySessionStore()
     _suite_instance, tools = await _suite(store)
-    assert set(tools) == {
-        "system_describe",
-        "system_list",
-        "system_get",
-        "system_list_models",
-        "system_get_config",
-        "system_memory_stats",
-    }
+    assert set(tools) == {"system_describe", "system_list", "system_get"}
     with pytest.raises(ToolArgumentError) as error:
         await tools["system_list"].invoke(
             ToolCall("call", "system_list", {"kind": "agents", "extra": True})
         )
-    assert error.value.explanation == "Allowed arguments are kind, cursor, limit, include_archived."
+    assert (
+        error.value.explanation
+        == "Allowed arguments are kind, backend_id, section, include, limit, cursor."
+    )
 
 
 async def test_list_pagination_is_stable_and_cursors_are_bound():
@@ -131,10 +127,10 @@ async def test_role_and_agent_inspection_filters_foreign_assignments_and_executo
     async def invoke(tool, **arguments):
         return _decode(await suite.invoke(ToolCall("call", tool, arguments)))
 
-    first = await invoke("system_list", kind="roles", include_archived=True, limit=1)
+    first = await invoke("system_list", kind="roles", include=["archived"], limit=1)
     assert [item["id"] for item in first["items"]] == ["a"]
     second = await invoke(
-        "system_list", kind="roles", include_archived=True, cursor=first["next_cursor"]
+        "system_list", kind="roles", include=["archived"], cursor=first["next_cursor"]
     )
     assert [item["id"] for item in second["items"]] == ["b"]
     detail = await invoke("system_get", kind="roles", id=role.id)
@@ -158,7 +154,7 @@ async def test_oversized_agent_prompt_continues_and_detects_changes():
     cursor = None
     first_cursor = None
     while True:
-        arguments = {"kind": "agents", "id": "agent", "include_text": True}
+        arguments = {"kind": "agents", "id": "agent", "include": ["text"]}
         if cursor is not None:
             arguments["cursor"] = cursor
         result = await tools["system_get"].invoke(ToolCall("call", "system_get", arguments))
@@ -181,7 +177,7 @@ async def test_oversized_agent_prompt_continues_and_detects_changes():
                 {
                     "kind": "agents",
                     "id": "other",
-                    "include_text": True,
+                    "include": ["text"],
                     "cursor": first_cursor,
                 },
             )
@@ -198,7 +194,7 @@ async def test_oversized_agent_prompt_continues_and_detects_changes():
                 {
                     "kind": "agents",
                     "id": "agent",
-                    "include_text": True,
+                    "include": ["text"],
                     "cursor": first_cursor,
                 },
             )
@@ -211,33 +207,36 @@ async def test_describe_get_config_and_memory_stats_are_pageable():
     described = _decode(
         (
             await tools["system_describe"].invoke(
-                ToolCall("call", "system_describe", {"topic": "agent"})
+                ToolCall("call", "system_describe", {"kind": "agent"})
             )
         ).content
     )
-    assert described["topic"] == "agent"
+    assert described["kind"] == "agent"
+    assert described["operations"] == ["describe", "list", "get"]
     assert any(field["name"] == "backend_id" for field in described["fields"])
     assert described["relationships"]
 
-    missing = _decode(
-        (
-            await tools["system_describe"].invoke(
-                ToolCall("call", "system_describe", {"topic": "unknown"})
-            )
-        ).content
-    )
-    assert missing["status"] == "not_found"
+    with pytest.raises(ToolArgumentError) as error:
+        await tools["system_describe"].invoke(ToolCall("call", "system_describe", {"kind": "agnt"}))
+    assert 'unknown kind "agnt"' in error.value.explanation
+    assert 'Did you mean "agent"?' in error.value.explanation
 
     config = _decode(
-        (await tools["system_get_config"].invoke(ToolCall("call", "system_get_config", {}))).content
+        (
+            await tools["system_list"].invoke(ToolCall("call", "system_list", {"kind": "config"}))
+        ).content
     )
+    assert config["kind"] == "config"
     assert config["status"] == "unavailable"
     stats = _decode(
         (
-            await tools["system_memory_stats"].invoke(ToolCall("call", "system_memory_stats", {}))
+            await tools["system_get"].invoke(
+                ToolCall("call", "system_get", {"kind": "memory-stats", "id": "current"})
+            )
         ).content
     )
-    assert stats["status"] == "unavailable"
+    assert stats["kind"] == "memory-stats"
+    assert stats["item"] == {"status": "unavailable"}
 
 
 async def test_output_redacts_secrets_signed_urls_and_untrusted_delimiters():
@@ -253,7 +252,7 @@ async def test_output_redacts_secrets_signed_urls_and_untrusted_delimiters():
         ToolCall(
             "call",
             "system_get",
-            {"kind": "agents", "id": "agent", "include_text": True},
+            {"kind": "agents", "id": "agent", "include": ["text"]},
         )
     )
     payload = _decode(result.content)
@@ -290,7 +289,7 @@ async def test_config_projection_hides_environment_names_and_redacts_values():
     # The key path identity for server options carries both segments.
     config.options[0].key = ["server", "token_env"]
     _suite_instance, tools = await _suite(store, config=config)
-    result = await tools["system_get_config"].invoke(ToolCall("call", "system_get_config", {}))
+    result = await tools["system_list"].invoke(ToolCall("call", "system_list", {"kind": "config"}))
     payload = _decode(result.content)
     rows = {tuple(row["path"]): row for row in payload["items"]}
     assert ("server", "token_env") not in rows
@@ -377,22 +376,50 @@ async def test_model_catalog_drops_unsafe_identifiers_and_hides_diagnostics():
     _suite_instance, tools = await _suite(store, catalog=catalog)
     safe = _decode(
         (
-            await tools["system_list_models"].invoke(
-                ToolCall("call", "system_list_models", {"backend_id": "safe"})
+            await tools["system_list"].invoke(
+                ToolCall("call", "system_list", {"kind": "model", "backend_id": "safe"})
             )
         ).content
     )
     assert safe["status"] == "ok"
-    assert safe["models"] == ["good-model"]
+    assert safe["items"] == ["good-model"]
     broken = _decode(
         (
-            await tools["system_list_models"].invoke(
-                ToolCall("call", "system_list_models", {"backend_id": "broken"})
+            await tools["system_list"].invoke(
+                ToolCall("call", "system_list", {"kind": "model", "backend_id": "broken"})
             )
         ).content
     )
     assert broken["status"] == "unavailable"
     assert "secret provider detail" not in json.dumps(broken)
+
+
+async def test_defaults_and_current_session_are_read_through_kinds():
+    store = InMemorySessionStore()
+    agent = AgentConfig("agent", "Agent", system_information_enabled=True)
+    session = Session("session")
+    suite = SystemToolSuite(
+        SystemInspectionReader(store, InspectionScope("agent")),
+        SystemCatalogReader(
+            backends={}, configs={}, catalog_backend_ids=set(), capabilities=(), agent=agent
+        ),
+        turn=(session, AgentConfig("agent", "Agent"), TurnToolSelection()),
+        defaults=AgentDefaultsCatalog(store, {}),
+    )
+    defaults = _decode(
+        await suite.invoke(ToolCall("call", "system_get", {"kind": "defaults", "id": "current"}))
+    )
+    assert defaults["kind"] == "defaults"
+    assert "item" in defaults
+    current = _decode(
+        await suite.invoke(ToolCall("call", "system_get", {"kind": "session", "id": "current"}))
+    )
+    assert current["kind"] == "session"
+    assert current["item"]["id"] == "session"
+    missing = _decode(
+        await suite.invoke(ToolCall("call", "system_get", {"kind": "session", "id": "other"}))
+    )
+    assert missing == {"kind": "session", "status": "not_found"}
 
 
 async def test_agent_attachments_outside_the_session_workspace_are_suppressed():

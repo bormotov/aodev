@@ -4367,11 +4367,11 @@ def test_system_information_turn_explains_project_binding_and_scope(tmp_path):
     )
     backend = InspectionBackend(
         [
-            ToolCall("c1", "system_describe", {"topic": "agent"}),
-            ToolCall("c2", "system_get", {"kind": "agents", "id": agent.id}),
-            ToolCall("c3", "system_memory_stats", {}),
-            ToolCall("c4", "system_list", {"kind": "agents"}),
-            ToolCall("c5", "system_get_config", {}),
+            ToolCall("c1", "system_describe", {"kind": "agent"}),
+            ToolCall("c2", "system_get", {"kind": "agent", "id": agent.id}),
+            ToolCall("c3", "system_get", {"kind": "memory-stats", "id": "current"}),
+            ToolCall("c4", "system_list", {"kind": "agent"}),
+            ToolCall("c5", "system_list", {"kind": "config"}),
         ]
     )
     client = TestClient(
@@ -4407,7 +4407,7 @@ def test_system_information_turn_explains_project_binding_and_scope(tmp_path):
         return json.loads(content[start:end])
 
     description = result_payload(1)
-    assert description["topic"] == "agent"
+    assert description["kind"] == "agent"
     assert any(field["name"] == "backend_id" for field in description["fields"])
     assert description["ui"]["route"] == "#/agents"
 
@@ -4417,8 +4417,8 @@ def test_system_information_turn_explains_project_binding_and_scope(tmp_path):
     assert detail["item"]["model"] == "tiny"
 
     stats = result_payload(3)
-    assert stats["total"] == 2
-    assert stats["by_scope"]["workspace"] == 1
+    assert stats["item"]["total"] == 2
+    assert stats["item"]["by_scope"]["workspace"] == 1
     assert "w2" not in json.dumps(stats)
 
     agents = result_payload(4)

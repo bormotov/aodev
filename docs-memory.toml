@@ -79,6 +79,10 @@ path = "docs/server-resources.md"
 default_audience = "developer"
 
 [[documents]]
+path = "docs/tool-surface.md"
+default_audience = "developer"
+
+[[documents]]
 path = "docs/agent-roles.md"
 default_audience = "user"
 

@@ -1813,27 +1813,27 @@
   "areas": {
     "server": {
       "description": "server and runtime inventory",
-      "inspection": "system_describe capability",
+      "inspection": "system_describe kind=server",
       "proposal": null
     },
-    "configuration": {
+    "config": {
       "description": "startup sources and staged configuration",
-      "inspection": "system_get_config",
+      "inspection": "system_list kind=config",
       "proposal": "managed_config"
     },
     "agent": {
       "description": "agents and their resolved settings",
-      "inspection": "system_get agents",
+      "inspection": "system_get kind=agent",
       "proposal": "agent"
     },
     "role": {
       "description": "shared roles, overrides and assignments",
-      "inspection": "system_get roles",
+      "inspection": "system_get kind=role",
       "proposal": "role"
     },
     "defaults": {
       "description": "release defaults and inheritance",
-      "inspection": "system_get defaults current",
+      "inspection": "system_get kind=defaults id=current",
       "proposal": null
     },
     "delegation": {
@@ -1848,7 +1848,7 @@
     },
     "skill": {
       "description": "Skills and effective attachments",
-      "inspection": "system_get skills",
+      "inspection": "system_get kind=skill",
       "proposal": "skill"
     },
     "skill-installation": {
@@ -1858,27 +1858,27 @@
     },
     "integration": {
       "description": "integration status and selections",
-      "inspection": "system_get integrations",
+      "inspection": "system_get kind=integration",
       "proposal": "integration"
     },
     "backend": {
       "description": "backend selection and configured model",
-      "inspection": "system_get backends",
+      "inspection": "system_get kind=backend",
       "proposal": "backend"
     },
     "model": {
       "description": "exact eligible models",
-      "inspection": "system_list_models",
+      "inspection": "system_list kind=model",
       "proposal": null
     },
     "workspace": {
       "description": "session-scoped workspace",
-      "inspection": "system_get workspaces",
+      "inspection": "system_get kind=workspace",
       "proposal": "workspace"
     },
     "project": {
       "description": "scoped project and feature switches",
-      "inspection": "system_get projects",
+      "inspection": "system_get kind=project",
       "proposal": "project"
     },
     "board": {
@@ -1888,17 +1888,22 @@
     },
     "openspec": {
       "description": "project OpenSpec availability",
-      "inspection": "system_get projects",
+      "inspection": "system_get kind=project",
       "proposal": "project"
     },
     "session": {
       "description": "current session settings",
-      "inspection": "system_get session current",
+      "inspection": "system_get kind=session id=current",
       "proposal": "session"
     },
     "memory": {
+      "description": "memory recall, scopes and stored entries",
+      "inspection": "system_describe kind=memory",
+      "proposal": null
+    },
+    "memory-stats": {
       "description": "aggregate memory statistics",
-      "inspection": "system_memory_stats",
+      "inspection": "system_get kind=memory-stats id=current",
       "proposal": null
     },
     "plan-review": {
