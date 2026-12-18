@@ -68,6 +68,10 @@ const EDITORS: Record<string, EditorSpec> = {
   "server.cancel_wait_seconds": { kind: "number", integer: true },
   "server.shutdown_grace_seconds": { kind: "number", integer: true },
   "server.web_palette": { kind: "text" },
+  "server.mcp_enabled": {
+    kind: "boolean",
+    help: "Enable operator-managed MCP connections; changes apply after restart.",
+  },
   "workspace.root": { kind: "text" },
   "workspace.exec_enabled": { kind: "boolean" },
   "workspace.edit_enabled": { kind: "boolean" },

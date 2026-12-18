@@ -74,7 +74,12 @@ An operator SHALL be able to set, replace, and clear an API key through the API 
 
 ### Requirement: Selected ready integrations contribute to a turn
 
-A tool-capable turn SHALL resolve its agent's selected integrations once and add the tools and optional managed Skill from each configured connection with usable credentials. Tools SHALL use the ordinary invocation and authorship paths. The Skill SHALL be available through the same on-demand loader as other effective Skills.
+A tool-capable turn SHALL resolve its agent's selected integrations once and add the tools and optional managed Skill from each ready connection (usable native credentials or successful MCP discovery with any required authorization). Tools SHALL use the ordinary invocation and authorship paths. The Skill SHALL be available through the same on-demand loader as other effective Skills.
+
+#### Scenario: No connection needed
+
+- **WHEN** an MCP connection is unselected or the backend has no tool support
+- **THEN** preparing the turn neither connects to it nor loads its integration Skill
 
 #### Scenario: Agents select different integrations
 
@@ -104,7 +109,7 @@ A tool-capable turn SHALL resolve its agent's selected integrations once and add
 
 ### Requirement: The WebUI manages integrations and agent selections
 
-The WebUI SHALL provide an Integrations settings tab within System with a selectable catalog and a detail pane for the chosen integration. The detail SHALL offer endpoint and write-only key controls and a Markdown editor that loads the current text and lets the operator create, edit, or clear the integration's instructions. The agent editor SHALL offer a multi-selection from the available catalog and display configuration status for selected entries.
+The WebUI SHALL provide an Integrations settings tab within System with a selectable catalog and a detail pane for the chosen integration. The native detail SHALL offer endpoint and write-only key controls and a Markdown editor that loads the current text and lets the operator create, edit, or clear the integration's instructions. MCP detail SHALL offer transport settings, tool inspection and the same Skill editor. The agent editor SHALL offer a multi-selection from the available catalog and display configuration status for selected entries.
 
 #### Scenario: An operator connects Exa and enables it for an agent
 
@@ -114,7 +119,12 @@ The WebUI SHALL provide an Integrations settings tab within System with a select
 
 ### Requirement: The Integrations catalog provides list and detail navigation
 
-The tab SHALL show a scrollable, keyboard-operable list with each integration's name and configuration status. It SHALL mark the active row and display only the selected integration's form. The list SHALL sit to the left of the detail on wide screens and above it on narrow screens. The list SHALL support a case-insensitive name and ID filter.
+On MCP-capable servers the tab SHALL group Native and MCP entries using the Skills navigation pattern. It SHALL show a scrollable, keyboard-operable list with each integration's name and configuration status. It SHALL mark the active row and display only the selected integration's form. The list SHALL sit to the left of the detail on wide screens and above it on narrow screens. The list SHALL support a case-insensitive name and ID filter.
+
+#### Scenario: Filter grouped connections
+
+- **WHEN** an operator filters a mixed catalog by a matching name in both groups
+- **THEN** each matching connection appears under its own accessible heading and keeps its own selection URL
 
 #### Scenario: Browse the catalog before selecting
 
@@ -167,14 +177,19 @@ The tab SHALL distinguish loading, empty, and failed catalog requests and offer 
 
 ### Requirement: Agent creation preselects catalog integrations
 
-On servers advertising integrations, the WebUI SHALL preselect every catalog integration in a new agent draft regardless of configuration status. The user SHALL be able to change the selection before saving. Catalog refreshes and changes to the agent's workspace scope SHALL preserve manual choices. The edit form SHALL initialize from the saved integration IDs.
+On servers advertising integrations, the WebUI SHALL preselect every native integration in a new agent draft regardless of configuration status. MCP entries SHALL start unchecked unless explicitly enabled by the chosen role. The user SHALL be able to change the selection before saving. Catalog refreshes and changes to the agent's workspace scope SHALL preserve manual choices. The edit form SHALL initialize from the saved integration IDs.
 
 #### Scenario: Create an agent with configured and unconfigured catalog entries
 
 - **WHEN** an integration catalog with configured and unconfigured entries loads in a new agent draft
-- **THEN** every entry is checked and displays its configuration status
+- **THEN** every native entry is checked and displays its configuration status
 - **AND** saving submits the remaining checked IDs through the existing create field
 - **AND** the existing turn-time readiness checks govern what the selected integrations contribute
+
+#### Scenario: Add an MCP connection
+
+- **WHEN** a fresh agent draft without a role loads a ready MCP connection
+- **THEN** the entry is visible and unchecked until explicitly selected
 
 #### Scenario: Keep a manually excluded integration unchecked
 

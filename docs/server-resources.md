@@ -148,3 +148,107 @@
   `openspec_unavailable`, `openspec_change_not_found`, `openspec_file_not_found`,
   `openspec_cli_unavailable` and `openspec_version_unsupported`. The probe is part of the server
   runtime and needs no configuration.
+
+## MCP connections
+
+MCP connections are enabled by default on authenticated servers. Operators can
+toggle `[server] mcp_enabled` in **System → Server** (effective after restart) or
+set `AODEV_MCP_ENABLED=0` to disable the catalog and routes. The MCP catalog is
+available alongside native integrations under `/v1/mcp-integrations`. Register
+and inspect connections only with the operator token. Use an argument vector
+for stdio and supply credentials through explicit environment entries rather
+than command arguments.
+
+Examples of the transport object for a connection are:
+
+```json
+{"type":"stdio","command":"/absolute/path/to/mcp-server","args":["--stdio"],"environment":{"APP_TOKEN":"placeholder"}}
+```
+
+```json
+{"type":"streamable_http","url":"https://mcp.example.test/mcp","auth_mode":"anonymous"}
+```
+
+```json
+{"type":"streamable_http","url":"https://mcp.example.test/mcp","auth_mode":"bearer","secret":"placeholder"}
+```
+
+```json
+{"type":"streamable_http","url":"https://mcp.example.test/mcp","auth_mode":"api_key","header_name":"X-API-Key","secret":"placeholder"}
+```
+
+```json
+{"type":"streamable_http","url":"https://mcp.example.test/mcp","auth_mode":"oauth"}
+```
+
+For OAuth, POST to the connection's authorization route, visit the returned
+authorization URL and complete the consent flow. The browser must be able
+to reach the server's callback URL. Use a stable HTTPS origin for a remote
+deployment or the loopback origin for a local authenticated deployment.
+Disconnect via DELETE on the authorization route. Existing grants and
+credential fields are encrypted in the session database using its separate
+`<session-db>.mcp-key`. Maintain the key file with the database on backup
+and recovery. Credential values are omitted from connection reads.
+
+HTTPS destinations must resolve to public addresses. Operators can set
+`AODEV_MCP_TRUSTED_HOSTS` to a comma-separated list of explicitly trusted
+hostnames for local or private test fixtures. Trust is evaluated on each
+connection, including OAuth discovery and token requests. HTTP redirects
+are rejected. Test and refresh operations establish short-lived connections
+and retain the preceding complete snapshot when discovery fails.
+
+### Trust, permissions and shared state
+
+- **Full-catalog trust.** Selecting a connection grants the agent every tool
+  the server advertises, including operations added by later catalog
+  refreshes. This release has no per-tool enable switches. Review the test and
+  inspection catalog before selecting a connection, and treat tool
+  descriptions, results and resources as untrusted application data. Native
+  integration credentials are never copied into an MCP connection.
+- **Application permissions.** aodev does not add an operation-level
+  authorization layer in front of the upstream application. A connection acts
+  with its stored credentials or the local process's privileges. Scope
+  upstream tokens and API keys (for example to read-only access), run stdio
+  servers under a restricted account and configure the application itself to
+  limit what its tools may read or change. Agent selection controls which
+  tools are offered, not what an upstream operation is allowed to do.
+- **Shared application state.** State belongs to the upstream application,
+  not to an agent session. Independent sessions and turns, and other clients,
+  can observe or change the same document or GUI instance between calls. Use
+  isolated test files, projects or documents for experiments and save
+  explicitly.
+- **Idle saving and reconnects.** Session connections are created lazily,
+  reused across turns and closed after the configured
+  `idle_timeout_seconds` (default 900 seconds), at session end, on
+  configuration retirement and at server shutdown. Idle cleanup waits for
+  active calls, but expiry or a configuration change can still discard
+  unsaved state held by the upstream application. Save before leaving a
+  connection idle. Reconnecting prepends a state-loss notice to the next tool
+  result or error, and a call interrupted after submission is reported as
+  uncertain without automatic retry.
+- **Hosted MCP versus desktop bridging.** Streamable HTTP connects to hosted
+  remote MCP services over HTTPS. Stdio launches a headless MCP server process
+  on the aodev host. Neither path bridges to a desktop GUI application on a
+  separate workstation: remote-desktop automation, clipboard or screen
+  control for desktop CAD and 3D applications is deferred and not part of
+  this connection runtime.
+- **Tool aliases and results.** Each remote tool is registered under a stable
+  alias with a short deterministic digest of its connection ID and the original
+  remote tool name; incompatible or overlong names are sanitized/truncated with
+  a short fallback name digest. The original input schema is preserved and
+  integration authorship is recorded. Results retain bounded text and structured
+  JSON, replace binary media and resources with MIME placeholders and sanitize
+  failures.
+- **Current limitations (TODOs).** The WebUI does not yet display media
+  previews or downloads for placeholders, and binary media is not yet sent to
+  the model as multimodal input. MCP resources and prompts are not yet
+  discovered or exposed; resources in tool output appear only as text or
+  placeholders. Optional dynamic or selective discovery is not implemented:
+  catalogs are reconciled by probes, live calls and the next turn with
+  full-catalog exposure, and incremental catalog-change subscriptions are not
+  available. A remote workstation bridge remains future work.
+
+Connection status values are `untested`, `ready`, `authorization_required` and
+`unavailable`. A selected connection whose credentials are missing, expired or
+unreadable stays selected in the agent but contributes no tools or Skill until
+it is repaired and rediscovered.

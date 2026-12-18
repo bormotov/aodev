@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/mcp_integration_patch.json",
+  "title": "McpIntegrationPatch",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "idle_timeout_seconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400,
+      "default": 900
+    },
+    "skill_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "skill_body": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 1048576,
+      "description": "Omit to preserve, null or blank detaches. Mutually exclusive with skill_id."
+    },
+    "transport": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/McpStdioWrite"
+        },
+        {
+          "$ref": "#/$defs/McpHttpWrite"
+        }
+      ]
+    }
+  },
+  "required": [],
+  "additionalProperties": false,
+  "description": "Omitted fields preserve settings. If supplied, transport replaces public settings as one variant. Omitted secret bindings preserve only at the same executable or origin and authorization target. Null clears a secret.",
+  "$defs": {
+    "McpStdioWrite": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "stdio"
+          ]
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "environment": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 16384
+          },
+          "writeOnly": true,
+          "description": "Explicit additions only. Omit to preserve; null values remove individual bindings."
+        }
+      },
+      "required": [
+        "type",
+        "command",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "McpHttpWrite": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "streamable_http"
+          ]
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "HTTPS destination without userinfo or fragment. Private destinations require a deployment trust exception."
+        },
+        "auth_mode": {
+          "type": "string",
+          "enum": [
+            "anonymous",
+            "bearer",
+            "api_key",
+            "oauth"
+          ]
+        },
+        "header_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "secret": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 16384,
+          "writeOnly": true
+        }
+      },
+      "required": [
+        "type",
+        "url",
+        "auth_mode"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

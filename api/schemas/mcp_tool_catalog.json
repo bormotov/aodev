@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/mcp_tool_catalog.json",
+  "title": "McpToolCatalog",
+  "type": "object",
+  "properties": {
+    "revision": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1
+    },
+    "discovered_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/McpTool"
+      }
+    }
+  },
+  "required": [
+    "revision",
+    "discovered_at",
+    "items"
+  ],
+  "additionalProperties": false,
+  "description": "Last complete snapshot, empty with null revision before discovery. Every advertised tool is included.",
+  "$defs": {
+    "McpTool": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "input_schema"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

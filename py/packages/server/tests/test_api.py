@@ -2631,7 +2631,7 @@ def test_system_config_patch_stages_and_projects_running_configuration(config_cl
     explicit_bytes = explicit.read_bytes()
     explicit.write_text("[server]\nport = 9999\n")
     edits = {
-        "server": {"port": 8125, "max_retained_turns": None},
+        "server": {"port": 8125, "max_retained_turns": None, "mcp_enabled": False},
         "backends": [{"id": "staged", "kind": "stub", "name": "for next restart"}],
     }
     headers = {"If-Match": etag, "Origin": "https://client.example"}
@@ -2657,6 +2657,12 @@ def test_system_config_patch_stages_and_projects_running_configuration(config_cl
         "restart_required": True,
     }
     assert changes[("server", "max_retained_turns")]["stored_value"] is None
+    assert changes[("server", "mcp_enabled")] == {
+        "key": ["server", "mcp_enabled"],
+        "stored_value": False,
+        "effective_value": True,
+        "restart_required": True,
+    }
     assert changes[("name",)]["backend_id"] == "staged"
     assert changes[("name",)]["effective_value"] is None
 
@@ -2668,6 +2674,12 @@ def test_system_config_patch_stages_and_projects_running_configuration(config_cl
     assert options[None, "server", "port"]["pending_value"] == 8125
     assert options[None, "server", "max_retained_turns"]["value"] == 25
     assert options[None, "server", "max_retained_turns"]["pending_value"] is None
+    mcp_enabled = options[None, "server", "mcp_enabled"]
+    assert (mcp_enabled["value"], mcp_enabled["source"], mcp_enabled["pending_value"]) == (
+        True,
+        "default",
+        False,
+    )
     assert "pending_value" not in options[None, "server", "host"]
     assert options["staged", "name"] == {
         "key": ["name"],

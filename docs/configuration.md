@@ -105,8 +105,10 @@
   `AODEV_SERVER_*` environment variables) sets `host`, `port`, `token_env`, `cors_origins`,
   `event_retention_seconds`, `max_retained_turns`, `max_events_per_turn`, `max_request_bytes`,
   `cancel_wait_seconds`, `shutdown_grace_seconds`, `web_palette` (`blue`, `brown` or `sand`, default
-  `blue`, also `AODEV_SERVER_WEB_PALETTE`) and optional `web_dir` (also `--web-dir` or
-  `AODEV_SERVER_WEB_DIR`), which serves a built UI from `/`. The default bind is loopback (`127.0.0.1`);
+  `blue`, also `AODEV_SERVER_WEB_PALETTE`), `mcp_enabled` (default `true`, also
+  `AODEV_MCP_ENABLED`) and optional `web_dir` (also `--web-dir` or
+  `AODEV_SERVER_WEB_DIR`), which serves a built UI from `/`. `mcp_enabled` exposes operator-managed
+  MCP connections and is editable in **System → Server**; changes apply after restart. The default bind is loopback (`127.0.0.1`);
   bearer auth is enabled by default. The environment variable named by `token_env` takes precedence
   over the private `.token` file beside the database. `aodev token` prints the credential,
   `--url` prints the login URL, and `--rotate` replaces a file token without a restart.

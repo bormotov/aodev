@@ -66,6 +66,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "project-skill-catalog",
         "openrouter-backend",
         "integrations",
+        "mcp-integrations",
         "memory",
         "memory-scope-filter",
         "memory-write-v2",

@@ -98,7 +98,7 @@
         "type": "string",
         "pattern": "^[A-Za-z0-9_-]{1,128}$"
       },
-      "description": "Requires integrations. Omission defaults to an empty array."
+      "description": "Requires integrations. Explicit IDs may include MCP IDs if mcp-integrations is advertised. Legacy omission defaults to an empty array."
     },
     "delegation": {
       "$ref": "https://aodev.dev/schemas/delegation_settings.json",

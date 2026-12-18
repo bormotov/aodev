@@ -78,6 +78,13 @@ class Code(Enum):
     command_not_found = "command_not_found"
     session_active_assignments = "session_active_assignments"
     delegated_session_read_only = "delegated_session_read_only"
+    mcp_operator_required = "mcp_operator_required"
+    mcp_integration_not_found = "mcp_integration_not_found"
+    mcp_integration_in_use = "mcp_integration_in_use"
+    mcp_revision_conflict = "mcp_revision_conflict"
+    mcp_invalid_oauth_state = "mcp_invalid_oauth_state"
+    integration_credential_unavailable = "integration_credential_unavailable"
+    integration_not_found = "integration_not_found"
 
 
 class BlockingSessionId(RootModel[str]):

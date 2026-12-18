@@ -1432,6 +1432,588 @@ paths:
         '503':
           $ref: '#/components/responses/BackendModelCatalogUnavailable'
 
+  /mcp-integrations:
+    get:
+      tags:
+      - integrations
+      operationId: listMcpIntegrations
+      summary: List MCP connections
+      description: 'Available when mcp-integrations is advertised. '
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: List MCP connections
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/McpIntegration'
+        '400':
+          description: Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Unknown connection (mcp_integration_not_found) or capability unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Credential storage unavailable (integration_credential_unavailable).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '403':
+          description: Operator access required (mcp_operator_required).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - integrations
+      operationId: createMcpIntegration
+      summary: Create MCP connection
+      description: Available when mcp-integrations is advertised. Stores configuration without connecting.
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          description: Create MCP connection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpIntegration'
+        '400':
+          description: Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Unknown connection (mcp_integration_not_found) or capability unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Credential storage unavailable (integration_credential_unavailable).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '403':
+          description: Operator access required (mcp_operator_required).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/McpIntegrationCreate'
+  /mcp-integrations/{integration_id}:
+    parameters:
+    - name: integration_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    get:
+      tags:
+      - integrations
+      operationId: getMcpIntegration
+      summary: Read MCP connection
+      description: 'Available when mcp-integrations is advertised. '
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Read MCP connection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpIntegration'
+        '400':
+          description: Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Unknown connection (mcp_integration_not_found) or capability unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Credential storage unavailable (integration_credential_unavailable).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '403':
+          description: Operator access required (mcp_operator_required).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - integrations
+      operationId: updateMcpIntegration
+      summary: Update MCP connection
+      description: Available when mcp-integrations is advertised. Atomic edit; changing executable or origin clears affected
+        credentials unless supplied anew.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Update MCP connection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpIntegration'
+        '400':
+          description: Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Unknown connection (mcp_integration_not_found) or capability unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Credential storage unavailable (integration_credential_unavailable).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '403':
+          description: Operator access required (mcp_operator_required).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/McpIntegrationPatch'
+    delete:
+      tags:
+      - integrations
+      operationId: deleteMcpIntegration
+      summary: Delete MCP connection
+      description: Available when mcp-integrations is advertised. Fails if referenced by any agent or role, including exclusions
+        and archived records.
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Delete MCP connection
+        '400':
+          description: Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Unknown connection (mcp_integration_not_found) or capability unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Credential storage unavailable (integration_credential_unavailable).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '403':
+          description: Operator access required (mcp_operator_required).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /mcp-integrations/{integration_id}/test:
+    parameters:
+    - name: integration_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    post:
+      tags:
+      - integrations
+      operationId: testMcpIntegration
+      summary: Test MCP connection
+      description: Available when mcp-integrations is advertised. Runs an independent probe. Upstream failures return sanitized
+        status and preserve the last complete snapshot.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Test MCP connection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpIntegration'
+        '400':
+          description: Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Unknown connection (mcp_integration_not_found) or capability unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Credential storage unavailable (integration_credential_unavailable).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '403':
+          description: Operator access required (mcp_operator_required).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /mcp-integrations/{integration_id}/refresh:
+    parameters:
+    - name: integration_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    post:
+      tags:
+      - integrations
+      operationId: refreshMcpIntegration
+      summary: Refresh MCP catalog
+      description: Available when mcp-integrations is advertised. Discover every page with an independent probe and atomically
+        publish on success.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Refresh MCP catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpIntegration'
+        '400':
+          description: Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Unknown connection (mcp_integration_not_found) or capability unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Credential storage unavailable (integration_credential_unavailable).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '403':
+          description: Operator access required (mcp_operator_required).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /mcp-integrations/{integration_id}/tools:
+    parameters:
+    - name: integration_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    get:
+      tags:
+      - integrations
+      operationId: listMcpIntegrationTools
+      summary: Inspect MCP catalog
+      description: 'Available when mcp-integrations is advertised. '
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Inspect MCP catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpToolCatalog'
+        '400':
+          description: Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Unknown connection (mcp_integration_not_found) or capability unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Credential storage unavailable (integration_credential_unavailable).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '403':
+          description: Operator access required (mcp_operator_required).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /mcp-integrations/{integration_id}/authorization:
+    parameters:
+    - name: integration_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    post:
+      tags:
+      - integrations
+      operationId: authorizeMcpIntegration
+      summary: Begin browser authorization
+      description: Available when mcp-integrations is advertised. Creates an expiring single-use state bound to the operator,
+        connection, resource and server callback.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Begin browser authorization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpAuthorizationStart'
+        '400':
+          description: Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Unknown connection (mcp_integration_not_found) or capability unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Credential storage unavailable (integration_credential_unavailable).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '403':
+          description: Operator access required (mcp_operator_required).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    delete:
+      tags:
+      - integrations
+      operationId: disconnectMcpIntegration
+      summary: Disconnect MCP authorization
+      description: Available when mcp-integrations is advertised. Clears the OAuth grant and invalidates authorized clients.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Disconnect MCP authorization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpIntegration'
+        '400':
+          description: Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Unknown connection (mcp_integration_not_found) or capability unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Credential storage unavailable (integration_credential_unavailable).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedAgentRequest'
+        '403':
+          description: Operator access required (mcp_operator_required).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /mcp-integrations/{integration_id}/authorization/callback:
+    parameters:
+    - name: integration_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+    - name: state
+      in: query
+      required: true
+      schema:
+        type: string
+    - name: code
+      in: query
+      schema:
+        type: string
+    - name: error
+      in: query
+      schema:
+        type: string
+    get:
+      tags:
+      - integrations
+      operationId: completeMcpAuthorization
+      summary: Complete browser authorization
+      description: Available when mcp-integrations is advertised. Single-use state authenticates this browser callback. Exactly
+        one of code or error is required. Returns completion status without tokens.
+      security: []
+      responses:
+        '200':
+          description: Complete browser authorization
+        '400':
+          description: Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Unknown connection (mcp_integration_not_found) or capability unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Credential storage unavailable (integration_credential_unavailable).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /integrations:
     get:
       tags: [integrations]
@@ -4673,6 +5255,320 @@ paths:
 
 components:
   schemas:
+    McpStdioSettings:
+      type: object
+      properties:
+        type:
+          type: string
+          enum:
+          - stdio
+        command:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        args:
+          type: array
+          items:
+            type: string
+        environment_names:
+          type: array
+          items:
+            type: string
+            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+          uniqueItems: true
+      required:
+      - type
+      - command
+      - args
+      - environment_names
+      additionalProperties: false
+    McpHttpSettings:
+      type: object
+      properties:
+        type:
+          type: string
+          enum:
+          - streamable_http
+        url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: HTTPS destination without userinfo or fragment. Private destinations require a deployment trust exception.
+        auth_mode:
+          type: string
+          enum:
+          - anonymous
+          - bearer
+          - api_key
+          - oauth
+        header_name:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Za-z0-9_-]+$
+        has_secret:
+          type: boolean
+        authorization_status:
+          type: string
+          enum:
+          - not_required
+          - unauthorized
+          - authorized
+          - expired
+      required:
+      - type
+      - url
+      - auth_mode
+      - header_name
+      - has_secret
+      - authorization_status
+      additionalProperties: false
+    McpStdioWrite:
+      type: object
+      properties:
+        type:
+          type: string
+          enum:
+          - stdio
+        command:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        args:
+          type: array
+          items:
+            type: string
+        environment:
+          type: object
+          propertyNames:
+            type: string
+            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+          additionalProperties:
+            type:
+            - string
+            - 'null'
+            maxLength: 16384
+          writeOnly: true
+          description: Explicit additions only. Omit to preserve; null values remove individual bindings.
+      required:
+      - type
+      - command
+      - args
+      additionalProperties: false
+    McpHttpWrite:
+      type: object
+      properties:
+        type:
+          type: string
+          enum:
+          - streamable_http
+        url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: HTTPS destination without userinfo or fragment. Private destinations require a deployment trust exception.
+        auth_mode:
+          type: string
+          enum:
+          - anonymous
+          - bearer
+          - api_key
+          - oauth
+        header_name:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Za-z0-9_-]+$
+        secret:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          maxLength: 16384
+          writeOnly: true
+      required:
+      - type
+      - url
+      - auth_mode
+      additionalProperties: false
+    McpIntegrationCreate:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+        idle_timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          default: 900
+        skill_id:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        skill_body:
+          type:
+          - string
+          - 'null'
+          maxLength: 1048576
+          description: Omit to preserve, null or blank detaches. Mutually exclusive with skill_id.
+        transport:
+          oneOf:
+          - $ref: '#/components/schemas/McpStdioWrite'
+          - $ref: '#/components/schemas/McpHttpWrite'
+      required:
+      - name
+      - transport
+      additionalProperties: false
+    McpIntegrationPatch:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+        idle_timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          default: 900
+        skill_id:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        skill_body:
+          type:
+          - string
+          - 'null'
+          maxLength: 1048576
+          description: Omit to preserve, null or blank detaches. Mutually exclusive with skill_id.
+        transport:
+          oneOf:
+          - $ref: '#/components/schemas/McpStdioWrite'
+          - $ref: '#/components/schemas/McpHttpWrite'
+      required: []
+      additionalProperties: false
+      description: Omitted fields preserve settings. If supplied, transport replaces public settings as one variant. Omitted secret
+        bindings preserve only at the same executable or origin and authorization target. Null clears a secret.
+    McpIntegration:
+      type: object
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+        idle_timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          default: 900
+        skill_id:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        skill_body:
+          type:
+          - string
+          - 'null'
+          maxLength: 1048576
+          description: Omit to preserve, null or blank detaches. Mutually exclusive with skill_id.
+        transport:
+          oneOf:
+          - $ref: '#/components/schemas/McpStdioSettings'
+          - $ref: '#/components/schemas/McpHttpSettings'
+        revision:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum:
+          - untested
+          - ready
+          - authorization_required
+          - unavailable
+        diagnostic:
+          type:
+          - string
+          - 'null'
+          maxLength: 512
+        discovered_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      required:
+      - id
+      - name
+      - idle_timeout_seconds
+      - skill_id
+      - skill_body
+      - transport
+      - revision
+      - status
+      - diagnostic
+      - discovered_at
+      additionalProperties: false
+    McpTool:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+        description:
+          type:
+          - string
+          - 'null'
+        input_schema:
+          type: object
+          additionalProperties: true
+      required:
+      - name
+      - description
+      - input_schema
+      additionalProperties: false
+    McpToolCatalog:
+      type: object
+      properties:
+        revision:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+        discovered_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/McpTool'
+      required:
+      - revision
+      - discovered_at
+      - items
+      additionalProperties: false
+      description: Last complete snapshot, empty with null revision before discovery. Every advertised tool is included.
+    McpAuthorizationStart:
+      type: object
+      properties:
+        authorization_url:
+          type: string
+          format: uri
+        expires_at:
+          type: string
+          format: date-time
+      required:
+      - authorization_url
+      - expires_at
+      additionalProperties: false
     ConfigurationPlanSettingPatch:
       description: Explicit values pin a setting. Null resets it to inheritance. Proposal grants are controlled by
         operators.
@@ -4689,7 +5585,7 @@ components:
               - 'null'
         integrations:
           type: object
-          description: Selections by integration ID.
+          description: Selections by native or MCP integration ID. Native entries default to enabled in layered release defaults. MCP entries default to disabled until explicitly granted by the role or agent.
           propertyNames:
             pattern: ^[A-Za-z0-9_-]{1,128}$
           additionalProperties:
@@ -7958,7 +8854,7 @@ components:
             type: boolean
         integrations:
           type: object
-          description: Selections by integration ID.
+          description: Selections by native or MCP integration ID. Native entries default to enabled in layered release defaults. MCP entries default to disabled until explicitly granted by the role or agent.
           propertyNames:
             pattern: ^[A-Za-z0-9_-]{1,128}$
           additionalProperties:
@@ -8020,7 +8916,7 @@ components:
             - 'null'
         integrations:
           type: object
-          description: Selections by integration ID.
+          description: Selections by native or MCP integration ID. Native entries default to enabled in layered release defaults. MCP entries default to disabled until explicitly granted by the role or agent.
           propertyNames:
             pattern: ^[A-Za-z0-9_-]{1,128}$
           additionalProperties:
@@ -8374,7 +9270,7 @@ components:
           items:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,128}$
-          description: Ordered selected integration IDs. Present when integrations is advertised.
+          description: Ordered selected native and MCP integration IDs. Present when integrations is advertised; MCP IDs require mcp-integrations.
         settings:
           $ref: '#/components/schemas/AgentSettings'
       additionalProperties: false
@@ -8480,7 +9376,7 @@ components:
           items:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,128}$
-          description: Requires integrations. Omission defaults to an empty array.
+          description: Requires integrations. Explicit IDs may include MCP IDs if mcp-integrations is advertised. Legacy omission defaults to an empty array.
         settings:
           $ref: '#/components/schemas/AgentSettingsWrite'
       not:
@@ -8576,7 +9472,7 @@ components:
           items:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,128}$
-          description: Requires integrations. Omission preserves the selection. An empty array clears it.
+          description: Requires integrations. Explicit IDs may include MCP IDs if mcp-integrations is advertised. Omission preserves the selection. An empty array clears it.
         settings:
           $ref: '#/components/schemas/AgentSettingsWrite'
       not:
@@ -8690,6 +9586,13 @@ components:
             - session_subtree_changed
             - session_active_assignments
             - delegated_session_read_only
+            - mcp_operator_required
+            - mcp_integration_not_found
+            - mcp_integration_in_use
+            - mcp_revision_conflict
+            - mcp_invalid_oauth_state
+            - integration_credential_unavailable
+            - integration_not_found
             - events_expired
             - internal_error
             - not_found
@@ -10148,10 +11051,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: Agent-roles enables global roles and layered agent settings. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
+          description: MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -10393,6 +11296,9 @@ components:
               - brown
               - sand
               - null
+            mcp_enabled:
+              type: [boolean, 'null']
+              description: Enable operator-managed MCP connections. Defaults to true; changes take effect after restart. Null removes the managed setting.
           additionalProperties: false
         workspace:
           type: object

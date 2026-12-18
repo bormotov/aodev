@@ -42,7 +42,7 @@ async def test_upgrade_preserves_existing_branches(tmp_path, monkeypatch):
         )
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 34
+    assert await store.schema_version() == 35
     child = await store.get(branch.session_id)
     assert child.lineage.parent_session_id == root.id
     assert child.assignment is None

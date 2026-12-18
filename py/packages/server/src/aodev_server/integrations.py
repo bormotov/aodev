@@ -7,7 +7,7 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Protocol
@@ -78,6 +78,77 @@ class IntegrationView:
     skill_body: str | None
     has_api_key: bool
     status: Literal["needs_api_key", "ready", "credential_unavailable"]
+
+
+class IntegrationMetadata(Protocol):
+    """Provider-neutral metadata for a configured connection."""
+
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def skill_id(self) -> str | None: ...
+
+    @property
+    def status(self) -> str: ...
+
+
+class IntegrationProvider(Protocol):
+    """Server-side catalog and captured contributions, independent of transport."""
+
+    @property
+    def ids(self) -> tuple[str, ...]: ...
+
+    async def list(self) -> Sequence[IntegrationMetadata]: ...
+
+    async def get(self, integration_id: str) -> IntegrationMetadata: ...
+
+    async def contributions(self, ids: tuple[str, ...]) -> tuple[IntegrationContribution, ...]: ...
+
+
+class SessionContributions(Protocol):
+    async def contributions_for_session(
+        self, session_id: str, ids: tuple[str, ...]
+    ) -> tuple[IntegrationContribution, ...]: ...
+
+
+class CombinedIntegrationProvider:
+    """Resolve native and MCP selections in one turn, preserving selection order."""
+
+    supports_sessions = True
+
+    def __init__(self, native: IntegrationProvider, mcp: SessionContributions) -> None:
+        self._native = native
+        self._mcp = mcp
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        return self._native.ids
+
+    async def list(self) -> Sequence[IntegrationMetadata]:
+        return await self._native.list()
+
+    async def get(self, integration_id: str) -> IntegrationMetadata:
+        return await self._native.get(integration_id)
+
+    async def contributions(
+        self, ids: tuple[str, ...], *, session_id: str | None = None
+    ) -> tuple[IntegrationContribution, ...]:
+        unique = tuple(dict.fromkeys(ids))
+        native_ids = set(self._native.ids)
+        native_order = tuple(item for item in unique if item in native_ids)
+        other_order = tuple(item for item in unique if item not in native_ids)
+        by_id: dict[str, IntegrationContribution] = {}
+        if native_order:
+            for contribution in await self._native.contributions(native_order):
+                by_id[contribution.id] = contribution
+        if session_id is not None and other_order:
+            for contribution in await self._mcp.contributions_for_session(session_id, other_order):
+                by_id[contribution.id] = contribution
+        return tuple(by_id[item] for item in unique if item in by_id)
 
 
 def _origin(endpoint: str) -> tuple[str, int]:
@@ -156,14 +227,23 @@ class IntegrationCredentials:
         return f"{integration_id}\x00{hostname}\x00{port}".encode()
 
     def encrypt(self, integration_id: str, endpoint: str, key: str, *, create: bool) -> bytes:
-        nonce = os.urandom(_NONCE_LENGTH)
-        cipher = AESGCM(self._key(create=create))
-        return nonce + cipher.encrypt(
-            nonce, key.encode(), self._associated_data(integration_id, endpoint)
+        return self.encrypt_bound(
+            key, self._associated_data(integration_id, endpoint), create=create
         )
 
+    def encrypt_bound(self, value: str, binding: bytes, *, create: bool) -> bytes:
+        nonce = os.urandom(_NONCE_LENGTH)
+        cipher = AESGCM(self._key(create=create))
+        return nonce + cipher.encrypt(nonce, value.encode(), binding)
+
     def decrypt(self, integration_id: str, settings: IntegrationSettings) -> str:
-        data = settings.credential
+        return self.decrypt_bound(
+            settings.credential,
+            self._associated_data(integration_id, settings.endpoint),
+            integration_id,
+        )
+
+    def decrypt_bound(self, data: bytes | None, binding: bytes, integration_id: str) -> str:
         if data is None or len(data) <= _NONCE_LENGTH + _AUTH_TAG_LENGTH:
             report_server_error(
                 "integrations",
@@ -177,7 +257,7 @@ class IntegrationCredentials:
             return cipher.decrypt(
                 data[:_NONCE_LENGTH],
                 data[_NONCE_LENGTH:],
-                self._associated_data(integration_id, settings.endpoint),
+                binding,
             ).decode()
         except (InvalidTag, UnicodeError):
             report_server_error(
@@ -190,7 +270,7 @@ class IntegrationCredentials:
 
 
 class IntegrationService:
-    """Resolves configured adapters without networking or exposing credentials in reads."""
+    """Native provider wrapping static factories and encrypted credential settings."""
 
     def __init__(
         self,

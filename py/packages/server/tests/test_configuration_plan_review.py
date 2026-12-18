@@ -759,3 +759,33 @@ def test_unavailable_target_does_not_block_independent_edits(tmp_path):
             "other": "updated",
         }
         assert client.get("/v1/roles/other").json()["name"] == "Independent"
+
+
+async def test_mcp_selection_can_be_proposed_but_connection_edits_are_operator_only(tmp_path):
+    from aodev_core.runtime import Uuid4IdGenerator
+    from aodev_server.integrations import IntegrationCredentials
+    from aodev_server.mcp.service import McpIntegrationService
+    from aodev_store.mcp import McpRecord
+
+    store, current = await context(tmp_path)
+    await store.create_mcp_integration(
+        McpRecord("mcp-fixture", "MCP", {"type": "stdio", "command": "/fixture"})
+    )
+    current.snapshot = await store.configuration_plan_snapshot(current.snapshot.session.id)
+    current.defaults = replace(
+        current.defaults,
+        mcp_service=McpIntegrationService(store, IntegrationCredentials(None), Uuid4IdGenerator()),
+    )
+    result = await prepare_review(
+        parse(
+            create(
+                "role", "role", name="MCP role", overrides={"integrations": {"mcp-fixture": True}}
+            )
+        ),
+        current,
+    )
+    assert result.items[0]["operation"]["fields"]["overrides"]["integrations"] == {
+        "mcp-fixture": True
+    }
+    with pytest.raises(InvalidChangePlan):
+        await prepare_review(parse(edit("mcp", "integration", "mcp-fixture", skill=None)), current)

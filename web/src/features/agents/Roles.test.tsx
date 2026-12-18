@@ -474,3 +474,226 @@ it("preserves unsaved role setting drafts when the role query refreshes", async 
     ).checked,
   ).toBe(true);
 });
+
+it("shows MCP integration names in the role editor and saves grants and resets", async () => {
+  connection.capabilities = ["agent-roles", "integrations", "mcp-integrations"];
+  let selectedRole = {
+    ...role,
+    defaults: {
+      values: { integrations: { exa: true, "cad-demo": false } },
+    },
+    effective: {
+      integrations: { exa: true, "cad-demo": false },
+    },
+    overrides: {},
+  };
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/roles")
+      return { data: { items: [selectedRole], next_cursor: null } };
+    if (path === "/integrations")
+      return {
+        data: [
+          {
+            id: "exa",
+            name: "Exa",
+            endpoint: "https://api.exa.ai",
+            skill_id: null,
+            has_api_key: true,
+            status: "ready",
+          },
+        ],
+      };
+    if (path === "/mcp-integrations")
+      return {
+        data: [
+          {
+            id: "cad-demo",
+            name: "CAD server",
+            idle_timeout_seconds: 900,
+            skill_id: null,
+            skill_body: null,
+            transport: { type: "stdio", command: "/cad", args: [] },
+            revision: 1,
+            status: "ready",
+            diagnostic: null,
+            discovered_at: null,
+          },
+        ],
+      };
+    return { data: { items: [], next_cursor: null } };
+  });
+  mocks.patch.mockImplementation(
+    (
+      _path: string,
+      options?: { body?: { overrides?: Record<string, unknown> } },
+    ) => {
+      selectedRole = {
+        ...selectedRole,
+        overrides: options?.body?.overrides ?? {},
+      };
+      return { data: selectedRole };
+    },
+  );
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <Roles connection={connection} onUnauthorized={() => {}} />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByRole("link", { name: "Developer" }));
+  const system = (await screen.findByRole("switch", {
+    name: "CAD server System defaults",
+  })) as HTMLInputElement;
+  expect(system.checked).toBe(false);
+  expect(system.disabled).toBe(true);
+  const grant = screen.getByRole("switch", {
+    name: "CAD server Role value",
+  });
+  expect(grant.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(grant);
+  const saves = screen.getAllByRole("button", { name: "Save role" });
+  fireEvent.click(saves[saves.length - 1]);
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/roles/{role_id}",
+      expect.objectContaining({
+        body: { overrides: { integrations: { "cad-demo": true } } },
+      }),
+    ),
+  );
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("switch", { name: "CAD server Role value" })
+        .getAttribute("aria-checked"),
+    ).toBe("true"),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Reset CAD server Role value" }),
+  );
+  const afterReset = screen.getAllByRole("button", { name: "Save role" });
+  fireEvent.click(afterReset[afterReset.length - 1]);
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenLastCalledWith(
+      "/roles/{role_id}",
+      expect.objectContaining({
+        body: { overrides: { integrations: { "cad-demo": null } } },
+      }),
+    ),
+  );
+  connection.capabilities = ["agent-roles"];
+});
+
+it("bulk edits MCP integration grants and preserves the draft across a role refresh", async () => {
+  connection.capabilities = ["agent-roles", "integrations", "mcp-integrations"];
+  let selectedRole = {
+    ...role,
+    defaults: {
+      values: { integrations: { exa: true, "cad-demo": false } },
+    },
+    effective: {
+      integrations: { exa: true, "cad-demo": false },
+    },
+    overrides: {},
+  };
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/roles")
+      return { data: { items: [selectedRole], next_cursor: null } };
+    if (path === "/integrations")
+      return {
+        data: [
+          {
+            id: "exa",
+            name: "Exa",
+            endpoint: "https://api.exa.ai",
+            skill_id: null,
+            has_api_key: true,
+            status: "ready",
+          },
+        ],
+      };
+    if (path === "/mcp-integrations")
+      return {
+        data: [
+          {
+            id: "cad-demo",
+            name: "CAD server",
+            idle_timeout_seconds: 900,
+            skill_id: null,
+            skill_body: null,
+            transport: { type: "stdio", command: "/cad", args: [] },
+            revision: 1,
+            status: "ready",
+            diagnostic: null,
+            discovered_at: null,
+          },
+        ],
+      };
+    return { data: { items: [], next_cursor: null } };
+  });
+  mocks.patch.mockImplementation(
+    (_path: string, options?: { body?: Record<string, unknown> }) => {
+      const body = options?.body as {
+        name?: string;
+        overrides?: Record<string, unknown>;
+      };
+      selectedRole = {
+        ...selectedRole,
+        ...(body.name ? { name: body.name } : {}),
+        ...(body.overrides ? { overrides: body.overrides } : {}),
+      };
+      return { data: selectedRole };
+    },
+  );
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <Roles connection={connection} onUnauthorized={() => {}} />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByRole("link", { name: "Developer" }));
+  const cad = (await screen.findByRole("switch", {
+    name: "CAD server Role value",
+  })) as HTMLInputElement;
+  fireEvent.click(cad);
+  fireEvent.change(screen.getByLabelText("Role name"), {
+    target: { value: "Developer renamed" },
+  });
+  const saveButtons = screen.getAllByRole("button", { name: "Save role" });
+  fireEvent.click(saveButtons[0]);
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/roles/{role_id}",
+      expect.objectContaining({ body: { name: "Developer renamed" } }),
+    ),
+  );
+  expect(
+    (
+      (await screen.findByRole("switch", {
+        name: "CAD server Role value",
+      })) as HTMLInputElement
+    ).checked,
+  ).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Enable all" }));
+  const afterBulk = screen.getAllByRole("button", { name: "Save role" });
+  fireEvent.click(afterBulk[afterBulk.length - 1]);
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenLastCalledWith(
+      "/roles/{role_id}",
+      expect.objectContaining({
+        body: {
+          overrides: {
+            integrations: { exa: true, "cad-demo": true },
+          },
+        },
+      }),
+    ),
+  );
+  connection.capabilities = ["agent-roles"];
+});

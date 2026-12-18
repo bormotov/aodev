@@ -304,7 +304,15 @@ class ConfigurationPlanSettingPatch(BaseModel):
         ),
     )
     integrations: dict[constr(pattern=r"^[A-Za-z0-9_-]{1,128}$"), bool | None] | None = Field(
-        None, description="Selections by integration ID."
+        None,
+        description=(
+            "Selections by native or MCP inte"
+            "gration ID. Native entries defau"
+            "lt to enabled in layered release"
+            " defaults. MCP entries default t"
+            "o disabled until explicitly gran"
+            "ted by the role or agent."
+        ),
     )
     tools: dict[constr(pattern=r"^(?!memory_(?:search|list)$)\S+$"), bool | None] | None = Field(
         None,

@@ -3,12 +3,12 @@
 ## Visual review
 
 - `just web-shots` writes deterministic review screenshots (conversation, chat commands, empty chat, System with
-  its configuration snapshot, the Backends list, a selected backend, the Integrations catalog and a
-  selected integration, narrow viewport, Projects list and detail, project boards, Skills management, Agent selection and current attached
-  Skill bodies across blue, brown and sand palettes in both themes) to the
-  git-ignored `web/screenshots/`. It serves
-  the built UI over fixed API fixtures with a fixed browser clock, locale and time zone so the
-  images are reproducible. Use it for visual review; see [the WebUI guidelines](ui-guidelines.md).
+  its configuration snapshot, the Backends list, a selected backend, the Integrations catalog grouped into
+  Native and MCP with selected native and MCP details, narrow viewport, Projects list and detail, project
+  boards, Skills management, Agent selection and current attached Skill bodies across blue, brown and sand
+  palettes in both themes) to the git-ignored `web/screenshots/`. It serves the built UI over fixed API
+  fixtures with a fixed browser clock, locale and time zone so the images are reproducible. Use it for
+  visual review; see [the WebUI guidelines](ui-guidelines.md).
 
 ## Sign-in and navigation
 
@@ -52,12 +52,42 @@
 | --- | --- | --- |
 | Agent selects an executor | Agent settings, Delegation | Executor's agent settings, Agents selecting this executor |
 | Agent selects a backend | Agent settings, Backend | System → Backends, Agents selecting this backend |
-| Agent selects an integration | Agent settings, Integrations | System → Integrations, Agents selecting this integration |
+| Agent selects an integration | Agent settings, Integrations (Native or MCP) | System → Integrations, Agents selecting this integration |
 | Agent directly attaches a managed Skill | Agent settings, Skills | Managed Skill settings, Agents directly attaching this Skill |
 | Integration references a managed Skill | System → Integrations, saved Markdown instructions | Managed Skill settings, Integrations referencing this Skill |
 | Session belongs to a project | New chat, Project selection or the project’s new-chat action | Project settings, Project sessions |
 | Disk Skill belongs to a project | Skill file in a stored project's configured directory | Project settings, Project Skills |
 | Session uses an agent | New chat, Agent selection | Agent settings, Chats affected by these settings. The summary uses a 24-hour cutoff, shows up to five recent titles, and counts the remaining chats. |
+## Integrations and MCP connections
+
+When the server advertises `mcp-integrations`, System → Integrations groups the catalog into Native and
+MCP headings using the Skills navigation pattern. The left pane manages a resizable, scrollable,
+filterable list of names and configuration statuses; selecting a row updates the deep-linked
+address `#/system/integrations/<id>` and shows only that connection's settings. Native-only servers keep
+the flat native list and do not offer MCP creation.
+
+MCP detail lets operators choose stdio or Streamable HTTP, edit the argument vector, write-only
+environment values or secrets, set the idle timeout and edit managed instructions with the same
+Markdown editor as native integrations. Created and edited secrets are never rendered after save;
+removing an environment name or clearing a stored secret is an explicit change. Test connection and
+Refresh catalog run probes and surface sanitized diagnostics without changing the saved draft. Delete
+uses a confirmation dialog and reports a conflict when an agent or role still references the
+connection.
+
+OAuth connections show their authorization status, an Authorize or Authorize again action, an
+authorization link while a browser consent flow is pending, a status check, and Disconnect once
+authorized. Returning to the window checks status again; denial, retry and expired grants keep the
+control available. The tools section renders every advertised tool with its description and formatted
+input schema, supports a local filter over names, descriptions and schemas, and deliberately has no
+per-tool switches. Refreshing replaces the complete snapshot and shows the refreshed status or
+diagnostic.
+
+Agent creation preselects native integrations and leaves MCP entries unchecked unless the chosen role
+grants them. Bulk selection and clearing include the combined catalog, manual choices survive catalog
+refreshes and workspace scope changes, and edit forms keep saved selections. Role and agent layered
+editors show MCP entries in the same integrations group with system, role and agent columns, support
+enable all, disable all, per-item reset and reset all, and preserve unsaved drafts while refreshing.
+
 # Skills and Projects settings links
 
 The Skills page uses `#/skills` as its selection prompt. Selected entries use

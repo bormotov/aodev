@@ -625,6 +625,7 @@ function AgentForm({
   const workspaceId = connection.active_workspace_id ?? null;
   const creating = agent === null;
   const rolesSupported = connection.capabilities.includes("agent-roles");
+  const layeredEdit = rolesSupported && !!agent;
   const roles = useInfiniteQuery({
     queryKey: ["roles", connection.baseUrl, "agent-assignment"],
     enabled: rolesSupported,
@@ -733,6 +734,9 @@ function AgentForm({
     selectedRole?.effective?.change_plans ??
     releaseDefaults.data?.values.change_plans ??
     false;
+  const mcpIntegrationsSupported =
+    integrationsSupported &&
+    connection.capabilities.includes("mcp-integrations");
   const integrationCatalogue = useQuery({
     queryKey: ["integrations", connection.baseUrl],
     enabled: integrationsSupported,
@@ -743,31 +747,76 @@ function AgentForm({
       return result.data;
     },
   });
+  const mcpIntegrationCatalogue = useQuery({
+    queryKey: ["mcp-integrations", connection.baseUrl],
+    enabled: mcpIntegrationsSupported,
+    queryFn: async () => {
+      const result = await api.GET("/mcp-integrations");
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+  });
+  const integrationOptions = [
+    ...(integrationCatalogue.data ?? []).map((item) => ({
+      id: item.id,
+      name: item.name,
+      status: item.status,
+      source: "native" as const,
+    })),
+    ...(mcpIntegrationsSupported
+      ? (mcpIntegrationCatalogue.data ?? []).map((item) => ({
+          id: item.id,
+          name: item.name,
+          status: item.status,
+          source: "mcp" as const,
+        }))
+      : []),
+  ];
   const originalIntegrations = agent?.integration_ids ?? [];
   const [integrationSelection, setIntegrationSelection] =
     useState<string[]>(originalIntegrations);
   const integrationsChanged =
-    integrationSelection.length !== originalIntegrations.length ||
-    integrationSelection.some(
-      (id, index) => id !== originalIntegrations[index],
-    );
-  const integrationCatalogIds = integrationsSupported
-    ? (integrationCatalogue.data ?? []).map((item) => item.id)
-    : [];
+    !layeredEdit &&
+    (integrationSelection.length !== originalIntegrations.length ||
+      integrationSelection.some(
+        (id, index) => id !== originalIntegrations[index],
+      ));
+  const allIntegrationCatalogIds = integrationOptions.map((item) => item.id);
+  const parentIntegrationValues =
+    (rolesSupported ? selectedRole?.effective?.integrations : undefined) ??
+    releaseDefaults.data?.values?.integrations ??
+    {};
+  const automaticIntegrationIds = !creating
+    ? []
+    : [
+        ...(integrationCatalogue.data ?? []).map((item) => item.id),
+        ...(mcpIntegrationsSupported
+          ? (mcpIntegrationCatalogue.data ?? [])
+              .filter((item) => Boolean(parentIntegrationValues[item.id]))
+              .map((item) => item.id)
+          : []),
+      ];
+  const automaticIntegrationKey = automaticIntegrationIds.join("\u0000");
+  const automaticIntegrationIdsRef = useRef(automaticIntegrationIds);
+  automaticIntegrationIdsRef.current = automaticIntegrationIds;
   const previousAutomaticIntegrations = useRef<string[]>([]);
   const manualIntegrationAdded = useRef(new Set<string>());
   const manualIntegrationRemoved = useRef(new Set<string>());
   const [integrationBulkBusy, setIntegrationBulkBusy] = useState(false);
   const [integrationBulkFailed, setIntegrationBulkFailed] = useState(false);
-  const integrationCatalogIdsRef = useRef(integrationCatalogIds);
-  integrationCatalogIdsRef.current = integrationCatalogIds;
+  const allIntegrationCatalogIdsRef = useRef(allIntegrationCatalogIds);
+  allIntegrationCatalogIdsRef.current = allIntegrationCatalogIds;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: automatic selections follow catalog and role changes.
   useEffect(() => {
     if (agent || !integrationsSupported) {
-      previousAutomaticIntegrations.current = integrationCatalogIds;
+      previousAutomaticIntegrations.current =
+        automaticIntegrationIdsRef.current;
       return;
     }
+    const automaticIds = automaticIntegrationIdsRef.current;
     setIntegrationSelection((current) => {
-      const automatic = new Set(integrationCatalogIds);
+      const automatic = new Set(automaticIds);
       const previous = new Set(previousAutomaticIntegrations.current);
       const next = current.filter(
         (id) =>
@@ -775,14 +824,19 @@ function AgentForm({
           automatic.has(id) ||
           (!manualIntegrationRemoved.current.has(id) && !previous.has(id)),
       );
-      for (const id of integrationCatalogIds) {
+      for (const id of automaticIds) {
         if (!next.includes(id) && !manualIntegrationRemoved.current.has(id))
           next.push(id);
       }
       return sameSelection(next, current) ? current : next;
     });
-    previousAutomaticIntegrations.current = integrationCatalogIds;
-  }, [agent, integrationCatalogIds, integrationsSupported]);
+    previousAutomaticIntegrations.current = automaticIds;
+  }, [
+    agent,
+    automaticIntegrationKey,
+    integrationsSupported,
+    mcpIntegrationsSupported,
+  ]);
   function setIntegrationChecked(id: string, included: boolean) {
     if (included) {
       manualIntegrationAdded.current.add(id);
@@ -823,14 +877,27 @@ function AgentForm({
     setIntegrationBulkFailed(false);
     setIntegrationBulkBusy(true);
     const removedSnapshot = new Set(manualIntegrationRemoved.current);
-    let ids = integrationCatalogIdsRef.current;
+    let ids = allIntegrationCatalogIdsRef.current;
     try {
+      let nativeIds = (integrationCatalogue.data ?? []).map((item) => item.id);
       if (!integrationCatalogue.data) {
         const result = await integrationCatalogue.refetch();
         if (result.isError || !result.data)
           throw result.error ?? new Error("integration catalog unavailable");
-        ids = result.data.map((item) => item.id);
+        nativeIds = result.data.map((item) => item.id);
       }
+      let mcpIds: string[] = [];
+      if (mcpIntegrationsSupported) {
+        let mcpData = mcpIntegrationCatalogue.data;
+        if (!mcpData) {
+          const result = await mcpIntegrationCatalogue.refetch();
+          if (result.isError || !result.data)
+            throw result.error ?? new Error("MCP catalog unavailable");
+          mcpData = result.data;
+        }
+        mcpIds = mcpData.map((item) => item.id);
+      }
+      ids = [...nativeIds, ...mcpIds];
     } catch {
       setIntegrationBulkFailed(true);
       setIntegrationBulkBusy(false);
@@ -848,11 +915,16 @@ function AgentForm({
     setIntegrationBulkFailed(false);
   }
   const integrationDefaultsPending =
-    creating && integrationsSupported && integrationCatalogue.isPending;
+    creating &&
+    integrationsSupported &&
+    (integrationCatalogue.isPending ||
+      (mcpIntegrationsSupported && mcpIntegrationCatalogue.isPending));
   const integrationDefaultsIncomplete =
-    creating && integrationsSupported && !integrationCatalogue.isPending
-      ? integrationCatalogue.isError
-      : false;
+    creating &&
+    integrationsSupported &&
+    !integrationDefaultsPending &&
+    (integrationCatalogue.isError ||
+      (mcpIntegrationsSupported && mcpIntegrationCatalogue.isError));
   const inheritedMemoryTools = defaultMemoryTools.filter(
     (tool) =>
       selectedRole?.effective?.tools?.[tool] ??
@@ -875,10 +947,8 @@ function AgentForm({
       (tool) => memoryPins[tool] && !originalMemoryTools.includes(tool),
     ),
   ];
-  const memoryToolsChanged = !sameSelection(
-    memoryToolSelection,
-    originalMemoryTools,
-  );
+  const memoryToolsChanged =
+    !layeredEdit && !sameSelection(memoryToolSelection, originalMemoryTools);
   const skillRefsSupported =
     connection.capabilities.includes("skill-references");
   const diskSkillsSupported =
@@ -1177,8 +1247,9 @@ function AgentForm({
       status: candidate.archived ? ("archived" as const) : undefined,
     }));
   const skillsChanged =
-    skillSelection.length !== originalSkills.length ||
-    skillSelection.some((id, index) => id !== originalSkills[index]);
+    !layeredEdit &&
+    (skillSelection.length !== originalSkills.length ||
+      skillSelection.some((id, index) => id !== originalSkills[index]));
   const skillFields = skillRefsSupported
     ? { skill_refs: skillSelection }
     : { skill_ids: skillSelection };
@@ -1250,7 +1321,8 @@ function AgentForm({
       (integrationsSupported && integrationsChanged) ||
       delegationChanged ||
       (memoryToolsSupported && memoryToolsChanged) ||
-      (systemInformationSupported &&
+      (!layeredEdit &&
+        systemInformationSupported &&
         systemInformation !== (agent.system_information_enabled ?? false)));
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -1407,16 +1479,19 @@ function AgentForm({
           scope !== (agent.workspace_id ? "workspace" : "global")
         )
           body.workspace_id = scope === "workspace" ? workspaceId : null;
-        if (skillsSupported && skillsChanged) Object.assign(body, skillFields);
-        if (integrationsSupported && integrationsChanged)
-          body.integration_ids = integrationSelection;
-        if (memoryToolsSupported && memoryToolsChanged)
-          body.memory_tools = memoryToolSelection;
-        if (
-          systemInformationSupported &&
-          systemInformation !== (agent.system_information_enabled ?? false)
-        )
-          body.system_information_enabled = systemInformation;
+        if (!layeredEdit) {
+          if (skillsSupported && skillsChanged)
+            Object.assign(body, skillFields);
+          if (integrationsSupported && integrationsChanged)
+            body.integration_ids = integrationSelection;
+          if (memoryToolsSupported && memoryToolsChanged)
+            body.memory_tools = memoryToolSelection;
+          if (
+            systemInformationSupported &&
+            systemInformation !== (agent.system_information_enabled ?? false)
+          )
+            body.system_information_enabled = systemInformation;
+        }
         if (Object.keys(body).length) {
           const result = await api.PATCH("/agents/{agent_id}", {
             ...settingsWriteOptions(connection),
@@ -1845,13 +1920,24 @@ function AgentForm({
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() => void integrationCatalogue.refetch()}
+                  onClick={() => {
+                    if (integrationCatalogue.isError)
+                      void integrationCatalogue.refetch();
+                    if (
+                      mcpIntegrationsSupported &&
+                      mcpIntegrationCatalogue.isError
+                    )
+                      void mcpIntegrationCatalogue.refetch();
+                  }}
                 >
                   {ui.retry}
                 </Button>
               </p>
             )}
             {integrationCatalogue.isPending && <p>{ui.loadingIntegrations}</p>}
+            {mcpIntegrationsSupported && mcpIntegrationCatalogue.isPending && (
+              <p>{ui.loadingMcpIntegrations}</p>
+            )}
             {integrationCatalogue.isError && (
               <p role="alert">
                 {ui.integrationsLoadError}{" "}
@@ -1864,7 +1950,19 @@ function AgentForm({
                 </Button>
               </p>
             )}
-            {integrationCatalogue.data?.map((integration) => (
+            {mcpIntegrationsSupported && mcpIntegrationCatalogue.isError && (
+              <p role="alert">
+                {ui.mcpIntegrationsLoadError}{" "}
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void mcpIntegrationCatalogue.refetch()}
+                >
+                  {ui.refresh}
+                </Button>
+              </p>
+            )}
+            {integrationOptions.map((integration) => (
               <label key={integration.id} className="skill-option">
                 <input
                   type="checkbox"
@@ -1875,15 +1973,16 @@ function AgentForm({
                 />
                 <span>
                   <strong>{integration.name}</strong>
-                  <span className="session-meta">{integration.status}</span>
+                  <span className="session-meta">
+                    {integration.source === "mcp"
+                      ? `${ui.mcpIntegrations} · ${integration.status}`
+                      : integration.status}
+                  </span>
                 </span>
               </label>
             ))}
             {integrationSelection
-              .filter(
-                (id) =>
-                  !integrationCatalogue.data?.some((item) => item.id === id),
-              )
+              .filter((id) => !allIntegrationCatalogIds.includes(id))
               .map((id) => (
                 <label key={id} className="skill-option">
                   <input type="checkbox" checked disabled />

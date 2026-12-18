@@ -78,3 +78,92 @@ uv run pytest -m 'integration and llamacpp' py/packages/server/tests/integration
 # Ollama defaults to http://localhost:11434 and model gemma4:12b. Override with AODEV_OLLAMA_URL / AODEV_OLLAMA_MODEL.
 uv run pytest -m integration py/packages/inference/tests/integration/test_ollama_live.py
 ```
+
+### MCP conformance profile
+
+Use a disposable authenticated MCP-enabled server with a deterministic backend
+and operator-provisioned connections. No desktop applications or live account
+credentials are required. Provision a local stdio or explicitly trusted HTTP
+fixture that publishes two pages, one tool per page. The tools are `counter`
+and `fail`, each accepts an object with a string `raw`. Counter returns the
+incremented per-client counter as plain text, starting at 1. Fail returns a
+tool error. Provision a second connection whose discovery fails, and an OAuth
+HTTP fixture with a disposable authorization server that automatically consents,
+supports PKCE and dynamic registration, and rejects requests without a valid
+grant. Use the corresponding stable tool aliases supplied by the implementation.
+The implementation derives aliases as `mcp_<connection-digest>_<tool-name>` from
+the connection ID and original remote tool name; incompatible or overlong names
+are sanitized with a fallback digest. A fixture publishing `counter` and `fail`
+therefore uses values of the form `mcp_<digest>_counter` and `mcp_<digest>_fail`
+with the same `<digest>` for that connection.
+
+Run the HTTP suite with the operator's test token and fixture IDs:
+
+```sh
+CONFORMANCE_BASE_URL=http://127.0.0.1:8000/v1 \
+CONFORMANCE_TOKEN=test-token \
+CONFORMANCE_MCP_CONNECTION_ID=counter-connection \
+CONFORMANCE_MCP_BROKEN_ID=broken-connection \
+CONFORMANCE_MCP_COUNTER_ALIAS=fixture_counter \
+CONFORMANCE_MCP_FAIL_ALIAS=fixture_fail \
+CONFORMANCE_MCP_OAUTH_ID=oauth-connection \
+uv run --package aodev-conformance pytest api/conformance/tests/test_mcp_integrations.py -rs
+```
+
+The IDs and aliases in this example are placeholders to replace with the
+provisioned fixture's identifiers and the implementation-supplied aliases.
+Set `CONFORMANCE_NONOPERATOR_TOKEN` on
+deployments that support nonoperator identities. For restart persistence, run
+the same suite with `CONFORMANCE_MCP_PHASE=started` and a unique
+`CONFORMANCE_MCP_RESTART_MARKER`, restart against the same disposable data
+directory, then rerun with phase `restarted` and the same marker.
+
+Without fixture variables the specialized checks skip. A native-only server
+skips all MCP tests based on `GET /info`. Collection itself needs no server.
+
+```sh
+uv run --package aodev-conformance pytest --collect-only api/conformance/tests/test_mcp_integrations.py
+```
+
+The repository provides `scripts/mcp_conformance_fixture.py` for the two
+paginated stdio tools and the automatically consenting OAuth fixture.
+Create a disposable TLS certificate, then start the OAuth fixture in its own
+terminal.
+
+```sh
+mkdir -p /tmp/aodev-mcp-conformance
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+  -addext subjectAltName=DNS:localhost \
+  -keyout /tmp/aodev-mcp-conformance/key.pem \
+  -out /tmp/aodev-mcp-conformance/cert.pem
+uv run python scripts/mcp_conformance_fixture.py --oauth \
+  --cert /tmp/aodev-mcp-conformance/cert.pem \
+  --key /tmp/aodev-mcp-conformance/key.pem
+```
+
+Start the Python operator fixture in a second terminal with the same test
+certificate and explicitly trusted hostname.
+
+```sh
+AODEV_CONFORMANCE_MCP=1 CONFORMANCE_TOKEN=test-token \
+AODEV_CONFORMANCE_DATA_DIR=/tmp/aodev-mcp-conformance/data \
+AODEV_MCP_TRUSTED_HOSTS=localhost \
+SSL_CERT_FILE=/tmp/aodev-mcp-conformance/cert.pem \
+uv run python scripts/conformance_py.py --serve-authenticated 8000
+```
+
+Register a stdio connection through POST /v1/mcp-integrations using the
+workspace's absolute `.venv/bin/python` as its command and the absolute
+`scripts/mcp_conformance_fixture.py` path as the sole argument. Register the
+OAuth connection with URL `https://localhost:18443/mcp` and auth mode
+`oauth`. Use the returned IDs for the two fixture variables and set
+`SSL_CERT_FILE` to the disposable certificate when running the suite. For the
+broken fixture use a stdio command pointing to a nonexistent executable.
+
+The management profile exercises configuration, authorization and discovery.
+The agent-turn scenario runs through the session connection runtime: it
+verifies that the failing connection is isolated, that the counter connection
+is reused across turns within each session and isolated between sessions, and
+that a tool failure becomes a sanitized `[tool error]` result. Provide the
+counter, broken and OAuth connection IDs plus both implementation-supplied
+aliases as described above; checks without their fixture variables skip.

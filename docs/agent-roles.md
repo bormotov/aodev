@@ -66,3 +66,18 @@ comparing their saved choices with the release defaults; differences become expl
 agents receive no role. On a failed upgrade, restore the matching pre-upgrade backup and binary
 together. See [storage migrations](storage-migrations.md) for the transaction
 and downgrade procedure.
+
+## Integration permissions
+
+Native connections are selected in the layered release defaults even when
+their credentials are missing. MCP connections start disabled. Grant a
+connection explicitly on a role to share it with the role's agents. Pin it
+off on an individual agent to exclude that agent, and reset the pin to
+restore the inherited grant. A newly registered MCP connection remains
+disabled until selected.
+
+For example, if the operator registers an MCP connection with ID `cad-demo`,
+a role override of `{"integrations":{"cad-demo":true}}` grants it. An agent
+override of `{"integrations":{"cad-demo":false}}` excludes that agent.
+The corresponding PATCH with a null leaf resets the agent to the role grant.
+A legacy create that omits the integration IDs retains its empty selection.

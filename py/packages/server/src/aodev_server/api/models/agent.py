@@ -58,7 +58,15 @@ class AgentSettingValues(BaseModel):
         ),
     )
     integrations: dict[constr(pattern=r"^[A-Za-z0-9_-]{1,128}$"), bool] | None = Field(
-        None, description="Selections by integration ID."
+        None,
+        description=(
+            "Selections by native or MCP inte"
+            "gration ID. Native entries defau"
+            "lt to enabled in layered release"
+            " defaults. MCP entries default t"
+            "o disabled until explicitly gran"
+            "ted by the role or agent."
+        ),
     )
     tools: dict[constr(pattern=r"^(?!memory_(?:search|list)$)\S+$"), bool] | None = Field(
         None,
@@ -212,7 +220,12 @@ class Agent(BaseModel):
     )
     integration_ids: list[IntegrationId] | None = Field(
         None,
-        description=("Ordered selected integration IDs. Present when integrations is advertised."),
+        description=(
+            "Ordered selected native and MCP "
+            "integration IDs. Present when in"
+            "tegrations is advertised; MCP ID"
+            "s require mcp-integrations."
+        ),
     )
     delegation: DelegationSettings | None = Field(
         None, description=("Effective settings for subagent-delegation.")

@@ -105,7 +105,14 @@
         "change_plan_not_pending",
         "command_not_found",
         "session_active_assignments",
-        "delegated_session_read_only"
+        "delegated_session_read_only",
+          "mcp_operator_required",
+          "mcp_integration_not_found",
+          "mcp_integration_in_use",
+          "mcp_revision_conflict",
+          "mcp_invalid_oauth_state",
+          "integration_credential_unavailable",
+          "integration_not_found"
       ]
     },
     "errors": {

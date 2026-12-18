@@ -13,6 +13,7 @@ from aodev_core.protocols import ProjectStore, SkillStore
 from aodev_core.skill_refs import managed_skill_paths
 
 from aodev_server.api.skill_catalog import discover_catalog_skills
+from aodev_server.mcp.service import McpIntegrationService
 
 
 class AgentDefaultsUnavailable(RuntimeError):
@@ -29,6 +30,7 @@ class AgentDefaultsCatalog:
     memory_tools: bool = True
     system_information: bool = True
     memory_save_on_events: bool = True
+    mcp_service: McpIntegrationService | None = None
 
     async def read(
         self,
@@ -44,7 +46,13 @@ class AgentDefaultsCatalog:
             if workspace_id is not None and isinstance(self.skills, ProjectStore)
             else ()
         )
-        return await asyncio.to_thread(self.values, workspace_id, managed, projects, strict=strict)
+        values = await asyncio.to_thread(
+            self.values, workspace_id, managed, projects, strict=strict
+        )
+        if self.mcp_service is None:
+            return values
+        mcp = await self.mcp_service.store.list_mcp_integrations()
+        return values.patch({"integrations": dict.fromkeys((record.id for record in mcp), False)})
 
     def values(
         self,

@@ -35,6 +35,7 @@ from aodev_server.config import (
     DEFAULT_SERVER_MAX_EVENTS_PER_TURN,
     DEFAULT_SERVER_MAX_REQUEST_BYTES,
     DEFAULT_SERVER_MAX_RETAINED_TURNS,
+    DEFAULT_SERVER_MCP_ENABLED,
     DEFAULT_SERVER_PORT,
     DEFAULT_SERVER_SHUTDOWN_GRACE_SECONDS,
     DEFAULT_SERVER_TOKEN_ENV,
@@ -169,6 +170,7 @@ def _defaults(data_dir: Path) -> dict[str, Any]:
             "cancel_wait_seconds": DEFAULT_SERVER_CANCEL_WAIT_SECONDS,
             "shutdown_grace_seconds": DEFAULT_SERVER_SHUTDOWN_GRACE_SECONDS,
             "web_palette": DEFAULT_SERVER_WEB_PALETTE,
+            "mcp_enabled": DEFAULT_SERVER_MCP_ENABLED,
         },
         "workspace": {"exec_enabled": False, "edit_enabled": False, "write_enabled": False},
         "change_plans": {"workspace_parent": "", "global_proposer_ids": []},
@@ -872,6 +874,7 @@ def resolve_configuration(
         env_name = {
             ("logging", "file"): "AODEV_LOG_FILE",
             ("logging", "level"): "AODEV_LOG_LEVEL",
+            ("server", "mcp_enabled"): "AODEV_MCP_ENABLED",
         }.get(key, "AODEV_" + "_".join(part.upper() for part in key))
         if env_name in env:
             env_used = True

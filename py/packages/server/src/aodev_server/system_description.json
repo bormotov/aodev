@@ -112,7 +112,7 @@
           "name": "integration_ids",
           "type": "array",
           "required": false,
-          "description": "Ordered selected integration IDs. Present when integrations is advertised.",
+          "description": "Ordered selected native and MCP integration IDs. Present when integrations is advertised; MCP IDs require mcp-integrations.",
           "inspection": "Only the allowlisted scoped projection for this resource.",
           "proposal": "Excluded from configuration proposals."
         },
@@ -665,6 +665,7 @@
         "memory-write-v2",
         "memory-permissions-v2",
         "integrations",
+        "mcp-integrations",
         "agent-memory-tools",
         "agent-memory-save-events",
         "user-input",
@@ -1071,6 +1072,25 @@
       ],
       "type": "string",
       "default": "blue",
+      "policy": {
+        "inspection": "Sanitized running and staged values within current scope.",
+        "proposal": "Typed managed change requires host grant and human approval."
+      },
+      "ui": {
+        "page": "System",
+        "section": "server",
+        "route": "#/system#server",
+        "editable": true,
+        "restart_required": true
+      }
+    },
+    {
+      "path": [
+        "server",
+        "mcp_enabled"
+      ],
+      "type": "boolean",
+      "default": true,
       "policy": {
         "inspection": "Sanitized running and staged values within current scope.",
         "proposal": "Typed managed change requires host grant and human approval."

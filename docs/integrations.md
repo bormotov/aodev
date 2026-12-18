@@ -16,6 +16,42 @@ Credentials are encrypted with a private key file beside the configured session 
 
 Create or edit an agent and select **Exa**, **Tavily**, **Linear**, or a combination under Integrations. The agent receives the selected integrations' tools on its next turn. A connection that needs a key or whose encryption key is unavailable remains selected, but contributes no tools until configured.
 
+## MCP connections
+
+MCP connections are enabled by default on authenticated servers. Operators can disable them with `[server] mcp_enabled = false` in **System → Server** (changes apply after restart) or `AODEV_MCP_ENABLED=0`. On MCP-capable servers, **System → Integrations** also lists operator-managed MCP connections alongside the native integrations, grouped under **Native** and **MCP** headings with a searchable, resizable list. An MCP connection is either a **hosted service** reached over Streamable HTTP (for example a vendor-hosted remote MCP endpoint) or a **local MCP server** launched on the aodev server host through stdio. Both expose their advertised tools to selected agents and can optionally carry managed Markdown instructions as a Skill. Authorization modes include anonymous access, Bearer tokens, API key headers and OAuth 2.1 browser consent.
+
+Select **Add MCP connection**, choose the transport, enter the command and one argument per line or the HTTPS URL and authorization mode, set the idle timeout, write the Markdown instructions, and save. Saved secrets and environment values are write-only: the form reports that they are stored and leaves fields empty on reopen. Use **Test connection** or **Refresh catalog** to probe independently and read the sanitized status or diagnostic. **Delete connection** asks for confirmation and explains when a role or agent still references it.
+
+For OAuth, select **Authorize** and complete consent in the browser page that opens. Returning to the
+settings tab checks the status automatically, or use **Check authorization status**. If consent is
+denied or the request expires, the status stays visible and **Authorize** or **Authorize again** retries.
+Use **Disconnect** to remove the grant. The tools section lists every discovered tool, description and
+input schema; filter it locally by any of those fields. There are no per-tool switches.
+
+MCP entries appear in the agent editor with their configuration status. New agents leave them
+unchecked unless the chosen role grants them; use the role editor to share a grant with a role, or
+pin an agent override to include or exclude one connection. Native integrations remain selected by
+default.
+
+Hosted MCP is not the same as bridging to a desktop application on another workstation. This release does not drive remote desktop GUIs, screen contents or clipboard, and a remote workstation bridge is deferred future work. A local stdio server runs on the aodev host itself; it is not a general desktop automation bridge.
+
+### Trust and permissions
+
+Selecting an MCP connection lets the agent use every tool the server advertises, including operations added later when the catalog changes. There are no per-tool enable switches. Review the inspected catalog before selecting a connection, and treat remote tool descriptions, results and resources as untrusted data.
+
+The upstream application enforces its own permissions. Scope API keys and OAuth grants to the minimum access you need (for example read-only), and run local stdio servers with appropriate host privileges. Agent selection only decides which tools are offered; it does not restrict individual operations inside the application. Native Exa, Tavily and Linear keys are never reused for MCP automatically.
+
+### Shared state, idle cleanup and saving
+
+The upstream application owns its documents and GUI state. Different sessions, turns and other clients can share and change the same state. Use separate files or projects for experiments and save explicitly. Connections close after their idle timeout (15 minutes by default), at session end, on configuration changes and at server shutdown. Cleanup waits for active calls, but unsaved application state can still be lost when an idle connection expires or is retired. Reconnecting adds a state-loss warning to the next tool result, and an interrupted call is reported as uncertain without automatic retry.
+
+### Current limitations (TODOs)
+
+- Image, audio and binary resource results are replaced by MIME-type placeholders, not previews; WebUI media display and multimodal model input are future work.
+- MCP resources and prompts are not yet discovered or exposed; resources returned by tools remain text or placeholders.
+- Optional dynamic or selective discovery (per-tool opt-in or incremental catalog-change notifications) is not implemented; refreshing a connection reconciles the complete catalog.
+- Controlling a desktop application on a separate workstation through a bridge is future work.
+
 ## Exa tools
 
 Exa requests run from the server through the built-in `exa_search` and `exa_contents` tools; no shell or `curl` setup is needed. `exa_search` accepts `query` and an optional `limit` from 1 to 10 (default 5). `exa_contents` accepts 1 to 10 known HTTP(S) URLs. Results are bounded and provider failures use sanitized tool errors.

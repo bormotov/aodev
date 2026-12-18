@@ -3739,3 +3739,558 @@ it("reconciles a created agent with the detail and loaded list", async () => {
     ),
   ).toBe("true");
 });
+
+it("lists MCP connections with native defaults and selects them explicitly", async () => {
+  connection.capabilities = ["agents", "integrations", "mcp-integrations"];
+  const mcp = {
+    id: "cad",
+    name: "CAD server",
+    idle_timeout_seconds: 900,
+    skill_id: null,
+    skill_body: null,
+    transport: { type: "stdio", command: "/cad", args: [] },
+    revision: 1,
+    status: "ready",
+    diagnostic: null,
+    discovered_at: null,
+  };
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/integrations")
+      return Promise.resolve({
+        data: [
+          {
+            id: "exa",
+            name: "Exa",
+            endpoint: "https://api.exa.ai",
+            skill_id: null,
+            has_api_key: true,
+            status: "ready",
+          },
+        ],
+      });
+    if (path === "/mcp-integrations") return Promise.resolve({ data: [mcp] });
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  mocks.post.mockResolvedValue({
+    data: agentFixture({ id: "new", name: "Catalog agent", max_steps: 100 }),
+    response: { status: 201 },
+  });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Catalog agent" },
+  });
+  const exa = (await screen.findByLabelText(/Exa/)) as HTMLInputElement;
+  const cad = (await screen.findByLabelText(/CAD server/)) as HTMLInputElement;
+  await waitFor(() => expect(exa.checked).toBe(true));
+  expect(cad.checked).toBe(false);
+  expect(screen.getByText("MCP · ready")).toBeTruthy();
+  fireEvent.click(cad);
+  expect(cad.checked).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: expect.objectContaining({ integration_ids: ["exa", "cad"] }),
+    }),
+  );
+});
+
+it("bulk selects and clears MCP connections and preserves manual choices on scope change", async () => {
+  connection.capabilities = [
+    "agents",
+    "agent-scope",
+    "integrations",
+    "mcp-integrations",
+  ];
+  connection.active_workspace_id = "w1";
+  const mcp = {
+    id: "cad",
+    name: "CAD server",
+    idle_timeout_seconds: 900,
+    skill_id: null,
+    skill_body: null,
+    transport: { type: "stdio", command: "/cad", args: [] },
+    revision: 1,
+    status: "ready",
+    diagnostic: null,
+    discovered_at: null,
+  };
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/integrations")
+      return Promise.resolve({
+        data: [
+          {
+            id: "exa",
+            name: "Exa",
+            endpoint: "https://api.exa.ai",
+            skill_id: null,
+            has_api_key: true,
+            status: "ready",
+          },
+        ],
+      });
+    if (path === "/mcp-integrations") return Promise.resolve({ data: [mcp] });
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  mocks.post.mockResolvedValue({
+    data: agentFixture({ id: "new", name: "Bulk MCP", max_steps: 100 }),
+    response: { status: 201 },
+  });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Bulk MCP" },
+  });
+  const exa = (await screen.findByLabelText(/Exa/)) as HTMLInputElement;
+  const cad = (await screen.findByLabelText(/CAD server/)) as HTMLInputElement;
+  await waitFor(() => expect(exa.checked).toBe(true));
+  expect(cad.checked).toBe(false);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Select all integrations" }),
+  );
+  await waitFor(() => expect(cad.checked).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: "Clear integrations" }));
+  expect(exa.checked).toBe(false);
+  expect(cad.checked).toBe(false);
+  fireEvent.click(cad);
+  fireEvent.change(screen.getByLabelText("Availability"), {
+    target: { value: "workspace" },
+  });
+  await waitFor(() => expect(cad.checked).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: expect.objectContaining({ integration_ids: ["cad"] }),
+    }),
+  );
+  connection.active_workspace_id = null;
+});
+
+it("inherits role MCP grants on create and lets an agent exclude them", async () => {
+  connection.capabilities = [
+    "agents",
+    "agent-roles",
+    "integrations",
+    "mcp-integrations",
+  ];
+  const role = {
+    id: "role-cad",
+    name: "CAD role",
+    archived: false,
+    defaults: {
+      values: { integrations: { exa: true, cad: true } },
+    },
+    effective: {
+      integrations: { exa: true, cad: true },
+      skills: {},
+      tools: {},
+      system_information: false,
+      delegation_max_active: 3,
+      delegation_max_depth: 2,
+    },
+    overrides: {},
+    order: {
+      skills: [],
+      integrations: ["exa", "cad"],
+      delegation_executors: [],
+    },
+  };
+  const mcp = {
+    id: "cad",
+    name: "CAD server",
+    idle_timeout_seconds: 900,
+    skill_id: null,
+    skill_body: null,
+    transport: { type: "stdio", command: "/cad", args: [] },
+    revision: 1,
+    status: "ready",
+    diagnostic: null,
+    discovered_at: null,
+  };
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/agent-defaults")
+      return Promise.resolve({
+        data: {
+          version: "v1",
+          workspace_id: null,
+          values: {
+            skills: {},
+            integrations: { exa: true, cad: false },
+            tools: {},
+            system_information: false,
+            delegation_max_active: 3,
+            delegation_max_depth: 2,
+          },
+          order: {
+            skills: [],
+            integrations: ["exa"],
+            delegation_executors: [],
+          },
+        },
+      });
+    if (path === "/roles")
+      return Promise.resolve({ data: { items: [role], next_cursor: null } });
+    if (path === "/integrations")
+      return Promise.resolve({
+        data: [
+          {
+            id: "exa",
+            name: "Exa",
+            endpoint: "https://api.exa.ai",
+            skill_id: null,
+            has_api_key: true,
+            status: "ready",
+          },
+        ],
+      });
+    if (path === "/mcp-integrations") return Promise.resolve({ data: [mcp] });
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  mocks.post.mockResolvedValue({
+    data: agentFixture({ id: "new", name: "Role MCP", max_steps: 100 }),
+    response: { status: 201 },
+  });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Role MCP" },
+  });
+  const cad = (await screen.findByLabelText(/CAD server/)) as HTMLInputElement;
+  await waitFor(() => expect(cad.checked).toBe(false));
+  fireEvent.change(screen.getByLabelText("Role"), {
+    target: { value: "role-cad" },
+  });
+  await waitFor(() => expect(cad.checked).toBe(true));
+  fireEvent.click(cad);
+  expect(cad.checked).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: expect.objectContaining({
+        settings: {
+          role_id: "role-cad",
+          overrides: { integrations: { cad: false } },
+        },
+      }),
+    }),
+  );
+});
+
+it("keeps layered MCP selections when saving other agent fields", async () => {
+  connection.capabilities = [
+    "agents",
+    "agent-roles",
+    "integrations",
+    "mcp-integrations",
+  ];
+  const mcp = {
+    id: "blender",
+    name: "Blender",
+    idle_timeout_seconds: 900,
+    skill_id: null,
+    skill_body: null,
+    transport: { type: "stdio", command: "/blender", args: [] },
+    revision: 1,
+    status: "ready",
+    diagnostic: null,
+    discovered_at: null,
+  };
+  const layeredSettings = {
+    role_id: null,
+    role_name: null,
+    defaults: {
+      version: "v1",
+      workspace_id: null,
+      values: {
+        skills: {},
+        integrations: { conformance: true, blender: false },
+        tools: {},
+        system_information: false,
+        change_plans: false,
+        memory_save_on_events: true,
+        delegation_max_active: 3,
+        delegation_max_depth: 2,
+        access_scope: "everywhere",
+      },
+      order: {
+        skills: [],
+        integrations: ["conformance"],
+        delegation_executors: [],
+      },
+    },
+    role_overrides: null,
+    role_values: null,
+    overrides: {},
+    effective: {
+      skills: {},
+      integrations: { conformance: true, blender: false },
+      tools: {},
+      system_information: false,
+      change_plans: false,
+      memory_save_on_events: true,
+      delegation_max_active: 3,
+      delegation_max_depth: 2,
+      access_scope: "everywhere",
+    },
+    order: {
+      skills: [],
+      integrations: ["conformance"],
+      delegation_executors: [],
+    },
+  };
+  const agent = {
+    ...agentFixture(),
+    integration_ids: ["conformance"],
+    memory_tools: [],
+    skill_ids: [],
+    skill_refs: [],
+    settings: layeredSettings,
+  };
+  const blended = {
+    ...agent,
+    integration_ids: ["conformance", "blender"],
+    settings: {
+      ...layeredSettings,
+      overrides: { integrations: { blender: true } },
+      effective: {
+        ...layeredSettings.effective,
+        integrations: { conformance: true, blender: true },
+      },
+    },
+  };
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({
+        data: { backends: [{ id: "stub", model: "tiny" }] },
+      });
+    if (path === "/agents")
+      return Promise.resolve({ data: { items: [agent], next_cursor: null } });
+    if (path === "/integrations")
+      return Promise.resolve({
+        data: [
+          {
+            id: "conformance",
+            name: "Conformance integration",
+            endpoint: "https://integration.example",
+            skill_id: null,
+            has_api_key: true,
+            status: "ready",
+          },
+        ],
+      });
+    if (path === "/mcp-integrations") return Promise.resolve({ data: [mcp] });
+    return Promise.resolve({
+      data: { items: [], next_cursor: null },
+    });
+  });
+  mocks.patch
+    .mockResolvedValueOnce({ data: blended, response: { status: 200 } })
+    .mockResolvedValueOnce({
+      data: { ...blended, name: "Renamed" },
+      response: { status: 200 },
+    });
+  renderAgents();
+  await openEdit();
+  const blender = await screen.findByRole("switch", {
+    name: "Blender Agent value",
+  });
+  fireEvent.click(blender);
+  await waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(mocks.patch.mock.calls[0][1]).toEqual(
+    expect.objectContaining({
+      body: { settings: { overrides: { integrations: { blender: true } } } },
+    }),
+  );
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Renamed" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(2));
+  expect(mocks.patch.mock.calls[1][1]).toEqual(
+    expect.objectContaining({ body: { name: "Renamed" } }),
+  );
+  connection.active_workspace_id = null;
+});
+
+it("clears a redundant layered integration override on return to inherited", async () => {
+  connection.capabilities = [
+    "agents",
+    "agent-roles",
+    "integrations",
+    "mcp-integrations",
+  ];
+  const mcp = {
+    id: "blender",
+    name: "Blender",
+    idle_timeout_seconds: 900,
+    skill_id: null,
+    skill_body: null,
+    transport: { type: "stdio", command: "/blender", args: [] },
+    revision: 1,
+    status: "ready",
+    diagnostic: null,
+    discovered_at: null,
+  };
+  const configured = {
+    role_id: null,
+    role_name: null,
+    defaults: {
+      version: "v1",
+      workspace_id: null,
+      values: {
+        skills: {},
+        integrations: { blender: false },
+        tools: {},
+        system_information: false,
+        change_plans: false,
+        memory_save_on_events: true,
+        delegation_max_active: 3,
+        delegation_max_depth: 2,
+        access_scope: "everywhere",
+      },
+      order: { skills: [], integrations: [], delegation_executors: [] },
+    },
+    role_overrides: null,
+    role_values: null,
+    overrides: { integrations: { blender: true } },
+    effective: {
+      skills: {},
+      integrations: { blender: true },
+      tools: {},
+      system_information: false,
+      change_plans: false,
+      memory_save_on_events: true,
+      delegation_max_active: 3,
+      delegation_max_depth: 2,
+      access_scope: "everywhere",
+    },
+    order: { skills: [], integrations: ["blender"], delegation_executors: [] },
+  };
+  const agent = {
+    ...agentFixture(),
+    integration_ids: ["blender"],
+    memory_tools: [],
+    skill_ids: [],
+    skill_refs: [],
+    settings: configured,
+  };
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({
+        data: { backends: [{ id: "stub", model: "tiny" }] },
+      });
+    if (path === "/agents")
+      return Promise.resolve({ data: { items: [agent], next_cursor: null } });
+    if (path === "/integrations") return Promise.resolve({ data: [] });
+    if (path === "/mcp-integrations") return Promise.resolve({ data: [mcp] });
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  mocks.patch.mockResolvedValue({
+    data: {
+      ...agent,
+      integration_ids: [],
+      settings: {
+        ...configured,
+        overrides: {},
+        effective: {
+          ...configured.effective,
+          integrations: { blender: false },
+        },
+      },
+    },
+    response: { status: 200 },
+  });
+  renderAgents();
+  await openEdit();
+  fireEvent.click(
+    await screen.findByRole("switch", { name: "Blender Agent value" }),
+  );
+  await waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(mocks.patch.mock.calls[0][1]).toEqual(
+    expect.objectContaining({
+      body: { settings: { overrides: { integrations: { blender: null } } } },
+    }),
+  );
+  connection.active_workspace_id = null;
+});
+
+it("waits for the MCP catalog and keeps shown defaults when it fails", async () => {
+  connection.capabilities = ["agents", "integrations", "mcp-integrations"];
+  let failMcp = false;
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/backends")
+      return Promise.resolve({ data: { backends: [{ id: "stub" }] } });
+    if (path === "/integrations")
+      return Promise.resolve({
+        data: [
+          {
+            id: "exa",
+            name: "Exa",
+            endpoint: "https://api.exa.ai",
+            skill_id: null,
+            has_api_key: true,
+            status: "ready",
+          },
+        ],
+      });
+    if (path === "/mcp-integrations") {
+      if (failMcp) return Promise.reject(new Error("mcp offline"));
+      return Promise.resolve({
+        data: [
+          {
+            id: "cad",
+            name: "CAD server",
+            idle_timeout_seconds: 900,
+            skill_id: null,
+            skill_body: null,
+            transport: { type: "stdio", command: "/cad", args: [] },
+            revision: 1,
+            status: "ready",
+            diagnostic: null,
+            discovered_at: null,
+          },
+        ],
+      });
+    }
+    return Promise.resolve({ data: { items: [], next_cursor: null } });
+  });
+  mocks.post.mockResolvedValue({
+    data: agentFixture({ id: "new", name: "Fallback MCP", max_steps: 100 }),
+    response: { status: 201 },
+  });
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Fallback MCP" },
+  });
+  expect(
+    (await screen.findByLabelText(/CAD server/)) as HTMLInputElement,
+  ).toBeTruthy();
+  failMcp = true;
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  // A refresh showing the MCP failure keeps the native default usable.
+  cleanup();
+  renderAgents();
+  fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Fallback MCP" },
+  });
+  expect(
+    await screen.findByText("Could not load MCP connections."),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(/Integration defaults may be incomplete/),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith("/agents", {
+      body: expect.objectContaining({ integration_ids: ["exa"] }),
+    }),
+  );
+});

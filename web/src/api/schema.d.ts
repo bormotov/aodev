@@ -608,6 +608,178 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/mcp-integrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List MCP connections
+         * @description Available when mcp-integrations is advertised.
+         */
+        get: operations["listMcpIntegrations"];
+        put?: never;
+        /**
+         * Create MCP connection
+         * @description Available when mcp-integrations is advertised. Stores configuration without connecting.
+         */
+        post: operations["createMcpIntegration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp-integrations/{integration_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Read MCP connection
+         * @description Available when mcp-integrations is advertised.
+         */
+        get: operations["getMcpIntegration"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete MCP connection
+         * @description Available when mcp-integrations is advertised. Fails if referenced by any agent or role, including exclusions and archived records.
+         */
+        delete: operations["deleteMcpIntegration"];
+        options?: never;
+        head?: never;
+        /**
+         * Update MCP connection
+         * @description Available when mcp-integrations is advertised. Atomic edit; changing executable or origin clears affected credentials unless supplied anew.
+         */
+        patch: operations["updateMcpIntegration"];
+        trace?: never;
+    };
+    "/mcp-integrations/{integration_id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test MCP connection
+         * @description Available when mcp-integrations is advertised. Runs an independent probe. Upstream failures return sanitized status and preserve the last complete snapshot.
+         */
+        post: operations["testMcpIntegration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp-integrations/{integration_id}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh MCP catalog
+         * @description Available when mcp-integrations is advertised. Discover every page with an independent probe and atomically publish on success.
+         */
+        post: operations["refreshMcpIntegration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp-integrations/{integration_id}/tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Inspect MCP catalog
+         * @description Available when mcp-integrations is advertised.
+         */
+        get: operations["listMcpIntegrationTools"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp-integrations/{integration_id}/authorization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin browser authorization
+         * @description Available when mcp-integrations is advertised. Creates an expiring single-use state bound to the operator, connection, resource and server callback.
+         */
+        post: operations["authorizeMcpIntegration"];
+        /**
+         * Disconnect MCP authorization
+         * @description Available when mcp-integrations is advertised. Clears the OAuth grant and invalidates authorized clients.
+         */
+        delete: operations["disconnectMcpIntegration"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp-integrations/{integration_id}/authorization/callback": {
+        parameters: {
+            query: {
+                state: string;
+                code?: string;
+                error?: string;
+            };
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Complete browser authorization
+         * @description Available when mcp-integrations is advertised. Single-use state authenticates this browser callback. Exactly one of code or error is required. Returns completion status without tokens.
+         */
+        get: operations["completeMcpAuthorization"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/integrations": {
         parameters: {
             query?: never;
@@ -2090,13 +2262,107 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        McpStdioSettings: {
+            /** @enum {string} */
+            type: "stdio";
+            command: string;
+            args: string[];
+            environment_names: string[];
+        };
+        McpHttpSettings: {
+            /** @enum {string} */
+            type: "streamable_http";
+            /** @description HTTPS destination without userinfo or fragment. Private destinations require a deployment trust exception. */
+            url: string;
+            /** @enum {string} */
+            auth_mode: "anonymous" | "bearer" | "api_key" | "oauth";
+            header_name: string | null;
+            has_secret: boolean;
+            /** @enum {string} */
+            authorization_status: "not_required" | "unauthorized" | "authorized" | "expired";
+        };
+        McpStdioWrite: {
+            /** @enum {string} */
+            type: "stdio";
+            command: string;
+            args: string[];
+            /** @description Explicit additions only. Omit to preserve; null values remove individual bindings. */
+            environment?: {
+                [key: string]: string | null;
+            };
+        };
+        McpHttpWrite: {
+            /** @enum {string} */
+            type: "streamable_http";
+            /** @description HTTPS destination without userinfo or fragment. Private destinations require a deployment trust exception. */
+            url: string;
+            /** @enum {string} */
+            auth_mode: "anonymous" | "bearer" | "api_key" | "oauth";
+            header_name?: string | null;
+            secret?: string | null;
+        };
+        McpIntegrationCreate: {
+            name: string;
+            /** @default 900 */
+            idle_timeout_seconds: number;
+            skill_id?: string | null;
+            /** @description Omit to preserve, null or blank detaches. Mutually exclusive with skill_id. */
+            skill_body?: string | null;
+            transport: components["schemas"]["McpStdioWrite"] | components["schemas"]["McpHttpWrite"];
+        };
+        /** @description Omitted fields preserve settings. If supplied, transport replaces public settings as one variant. Omitted secret bindings preserve only at the same executable or origin and authorization target. Null clears a secret. */
+        McpIntegrationPatch: {
+            name?: string;
+            /** @default 900 */
+            idle_timeout_seconds: number;
+            skill_id?: string | null;
+            /** @description Omit to preserve, null or blank detaches. Mutually exclusive with skill_id. */
+            skill_body?: string | null;
+            transport?: components["schemas"]["McpStdioWrite"] | components["schemas"]["McpHttpWrite"];
+        };
+        McpIntegration: {
+            id: string;
+            name: string;
+            /** @default 900 */
+            idle_timeout_seconds: number;
+            skill_id: string | null;
+            /** @description Omit to preserve, null or blank detaches. Mutually exclusive with skill_id. */
+            skill_body: string | null;
+            transport: components["schemas"]["McpStdioSettings"] | components["schemas"]["McpHttpSettings"];
+            revision: number;
+            /** @enum {string} */
+            status: "untested" | "ready" | "authorization_required" | "unavailable";
+            diagnostic: string | null;
+            /** Format: date-time */
+            discovered_at: string | null;
+        };
+        McpTool: {
+            name: string;
+            description: string | null;
+            input_schema: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description Last complete snapshot, empty with null revision before discovery. Every advertised tool is included. */
+        McpToolCatalog: {
+            revision: number | null;
+            /** Format: date-time */
+            discovered_at: string | null;
+            items: components["schemas"]["McpTool"][];
+        };
+        McpAuthorizationStart: {
+            /** Format: uri */
+            authorization_url: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
         /** @description Explicit values pin a setting. Null resets it to inheritance. Proposal grants are controlled by operators. */
         ConfigurationPlanSettingPatch: {
             /** @description Selections by qualified Skill reference, including retained legacy references. */
             skills?: {
                 [key: string]: boolean | null;
             };
-            /** @description Selections by integration ID. */
+            /** @description Selections by native or MCP integration ID. Native entries default to enabled in layered release defaults. MCP entries default to disabled until explicitly granted by the role or agent. */
             integrations?: {
                 [key: string]: boolean | null;
             };
@@ -3193,7 +3459,7 @@ export interface components {
             skills?: {
                 [key: string]: boolean;
             };
-            /** @description Selections by integration ID. */
+            /** @description Selections by native or MCP integration ID. Native entries default to enabled in layered release defaults. MCP entries default to disabled until explicitly granted by the role or agent. */
             integrations?: {
                 [key: string]: boolean;
             };
@@ -3221,7 +3487,7 @@ export interface components {
             skills?: {
                 [key: string]: boolean | null;
             };
-            /** @description Selections by integration ID. */
+            /** @description Selections by native or MCP integration ID. Native entries default to enabled in layered release defaults. MCP entries default to disabled until explicitly granted by the role or agent. */
             integrations?: {
                 [key: string]: boolean | null;
             };
@@ -3333,7 +3599,7 @@ export interface components {
             system_information_enabled?: boolean;
             /** @description Effective settings for subagent-delegation. */
             delegation?: components["schemas"]["DelegationSettings"];
-            /** @description Ordered selected integration IDs. Present when integrations is advertised. */
+            /** @description Ordered selected native and MCP integration IDs. Present when integrations is advertised; MCP IDs require mcp-integrations. */
             integration_ids?: string[];
             settings?: components["schemas"]["AgentSettings"];
         };
@@ -3383,7 +3649,7 @@ export interface components {
             system_information_enabled?: boolean;
             /** @description Requires subagent-delegation. Omitted settings use defaults. */
             delegation?: components["schemas"]["DelegationSettings"];
-            /** @description Requires integrations. Omission defaults to an empty array. */
+            /** @description Requires integrations. Explicit IDs may include MCP IDs if mcp-integrations is advertised. Legacy omission defaults to an empty array. */
             integration_ids?: string[];
             settings?: components["schemas"]["AgentSettingsWrite"];
         };
@@ -3412,7 +3678,7 @@ export interface components {
             system_information_enabled?: boolean;
             /** @description Requires subagent-delegation. Omitted settings are preserved. */
             delegation?: components["schemas"]["DelegationSettings"];
-            /** @description Requires integrations. Omission preserves the selection. An empty array clears it. */
+            /** @description Requires integrations. Explicit IDs may include MCP IDs if mcp-integrations is advertised. Omission preserves the selection. An empty array clears it. */
             integration_ids?: string[];
             settings?: components["schemas"]["AgentSettingsWrite"];
         };
@@ -3442,7 +3708,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "role_not_found" | "role_archived" | "role_name_conflict" | "role_in_use" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_permissions_version_retired" | "memory_read_only" | "session_busy" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "role_not_found" | "role_archived" | "role_name_conflict" | "role_in_use" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_permissions_version_retired" | "memory_read_only" | "session_busy" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "mcp_operator_required" | "mcp_integration_not_found" | "mcp_integration_in_use" | "mcp_revision_conflict" | "mcp_invalid_oauth_state" | "integration_credential_unavailable" | "integration_not_found" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
             /** @description Accessible active assignment sessions blocking deletion. */
             blocking_session_ids?: string[];
             /** @description Active turn blocking session admission, when known. */
@@ -4097,8 +4363,8 @@ export interface components {
             server_version?: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description Agent-roles enables global roles and layered agent settings. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
+            /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -4237,6 +4503,8 @@ export interface components {
                 allowed_hosts?: string[] | string | null;
                 /** @enum {string|null} */
                 web_palette?: "blue" | "brown" | "sand" | null;
+                /** @description Enable operator-managed MCP connections. Defaults to true; changes take effect after restart. Null removes the managed setting. */
+                mcp_enabled?: boolean | null;
             };
             workspace?: {
                 root?: string | null;
@@ -6238,6 +6506,748 @@ export interface operations {
             };
             502: components["responses"]["BackendModelCatalogBadResponse"];
             503: components["responses"]["BackendModelCatalogUnavailable"];
+        };
+    };
+    listMcpIntegrations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List MCP connections */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpIntegration"][];
+                };
+            };
+            /** @description Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Operator access required (mcp_operator_required). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown connection (mcp_integration_not_found) or capability unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential storage unavailable (integration_credential_unavailable). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createMcpIntegration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpIntegrationCreate"];
+            };
+        };
+        responses: {
+            /** @description Create MCP connection */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpIntegration"];
+                };
+            };
+            /** @description Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Operator access required (mcp_operator_required). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown connection (mcp_integration_not_found) or capability unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential storage unavailable (integration_credential_unavailable). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMcpIntegration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read MCP connection */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpIntegration"];
+                };
+            };
+            /** @description Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Operator access required (mcp_operator_required). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown connection (mcp_integration_not_found) or capability unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential storage unavailable (integration_credential_unavailable). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteMcpIntegration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete MCP connection */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Operator access required (mcp_operator_required). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown connection (mcp_integration_not_found) or capability unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential storage unavailable (integration_credential_unavailable). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateMcpIntegration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/merge-patch+json": components["schemas"]["McpIntegrationPatch"];
+            };
+        };
+        responses: {
+            /** @description Update MCP connection */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpIntegration"];
+                };
+            };
+            /** @description Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Operator access required (mcp_operator_required). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown connection (mcp_integration_not_found) or capability unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential storage unavailable (integration_credential_unavailable). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    testMcpIntegration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Test MCP connection */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpIntegration"];
+                };
+            };
+            /** @description Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Operator access required (mcp_operator_required). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown connection (mcp_integration_not_found) or capability unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential storage unavailable (integration_credential_unavailable). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    refreshMcpIntegration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Refresh MCP catalog */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpIntegration"];
+                };
+            };
+            /** @description Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Operator access required (mcp_operator_required). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown connection (mcp_integration_not_found) or capability unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential storage unavailable (integration_credential_unavailable). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listMcpIntegrationTools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Inspect MCP catalog */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpToolCatalog"];
+                };
+            };
+            /** @description Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Operator access required (mcp_operator_required). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown connection (mcp_integration_not_found) or capability unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential storage unavailable (integration_credential_unavailable). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    authorizeMcpIntegration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Begin browser authorization */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpAuthorizationStart"];
+                };
+            };
+            /** @description Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Operator access required (mcp_operator_required). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown connection (mcp_integration_not_found) or capability unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential storage unavailable (integration_credential_unavailable). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    disconnectMcpIntegration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Disconnect MCP authorization */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpIntegration"];
+                };
+            };
+            /** @description Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedAgentRequest"];
+            /** @description Operator access required (mcp_operator_required). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown connection (mcp_integration_not_found) or capability unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential storage unavailable (integration_credential_unavailable). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    completeMcpAuthorization: {
+        parameters: {
+            query: {
+                state: string;
+                code?: string;
+                error?: string;
+            };
+            header?: never;
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Complete browser authorization */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request (validation_error) or invalid OAuth state (mcp_invalid_oauth_state). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown connection (mcp_integration_not_found) or capability unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Referenced connection (mcp_integration_in_use) or stale revision (mcp_revision_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credential storage unavailable (integration_credential_unavailable). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     listIntegrations: {

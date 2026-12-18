@@ -580,3 +580,57 @@ resolved role values, agent choices, and the final configured values. Ordered
 selection precedence is returned separately. Configured choices remain
 visible when backend support, server configuration or the session context
 makes a capability unavailable.
+
+## MCP integrations
+
+Servers with `mcp-integrations` also advertise `integrations` and `agents`.
+The separate MCP catalog preserves the native integration API. MCP management
+requires an authenticated operator. Deployments with multiple principals must
+deny nonoperators with `403 mcp_operator_required`. The single-operator
+deployment requires its configured bearer token for these operations.
+The OAuth callback authenticates the pending operator flow with its
+single-use state and connection ID.
+
+| Method | Path under /v1 | Use |
+|--------|----------------|-----|
+| GET, POST | /mcp-integrations | List and register connections |
+| GET, PATCH, DELETE | /mcp-integrations/{integration_id} | Inspect, edit and remove |
+| POST | /mcp-integrations/{integration_id}/test | Test using an independent probe |
+| POST | /mcp-integrations/{integration_id}/refresh | Discover and publish a complete snapshot |
+| GET | /mcp-integrations/{integration_id}/tools | Inspect the last complete snapshot |
+| POST, DELETE | /mcp-integrations/{integration_id}/authorization | Begin OAuth consent or disconnect |
+| GET | /mcp-integrations/{integration_id}/authorization/callback | Complete the pending OAuth flow |
+
+Configuration status is `untested`, `ready`, `authorization_required` or
+`unavailable`. A test or refresh reports upstream failures through status
+and a sanitized diagnostic. It owns its connection independently of active
+sessions. Failed refreshes preserve the last complete catalog. The catalog
+revision identifies the configuration for which discovery succeeded.
+Status and discovery timestamps describe probe results, independently of
+whether an agent currently has a connection open.
+
+Registration stores settings without launching commands. An edit is atomic.
+The transport object is replaced as a typed variant when supplied. Secret
+fields omitted from an edit retain their bindings only while the executable,
+origin and applicable authorization target remain the same. Explicit null
+clears a secret. Environment names and credential presence may be read,
+but values and OAuth tokens are write-only. A deployment may explicitly
+trust local destinations for testing. OAuth discovery, token requests and
+redirect destinations follow the same destination restrictions.
+
+Missing resources return `404 mcp_integration_not_found`. Invalid fields
+return `400 validation_error`, and invalid, expired or reused callback state
+returns `400 mcp_invalid_oauth_state`. Removing an explicitly referenced
+connection, including archived records and exclusions, returns
+`409 mcp_integration_in_use`. Obsolete configuration revisions return
+`409 mcp_revision_conflict`. Inaccessible credential storage returns
+`503 integration_credential_unavailable`.
+
+Ordered integration IDs can include both catalog types. Layered release
+defaults select all native entries and no MCP entries. Role and agent
+overrides can pin either choice, including explicit false exclusions.
+Resetting a pin with null inherits the parent layer. A newly registered MCP
+connection defaults to off in every layer unless explicitly enabled.
+Legacy agent creation without an integration selection retains its empty
+selection semantics. Legacy patches that omit the integration group preserve
+the saved selection. Explicit replacement selects only the supplied IDs.

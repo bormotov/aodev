@@ -2374,6 +2374,11 @@ details[open] > .transcript-disclosure .transcript-chevron {
   border-color: var(--accent, var(--border));
   border-style: dashed;
 }
+.layered-setting.setting-cell {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.35rem;
+  min-width: 0;
+}
 .ui-switch {
   display: inline-flex;
   align-items: center;
@@ -2505,6 +2510,103 @@ details[open] > .transcript-disclosure .transcript-chevron {
 .integration-list-status {
   color: var(--muted);
   font-size: 0.85rem;
+}
+.mcp-form {
+  display: grid;
+  gap: 0.75rem;
+}
+.mcp-fieldset {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.mcp-fieldset > legend {
+  padding: 0 0.35rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.mcp-actions,
+.mcp-secret-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.mcp-status-details {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+}
+.mcp-status-details > .mcp-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.mcp-status-details dt {
+  color: var(--muted);
+}
+.mcp-status-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.mcp-env-row {
+  display: grid;
+  grid-template-columns: minmax(6rem, 0.8fr) minmax(8rem, 1.4fr) auto;
+  gap: 0.4rem;
+  align-items: center;
+}
+.mcp-authorization {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.mcp-authorization h3,
+.mcp-tools h3 {
+  margin: 0;
+}
+.mcp-tools {
+  display: grid;
+  gap: 0.65rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+.mcp-tool-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+.mcp-tool-item {
+  display: grid;
+  gap: 0.35rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.mcp-tool-item p {
+  margin: 0;
+}
+.mcp-tool-schema {
+  margin: 0;
+  padding: 0.6rem;
+  max-height: 16rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-muted);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  white-space: pre;
+}
+@media (max-width: 700px) {
+  .mcp-env-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .agent-detail .kv {
   margin: 0 0 var(--space-3);

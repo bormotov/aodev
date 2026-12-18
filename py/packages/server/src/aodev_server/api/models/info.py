@@ -36,6 +36,7 @@ class Capability(Enum):
     memory_write_v2 = "memory-write-v2"
     memory_permissions_v2 = "memory-permissions-v2"
     integrations = "integrations"
+    mcp_integrations = "mcp-integrations"
     agent_memory_tools = "agent-memory-tools"
     agent_memory_save_events = "agent-memory-save-events"
     user_input = "user-input"
@@ -67,6 +68,9 @@ class Info(BaseModel):
     capabilities: list[Capability] = Field(
         ...,
         description=(
+            "MCP-integrations enables operato"
+            "r-managed MCP connections and re"
+            "quires integrations and agents. "
             "Includes backend-model-catalog w"
             "hen model discovery is supported"
             " and agent-scope when workspace-"

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/mcp_authorization_start.json",
+  "title": "McpAuthorizationStart",
+  "type": "object",
+  "properties": {
+    "authorization_url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "authorization_url",
+    "expires_at"
+  ],
+  "additionalProperties": false
+}

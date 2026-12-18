@@ -149,3 +149,19 @@ To revert an upgrade from version 33, stop the server and restore
 `<session-db>.bak-33` with the matching older binary. Use the backup for the
 original schema when skipping versions. The merged value cannot reconstruct
 the previous pair of settings.
+
+## Session database version 35
+
+Version 35 introduces MCP configuration, encrypted credential bindings,
+managed Skill references and complete catalog snapshots. The native settings
+and existing agent and role selections retain their original values. Deleted
+MCP identities are retained as retired identifiers so a concurrent selection
+cannot commit a reference to a removed connection. No executable is launched
+by the migration.
+
+To roll back an upgrade from version 34, stop the server, drain MCP processes
+and revoke grants. Restore the verified `<session-db>.bak-34` with the
+matching binary. Preserve the upgraded database together with the credential
+key file if MCP records will be recovered later. The database backup and key
+file together are sensitive. Reconcile any later agent, role and session
+writes before reverting.

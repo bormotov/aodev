@@ -95,6 +95,11 @@ export function System({
     lastHash.current = routeHref({ name: "integration", integrationId: id });
     pushRoute({ name: "integration", integrationId: id });
   }, []);
+  const clearIntegrationSelection = useCallback(() => {
+    setSelectedIntegration(undefined);
+    lastHash.current = routeHref({ name: "system", section: "integrations" });
+    pushRoute({ name: "system", section: "integrations" });
+  }, []);
 
   const load = useCallback(async () => {
     setRefreshKey((key) => key + 1);
@@ -480,6 +485,7 @@ export function System({
               onUnauthorized={onUnauthorized ?? (() => {})}
               selectedId={selectedIntegration}
               onSelect={selectIntegration}
+              onClearSelection={clearIntegrationSelection}
             />
           )}
           {selectedKey === "memory" &&

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
@@ -16,6 +16,12 @@ import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { useRelationshipAgents } from "../settings/useRelationshipCollections";
 import { BackendsLayout } from "../system/BackendsLayout";
+import {
+  type McpIntegration,
+  McpIntegrationForm,
+  mcpStatusText,
+  mcpStatusTone,
+} from "./McpIntegration";
 
 type Integration = components["schemas"]["Integration"];
 
@@ -39,17 +45,20 @@ export function IntegrationsEditor({
   onUnauthorized,
   selectedId,
   onSelect,
+  onClearSelection,
 }: {
   connection: ConnectionInfo;
   onUnauthorized: () => void;
   selectedId?: string;
   onSelect: (integrationId: string) => void;
+  onClearSelection?: () => void;
 }) {
   const api = useMemo(
     () => createApi(connection.baseUrl, connection.token, onUnauthorized),
     [connection, onUnauthorized],
   );
   const cache = useQueryClient();
+  const mcpSupported = connection.capabilities.includes("mcp-integrations");
   const integrations = useQuery({
     queryKey: ["integrations", connection.baseUrl],
     queryFn: async () => {
@@ -59,9 +68,30 @@ export function IntegrationsEditor({
       return result.data;
     },
   });
-  const catalog = integrations.data ?? [];
-  const selected = selectedId
-    ? catalog.find((item) => item.id === selectedId)
+  const mcpIntegrations = useQuery({
+    queryKey: ["mcp-integrations", connection.baseUrl],
+    enabled: mcpSupported,
+    queryFn: async () => {
+      const result = await api.GET("/mcp-integrations");
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+  });
+  const [creating, setCreating] = useState(false);
+  const [deletedSelection, setDeletedSelection] = useState<string>();
+  useEffect(() => {
+    if (selectedId !== undefined) setCreating(false);
+  }, [selectedId]);
+  const effectiveSelectedId =
+    selectedId === deletedSelection ? undefined : selectedId;
+  const nativeCatalog = integrations.data ?? [];
+  const mcpCatalog = mcpSupported ? (mcpIntegrations.data ?? []) : [];
+  const selectedNative = effectiveSelectedId
+    ? nativeCatalog.find((item) => item.id === effectiveSelectedId)
+    : undefined;
+  const selectedMcp = effectiveSelectedId
+    ? mcpCatalog.find((item) => item.id === effectiveSelectedId)
     : undefined;
 
   const reconcile = (updated: Integration) => {
@@ -77,16 +107,97 @@ export function IntegrationsEditor({
     });
   };
 
+  const reconcileMcp = (updated: McpIntegration, created = false) => {
+    cache.setQueryData<McpIntegration[]>(
+      ["mcp-integrations", connection.baseUrl],
+      (current) => {
+        if (!current) return created ? [updated] : current;
+        return created
+          ? [...current.filter((item) => item.id !== updated.id), updated]
+          : current.map((item) => (item.id === updated.id ? updated : item));
+      },
+    );
+    void cache.invalidateQueries({
+      queryKey: ["mcp-integrations", connection.baseUrl],
+    });
+  };
+
+  const deletedMcp = (integrationId: string) => {
+    cache.setQueryData<McpIntegration[]>(
+      ["mcp-integrations", connection.baseUrl],
+      (current) =>
+        current ? current.filter((item) => item.id !== integrationId) : current,
+    );
+    void cache.invalidateQueries({
+      queryKey: ["mcp-integrations", connection.baseUrl],
+    });
+    setCreating(false);
+    setDeletedSelection(integrationId);
+    onClearSelection?.();
+  };
+
   const detail = (() => {
-    if (integrations.isPending) return <p>{ui.loadingIntegrations}</p>;
-    if (integrations.isError) return null;
-    if (catalog.length === 0)
-      return <EmptyState title={ui.noIntegrations} headingLevel={3} />;
-    if (selectedId === undefined)
+    if (creating && mcpSupported) {
       return (
-        <EmptyState title={ui.integrationsSelectPrompt} headingLevel={3} />
+        <McpIntegrationForm
+          key="new-mcp-connection"
+          integration={null}
+          api={api}
+          connection={connection}
+          onSaved={(updated, created) => {
+            reconcileMcp(updated, created);
+            setCreating(false);
+            onSelect(updated.id);
+          }}
+          onDeleted={deletedMcp}
+          onCancelCreate={() => setCreating(false)}
+        />
       );
-    if (!selected)
+    }
+    if (selectedNative) {
+      return (
+        <IntegrationForm
+          key={selectedNative.id}
+          integration={selectedNative}
+          api={api}
+          onSaved={reconcile}
+          connection={connection}
+        />
+      );
+    }
+    if (selectedMcp) {
+      return (
+        <McpIntegrationForm
+          key={selectedMcp.id}
+          integration={selectedMcp}
+          api={api}
+          connection={connection}
+          onSaved={(updated) => reconcileMcp(updated)}
+          onDeleted={deletedMcp}
+        />
+      );
+    }
+    if (effectiveSelectedId !== undefined) {
+      if (integrations.isPending || (mcpSupported && mcpIntegrations.isPending))
+        return <p>{ui.loadingIntegrations}</p>;
+      if (integrations.isError)
+        return (
+          <p role="alert">
+            {ui.integrationsLoadError}{" "}
+            <Button size="sm" onClick={() => void integrations.refetch()}>
+              {ui.retry}
+            </Button>
+          </p>
+        );
+      if (mcpSupported && mcpIntegrations.isError)
+        return (
+          <p role="alert">
+            {ui.mcpIntegrationsLoadError}{" "}
+            <Button size="sm" onClick={() => void mcpIntegrations.refetch()}>
+              {ui.retry}
+            </Button>
+          </p>
+        );
       return (
         <EmptyState
           title={ui.integrationNotFound}
@@ -94,15 +205,23 @@ export function IntegrationsEditor({
           headingLevel={3}
         />
       );
-    return (
-      <IntegrationForm
-        key={selected.id}
-        integration={selected}
-        api={api}
-        onSaved={reconcile}
-        connection={connection}
-      />
-    );
+    }
+    if (integrations.isPending) return <p>{ui.loadingIntegrations}</p>;
+    if (mcpSupported && mcpIntegrations.isPending)
+      return <p>{ui.loadingMcpIntegrations}</p>;
+    if (!mcpSupported) {
+      if (integrations.isError) return null;
+      if (nativeCatalog.length === 0)
+        return <EmptyState title={ui.noIntegrations} headingLevel={3} />;
+      return (
+        <EmptyState title={ui.integrationsSelectPrompt} headingLevel={3} />
+      );
+    }
+    if (nativeCatalog.length === 0 && mcpCatalog.length === 0) {
+      if (integrations.isError || mcpIntegrations.isError) return null;
+      return <EmptyState title={ui.noIntegrations} headingLevel={3} />;
+    }
+    return <EmptyState title={ui.integrationsSelectPrompt} headingLevel={3} />;
   })();
 
   return (
@@ -111,12 +230,24 @@ export function IntegrationsEditor({
       resizeLabel={ui.resizeIntegrationList}
       list={
         <IntegrationList
-          entries={catalog}
-          selectedId={selectedId}
-          onSelect={onSelect}
-          loading={integrations.isPending}
-          failed={integrations.isError}
-          onRetry={() => void integrations.refetch()}
+          nativeEntries={nativeCatalog}
+          mcpEntries={mcpCatalog}
+          mcpSupported={mcpSupported}
+          selectedId={creating ? undefined : effectiveSelectedId}
+          onSelect={(integrationId) => {
+            setCreating(false);
+            setDeletedSelection(undefined);
+            onSelect(integrationId);
+          }}
+          onCreate={() => {
+            setCreating(true);
+          }}
+          nativeLoading={integrations.isPending}
+          nativeFailed={integrations.isError}
+          onRetryNative={() => void integrations.refetch()}
+          mcpLoading={mcpSupported && mcpIntegrations.isPending}
+          mcpFailed={mcpSupported && mcpIntegrations.isError}
+          onRetryMcp={() => void mcpIntegrations.refetch()}
         />
       }
     >
@@ -126,31 +257,149 @@ export function IntegrationsEditor({
 }
 
 function IntegrationList({
-  entries,
+  nativeEntries,
+  mcpEntries,
+  mcpSupported,
   selectedId,
   onSelect,
-  loading,
-  failed,
-  onRetry,
+  onCreate,
+  nativeLoading,
+  nativeFailed,
+  onRetryNative,
+  mcpLoading,
+  mcpFailed,
+  onRetryMcp,
 }: {
-  entries: readonly Integration[];
+  nativeEntries: readonly Integration[];
+  mcpEntries: readonly McpIntegration[];
+  mcpSupported: boolean;
   selectedId: string | undefined;
   onSelect: (integrationId: string) => void;
-  loading: boolean;
-  failed: boolean;
-  onRetry: () => void;
+  onCreate: () => void;
+  nativeLoading: boolean;
+  nativeFailed: boolean;
+  onRetryNative: () => void;
+  mcpLoading: boolean;
+  mcpFailed: boolean;
+  onRetryMcp: () => void;
 }) {
   const [filter, setFilter] = useState("");
   const query = filter.trim().toLowerCase();
-  const visible = query
-    ? entries.filter(
+  const nativeVisible = query
+    ? nativeEntries.filter(
         (entry) =>
           entry.id.toLowerCase().includes(query) ||
           entry.name.toLowerCase().includes(query),
       )
-    : entries;
+    : nativeEntries;
+  const mcpVisible = query
+    ? mcpEntries.filter(
+        (entry) =>
+          entry.id.toLowerCase().includes(query) ||
+          entry.name.toLowerCase().includes(query),
+      )
+    : mcpEntries;
+
+  function row(entry: Integration | McpIntegration, mcp: boolean) {
+    const status = mcp
+      ? mcpStatusText((entry as McpIntegration).status)
+      : statusText((entry as Integration).status);
+    const tone = mcp
+      ? mcpStatusTone((entry as McpIntegration).status)
+      : statusTone((entry as Integration).status);
+    return (
+      <li key={entry.id} className="backend-list-item">
+        <a
+          className="backend-list-link"
+          href={routeHref({ name: "integration", integrationId: entry.id })}
+          aria-current={entry.id === selectedId ? "true" : undefined}
+          onClick={(event) => {
+            if (
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return;
+            event.preventDefault();
+            onSelect(entry.id);
+          }}
+        >
+          <span className="backend-list-main">
+            <StatusDot status={tone} label={status} />
+            <span className="backend-list-name">{entry.name}</span>
+          </span>
+          <span className="integration-list-status">{status}</span>
+        </a>
+      </li>
+    );
+  }
+
+  function group({
+    key,
+    heading,
+    entries,
+    visible,
+    mcp,
+    loading,
+    failed,
+    onRetry,
+    emptyText,
+    loadingText,
+    errorText,
+  }: {
+    key: string;
+    heading: string;
+    entries: readonly Integration[] | readonly McpIntegration[];
+    visible: readonly Integration[] | readonly McpIntegration[];
+    mcp: boolean;
+    loading: boolean;
+    failed: boolean;
+    onRetry: () => void;
+    emptyText: string;
+    loadingText: string;
+    errorText: string;
+  }) {
+    const headingId = `${key}-integrations-heading`;
+    return (
+      <section
+        className="skill-nav-group"
+        key={key}
+        aria-labelledby={headingId}
+      >
+        <h2 id={headingId}>{heading}</h2>
+        {loading ? (
+          <p className="muted">{loadingText}</p>
+        ) : failed ? (
+          <p role="alert">
+            {errorText}{" "}
+            <Button size="sm" onClick={onRetry}>
+              {ui.retry}
+            </Button>
+          </p>
+        ) : entries.length === 0 ? (
+          <p className="muted">{emptyText}</p>
+        ) : visible.length === 0 ? (
+          <p className="muted">{ui.integrationsFilterEmpty}</p>
+        ) : (
+          <ul className="backend-list" aria-label={heading}>
+            {visible.map((entry) => row(entry, mcp))}
+          </ul>
+        )}
+      </section>
+    );
+  }
+
   return (
     <div className="backend-list-pane">
+      {mcpSupported && (
+        <div className="backend-list-add">
+          <Button variant="primary" onClick={onCreate}>
+            {ui.addMcpIntegration}
+          </Button>
+        </div>
+      )}
       <label className="backend-list-filter">
         <span>{ui.filterIntegrations}</span>
         <input
@@ -160,57 +409,51 @@ function IntegrationList({
           onChange={(event) => setFilter(event.currentTarget.value)}
         />
       </label>
-      {loading ? (
+      {mcpSupported ? (
+        <>
+          {group({
+            key: "native",
+            heading: ui.nativeIntegrations,
+            entries: nativeEntries,
+            visible: nativeVisible,
+            mcp: false,
+            loading: nativeLoading,
+            failed: nativeFailed,
+            onRetry: onRetryNative,
+            emptyText: ui.noIntegrations,
+            loadingText: ui.loadingIntegrations,
+            errorText: ui.integrationsLoadError,
+          })}
+          {group({
+            key: "mcp",
+            heading: ui.mcpIntegrations,
+            entries: mcpEntries,
+            visible: mcpVisible,
+            mcp: true,
+            loading: mcpLoading,
+            failed: mcpFailed,
+            onRetry: onRetryMcp,
+            emptyText: ui.noMcpIntegrations,
+            loadingText: ui.loadingMcpIntegrations,
+            errorText: ui.mcpIntegrationsLoadError,
+          })}
+        </>
+      ) : nativeLoading ? (
         <p className="muted">{ui.loadingIntegrations}</p>
-      ) : failed ? (
+      ) : nativeFailed ? (
         <p role="alert">
           {ui.integrationsLoadError}{" "}
-          <Button size="sm" onClick={onRetry}>
+          <Button size="sm" onClick={onRetryNative}>
             {ui.retry}
           </Button>
         </p>
-      ) : entries.length === 0 ? (
+      ) : nativeEntries.length === 0 ? (
         <p className="muted">{ui.noIntegrations}</p>
-      ) : visible.length === 0 ? (
+      ) : nativeVisible.length === 0 ? (
         <p className="muted">{ui.integrationsFilterEmpty}</p>
       ) : (
         <ul className="backend-list" aria-label={ui.integrationsListHeading}>
-          {visible.map((entry) => (
-            <li key={entry.id} className="backend-list-item">
-              <a
-                className="backend-list-link"
-                href={routeHref({
-                  name: "integration",
-                  integrationId: entry.id,
-                })}
-                aria-current={entry.id === selectedId ? "true" : undefined}
-                onClick={(event) => {
-                  if (
-                    event.button !== 0 ||
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.shiftKey ||
-                    event.altKey
-                  )
-                    return;
-                  event.preventDefault();
-                  onSelect(entry.id);
-                }}
-              >
-                <span className="backend-list-main">
-                  <StatusDot
-                    status={statusTone(entry.status)}
-                    label={statusText(entry.status)}
-                  />
-                  <span className="backend-list-name">{entry.name}</span>
-                  <span className="backend-list-id muted">{entry.id}</span>
-                </span>
-                <span className="integration-list-status">
-                  {statusText(entry.status)}
-                </span>
-              </a>
-            </li>
-          ))}
+          {nativeVisible.map((entry) => row(entry, false))}
         </ul>
       )}
     </div>
@@ -232,6 +475,7 @@ export function Integrations({
         onUnauthorized={onUnauthorized}
         selectedId={selectedId}
         onSelect={setSelectedId}
+        onClearSelection={() => setSelectedId(undefined)}
       />
     </Page>
   );

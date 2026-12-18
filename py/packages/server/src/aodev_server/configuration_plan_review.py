@@ -125,6 +125,9 @@ class _Reviewer:
         self.plan = plan
         self.context = context
         self.snapshot = context.snapshot
+        self.mcp_ids = (
+            context.snapshot.mcp_integration_ids if context.defaults.mcp_service is not None else ()
+        )
         self.agents = {item.id: item for item in self.snapshot.agents}
         self.roles = {item.id: item for item in self.snapshot.roles}
         self.skills = {item.id: item for item in self.snapshot.skills}
@@ -159,6 +162,10 @@ class _Reviewer:
                 self.snapshot.skills,
                 self.snapshot.projects,
             )
+            if self.mcp_ids:
+                self.defaults[workspace] = self.defaults[workspace].patch(
+                    {"integrations": dict.fromkeys(self.mcp_ids, False)}
+                )
         return self.defaults[workspace]
 
     async def effective(
@@ -272,7 +279,9 @@ class _Reviewer:
             executor = self.agents.get(executor_id)
             if executor is None or executor.archived or not self.visible_agent(executor):
                 self.reject(item)
-        if set(overrides.get("integrations", {})) - set(self.context.integration_ids):
+        if set(overrides.get("integrations", {})) - set(
+            (*self.context.integration_ids, *self.mcp_ids)
+        ):
             self.reject(item)
 
     async def creation_conflict(self, item: ConfigurationOperation) -> str | None:

@@ -76,6 +76,7 @@ class ConfigurationSnapshot:
     projects: tuple[Project, ...]
     workspaces: tuple[RegisteredWorkspace, ...]
     integrations: dict[str, IntegrationSettings]
+    mcp_integration_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

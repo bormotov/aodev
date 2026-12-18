@@ -105,7 +105,7 @@
         "type": "string",
         "pattern": "^[A-Za-z0-9_-]{1,128}$"
       },
-      "description": "Ordered selected integration IDs. Present when integrations is advertised."
+      "description": "Ordered selected native and MCP integration IDs. Present when integrations is advertised; MCP IDs require mcp-integrations."
     },
     "delegation": {
       "$ref": "https://aodev.dev/schemas/delegation_settings.json",

@@ -39,7 +39,7 @@ from aodev_core.skill_refs import built_in_skill_path
 from aodev_core.tools import ToolRegistry as CoreToolRegistry
 
 from aodev_server.config import LoadedBackends
-from aodev_server.integrations import IntegrationService
+from aodev_server.integrations import IntegrationProvider
 from aodev_server.kanban_tools import BOARD_GUIDES
 from aodev_server.linear import LINEAR_TOOL_NAMES
 from aodev_server.skill_discovery import discover_built_in_skills, resolve_effective_agent
@@ -225,13 +225,14 @@ async def resolve_turn_capabilities(
     context: SkillContext,
     backend: InferenceBackend,
     tools: ToolRegistry,
-    integrations: IntegrationService | None,
+    integrations: IntegrationProvider | None,
     built_in_roots: tuple[Path, ...] = (),
     *,
     memory_tools_service: MemoryService | None = None,
     ask_user_eligible: bool = False,
     system_information_eligible: bool = False,
     board_tools: tuple[Tool, ...] = (),
+    session_id: str | None = None,
 ) -> tuple[AgentConfig, ToolRegistry]:
     mode = backend.capabilities.tool_mode
     if mode is ToolMode.none and agent.captured_role_values is not None:
@@ -239,9 +240,13 @@ async def resolve_turn_capabilities(
     built_in_skills = discover_built_in_skills(built_in_roots)
     agent = resolve_effective_agent(agent, context, built_in_skills=built_in_skills)
     if integrations is not None and mode is not ToolMode.none:
-        agent, tools = compose_integrations(
-            agent, tools, await integrations.contributions(agent.integration_ids)
-        )
+        if getattr(integrations, "supports_sessions", False):
+            contributions = await integrations.contributions(
+                agent.integration_ids, session_id=session_id
+            )
+        else:
+            contributions = await integrations.contributions(agent.integration_ids)
+        agent, tools = compose_integrations(agent, tools, contributions)
     automatic_guides = (
         (MEMORY_SKILL_NAME, memory_tools_available(agent.memory_tools, memory_tools_service, mode)),
         (ASKING_THE_USER_SKILL_NAME, ask_user_eligible),

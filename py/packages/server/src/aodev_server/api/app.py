@@ -127,6 +127,7 @@ from aodev_core.session_panel import SessionPanel, SessionPanelStore
 from aodev_core.skill_refs import SkillRef, managed_skill_paths
 from aodev_core.user_input import UserInputPhase, parse_user_input_submission
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
+from aodev_store.mcp import McpRecordNotFound
 from loguru import logger
 from pydantic import BaseModel, ValidationError
 from starlette.applications import Starlette
@@ -178,6 +179,7 @@ from aodev_server.api.mappers import (
     turn_to_dto,
     user_input_request_to_json,
 )
+from aodev_server.api.mcp_integrations import McpRoutes
 from aodev_server.api.models import command_invocation as command_invocation_models
 from aodev_server.api.models import inventory as inventory_models
 from aodev_server.api.models import session as session_models
@@ -236,7 +238,9 @@ from aodev_server.config_snapshot import ConfigSnapshot
 from aodev_server.config_validation import ConfigOptionError
 from aodev_server.errors import ConfigError
 from aodev_server.integrations import (
+    CombinedIntegrationProvider,
     CredentialUnavailable,
+    IntegrationCredentials,
     IntegrationNotFound,
     IntegrationService,
     IntegrationValidationError,
@@ -246,6 +250,7 @@ from aodev_server.kanban_tools import board_payload
 from aodev_server.local_token import TokenError, read_token
 from aodev_server.managed_config import ManagedRevisionConflict
 from aodev_server.managed_store import ManagedConfigurationStore
+from aodev_server.mcp.service import McpIntegrationService
 from aodev_server.openspec import (
     OpenSpecChangeNotFound,
     OpenSpecChangeObserver,
@@ -487,6 +492,10 @@ def _sse_headers(request: Request) -> dict[str, str]:
 
 
 def _is_public_path(method: str, path: str) -> bool:
+    if method == "GET" and re.fullmatch(
+        r"/v1/mcp-integrations/[A-Za-z0-9_-]{1,128}/authorization/callback", path
+    ):
+        return True
     if path in {"/v1/info", "/v1/backends"}:
         return method == "GET"
     match = re.fullmatch(r"/v1/backends/[^/]+(?:/(check))?", path)
@@ -867,6 +876,7 @@ def create_app(
     tools: ToolRegistry | None = None,
     inventory_tools: ToolRegistry | None = None,
     integrations: IntegrationService | None = None,
+    mcp_enabled: bool = True,
     workspace_root: Path | None = None,
     data_dir: Path | None = None,
     disk_skills_snapshot: tuple[DiskSkillMetadata, ...] | None = None,
@@ -949,6 +959,24 @@ def create_app(
     branch_store = store if isinstance(store, SqliteSessionStore) and store is turn_store else None
     delegation_supported = subagent_delegation_enabled and branch_store is not None
     integrations = integrations if skills_supported and integrations and integrations.ids else None
+    mcp_service = (
+        McpIntegrationService(
+            store,
+            IntegrationCredentials(store.db_path.with_name(store.db_path.name + ".mcp-key")),
+            ids,
+            clock=clock,
+        )
+        if mcp_enabled
+        and settings.auth_enabled
+        and integrations is not None
+        and isinstance(store, SqliteSessionStore)
+        else None
+    )
+    turn_integrations = (
+        CombinedIntegrationProvider(integrations, mcp_service)
+        if integrations is not None and mcp_service is not None
+        else integrations
+    )
     memory_service = MemoryService(
         memory_obj if memory_obj is not None else StubMemory(),
         clock=clock,
@@ -1024,6 +1052,7 @@ def create_app(
             workspace_roots=project_workspace_roots(resolved_skill_context, skill_workspace_roots),
             built_in_roots=built_in_skill_roots,
             integration_ids=integrations.ids if integrations is not None else (),
+            mcp_service=mcp_service,
             tool_names=tuple(spec.name for spec in (inventory_tools or tools).specs())
             if inventory_tools is not None or tools is not None
             else (),
@@ -1060,6 +1089,8 @@ def create_app(
             capabilities.append("agent-memory-save-events")
         if integrations is not None:
             capabilities.append("integrations")
+        if mcp_service is not None:
+            capabilities.append("mcp-integrations")
         if projects_supported:
             capabilities.append("projects")
         if board_store is not None:
@@ -1145,7 +1176,7 @@ def create_app(
         repetition_min_fragment_length=repetition_min_fragment_length,
         repetition_repeat_count=repetition_repeat_count,
         tools=tools,
-        integrations=integrations,
+        integrations=turn_integrations,
         workspace_root=workspace_root,
         skill_context=resolved_skill_context,
         skill_workspace_roots=skill_workspace_roots,
@@ -1212,7 +1243,11 @@ def create_app(
             yield
         finally:
             try:
-                await runner.shutdown(settings.shutdown_grace_seconds)
+                try:
+                    await runner.shutdown(settings.shutdown_grace_seconds)
+                finally:
+                    if mcp_service is not None:
+                        await mcp_service.close()
             except Exception as exc:
                 report_server_error("shutdown", "lifespan", error=exc)
                 raise
@@ -1970,7 +2005,7 @@ def create_app(
             request, integration_json(entry), headers={"cache-control": "no-store"}
         )
 
-    def validate_integration_selection(
+    async def validate_integration_selection(
         request: Request, payload: AgentCreate | AgentPatch
     ) -> JSONResponse | None:
         if "integration_ids" not in payload.model_fields_set:
@@ -1980,9 +2015,10 @@ def create_app(
                 request, "integration_ids requires integrations and an array", ["integration_ids"]
             )
         selected = [item.root for item in payload.integration_ids]
-        if len(set(selected)) != len(selected) or any(
-            item not in integrations.ids for item in selected
-        ):
+        known = set(integrations.ids)
+        if mcp_service is not None:
+            known.update(record.id for record in await mcp_service.store.list_mcp_integrations())
+        if len(set(selected)) != len(selected) or any(item not in known for item in selected):
             return _agent_validation_problem(
                 request, "integration_ids must contain unique known IDs", ["integration_ids"]
             )
@@ -2665,7 +2701,7 @@ def create_app(
             return error
         if (error := validate_agent_workspace(request, payload.workspace_id)) is not None:
             return error
-        if (error := validate_integration_selection(request, payload)) is not None:
+        if (error := await validate_integration_selection(request, payload)) is not None:
             return error
         if (error := validate_memory_tool_selection(request, payload)) is not None:
             return error
@@ -2748,6 +2784,8 @@ def create_app(
                 created = await store.create_agent(agent, resolve_attachments=resolver)
         except SkillNotFound as exc:
             return _skill_problem(request, exc)
+        except McpRecordNotFound:
+            return _agent_validation_problem(request, "Unknown integration", ["integration_ids"])
         except ROLE_ERRORS as exc:
             return role_api.role_problem(request, exc)
         except InvalidSkillAttachment as exc:
@@ -2832,7 +2870,7 @@ def create_app(
             return error
         if (error := validate_agent_workspace(request, patch.workspace_id)) is not None:
             return error
-        if (error := validate_integration_selection(request, patch)) is not None:
+        if (error := await validate_integration_selection(request, patch)) is not None:
             return error
         if (error := validate_memory_tool_selection(request, patch)) is not None:
             return error
@@ -3038,6 +3076,8 @@ def create_app(
                 )
         except SkillNotFound as exc:
             return _skill_problem(request, exc)
+        except McpRecordNotFound:
+            return _agent_validation_problem(request, "Unknown integration", ["integration_ids"])
         except ROLE_ERRORS as exc:
             return role_api.role_problem(request, exc)
         except InvalidSkillAttachment as exc:
@@ -3874,12 +3914,13 @@ def create_app(
                 detail=f"A turn ({active.id}) is already running on this session.",
                 errors=["turn_id"],
             )
+        deleted_sessions = (session_id,)
         try:
             confirmation = request.query_params.get("confirmation")
             if branch_store is None:
                 await store.delete(session_id)
             else:
-                await branch_store.delete(
+                deleted_sessions = await branch_store.delete(
                     session_id,
                     confirmation=confirmation,
                     workspace_id=active_workspace_id,
@@ -3896,6 +3937,9 @@ def create_app(
                 code="session_not_found",
                 detail=f"No session exists with id {session_id!r}.",
             )
+        if mcp_service is not None:
+            for deleted_session_id in deleted_sessions:
+                await mcp_service.runtime.close_session(deleted_session_id)
         return Response(status_code=204, headers={"x-request-id": _request_id(request)})
 
     async def preview_session_deletion(request: Request) -> Response:
@@ -5186,6 +5230,9 @@ def create_app(
                 Route("/v1/integrations/{integration_id}", update_integration, methods=["PATCH"]),
             ]
         )
+
+    if mcp_service is not None:
+        routes.extend(McpRoutes(mcp_service, _json_response, _problem_response).routes())
 
     if agents_supported:
         routes.extend(

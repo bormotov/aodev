@@ -108,6 +108,26 @@ def test_repetition_detection_options_report_sources(tmp_path: Path) -> None:
     assert options[("repetition_detection", "repeat_count")] == (8, "default")
 
 
+def test_mcp_enabled_option_defaults_and_sources(tmp_path: Path) -> None:
+    default = build_system_config(resolve_configuration(data_dir=tmp_path, cwd=tmp_path))
+    option = next(o for o in default.options if o.key == ["server", "mcp_enabled"])
+    assert (option.value, option.source) == (True, "default")
+
+    managed = tmp_path / "aodev.toml"
+    managed.write_text("[server]\nmcp_enabled = false\n", encoding="utf-8")
+    from_managed = build_system_config(resolve_configuration(data_dir=tmp_path, cwd=tmp_path))
+    option = next(o for o in from_managed.options if o.key == ["server", "mcp_enabled"])
+    assert (option.value, option.source) == (False, "managed")
+
+    from_env = build_system_config(
+        resolve_configuration(
+            data_dir=tmp_path, environ={"AODEV_MCP_ENABLED": "true"}, cwd=tmp_path
+        )
+    )
+    option = next(o for o in from_env.options if o.key == ["server", "mcp_enabled"])
+    assert (option.value, option.source) == (True, "env")
+
+
 def test_forced_unsupported_platform_reports_disabled_component(tmp_path: Path) -> None:
     """A forced unsupported-platform outcome reports a disabled component."""
     backend = apple_fm_factory(

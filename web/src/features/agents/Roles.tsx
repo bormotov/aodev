@@ -25,7 +25,57 @@ function availableBooleanSettings(
   );
 }
 
-function settingLabel(group: "skills" | "integrations" | "tools", key: string) {
+const EMPTY_INTEGRATION_NAMES = new Map<string, string>();
+
+function useIntegrationNames(
+  api: ReturnType<typeof createApi>,
+  connection: ConnectionInfo,
+) {
+  const supported = connection.capabilities.includes("integrations");
+  const mcpSupported = connection.capabilities.includes("mcp-integrations");
+  const [names, setNames] = useState<ReadonlyMap<string, string> | null>(null);
+  useEffect(() => {
+    if (!supported) {
+      setNames(EMPTY_INTEGRATION_NAMES);
+      return;
+    }
+    let cancelled = false;
+    async function load() {
+      const next = new Map<string, string>();
+      try {
+        const native = await api.GET("/integrations");
+        if (Array.isArray(native.data)) {
+          for (const item of native.data) next.set(item.id, item.name);
+        }
+      } catch {
+        // Names are an enhancement; keep the IDs usable when the catalog fails.
+      }
+      if (mcpSupported) {
+        try {
+          const mcp = await api.GET("/mcp-integrations");
+          if (Array.isArray(mcp.data)) {
+            for (const item of mcp.data) next.set(item.id, item.name);
+          }
+        } catch {
+          // Keep the raw integration ID visible when the MCP catalog fails.
+        }
+      }
+      if (!cancelled) setNames(next);
+    }
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [api, mcpSupported, supported]);
+  return names ?? EMPTY_INTEGRATION_NAMES;
+}
+
+function settingLabel(
+  group: "skills" | "integrations" | "tools",
+  key: string,
+  integrationNames?: ReadonlyMap<string, string>,
+) {
+  if (group === "integrations") return integrationNames?.get(key) ?? key;
   if (group !== "skills") return key;
   const encodedName = key.split("/").filter(Boolean).at(-1) ?? key;
   let name = encodedName;
@@ -55,7 +105,9 @@ export function SettingSwitch({
   onReset: () => void;
 }) {
   return (
-    <div className={`layered-setting${overridden ? " is-overridden" : ""}`}>
+    <div
+      className={`layered-setting setting-cell${overridden ? " is-overridden" : ""}`}
+    >
       <Switch
         label={label}
         checked={value}
@@ -91,6 +143,7 @@ export function AgentLayeredSettings({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const integrationNames = useIntegrationNames(api, connection);
   const settings = agent.settings;
   async function write(
     overrides: components["schemas"]["AgentSettingOverridesPatch"],
@@ -183,13 +236,13 @@ export function AgentLayeredSettings({
             {keys.map((key) => (
               <div className="layered-setting" key={key}>
                 <span>
-                  {settingLabel(group, key)}
+                  {settingLabel(group, key, integrationNames)}
                   {group === "skills" && (
                     <small className="session-meta">{key}</small>
                   )}
                 </span>
                 <Switch
-                  label={`${settingLabel(group, key)} ${ui.systemDefaults}`}
+                  label={`${settingLabel(group, key, integrationNames)} ${ui.systemDefaults}`}
                   checked={Boolean(defaults[key])}
                   disabled
                   hideLabel
@@ -198,7 +251,7 @@ export function AgentLayeredSettings({
                 />
                 {settings.role_name ? (
                   <Switch
-                    label={`${settingLabel(group, key)} ${settings.role_name}`}
+                    label={`${settingLabel(group, key, integrationNames)} ${settings.role_name}`}
                     checked={Boolean(role[key])}
                     disabled
                     hideLabel
@@ -209,12 +262,16 @@ export function AgentLayeredSettings({
                   <span className="layer-empty">{ui.noRole}</span>
                 )}
                 <SettingSwitch
-                  label={`${settingLabel(group, key)} ${ui.agentValue}`}
+                  label={`${settingLabel(group, key, integrationNames)} ${ui.agentValue}`}
                   value={Boolean(current[key])}
                   overridden={Object.hasOwn(overrides, key)}
                   disabled={busy || agent.archived}
                   onChange={(value) =>
-                    void write({ [group]: { [key]: value } })
+                    void write({
+                      [group]: {
+                        [key]: value === Boolean(role[key]) ? null : value,
+                      },
+                    })
                   }
                   onReset={() => void write({ [group]: { [key]: null } })}
                 />
@@ -375,6 +432,7 @@ export function Roles({
     [connection, onUnauthorized],
   );
   const cache = useQueryClient();
+  const integrationNames = useIntegrationNames(api, connection);
   const [selectedId, setSelectedId] = useState(selectedRoleId);
   const [name, setName] = useState("");
   const [newRoleName, setNewRoleName] = useState("");
@@ -869,13 +927,13 @@ export function Roles({
                     {keys.map((key) => (
                       <div className="role-layer-row" key={key}>
                         <span>
-                          {settingLabel(group, key)}
+                          {settingLabel(group, key, integrationNames)}
                           {group === "skills" && (
                             <small className="session-meta">{key}</small>
                           )}
                         </span>
                         <Switch
-                          label={`${settingLabel(group, key)} ${ui.systemDefaults}`}
+                          label={`${settingLabel(group, key, integrationNames)} ${ui.systemDefaults}`}
                           checked={Boolean(defaults[key])}
                           disabled
                           hideLabel
@@ -883,7 +941,7 @@ export function Roles({
                           onChange={() => {}}
                         />
                         <SettingSwitch
-                          label={`${settingLabel(group, key)} ${ui.roleValue}`}
+                          label={`${settingLabel(group, key, integrationNames)} ${ui.roleValue}`}
                           value={values[key] ?? defaults[key] ?? false}
                           overridden={Object.hasOwn(values, key)}
                           disabled={selected.archived || busy}

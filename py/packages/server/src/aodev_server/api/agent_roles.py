@@ -19,6 +19,7 @@ from aodev_core.agent_roles import (
 from aodev_core.domain import Agent, Skill
 from aodev_core.errors import RoleArchived, RoleInUse, RoleNameConflict, RoleNotFound, SkillNotFound
 from aodev_core.protocols import AgentRoleStore, IdGenerator
+from aodev_store.mcp import McpRecordNotFound
 from pydantic import BaseModel, ValidationError
 from starlette.requests import Request
 from starlette.responses import Response
@@ -198,6 +199,8 @@ class RoleRoutes:
                     )
                 try:
                     return await handler(request)
+                except McpRecordNotFound:
+                    return self.invalid(request, "Unknown integration", ["integrations"])
                 except ROLE_ERRORS as exc:
                     return self.role_problem(request, exc)
                 except (ValueError, TypeError) as exc:

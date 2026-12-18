@@ -13,8 +13,8 @@ from aodev_store.sqlite import (
     AGENT_ROLE_SCHEMA_VERSION,
     BACKEND_ERROR_HISTORY_SCHEMA_VERSION,
     CONFIGURATION_OUTCOMES_SCHEMA_VERSION,
-    MEMORY_PERMISSIONS_SCHEMA_VERSION,
     MIGRATIONS,
+    SCHEMA_VERSION,
 )
 
 
@@ -91,7 +91,7 @@ async def test_layered_proposal_grant_survives_upgrade_and_reset(tmp_path: Path)
     reopened = SqliteSessionStore(path)
     assert (await reopened.get_agent(grant.id)).role_settings.overrides.change_plans is None
     with closing(sqlite3.connect(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == MEMORY_PERMISSIONS_SCHEMA_VERSION
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
 
 
 async def test_upgrade_keeps_legacy_on_failed_discovery_and_preserves_later_pins(
@@ -245,7 +245,7 @@ async def test_memory_permissions_migrate_old_effective_values_atomically(tmp_pa
         ("memory_read", "memory_add", "memory_update", "memory_delete"), False
     )
     reopened = SqliteSessionStore(path)
-    assert await reopened.schema_version() == MEMORY_PERMISSIONS_SCHEMA_VERSION
+    assert await reopened.schema_version() == SCHEMA_VERSION
     assert await reopened.get_agent("legacy-order") == ordered
     assert await reopened.get_agent("legacy-empty") == empty
     assert backup.read_bytes() == before

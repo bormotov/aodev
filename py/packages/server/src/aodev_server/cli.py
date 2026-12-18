@@ -438,6 +438,15 @@ def _route_uvicorn_logging_to_loguru() -> None:
 
     class _InterceptHandler(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
+            # OAuth callback queries contain one-time credentials. The HTTP
+            # middleware already records the route template and status.
+            if (
+                record.name == "uvicorn.access"
+                and isinstance(record.args, tuple)
+                and len(record.args) >= 3
+                and "/authorization/callback" in str(record.args[2])
+            ):
+                return
             if record.levelno >= logging.ERROR:
                 error = record.exc_info[1] if record.exc_info else None
                 report_server_error(
@@ -1460,6 +1469,7 @@ def serve(
         integrations=conformance_integrations(store)
         if conformance
         else configured_integrations(store),
+        mcp_enabled=not conformance and bool(resolved.get("server", "mcp_enabled", default=True)),
         workspace_root=runner_workspace_root,
         data_dir=data_dir,
         skill_workspace_roots=skill_workspace_roots,

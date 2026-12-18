@@ -43,6 +43,7 @@ const info = {
     "system-configuration",
     "system-configuration-write",
     "integrations",
+    "mcp-integrations",
   ],
   active_workspace_id: "workspace-main",
 };
@@ -439,6 +440,46 @@ const integrationCatalogue = [
     status: "needs_api_key",
   },
 ];
+const mcpIntegration = {
+  id: "mcp-cad",
+  name: "CAD server",
+  idle_timeout_seconds: 900,
+  skill_id: "skill-cad",
+  skill_body:
+    "# CAD instructions\n\nUse the CAD server carefully.\n\n- Save before leaving a connection idle.\n- Prefer measured geometry checks.\n",
+  transport: {
+    type: "stdio",
+    command: "/usr/bin/cad-mcp",
+    args: ["--stdio"],
+    environment_names: ["CAD_TOKEN"],
+  },
+  revision: 2,
+  status: "ready",
+  diagnostic: null,
+  discovered_at: "2026-01-15T10:00:00Z",
+};
+const mcpTools = {
+  revision: 2,
+  discovered_at: "2026-01-15T10:00:00Z",
+  items: [
+    {
+      name: "create_octahedron",
+      description: "Create a regular octahedron in the active document",
+      input_schema: {
+        type: "object",
+        properties: { radius: { type: "number" } },
+      },
+    },
+    {
+      name: "export_solid",
+      description: "Export the active solid for verification",
+      input_schema: {
+        type: "object",
+        properties: { format: { type: "string", enum: ["step", "stl"] } },
+      },
+    },
+  ],
+};
 // Effective configuration snapshot: staged values, override sources and one
 // configured-disabled backend so the list and detail subjects review the
 // pending, badge and disabled states.
@@ -696,6 +737,9 @@ function fixtures(url) {
   if (path === "/v1/integrations") return integrationCatalogue;
   if (path === "/v1/integrations/exa") return integrationCatalogue[0];
   if (path === "/v1/integrations/tavily") return integrationCatalogue[1];
+  if (path === "/v1/mcp-integrations") return [mcpIntegration];
+  if (path === "/v1/mcp-integrations/mcp-cad") return mcpIntegration;
+  if (path === "/v1/mcp-integrations/mcp-cad/tools") return mcpTools;
   if (path === "/v1/system/config") return systemConfig;
   if (path === "/v1/system/config/sources") return configSources;
   if (path === "/v1/skills") return { items: [skill], next_cursor: null };
@@ -856,6 +900,19 @@ const SUBJECTS = [
     hash: "#/system/integrations/exa",
     waitSelector: ".integration-settings",
     viewport: { width: 600, height: 800 },
+    fullPage: true,
+  },
+  {
+    name: "system-mcp-integration-detail",
+    hash: "#/system/integrations/mcp-cad",
+    waitSelector: ".mcp-integration-settings",
+    viewport: { width: 1280, height: 1100 },
+  },
+  {
+    name: "system-mcp-integration-detail-narrow",
+    hash: "#/system/integrations/mcp-cad",
+    waitSelector: ".mcp-integration-settings",
+    viewport: { width: 600, height: 900 },
     fullPage: true,
   },
   {

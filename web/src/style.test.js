@@ -77,6 +77,8 @@ it("keeps switch state, focus, forced-colors and reduced-motion cues", () => {
   expect(css).toContain("@media (forced-colors: active)");
   expect(css).toContain(".layered-setting.is-overridden");
   expect(css).toContain("border-style: dashed");
+  expect(css).toContain(".layered-setting.setting-cell");
+  expect(css).toContain("grid-template-columns: minmax(0, 1fr) auto");
 });
 
 it("keeps the product and conversation headers compact", () => {

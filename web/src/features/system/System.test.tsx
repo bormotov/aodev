@@ -1303,6 +1303,39 @@ it("uses a switch for boolean options and leaves blank masked values unchanged",
   expect(mocks.patch).not.toHaveBeenCalled();
 });
 
+it("edits the server MCP enablement switch from the server section", async () => {
+  mockConfigSystem(undefined, {
+    ...configData,
+    options: [
+      { key: ["server", "mcp_enabled"], value: true, source: "default" },
+    ],
+  });
+  mocks.patch.mockResolvedValue({
+    data: { changes: [] },
+    response: new Response(null, { headers: { ETag: '"rev-2"' } }),
+  });
+  renderSystem("server");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Edit server.mcp_enabled" }),
+  );
+  expect(
+    await screen.findByText(
+      "Enable operator-managed MCP connections; changes apply after restart.",
+    ),
+  ).toBeTruthy();
+  const toggle = await screen.findByRole("switch", { name: "mcp_enabled" });
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
+  expect(mocks.patch.mock.calls[0]).toEqual([
+    "/system/config",
+    expect.objectContaining({
+      params: { header: { "If-Match": '"rev-1"' } },
+      body: { server: { mcp_enabled: false } },
+    }),
+  ]);
+});
+
 it("edits the Reflection API key as write-only and clears it only on reset", async () => {
   mockConfigSystem(undefined, {
     ...configData,

@@ -103,6 +103,15 @@ class Server(BaseModel):
     cors_origins: str | list[str] | None = None
     allowed_hosts: str | list[str] | None = None
     web_palette: WebPalette | None = None
+    mcp_enabled: bool | None = Field(
+        None,
+        description=(
+            "Enable operator-managed MCP conn"
+            "ections. Defaults to true; chang"
+            "es take effect after restart. Nu"
+            "ll removes the managed setting."
+        ),
+    )
 
 
 class Workspace(BaseModel):

@@ -307,6 +307,87 @@ def test_explicit_web_directory_keeps_precedence(tmp_path):
     assert settings.web_dir == str(explicit)
 
 
+def test_serve_can_disable_mcp_with_environment(tmp_path, monkeypatch):
+    captured = []
+
+    class Server:
+        started = False
+
+        def __init__(self, config):
+            self.config = config
+
+        async def serve(self):
+            self.started = True
+
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "index.html").write_text("<html></html>", encoding="utf-8")
+
+    def create_app(**kwargs):
+        captured.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(cli, "packaged_web_directory", lambda: web)
+    monkeypatch.setattr(cli, "create_app", create_app)
+    monkeypatch.setattr(cli.uvicorn, "Server", Server)
+    monkeypatch.setenv("AODEV_MCP_ENABLED", "0")
+    result = runner.invoke(
+        cli.app,
+        [
+            "serve",
+            "--data-dir",
+            str(tmp_path / "data"),
+            "--no-auth",
+            "--log-file",
+            str(tmp_path / "server.log"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert captured[0]["mcp_enabled"] is False
+
+
+def test_serve_reads_mcp_setting_from_managed_configuration(tmp_path, monkeypatch):
+    captured = []
+
+    class Server:
+        started = False
+
+        def __init__(self, config):
+            self.config = config
+
+        async def serve(self):
+            self.started = True
+
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "index.html").write_text("<html></html>", encoding="utf-8")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "aodev.toml").write_text("[server]\nmcp_enabled = false\n", encoding="utf-8")
+
+    def create_app(**kwargs):
+        captured.append(kwargs)
+        return object()
+
+    monkeypatch.delenv("AODEV_MCP_ENABLED", raising=False)
+    monkeypatch.setattr(cli, "packaged_web_directory", lambda: web)
+    monkeypatch.setattr(cli, "create_app", create_app)
+    monkeypatch.setattr(cli.uvicorn, "Server", Server)
+    result = runner.invoke(
+        cli.app,
+        [
+            "serve",
+            "--data-dir",
+            str(data_dir),
+            "--no-auth",
+            "--log-file",
+            str(tmp_path / "server.log"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert captured[0]["mcp_enabled"] is False
+
+
 def test_serve_opens_browser_after_startup(tmp_path, monkeypatch):
     opened = []
 
@@ -1913,7 +1994,7 @@ def test_db_info(tmp_path):
     result = _run_cli(tmp_path, db, "db", "info")
     assert result.exit_code == 0
     assert str(db) in result.output
-    assert "schema version: 34" in result.output
+    assert "schema version: 35" in result.output
     assert "sessions: 1" in result.output
     assert "messages: 2" in result.output
 
@@ -2289,6 +2370,7 @@ def test_serve_wires_managed_configuration_profile(tmp_path, monkeypatch, profil
         assert ("system-configuration-write" in capabilities) == (profile != "conformance")
         assert ("openrouter-backend" in capabilities) == (profile != "conformance")
         assert ("opencode-backend" in capabilities) == (profile != "conformance")
+        assert ("mcp-integrations" in capabilities) == (profile != "conformance")
         backends = client.get("/v1/backends").json()["backends"]
         # Saving startup seeds the missing kind as a disabled entry; the
         # read-only profiles add nothing to the managed file.

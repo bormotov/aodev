@@ -124,6 +124,7 @@ it("prompts for a selection and lists integrations with text status", async () =
   const exa = screen.getByRole("link", { name: /Exa/ });
   expect(exa.getAttribute("href")).toBe("#/system/integrations/exa");
   expect(exa.textContent).toContain("Ready");
+  expect(exa.querySelector(".backend-list-id")).toBeNull();
   expect(exa.querySelector(".status-dot-ok")).toBeTruthy();
   expect(exa.querySelector(".backend-list-main")?.firstElementChild).toBe(
     exa.querySelector(".status-dot-ok"),

@@ -168,6 +168,13 @@
             "sand",
             null
           ]
+        },
+        "mcp_enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Enable operator-managed MCP connections. Defaults to true; changes take effect after restart. Null removes the managed setting."
         }
       },
       "additionalProperties": false

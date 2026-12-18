@@ -20,7 +20,7 @@
     },
     "integrations": {
       "type": "object",
-      "description": "Selections by integration ID.",
+      "description": "Selections by native or MCP integration ID. Native entries default to enabled in layered release defaults. MCP entries default to disabled until explicitly granted by the role or agent.",
       "propertyNames": {
         "pattern": "^[A-Za-z0-9_-]{1,128}$"
       },

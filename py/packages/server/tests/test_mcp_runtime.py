@@ -1,0 +1,1195 @@
+"""Runtime behavior for lazy MCP sessions, lifecycle, tools and results."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import sys
+import time
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from aodev_core.authors import TOOL_KIND, local_human_author, tool_author_id
+from aodev_core.domain import (
+    AgentConfig,
+    Author,
+    Skill,
+    SkillContext,
+    TextPart,
+    ToolCall,
+    UserMessage,
+)
+from aodev_core.errors import ToolExecutionError
+from aodev_core.runtime import Uuid4IdGenerator
+from aodev_core.tools import ToolRegistry
+from aodev_inference import StubInferenceBackend
+from aodev_server.composition import resolve_turn_capabilities
+from aodev_server.integrations import (
+    CombinedIntegrationProvider,
+    IntegrationCredentials,
+    IntegrationService,
+)
+from aodev_server.mcp import client as mcp_client
+from aodev_server.mcp import runtime as mcp_runtime
+from aodev_server.mcp.runtime import (
+    MAX_RESULT_BYTES,
+    STATE_LOSS_NOTICE,
+    McpTool,
+    mcp_tool_alias,
+    normalize_call_result,
+)
+from aodev_server.mcp.service import McpIntegrationService
+from aodev_store import SqliteSessionStore
+from mcp import types as mcp_types
+from mcp.shared.exceptions import McpError
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self._now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def now(self) -> datetime:
+        return self._now
+
+    def advance(self, seconds: float) -> None:
+        self._now += timedelta(seconds=seconds)
+
+
+class FakeSession:
+    def __init__(self, record, generation: int, harness: FakeHarness) -> None:
+        self.record = record
+        self.generation = generation
+        self.harness = harness
+        self.calls: list[tuple[str, dict]] = []
+        self.closed = False
+        self.closed_event = asyncio.Event()
+
+    async def call_tool(self, name: str, arguments: dict) -> mcp_types.CallToolResult:
+        self.calls.append((name, dict(arguments)))
+        return await self.harness.call(self, name, arguments)
+
+
+class FakeHarness:
+    def __init__(self) -> None:
+        self.catalogs: dict[str, tuple[dict, ...]] = {}
+        self.opens: list[str] = []
+        self.sessions: list[FakeSession] = []
+        self.open_count = 0
+        self.close_count = 0
+        self.opened_event = asyncio.Event()
+        self.open_gate: asyncio.Event | None = None
+        self.fail_ids: set[str] = set()
+        self.discover_error: BaseException | None = None
+        self.call_handler = None
+
+    def install(self, monkeypatch) -> None:
+        monkeypatch.setattr(mcp_client, "connection", self.connection)
+        monkeypatch.setattr(mcp_client, "discover", self.discover)
+
+    @asynccontextmanager
+    async def connection(self, record, secrets, **kwargs):
+        self.open_count += 1
+        self.opens.append(record.id)
+        if record.id in self.fail_ids:
+            raise RuntimeError("private upstream connection failure")
+        session = FakeSession(record, self.open_count, self)
+        self.sessions.append(session)
+        self.opened_event.set()
+        if self.open_gate is not None:
+            await self.open_gate.wait()
+        try:
+            yield session
+        finally:
+            session.closed = True
+            self.close_count += 1
+            session.closed_event.set()
+
+    async def discover(self, session: FakeSession):
+        if self.discover_error is not None:
+            raise self.discover_error
+        return tuple(self.catalogs.get(session.record.id, ()))
+
+    async def call(self, session: FakeSession, name: str, arguments: dict):
+        if self.call_handler is not None:
+            result = self.call_handler(session, name, arguments)
+            if asyncio.iscoroutine(result):
+                result = await result
+            return result
+        return mcp_types.CallToolResult(
+            content=[
+                mcp_types.TextContent(
+                    type="text",
+                    text=f"{session.generation}:{name}:{arguments.get('raw', '')}",
+                )
+            ]
+        )
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    harness = FakeHarness()
+    harness.install(monkeypatch)
+    return harness
+
+
+async def make_service(tmp_path: Path, clock: FakeClock | None = None):
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    clock = clock or FakeClock()
+    service = McpIntegrationService(
+        store, IntegrationCredentials(None), Uuid4IdGenerator(), clock=clock
+    )
+    return store, service, clock
+
+
+TOOL_SCHEMA = {
+    "type": "object",
+    "properties": {"raw": {"type": "string"}},
+    "required": ["raw"],
+}
+
+
+def catalog(*tools: tuple[str, dict]) -> tuple[dict, ...]:
+    return tuple(
+        {
+            "name": name,
+            "description": f"{name} description",
+            "input_schema": schema,
+        }
+        for name, schema in tools
+    )
+
+
+async def wait_closed(session: FakeSession, seconds: float = 2.0) -> None:
+    await asyncio.wait_for(session.closed_event.wait(), seconds)
+
+
+async def create_connection(
+    service: McpIntegrationService,
+    *,
+    name: str = "Fixture",
+    command: str = "/fake/mcp",
+    args: list[str] | None = None,
+    idle: int = 900,
+    skill_id: str | None = None,
+    transport: dict | None = None,
+) -> str:
+    body = {
+        "name": name,
+        "transport": transport or {"type": "stdio", "command": command, "args": args or []},
+        "idle_timeout_seconds": idle,
+    }
+    if skill_id is not None:
+        body["skill_id"] = skill_id
+    return (await service.create(body))["id"]
+
+
+def tool_from(contribution, remote_name: str) -> McpTool:
+    entry = next(item for item in contribution.tools if item.operation_key == remote_name)
+    assert isinstance(entry.tool, McpTool)
+    return entry.tool
+
+
+async def test_lazy_discovery_reuses_connections_and_isolates_sessions(tmp_path, fake):
+    store, service, _ = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service)
+        fake.catalogs[integration] = catalog(("counter", TOOL_SCHEMA))
+        assert fake.open_count == 0
+
+        assert await service.runtime.contributions("unselected", ()) == ()
+        assert fake.open_count == 0
+
+        first = await service.runtime.contributions("session-1", (integration,))
+        assert fake.open_count == 1
+        assert len(first) == 1
+        alias = mcp_tool_alias(integration, "counter")
+        assert first[0].tools[0].tool.spec.name == alias
+        assert first[0].tools[0].operation_key == "counter"
+        assert first[0].tools[0].tool.spec.parameters == TOOL_SCHEMA
+
+        cached = await service.runtime.contributions("session-1", (integration,))
+        assert fake.open_count == 1
+        result = await tool_from(cached[0], "counter").invoke(ToolCall("c1", alias, {"raw": "a"}))
+        assert result.content == "1:counter:a"
+        result = await tool_from(cached[0], "counter").invoke(ToolCall("c2", alias, {"raw": "b"}))
+        assert fake.open_count == 1
+        assert result.content == "1:counter:b"
+
+        other = await service.runtime.contributions("session-2", (integration,))
+        assert fake.open_count == 1  # cached snapshot needs no connection to prepare
+        result = await tool_from(other[0], "counter").invoke(ToolCall("c3", alias, {"raw": "a"}))
+        assert result.content == "2:counter:a"
+        result = await tool_from(cached[0], "counter").invoke(ToolCall("c4", alias, {"raw": "c"}))
+        assert fake.open_count == 2
+        assert result.content == "1:counter:c"
+
+        record = await store.get_mcp_integration(integration)
+        assert record.status == "ready"
+        assert record.snapshot == fake.catalogs[integration]
+        assert record.snapshot_revision == record.revision
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_concurrent_first_use_opens_one_connection(tmp_path, fake):
+    store, service, _ = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service)
+        fake.catalogs[integration] = catalog(("counter", TOOL_SCHEMA))
+        fake.open_gate = asyncio.Event()
+        first = asyncio.create_task(service.runtime.contributions("session", (integration,)))
+        await asyncio.wait_for(fake.opened_event.wait(), 2)
+        assert fake.open_count == 1
+        second = asyncio.create_task(service.runtime.contributions("session", (integration,)))
+        await asyncio.sleep(0.05)
+        fake.open_gate.set()
+        left, right = await asyncio.gather(first, second)
+        assert fake.open_count == 1
+        assert len(left) == 1 and len(right) == 1
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_unavailable_discovery_is_isolated_and_unselected_skipped(tmp_path, fake):
+    store, service, _ = await make_service(tmp_path)
+    try:
+        good = await create_connection(service, name="Good")
+        broken = await create_connection(service, name="Broken")
+        unselected = await create_connection(service, name="Unselected")
+        fake.catalogs[good] = catalog(("counter", TOOL_SCHEMA))
+        fake.fail_ids.add(broken)
+        result = await service.runtime.contributions("session", (broken, good))
+        assert [item.id for item in result] == [good]
+        assert fake.opens == [broken, good]
+        assert unselected not in fake.opens
+        record = await store.get_mcp_integration(broken)
+        assert record.status == "unavailable"
+        assert "private upstream" not in (record.diagnostic or "")
+        assert record.diagnostic == "MCP connection or discovery failed."
+        assert (await service.view(record))["status"] == "unavailable"
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_no_tool_backend_skips_mcp_connection_and_skill(tmp_path, fake):
+    from test_wiring import NoToolsBackend
+
+    store, service, _ = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service, name="Guide")
+        fake.catalogs[integration] = catalog(("counter", TOOL_SCHEMA))
+        await service.patch(integration, {"skill_body": "Secret MCP instructions"})
+        record = await store.get_mcp_integration(integration)
+        assert record.skill_id is not None
+
+        native = IntegrationService((), store, IntegrationCredentials(None))
+        combined = CombinedIntegrationProvider(native, service)
+        agent = AgentConfig("agent", "Agent", integration_ids=(integration,))
+        resolved, tools = await resolve_turn_capabilities(
+            agent,
+            SkillContext(),
+            NoToolsBackend(),
+            ToolRegistry(),
+            combined,
+            session_id="session",
+        )
+        assert fake.open_count == 0
+        assert resolved.skills == ()
+        assert list(tools.specs()) == []
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_auth_unavailable_marks_status_and_omits_contribution(tmp_path, fake):
+    store, service, _ = await make_service(tmp_path)
+    try:
+        missing = await create_connection(
+            service,
+            name="Missing key",
+            transport={
+                "type": "streamable_http",
+                "url": "https://example.test/mcp",
+                "auth_mode": "bearer",
+            },
+        )
+        assert await service.runtime.contributions("session", (missing,)) == ()
+        record = await store.get_mcp_integration(missing)
+        assert record.status == "authorization_required"
+        assert record.diagnostic == "Authorization required."
+        assert (await service.view(record))["status"] == "authorization_required"
+
+        broken = await create_connection(service, name="Broken credential")
+        fake.catalogs[broken] = catalog(("counter", TOOL_SCHEMA))
+        await store.patch_mcp_integration(
+            broken, lambda current: replace(current, credentials=b"invalid")
+        )
+        assert await service.runtime.contributions("session", (broken,)) == ()
+        record = await store.get_mcp_integration(broken)
+        assert record.status == "unavailable"
+        assert record.diagnostic == "Credentials are unavailable."
+        assert fake.open_count == 0
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_idle_expiry_spares_active_call_and_reconnect_warns_once(tmp_path, fake):
+    store, service, clock = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service, idle=10)
+        fake.catalogs[integration] = catalog(("counter", TOOL_SCHEMA))
+        contribution = (await service.runtime.contributions("session", (integration,)))[0]
+        tool = tool_from(contribution, "counter")
+        alias = tool.spec.name
+        first = await tool.invoke(ToolCall("c1", alias, {"raw": "a"}))
+        assert first.content == "1:counter:a"
+        session = fake.sessions[0]
+
+        clock.advance(5)
+        await asyncio.sleep(0.15)
+        assert not session.closed
+
+        clock.advance(6)
+        await wait_closed(session)
+        assert session.closed
+
+        cached = (await service.runtime.contributions("session", (integration,)))[0]
+        reconnected = tool_from(cached, "counter")
+        result = await reconnected.invoke(ToolCall("c2", alias, {"raw": "b"}))
+        assert result.content == f"{STATE_LOSS_NOTICE}\n2:counter:b"
+        assert fake.open_count == 2
+        again = await reconnected.invoke(ToolCall("c3", alias, {"raw": "c"}))
+        assert again.content == "2:counter:c"
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_in_flight_call_survives_idle_expiry_and_restarts_timer(tmp_path, fake):
+    store, service, clock = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service, idle=10)
+        fake.catalogs[integration] = catalog(("slow", TOOL_SCHEMA))
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_call(session, name, arguments):
+            started.set()
+            await release.wait()
+            return mcp_types.CallToolResult(
+                content=[mcp_types.TextContent(type="text", text="completed")]
+            )
+
+        fake.call_handler = slow_call
+        contribution = (await service.runtime.contributions("session", (integration,)))[0]
+        tool = tool_from(contribution, "slow")
+        pending = asyncio.create_task(tool.invoke(ToolCall("c1", tool.spec.name, {"raw": "long"})))
+        await asyncio.wait_for(started.wait(), 2)
+        session = fake.sessions[0]
+        clock.advance(30)
+        await asyncio.sleep(0.15)
+        assert not session.closed
+        release.set()
+        result = await pending
+        assert result.content == "completed"
+
+        clock.advance(9)
+        await asyncio.sleep(0.15)
+        assert not session.closed
+        clock.advance(2)
+        await wait_closed(session)
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_session_end_closes_only_its_connection_without_notice(tmp_path, fake):
+    store, service, _ = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service)
+        fake.catalogs[integration] = catalog(("counter", TOOL_SCHEMA))
+        first = (await service.runtime.contributions("one", (integration,)))[0]
+        second = (await service.runtime.contributions("two", (integration,)))[0]
+        one = tool_from(first, "counter")
+        two = tool_from(second, "counter")
+        await one.invoke(ToolCall("c1", one.spec.name, {"raw": "a"}))
+        await two.invoke(ToolCall("c2", two.spec.name, {"raw": "b"}))
+        session_one = next(item for item in fake.sessions if item.generation == 1)
+        session_two = next(item for item in fake.sessions if item.generation == 2)
+
+        await service.runtime.close_session("one")
+        assert session_one.closed
+        assert not session_two.closed
+        result = await two.invoke(ToolCall("c3", two.spec.name, {"raw": "c"}))
+        assert result.content == "2:counter:c"
+        result = await one.invoke(ToolCall("c4", one.spec.name, {"raw": "d"}))
+        assert result.content == "3:counter:d"
+        assert fake.open_count == 3
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_dangerous_edit_retires_connection_and_preserves_ordinary_edit(tmp_path, fake):
+    store, service, _ = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service, command="/first")
+        fake.catalogs[integration] = catalog(("counter", TOOL_SCHEMA))
+        contribution = (await service.runtime.contributions("session", (integration,)))[0]
+        tool = tool_from(contribution, "counter")
+        alias = tool.spec.name
+        await tool.invoke(ToolCall("c1", alias, {"raw": "a"}))
+        first_session = fake.sessions[0]
+
+        renamed = await service.patch(integration, {"name": "Renamed"})
+        assert renamed["name"] == "Renamed"
+        assert fake.open_count == 1 and not first_session.closed
+        result = await tool.invoke(ToolCall("c2", alias, {"raw": "b"}))
+        assert result.content == "1:counter:b"
+
+        await service.patch(
+            integration,
+            {"transport": {"type": "stdio", "command": "/second", "args": []}},
+        )
+        assert first_session.closed
+        with pytest.raises(ToolExecutionError) as exc:
+            await tool.invoke(ToolCall("c3", alias, {"raw": "c"}))
+        assert "no longer authorized" in str(exc.value)
+
+        refreshed = (await service.runtime.contributions("session", (integration,)))[0]
+        fresh_tool = tool_from(refreshed, "counter")
+        assert fresh_tool.spec.name == alias
+        assert fake.open_count == 2
+        result = await fresh_tool.invoke(ToolCall("c4", alias, {"raw": "d"}))
+        assert result.content == f"{STATE_LOSS_NOTICE}\n2:counter:d"
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_shutdown_closes_connections_and_runtime_stops_contributing(tmp_path, fake):
+    store, service, _ = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service)
+        fake.catalogs[integration] = catalog(("counter", TOOL_SCHEMA))
+        contributions = []
+        for session_id in ("one", "two"):
+            contribution = (await service.runtime.contributions(session_id, (integration,)))[0]
+            contributions.append(contribution)
+            await tool_from(contribution, "counter").invoke(
+                ToolCall("c", mcp_tool_alias(integration, "counter"), {"raw": "x"})
+            )
+        assert len(fake.sessions) == 2
+        await service.close()
+        assert all(session.closed for session in fake.sessions)
+        assert await service.runtime.contributions("one", (integration,)) == ()
+        with pytest.raises(ToolExecutionError, match="shut down"):
+            await tool_from(contributions[0], "counter").invoke(
+                ToolCall("late", mcp_tool_alias(integration, "counter"), {"raw": "x"})
+            )
+        await service.close()
+    finally:
+        await store.aclose()
+
+
+async def test_stdio_child_is_reaped_on_idle_expiry_and_reconnects(tmp_path):
+    script = tmp_path / "pid fixture.py"
+    script.write_text(
+        """
+import os
+from mcp.server.fastmcp import FastMCP
+
+server = FastMCP("pid-fixture")
+
+@server.tool()
+def pid() -> str:
+    return str(os.getpid())
+
+server.run(transport="stdio")
+""",
+        encoding="utf-8",
+    )
+    clock = FakeClock()
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    service = McpIntegrationService(
+        store, IntegrationCredentials(None), Uuid4IdGenerator(), clock=clock
+    )
+    try:
+        integration = await create_connection(
+            service, name="Child", command=sys.executable, args=[str(script)], idle=5
+        )
+        contribution = (await service.runtime.contributions("session", (integration,)))[0]
+        tool = tool_from(contribution, "pid")
+        first = await tool.invoke(ToolCall("c1", tool.spec.name, {}))
+        first_pid = int(first.content.splitlines()[0])
+        os.kill(first_pid, 0)
+        clock.advance(6)
+        for _ in range(100):
+            try:
+                os.kill(first_pid, 0)
+            except ProcessLookupError:
+                break
+            await asyncio.sleep(0.05)
+        else:  # pragma: no cover - failure message
+            pytest.fail("idle expiry left the stdio child running")
+
+        cached = (await service.runtime.contributions("session", (integration,)))[0]
+        reconnected = tool_from(cached, "pid")
+        second = await reconnected.invoke(ToolCall("c2", reconnected.spec.name, {}))
+        assert second.content.startswith(STATE_LOSS_NOTICE + "\n")
+        second_pid = int(second.content.splitlines()[1])
+        assert second_pid != first_pid
+        await service.runtime.close_session("session")
+        for _ in range(100):
+            try:
+                os.kill(second_pid, 0)
+            except ProcessLookupError:
+                break
+            await asyncio.sleep(0.05)
+        else:  # pragma: no cover - failure message
+            pytest.fail("session end left the stdio child running")
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+def test_alias_derivation_is_stable_bounded_and_collision_resistant():
+    alias = mcp_tool_alias("connection-a", "tool.name")
+    assert alias == mcp_tool_alias("connection-a", "tool.name")
+    assert re.fullmatch(r"[A-Za-z0-9_-]{1,64}", alias)
+    assert mcp_tool_alias("connection-b", "tool.name") != alias
+    assert mcp_tool_alias("connection-a", "tool-name") != alias
+
+    def prefix(value: str) -> str:
+        return "_".join(value.split("_", 2)[:2])
+
+    blender = mcp_tool_alias("connection-a", "execute_blender_code")
+    blender_cli = mcp_tool_alias("connection-a", "execute_blender_code_for_cli")
+    assert re.fullmatch(r"mcp_[0-9a-f]{8}_execute_blender_code", blender)
+    assert blender_cli.endswith("_execute_blender_code_for_cli")
+    assert prefix(blender) == prefix(blender_cli) == prefix(alias)
+    assert prefix(mcp_tool_alias("connection-b", "execute_blender_code")) != prefix(blender)
+
+    long_a = mcp_tool_alias("connection-a", "x" * 200)
+    long_b = mcp_tool_alias("connection-a", "x" * 201)
+    assert len(long_a) <= 64 and long_a != long_b
+    assert prefix(long_a) == prefix(blender)
+    assert len(mcp_tool_alias("connection-a", "  weird *** name  ")) <= 64
+
+
+async def test_tool_mapping_authorship_renaming_and_schema_changes(tmp_path, fake):
+    store, service, _ = await make_service(tmp_path)
+    try:
+        one = await create_connection(service, name="One")
+        two = await create_connection(service, name="Two")
+        fake.catalogs[one] = catalog(
+            ("shared", TOOL_SCHEMA), ("a.b", TOOL_SCHEMA), ("a-b", TOOL_SCHEMA)
+        )
+        fake.catalogs[two] = catalog(("shared", TOOL_SCHEMA))
+        native = IntegrationService((), store, IntegrationCredentials(None))
+        combined = CombinedIntegrationProvider(native, service)
+        agent = AgentConfig("agent", "Agent", integration_ids=(two, one))
+        resolved, tools = await resolve_turn_capabilities(
+            agent,
+            SkillContext(),
+            StubInferenceBackend(),
+            ToolRegistry(),
+            combined,
+            session_id="session",
+        )
+        names = {spec.name for spec in tools.specs()}
+        one_shared = mcp_tool_alias(one, "shared")
+        two_shared = mcp_tool_alias(two, "shared")
+        assert {
+            one_shared,
+            two_shared,
+            mcp_tool_alias(one, "a.b"),
+            mcp_tool_alias(one, "a-b"),
+        } <= names
+        assert len({one_shared, two_shared}) == 2
+        assert tools.author_for(one_shared) == Author(
+            kind=TOOL_KIND, id=tool_author_id("integration", one, "shared")
+        )
+        assert tools.author_for(two_shared) == Author(
+            kind=TOOL_KIND, id=tool_author_id("integration", two, "shared")
+        )
+        assert tools.author_for(mcp_tool_alias(one, "a.b")) != tools.author_for(
+            mcp_tool_alias(one, "a-b")
+        )
+        spec = next(spec for spec in tools.specs() if spec.name == one_shared)
+        assert spec.parameters == TOOL_SCHEMA and spec.description == "shared description"
+        assert resolved.skills == ()
+
+        # Renaming the connection keeps aliases, schemas and authorship stable.
+        opens_before_rename = fake.open_count
+        await service.patch(one, {"name": "One renamed"})
+        refreshed = (await service.runtime.contributions("session", (one,)))[0]
+        renamed_tool = tool_from(refreshed, "shared")
+        assert renamed_tool.spec.name == one_shared
+        assert renamed_tool.spec.parameters == TOOL_SCHEMA
+        result = await renamed_tool.invoke(ToolCall("c1", one_shared, {"raw": "a"}))
+        assert result.content.endswith(":shared:a")
+        assert fake.open_count == opens_before_rename
+        session = next(item for item in fake.sessions if item.record.id == one)
+        calls_before_change = list(session.calls)
+        assert len(calls_before_change) == 1
+
+        # Live schema changes reject the captured tool without submitting it.
+        changed_schema = {
+            "type": "object",
+            "properties": {"raw": {"type": "string"}, "changed": {"type": "boolean"}},
+            "required": ["raw"],
+        }
+        fake.catalogs[one] = catalog(("shared", changed_schema))
+        with pytest.raises(ToolExecutionError) as exc:
+            await renamed_tool.invoke(ToolCall("c2", one_shared, {"raw": "stale"}))
+        assert "changed or disappeared" in str(exc.value)
+        assert session.calls == calls_before_change
+        updated = (await service.runtime.contributions("session", (one,)))[0]
+        updated_tool = tool_from(updated, "shared")
+        assert updated_tool.spec.name == one_shared
+        assert updated_tool.spec.parameters == changed_schema
+        result = await updated_tool.invoke(ToolCall("c3", one_shared, {"raw": "fresh"}))
+        assert result.content.endswith(":shared:fresh")
+        assert len(session.calls) == len(calls_before_change) + 1
+
+        # A disappeared tool also fails safely on the next turn's snapshot.
+        fake.catalogs[one] = ()
+        with pytest.raises(ToolExecutionError) as exc:
+            await updated_tool.invoke(ToolCall("c4", one_shared, {"raw": "gone"}))
+        assert "changed or disappeared" in str(exc.value)
+        assert len(session.calls) == len(calls_before_change) + 1
+        empty = (await service.runtime.contributions("session", (one,)))[0]
+        assert empty.tools == ()
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_managed_skill_precedence_uses_direct_then_selection_order(tmp_path, fake):
+    store, service, _ = await make_service(tmp_path)
+    try:
+        first_skill = await store.create_skill(
+            Skill("skill-first", "Shared Guide", "First", "Body from first")
+        )
+        second_skill = await store.create_skill(
+            Skill("skill-second", "Shared Guide", "Second", "Body from second")
+        )
+        direct_skill = await store.create_skill(
+            Skill("skill-direct", "Shared Guide", "Direct", "Body from direct")
+        )
+        first = await create_connection(service, name="First", skill_id=first_skill.id)
+        second = await create_connection(service, name="Second", skill_id=second_skill.id)
+        fake.catalogs[first] = catalog(("first_tool", TOOL_SCHEMA))
+        fake.catalogs[second] = catalog(("second_tool", TOOL_SCHEMA))
+        native = IntegrationService((), store, IntegrationCredentials(None))
+        combined = CombinedIntegrationProvider(native, service)
+
+        async def resolve(integration_ids, skills=()):
+            agent = AgentConfig(
+                "agent",
+                "Agent",
+                integration_ids=integration_ids,
+                skills=tuple(skills),
+            )
+            resolved, tools = await resolve_turn_capabilities(
+                agent,
+                SkillContext(),
+                StubInferenceBackend(),
+                ToolRegistry(),
+                combined,
+                session_id="session",
+            )
+            return resolved, {spec.name for spec in tools.specs()}
+
+        resolved, tool_names = await resolve((second, first))
+        assert [skill.id for skill in resolved.skills] == [second_skill.id]
+        assert tool_names == {
+            mcp_tool_alias(first, "first_tool"),
+            mcp_tool_alias(second, "second_tool"),
+        }
+
+        resolved, _ = await resolve((first, second))
+        assert [skill.id for skill in resolved.skills] == [first_skill.id]
+        assert "Body from first" in resolved.skills[0].body
+
+        resolved, _ = await resolve((second, first), (direct_skill,))
+        assert [skill.id for skill in resolved.skills] == [direct_skill.id]
+        assert "Body from direct" in resolved.skills[0].body
+
+        resolved, tool_names = await resolve((first,))
+        assert [skill.id for skill in resolved.skills] == [first_skill.id]
+        assert tool_names == {mcp_tool_alias(first, "first_tool")}
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_cancelled_call_releases_connection_and_warns_after_reconnect(tmp_path, fake):
+    store, service, _ = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service)
+        fake.catalogs[integration] = catalog(("slow", TOOL_SCHEMA))
+        started = asyncio.Event()
+
+        async def hanging(session, name, arguments):
+            started.set()
+            await asyncio.Event().wait()
+
+        fake.call_handler = hanging
+        contribution = (await service.runtime.contributions("session", (integration,)))[0]
+        tool = tool_from(contribution, "slow")
+        pending = asyncio.create_task(
+            tool.invoke(ToolCall("c1", tool.spec.name, {"raw": "cancel"}))
+        )
+        await asyncio.wait_for(started.wait(), 2)
+        session = fake.sessions[0]
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        await wait_closed(session)
+
+        fake.call_handler = None
+        recovered = await tool.invoke(ToolCall("c2", tool.spec.name, {"raw": "ok"}))
+        assert recovered.content == f"{STATE_LOSS_NOTICE}\n2:slow:ok"
+        assert fake.open_count == 2
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_configuration_retirement_drains_active_lease(tmp_path, fake):
+    store, service, _ = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service, command="/first")
+        fake.catalogs[integration] = catalog(("mutate", TOOL_SCHEMA))
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def active_call(session, name, arguments):
+            started.set()
+            await release.wait()
+            return mcp_types.CallToolResult(
+                content=[mcp_types.TextContent(type="text", text="finished")]
+            )
+
+        fake.call_handler = active_call
+        contribution = (await service.runtime.contributions("session", (integration,)))[0]
+        tool = tool_from(contribution, "mutate")
+        pending = asyncio.create_task(
+            tool.invoke(ToolCall("c1", tool.spec.name, {"raw": "mutate"}))
+        )
+        await asyncio.wait_for(started.wait(), 2)
+        session = fake.sessions[0]
+        editing = asyncio.create_task(
+            service.patch(
+                integration,
+                {"transport": {"type": "stdio", "command": "/second", "args": []}},
+            )
+        )
+        await asyncio.sleep(0.05)
+        assert not session.closed
+        release.set()
+        result = await pending
+        assert result.content == "finished"
+        await editing
+        assert session.closed
+        with pytest.raises(ToolExecutionError, match="no longer authorized"):
+            await tool.invoke(ToolCall("c2", tool.spec.name, {"raw": "late"}))
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_skill_edit_preserves_captured_turn_and_next_turn_updates(tmp_path, fake):
+    store, service, _ = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service)
+        fake.catalogs[integration] = catalog(("counter", TOOL_SCHEMA))
+        await service.patch(integration, {"skill_body": "Before instructions"})
+        before = (await service.runtime.contributions("session", (integration,)))[0]
+        assert before.skill is not None
+        assert before.skill.body == "Before instructions"
+        opens = fake.open_count
+        await service.patch(integration, {"skill_body": "After instructions"})
+        assert before.skill.body == "Before instructions"
+        after = (await service.runtime.contributions("session", (integration,)))[0]
+        assert after.skill is not None and after.skill.body == "After instructions"
+        assert tool_from(after, "counter").spec.name == tool_from(before, "counter").spec.name
+        assert fake.open_count == opens
+        result = await tool_from(before, "counter").invoke(
+            ToolCall("c1", mcp_tool_alias(integration, "counter"), {"raw": "a"})
+        )
+        assert result.content == "1:counter:a"
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+def test_result_normalization_mixed_media_structured_and_bounded():
+    result = mcp_types.CallToolResult(
+        content=[
+            mcp_types.TextContent(type="text", text="plain text"),
+            mcp_types.ImageContent(type="image", data="SECRET_IMAGE_BYTES", mimeType="image/png"),
+            mcp_types.AudioContent(type="audio", data="SECRET_AUDIO", mimeType="audio/wav"),
+            mcp_types.EmbeddedResource(
+                type="resource",
+                resource=mcp_types.BlobResourceContents(
+                    uri="file:///tmp/a.bin",
+                    blob="SECRET_BLOB",
+                    mimeType="application/pdf",
+                ),
+            ),
+            mcp_types.ResourceLink(
+                type="resource_link", uri="file:///tmp/link", name="link", mimeType="text/plain"
+            ),
+            mcp_types.TextContent(type="text", text="last line"),
+        ],
+        structuredContent={"answer": 42, "items": [1, 2]},
+    )
+    normalized = normalize_call_result(result)
+    assert normalized == (
+        "plain text\n"
+        "[image omitted: image/png]\n"
+        "[audio omitted: audio/wav]\n"
+        "[resource omitted: application/pdf]\n"
+        "[resource link omitted: text/plain]\n"
+        "last line\n"
+        '{"answer":42,"items":[1,2]}'
+    )
+    for secret in ("SECRET_IMAGE_BYTES", "SECRET_AUDIO", "SECRET_BLOB"):
+        assert secret not in normalized
+
+    huge = mcp_types.CallToolResult(
+        content=[mcp_types.TextContent(type="text", text="😀" * (MAX_RESULT_BYTES // 2))]
+    )
+    bounded = normalize_call_result(huge)
+    assert len(bounded.encode("utf-8")) <= MAX_RESULT_BYTES
+    assert bounded.endswith("[result truncated]")
+    assert "😀" in bounded
+
+    empty = normalize_call_result(
+        mcp_types.CallToolResult(content=[], structuredContent={"large": "x" * MAX_RESULT_BYTES})
+    )
+    assert len(empty.encode("utf-8")) <= MAX_RESULT_BYTES
+    assert empty.endswith("[result truncated]")
+    invalid_mime = normalize_call_result(
+        mcp_types.CallToolResult(
+            content=[
+                mcp_types.ImageContent(type="image", data="bytes", mimeType="not a mime type ")
+            ]
+        )
+    )
+    assert invalid_mime == "[image omitted: image/*]"
+
+
+async def test_sanitized_failures_and_lost_reply_without_replay(tmp_path, fake):
+    store, service, _ = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service)
+        fake.catalogs[integration] = catalog(("mutate", TOOL_SCHEMA))
+        contribution = (await service.runtime.contributions("session", (integration,)))[0]
+        tool = tool_from(contribution, "mutate")
+        alias = tool.spec.name
+        session = fake.sessions[0]
+
+        async def handler(current, name, arguments):
+            raw = arguments.get("raw")
+            if raw == "protocol":
+                raise McpError(mcp_types.ErrorData(code=-32000, message="private protocol detail"))
+            if raw == "tool_error":
+                return mcp_types.CallToolResult(
+                    isError=True,
+                    content=[mcp_types.TextContent(type="text", text="private tool detail")],
+                )
+            if raw == "lost":
+                raise RuntimeError("private transport detail")
+            return mcp_types.CallToolResult(content=[mcp_types.TextContent(type="text", text="ok")])
+
+        fake.call_handler = handler
+        with pytest.raises(ToolExecutionError) as exc:
+            await tool.invoke(ToolCall("c1", alias, {"raw": "protocol"}))
+        assert str(exc.value) == "The MCP server returned a protocol error for the call."
+        assert "private protocol detail" not in str(exc.value)
+        assert not session.closed
+        assert (await tool.invoke(ToolCall("c2", alias, {"raw": "ok"}))).content == "ok"
+
+        with pytest.raises(ToolExecutionError) as exc:
+            await tool.invoke(ToolCall("c3", alias, {"raw": "tool_error"}))
+        assert str(exc.value) == "The MCP tool reported an error."
+        assert "private tool detail" not in str(exc.value)
+        assert not session.closed
+
+        submissions = 0
+
+        async def lost_handler(current, name, arguments):
+            nonlocal submissions
+            if arguments.get("raw") == "lost":
+                submissions += 1
+                raise RuntimeError("private transport detail")
+            return await handler(current, name, arguments)
+
+        fake.call_handler = lost_handler
+        with pytest.raises(ToolExecutionError) as exc:
+            await tool.invoke(ToolCall("c4", alias, {"raw": "lost"}))
+        message = str(exc.value)
+        assert "lost after the call was submitted" in message
+        assert "completion is uncertain" in message and "not retried" in message
+        assert "private transport detail" not in message
+        assert submissions == 1
+        await wait_closed(session)
+        assert submissions == 1
+
+        reconnected = await tool.invoke(ToolCall("c5", alias, {"raw": "ok"}))
+        assert reconnected.content == f"{STATE_LOSS_NOTICE}\nok"
+        assert fake.open_count == 2
+        assert submissions == 1
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+async def test_tool_timeout_is_sanitized_and_never_resubmitted(tmp_path, fake, monkeypatch):
+    monkeypatch.setattr(mcp_runtime, "CALL_SECONDS", 0.05)
+    store, service, _ = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service)
+        fake.catalogs[integration] = catalog(("mutate", TOOL_SCHEMA))
+        contribution = (await service.runtime.contributions("session", (integration,)))[0]
+        tool = tool_from(contribution, "mutate")
+        started = asyncio.Event()
+        submissions = 0
+
+        async def hanging(session, name, arguments):
+            nonlocal submissions
+            submissions += 1
+            started.set()
+            await asyncio.Event().wait()
+
+        fake.call_handler = hanging
+        with pytest.raises(ToolExecutionError) as exc:
+            await tool.invoke(ToolCall("c1", tool.spec.name, {"raw": "hang"}))
+        assert await asyncio.wait_for(started.wait(), 2)
+        assert "timed out after it was submitted" in str(exc.value)
+        assert "completion is uncertain" in str(exc.value)
+        assert "not retried" in str(exc.value)
+        assert submissions == 1
+        await wait_closed(fake.sessions[0])
+        assert submissions == 1
+    finally:
+        await service.close()
+        await store.aclose()
+
+
+def test_http_turn_normalizes_history_and_single_submission(tmp_path, monkeypatch):
+    from aodev_core.domain import (
+        BackendStatus,
+        Capabilities,
+        Done,
+        TextDelta,
+        ToolCallChunk,
+        ToolMode,
+    )
+    from aodev_core.runtime import SystemClock
+    from aodev_server.api.app import create_app
+    from aodev_server.integrations import configured_integrations
+    from starlette.testclient import TestClient
+    from test_api import _settings
+
+    class RecordingBackend:
+        capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
+        def __init__(self):
+            self.requests = []
+            self.calls = 0
+
+        async def stream(self, request):
+            self.requests.append(request)
+            last = request.messages[-1] if request.messages else None
+            if last is not None and last.role == "user" and last.text.startswith("/tool "):
+                parts = last.text.split(maxsplit=2)
+                self.calls += 1
+                yield ToolCallChunk(
+                    ToolCall(
+                        f"call-{self.calls}",
+                        parts[1],
+                        {"raw": parts[2] if len(parts) == 3 else ""},
+                    )
+                )
+            else:
+                yield TextDelta("done")
+            yield Done()
+
+        async def check(self, load: bool = False):
+            return BackendStatus(ok=True)
+
+        async def aclose(self) -> None:
+            pass
+
+    harness = FakeHarness()
+    harness.install(monkeypatch)
+    backend = RecordingBackend()
+    headers = {"Authorization": "Bearer operator"}
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    app = create_app(
+        settings=_settings(auth_enabled=True, token="operator"),
+        backends={"stub": backend},
+        store=store,
+        turn_store=store,
+        integrations=configured_integrations(store),
+        mcp_enabled=True,
+        clock=SystemClock(),
+        ids=Uuid4IdGenerator(),
+    )
+
+    async def handler(session, name, arguments):
+        raw = arguments.get("raw")
+        if raw == "lose":
+            raise RuntimeError("private transport detail")
+        return mcp_types.CallToolResult(
+            content=[
+                mcp_types.TextContent(type="text", text="first"),
+                mcp_types.ImageContent(
+                    type="image", data="SECRET_IMAGE_BYTES", mimeType="image/png"
+                ),
+                mcp_types.TextContent(type="text", text="last"),
+            ],
+            structuredContent={"answer": 42},
+        )
+
+    harness.call_handler = handler
+
+    def run_turn(client, session_id, text):
+        response = client.post(f"/v1/sessions/{session_id}/turns", json={"text": text})
+        assert response.status_code == 202, response.text
+        turn = response.json()
+        with client.stream(
+            "GET",
+            f"/v1/sessions/{session_id}/turns/{turn['id']}/events",
+            headers={"Accept": "text/event-stream"},
+        ) as stream:
+            assert stream.status_code == 200
+            events = [
+                json.loads(line[len("data: ") :])
+                for line in stream.iter_lines()
+                if line.startswith("data: ")
+            ]
+        assert events[-1]["type"] == "turn.finished", [event["type"] for event in events]
+        return events
+
+    def messages(client, session_id):
+        response = client.get(f"/v1/sessions/{session_id}/messages", params={"limit": 100})
+        assert response.status_code == 200
+        return response.json()["items"]
+
+    with TestClient(app, headers=headers) as client:
+        created = client.post(
+            "/v1/mcp-integrations",
+            json={
+                "name": "Fixture",
+                "transport": {"type": "stdio", "command": "/fake/mcp", "args": []},
+            },
+        )
+        assert created.status_code == 201, created.text
+        integration = created.json()["id"]
+        alias = mcp_tool_alias(integration, "mixed")
+        harness.catalogs[integration] = catalog(("mixed", TOOL_SCHEMA))
+        agent = client.post(
+            "/v2/agents",
+            json={
+                "name": "Tester",
+                "backend_id": "stub",
+                "integration_ids": [integration],
+            },
+        )
+        assert agent.status_code == 201, agent.text
+        session = client.post("/v1/sessions", json={"agent_id": agent.json()["id"]})
+        assert session.status_code == 201, session.text
+        session_id = session.json()["id"]
+
+        events = run_turn(client, session_id, f"/tool {alias} mutate")
+        (returned,) = [event for event in events if event["type"] == "tool.returned"]
+        expected = 'first\n[image omitted: image/png]\nlast\n{"answer":42}'
+        assert returned["tool_result"] == expected
+        stored = messages(client, session_id)
+        tool_message = next(item for item in stored if item["role"] == "tool")
+        assert tool_message["content"][0]["text"] == expected
+        assert tool_message["author"]["id"] == tool_author_id("integration", integration, "mixed")
+        assert "SECRET_IMAGE_BYTES" not in json.dumps(stored)
+
+        # The persisted result replays during the next turn without re-running the tool.
+        assert any(
+            message.role == "tool" and message.text == expected
+            for message in backend.requests[-1].messages
+        )
+        run_turn(client, session_id, "follow up")
+        assert len(harness.sessions[0].calls) == 1
+        replay_messages = messages(client, session_id)
+        assert sum(1 for item in replay_messages if item["role"] == "tool") == 1
+        assert any(
+            message.role == "tool" and message.text == expected
+            for message in backend.requests[-1].messages
+        )
+
+        # A lost reply after a mutation is reported once and never submitted twice.
+        submissions = 0
+        original_handler = harness.call_handler
+
+        async def losing(session, name, arguments):
+            nonlocal submissions
+            if arguments.get("raw") == "lose":
+                submissions += 1
+                raise RuntimeError("private transport detail")
+            return await original_handler(session, name, arguments)
+
+        harness.call_handler = losing
+        lost_events = run_turn(client, session_id, f"/tool {alias} lose")
+        lost = [event for event in lost_events if event["type"] == "tool.returned"]
+        assert len(lost) == 1
+        assert "not retried" in lost[0]["tool_result"]
+        assert "private transport detail" not in lost[0]["tool_result"]
+        assert submissions == 1
+        time.sleep(0.05)
+        assert submissions == 1
+
+        recovered = run_turn(client, session_id, f"/tool {alias} ok")
+        recovered_return = [event for event in recovered if event["type"] == "tool.returned"][-1]
+        assert recovered_return["tool_result"].startswith(STATE_LOSS_NOTICE)
+        assert submissions == 1
+        assert harness.open_count == 2
+
+
+async def test_branch_subtree_delete_returns_all_removed_session_ids(tmp_path):
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    try:
+        root = await store.create(AgentConfig("agent", "Agent"))
+        await store.append(root.id, [UserMessage("original", (TextPart("original"),))])
+        boundary = await store.branch_boundary(root.id)
+        child = await store.admit_branch(
+            root.id,
+            local_human_author(),
+            {
+                "kind": "text",
+                "operation_id": "branch-child",
+                "expected_boundary": boundary,
+                "text": "child",
+            },
+            workspace_id=None,
+            backend_ids=frozenset({"stub"}),
+        )
+        await store.finish_turn(child.id, status="finished")
+        _, confirmation = await store.preview_deletion(root.id, None)
+        removed = await store.delete(root.id, confirmation=confirmation)
+        assert set(removed) == {root.id, child.session_id}
+        assert await store.count_sessions() == 0
+    finally:
+        await store.aclose()

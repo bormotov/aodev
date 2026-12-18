@@ -155,6 +155,7 @@ from aodev_store.backend_error_history import (
     history_entry,
     legacy_failure_timestamp,
 )
+from aodev_store.mcp import McpRecord, McpRecordInUse, McpRecordNotFound, McpRevisionConflict
 from aodev_store.message_codec import (
     author_to_json,
     generation_to_json,
@@ -180,7 +181,8 @@ AGENT_ROLE_SCHEMA_VERSION = 31
 PROPOSAL_PERMISSION_SCHEMA_VERSION = 32
 CONFIGURATION_OUTCOMES_SCHEMA_VERSION = 33
 MEMORY_PERMISSIONS_SCHEMA_VERSION = 34
-SCHEMA_VERSION = MEMORY_PERMISSIONS_SCHEMA_VERSION
+MCP_SCHEMA_VERSION = 35
+SCHEMA_VERSION = MCP_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT id, column_id, title, description, taker_kind, taker_id
@@ -888,6 +890,27 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         """,
     ),
     (MEMORY_PERMISSIONS_SCHEMA_VERSION, ""),
+    (
+        MCP_SCHEMA_VERSION,
+        """
+        CREATE TABLE mcp_integrations (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            transport TEXT NOT NULL CHECK (json_valid(transport)),
+            idle_timeout_seconds INTEGER NOT NULL CHECK (idle_timeout_seconds > 0),
+            skill_id TEXT REFERENCES skills(id),
+            credentials BLOB,
+            revision INTEGER NOT NULL CHECK (revision > 0),
+            status TEXT NOT NULL,
+            diagnostic TEXT,
+            discovered_at TEXT,
+            snapshot_revision INTEGER,
+            snapshot TEXT NOT NULL CHECK (json_valid(snapshot))
+        );
+        CREATE INDEX mcp_integrations_skill ON mcp_integrations(skill_id);
+        CREATE TABLE mcp_retired_ids (id TEXT PRIMARY KEY);
+        """,
+    ),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -1996,6 +2019,155 @@ class SqliteSessionStore:
             )
             return settings, skill
 
+    @staticmethod
+    def _mcp_record(row: aiosqlite.Row) -> McpRecord:
+        fields = dict(row)
+        fields["transport"] = json.loads(fields["transport"])
+        fields["snapshot"] = tuple(json.loads(fields["snapshot"]))
+        return McpRecord(**fields)
+
+    async def list_mcp_integrations(self) -> tuple[McpRecord, ...]:
+        async with self._connect() as conn:
+            rows = await (
+                await conn.execute("SELECT * FROM mcp_integrations ORDER BY id")
+            ).fetchall()
+            return tuple(self._mcp_record(row) for row in rows)
+
+    async def _require_mcp(self, conn: aiosqlite.Connection, integration_id: str) -> McpRecord:
+        row = await (
+            await conn.execute("SELECT * FROM mcp_integrations WHERE id = ?", (integration_id,))
+        ).fetchone()
+        if row is None:
+            raise McpRecordNotFound(integration_id)
+        return self._mcp_record(row)
+
+    async def get_mcp_integration(self, integration_id: str) -> McpRecord:
+        async with self._connect() as conn:
+            return await self._require_mcp(conn, integration_id)
+
+    async def _save_mcp(self, conn: aiosqlite.Connection, record: McpRecord) -> None:
+        if record.skill_id is not None:
+            await self._require_skill(conn, record.skill_id)
+        await conn.execute(
+            """
+            INSERT INTO mcp_integrations
+                (id, name, transport, idle_timeout_seconds, skill_id, credentials, revision,
+                 status, diagnostic, discovered_at, snapshot_revision, snapshot)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name=excluded.name, transport=excluded.transport,
+                idle_timeout_seconds=excluded.idle_timeout_seconds, skill_id=excluded.skill_id,
+                credentials=excluded.credentials, revision=excluded.revision,
+                status=excluded.status, diagnostic=excluded.diagnostic,
+                discovered_at=excluded.discovered_at, snapshot_revision=excluded.snapshot_revision,
+                snapshot=excluded.snapshot
+            """,
+            (
+                record.id,
+                record.name,
+                json.dumps(record.transport),
+                record.idle_timeout_seconds,
+                record.skill_id,
+                record.credentials,
+                record.revision,
+                record.status,
+                record.diagnostic,
+                record.discovered_at,
+                record.snapshot_revision,
+                json.dumps(record.snapshot),
+            ),
+        )
+
+    async def create_mcp_integration(
+        self, record: McpRecord, *, body: str | None = None
+    ) -> McpRecord:
+        async with self._agent_transaction() as conn:
+            existing = await (
+                await conn.execute(
+                    "SELECT id FROM mcp_integrations WHERE id = ? UNION ALL "
+                    "SELECT id FROM mcp_retired_ids WHERE id = ?",
+                    (record.id, record.id),
+                )
+            ).fetchone()
+            if existing is not None:
+                raise McpRevisionConflict(record.id)
+            if body is not None:
+                record = await self._mcp_skill_body(conn, record, body)
+            await self._save_mcp(conn, record)
+            return record
+
+    async def _mcp_skill_body(
+        self, conn: aiosqlite.Connection, record: McpRecord, body: str | None
+    ) -> McpRecord:
+        if body is None or not body.strip():
+            return replace(record, skill_id=None)
+        if record.skill_id is not None:
+            skill = await self._require_skill(conn, record.skill_id)
+            await conn.execute("UPDATE skills SET body = ? WHERE id = ?", (body, skill.id))
+            return record
+        name = f"{record.name} Instructions"
+        skill = Skill(self._ids.new_id(), name, name, body)
+        await self._require_available_skill_name(conn, skill)
+        await self._insert_skill(conn, skill)
+        return replace(record, skill_id=skill.id)
+
+    async def patch_mcp_integration(
+        self,
+        integration_id: str,
+        update: Callable[[McpRecord], McpRecord],
+        *,
+        expected_revision: int | None = None,
+        edit_body: bool = False,
+        body: str | None = None,
+    ) -> McpRecord:
+        async with self._agent_transaction() as conn:
+            current = await self._require_mcp(conn, integration_id)
+            if expected_revision is not None and current.revision != expected_revision:
+                raise McpRevisionConflict(integration_id)
+            updated = await asyncio.to_thread(update, current)
+            if updated.id != integration_id:
+                raise ValueError("MCP identity cannot change")
+            if edit_body:
+                updated = await self._mcp_skill_body(conn, updated, body)
+            await self._save_mcp(conn, updated)
+            return updated
+
+    async def delete_mcp_integration(self, integration_id: str) -> None:
+        async with self._agent_transaction() as conn:
+            await self._require_mcp(conn, integration_id)
+            reference = await (
+                await conn.execute(
+                    "SELECT 1 FROM agents, json_each(agents.config, '$.integration_ids') "
+                    "WHERE agents.role_settings IS NULL AND json_each.value = ? "
+                    "UNION ALL SELECT 1 FROM agents, "
+                    "json_each(agents.role_settings, '$.overrides.integrations') "
+                    "WHERE json_each.key = ? "
+                    "UNION ALL SELECT 1 FROM agent_roles, "
+                    "json_each(agent_roles.overrides, '$.integrations') "
+                    "WHERE json_each.key = ? LIMIT 1",
+                    (integration_id, integration_id, integration_id),
+                )
+            ).fetchone()
+            if reference is not None:
+                raise McpRecordInUse(integration_id)
+            await conn.execute("DELETE FROM mcp_integrations WHERE id = ?", (integration_id,))
+            await conn.execute("INSERT INTO mcp_retired_ids VALUES (?)", (integration_id,))
+
+    @staticmethod
+    async def _validate_mcp_references(
+        conn: aiosqlite.Connection, integration_ids: Iterable[str]
+    ) -> None:
+        if SCHEMA_VERSION < MCP_SCHEMA_VERSION or not await SqliteSessionStore._has_table(
+            conn, "mcp_retired_ids"
+        ):
+            return
+        for integration_id in integration_ids:
+            retired = await (
+                await conn.execute("SELECT 1 FROM mcp_retired_ids WHERE id = ?", (integration_id,))
+            ).fetchone()
+            if retired is not None:
+                raise McpRecordNotFound(integration_id)
+
     async def delete_skill(self, skill_id: str) -> None:
         async with self._agent_transaction() as conn:
             cursor = await conn.execute(
@@ -2021,6 +2193,12 @@ class SqliteSessionStore:
             )
             if await cursor.fetchone() is not None:
                 raise SkillConflict(skill_id, "still attached to an integration")
+            if SCHEMA_VERSION >= MCP_SCHEMA_VERSION:
+                cursor = await conn.execute(
+                    "SELECT 1 FROM mcp_integrations WHERE skill_id = ?", (skill_id,)
+                )
+                if await cursor.fetchone() is not None:
+                    raise SkillConflict(skill_id, "still attached to an integration")
             cursor = await conn.execute("DELETE FROM skills WHERE id = ?", (skill_id,))
             if cursor.rowcount == 0:
                 raise SkillNotFound(skill_id)
@@ -2070,6 +2248,8 @@ class SqliteSessionStore:
     async def _insert_agent(
         self, conn: aiosqlite.Connection, agent: Agent, inline_predecessor: str | None = None
     ) -> None:
+        if agent.role_settings is None:
+            await self._validate_mcp_references(conn, agent.integration_ids)
         columns = await (await conn.execute("PRAGMA table_info(agents)")).fetchall()
         names = {row["name"] for row in columns}
         if "skill_names_json" in names:
@@ -2237,6 +2417,8 @@ class SqliteSessionStore:
     ) -> Agent:
         if updated.id != current.id or updated.archived != current.archived:
             raise ValueError("an agent edit cannot change its ID or archival state")
+        if updated.role_settings is None:
+            await self._validate_mcp_references(conn, updated.integration_ids)
         if updated.name != current.name:
             updated = replace(updated, name=updated.name.strip())
             if updated.name != current.name.strip():
@@ -2269,6 +2451,8 @@ class SqliteSessionStore:
         settings = agent.role_settings
         if settings is None and SCHEMA_VERSION < AGENT_ROLE_SCHEMA_VERSION:
             return
+        if settings is not None:
+            await self._validate_mcp_references(conn, settings.overrides.integrations)
         role_id = settings.role_id if settings is not None else None
         if role_id is not None and (await self._require_role(conn, role_id)).archived:
             raise RoleArchived(role_id)
@@ -2320,6 +2504,7 @@ class SqliteSessionStore:
     async def _write_role(
         conn: aiosqlite.Connection, role: AgentRole, *, create: bool
     ) -> AgentRole:
+        await SqliteSessionStore._validate_mcp_references(conn, role.overrides.integrations)
         data = (
             role.name,
             int(role.archived),
@@ -2520,6 +2705,16 @@ class SqliteSessionStore:
                     "FROM integration_settings ORDER BY id"
                 )
             ).fetchall()
+            mcp_ids = (
+                tuple(
+                    row["id"]
+                    for row in await (
+                        await conn.execute("SELECT id FROM mcp_integrations ORDER BY id")
+                    ).fetchall()
+                )
+                if SCHEMA_VERSION >= MCP_SCHEMA_VERSION
+                else ()
+            )
             row = await (
                 await conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,))
             ).fetchone()
@@ -2541,6 +2736,7 @@ class SqliteSessionStore:
                 skills=await self._all_skills(conn),
                 projects=tuple(self._row_to_project(row) for row in project_rows),
                 workspaces=await self._registered_workspaces(conn),
+                mcp_integration_ids=mcp_ids,
                 integrations={
                     row["id"]: IntegrationSettings(
                         row["endpoint"], row["skill_id"], row["credential"]
@@ -5838,7 +6034,7 @@ class SqliteSessionStore:
         confirmation: str | None = None,
         workspace_id: str | None = None,
         protect_busy: bool = False,
-    ) -> None:
+    ) -> tuple[str, ...]:
         async with self._agent_transaction() as conn:
             members = await self._deletion_members(conn, session_id)
             if confirmation is None:
@@ -5855,6 +6051,7 @@ class SqliteSessionStore:
             ids = [(row["id"],) for row in members]
             await conn.executemany("DELETE FROM sessions WHERE id = ?", ids)
             await conn.executemany("DELETE FROM turns WHERE session_id = ?", ids)
+            return tuple(row["id"] for row in members)
 
     async def resolve_id(self, prefix: str) -> str:
         async with self._connect() as conn:

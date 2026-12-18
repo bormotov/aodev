@@ -110,7 +110,7 @@ from aodev_server.composition import build_tools, resolve_turn_capabilities
 from aodev_server.config import ServerSettings
 from aodev_server.configuration_plans import ConfigurationPlan
 from aodev_server.errors import ConfigError
-from aodev_server.integrations import IntegrationService
+from aodev_server.integrations import IntegrationProvider
 from aodev_server.kanban_tools import board_tools_for_turn
 from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.projects import (
@@ -251,7 +251,7 @@ class TurnRunner:
         turn_store: TurnStore,
         backends: Mapping[str, InferenceBackend],
         tools: ToolRegistry | None = None,
-        integrations: IntegrationService | None = None,
+        integrations: IntegrationProvider | None = None,
         memory: MemoryList | None = None,
         memory_tools_enabled: bool = True,
         memory_digest_budget_bytes: int = DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
@@ -1053,6 +1053,7 @@ class TurnRunner:
                     and agent.system_information_enabled
                     and backend.capabilities.tool_mode is not ToolMode.none
                 ),
+                session_id=session.id,
             )
             turn_tools = None
             if (

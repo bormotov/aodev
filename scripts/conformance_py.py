@@ -845,6 +845,7 @@ def _serve_authenticated() -> None:
         )
     app = create_app(
         settings=settings,
+        mcp_enabled=os.environ.get("AODEV_CONFORMANCE_MCP") == "1",
         backends=backends,
         backend_configs=backend_configs,
         store=store,
