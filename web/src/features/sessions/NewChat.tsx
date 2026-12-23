@@ -63,6 +63,9 @@ export function NewChat({
   );
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
+  const [extraRoleIds, setExtraRoleIds] = useState<string[]>([]);
+  const sessionRolesSupported =
+    connection.capabilities.includes("session-roles");
   const projectId =
     projectSelection?.workspaceId === workspaceId ? projectSelection.id : "";
   const previousWorkspaceId = useRef(workspaceId);
@@ -125,6 +128,44 @@ export function NewChat({
     ).values(),
   );
   const active = all.filter((agent) => !agent.archived);
+  const selectedAgent = active.find((agent) => agent.id === agentId);
+  const inheritedRoleId = selectedAgent?.settings?.role_id ?? "";
+  const inheritedRoleName = selectedAgent?.settings?.role_name ?? "";
+  const roles = useInfiniteQuery({
+    queryKey: ["roles", connection.baseUrl, "session-roles"],
+    enabled: sessionRolesSupported,
+    initialPageParam: "",
+    queryFn: async ({ pageParam }) => {
+      const result = await api.GET("/roles", {
+        params: {
+          query: {
+            limit: 100,
+            ...(pageParam ? { cursor: pageParam } : {}),
+          },
+        },
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+    getNextPageParam: (page) => page.next_cursor || undefined,
+  });
+  const roleItems = Array.from(
+    new Map(
+      (roles.data?.pages.flatMap((page) => page.items) ?? []).map((role) => [
+        role.id,
+        role,
+      ]),
+    ).values(),
+  );
+  const availableRoles = roleItems.filter(
+    (role) => !role.archived && role.id !== inheritedRoleId,
+  );
+  useEffect(() => {
+    setExtraRoleIds((previous) =>
+      previous.filter((id) => id !== inheritedRoleId),
+    );
+  }, [inheritedRoleId]);
   const selectedAgentEligible = active.some((agent) => agent.id === agentId);
   useEffect(() => {
     if (agents.hasNextPage && !agents.isFetchingNextPage && !agents.isError)
@@ -144,12 +185,34 @@ export function NewChat({
     )
       setAgentId("");
   }, [agents.isSuccess, agents.hasNextPage, agentId, active]);
+  async function refreshRejectedRoles() {
+    await roles.refetch();
+    const selectable = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const result = await api.GET("/roles", {
+        params: {
+          query: { limit: 100, ...(cursor ? { cursor } : {}) },
+        },
+      });
+      if (!result.data) break;
+      for (const role of result.data.items) {
+        if (!role.archived && role.id !== inheritedRoleId)
+          selectable.add(role.id);
+      }
+      cursor = result.data.next_cursor ?? undefined;
+    } while (cursor);
+    setExtraRoleIds((previous) => previous.filter((id) => selectable.has(id)));
+  }
   const create = useMutation({
     mutationFn: async () => {
       const result = await api.POST("/sessions", {
         body: {
           agent_id: agentId,
           ...(projectsSupported && projectId ? { project_id: projectId } : {}),
+          ...(sessionRolesSupported && extraRoleIds.length
+            ? { session_role_ids: extraRoleIds }
+            : {}),
         },
       });
       if (!result.data)
@@ -173,6 +236,13 @@ export function NewChat({
       if (e instanceof ApiError && e.problem?.code === "project_not_found") {
         setProjectSelection(null);
         void projectList.query.refetch();
+      }
+      if (
+        e instanceof ApiError &&
+        (e.problem?.code === "role_not_found" ||
+          e.problem?.code === "role_archived")
+      ) {
+        void refreshRejectedRoles();
       }
       e instanceof ApiError && e.problem
         ? setProblem(e.problem)
@@ -275,6 +345,52 @@ export function NewChat({
               ? ui.loadingProjects
               : ui.loadMoreProjects}
           </button>
+        )}
+        {sessionRolesSupported && (
+          <fieldset>
+            <legend>{ui.sessionRoles}</legend>
+            <p>
+              {ui.agentRole}:{" "}
+              {inheritedRoleName ? inheritedRoleName : ui.noAgentRole}
+            </p>
+            {roles.isPending && <p>{ui.loadingRoles}</p>}
+            {roles.isError && (
+              <p role="alert">
+                {ui.rolesLoadError}{" "}
+                <button type="button" onClick={() => void roles.refetch()}>
+                  {ui.retry}
+                </button>
+              </p>
+            )}
+            {roles.isSuccess && availableRoles.length === 0 && (
+              <p>{ui.noAvailableRoles}</p>
+            )}
+            {availableRoles.map((role) => (
+              <label key={role.id}>
+                <input
+                  type="checkbox"
+                  checked={extraRoleIds.includes(role.id)}
+                  onChange={(event) =>
+                    setExtraRoleIds((previous) =>
+                      event.target.checked
+                        ? [...previous, role.id]
+                        : previous.filter((id) => id !== role.id),
+                    )
+                  }
+                />
+                {role.name}
+              </label>
+            ))}
+            {roles.hasNextPage && (
+              <button
+                type="button"
+                onClick={() => void roles.fetchNextPage()}
+                disabled={roles.isFetchingNextPage}
+              >
+                {roles.isFetchingNextPage ? ui.loadingRoles : ui.loadMoreRoles}
+              </button>
+            )}
+          </fieldset>
         )}
         <button
           type="submit"

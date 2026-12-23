@@ -36,6 +36,14 @@
           ],
           "pattern": "^[A-Za-z0-9_-]{1,128}$",
           "description": "Requires projects. Omission or null creates a projectless session."
+        },
+        "session_role_ids": {
+          "type": "array",
+          "description": "Requires session-roles. Active global role IDs to grant for this session in addition to the agent's current roles. Repeated IDs collapse in first occurrence order. Omission defaults to empty; null, a non-array or a malformed ID is rejected.\n",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          }
         }
       },
       "additionalProperties": false
@@ -89,6 +97,14 @@
           ],
           "pattern": "^[A-Za-z0-9_-]{1,128}$",
           "description": "Requires projects. Omission or null creates a projectless session."
+        },
+        "session_role_ids": {
+          "type": "array",
+          "description": "Requires session-roles. Active global role IDs to grant for this session in addition to the resolved agent's current roles. Repeated IDs collapse in first occurrence order. Omission defaults to empty; null, a non-array or a malformed ID is rejected.\n",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          }
         }
       },
       "additionalProperties": false

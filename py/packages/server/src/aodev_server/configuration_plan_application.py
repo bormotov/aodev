@@ -520,6 +520,8 @@ async def _apply_item(
             current.workspace_id, identity, lambda value: replace(value, **fields)
         )
     elif kind == "session":
+        if set(fields) - {"title", "panel"}:
+            raise ValueError("session assignment fields are not configurable")
         if "title" in fields:
             await store.set_title(identity, fields["title"])
         if "panel" in fields:

@@ -1039,6 +1039,88 @@ def test_create_session_by_reference_errors():
     assert response.json()["code"] == "agent_archived"
 
 
+def test_session_roles_are_selected_at_creation_on_both_paths():
+    store = InMemorySessionStore()
+    client = TestClient(_agent_app(store=store))
+    reviewer = client.post("/v2/roles", json={"name": "Reviewer"}).json()
+    writer = client.post("/v2/roles", json={"name": "Writer"}).json()
+    agent = client.post("/v2/agents", json={"name": "Roleful", "backend_id": "stub"}).json()
+
+    response = client.post(
+        "/v1/sessions",
+        json={
+            "agent_id": agent["id"],
+            "session_role_ids": [reviewer["id"], writer["id"], reviewer["id"]],
+        },
+    )
+    assert response.status_code == 201, response.text
+    session = response.json()
+    assert session["session_role_ids"] == [reviewer["id"], writer["id"]]
+    assert session["agent_role_ids"] == []
+    assert session["unavailable_session_role_ids"] == []
+
+    assigned = client.patch(
+        f"/v2/agents/{agent['id']}",
+        json={"settings": {"role_id": reviewer["id"]}},
+        headers=MERGE_PATCH,
+    )
+    assert assigned.status_code == 200, assigned.text
+    detail = client.get(f"/v1/sessions/{session['id']}").json()
+    assert detail["agent_role_ids"] == [reviewer["id"]]
+    assert detail["session_role_ids"] == [reviewer["id"], writer["id"]]
+    listed = client.get("/v1/sessions").json()["items"][0]
+    assert listed["agent_role_ids"] == [reviewer["id"]]
+
+    inline = client.post(
+        "/v1/sessions", json={"backend_id": "stub", "session_role_ids": [writer["id"]]}
+    )
+    assert inline.status_code == 201, inline.text
+    assert inline.json()["session_role_ids"] == [writer["id"]]
+    assert inline.json()["agent_role_ids"] == []
+    assert inline.json()["unavailable_session_role_ids"] == []
+
+
+def test_session_role_creation_errors_and_immutability():
+    store = InMemorySessionStore()
+    client = TestClient(_agent_app(store=store))
+    role = client.post("/v2/roles", json={"name": "Role"}).json()
+    agent = client.post("/v2/agents", json={"name": "Agent", "backend_id": "stub"}).json()
+
+    missing = client.post(
+        "/v1/sessions", json={"agent_id": agent["id"], "session_role_ids": ["missing-role"]}
+    )
+    assert missing.status_code == 404 and missing.json()["code"] == "role_not_found"
+    for malformed in (None, "role", [123], ["bad id!"]):
+        response = client.post(
+            "/v1/sessions", json={"agent_id": agent["id"], "session_role_ids": malformed}
+        )
+        assert response.status_code == 400, (malformed, response.text)
+        assert response.json()["code"] == "validation_error"
+    assert client.get("/v1/sessions").json()["items"] == []
+
+    created = client.post(
+        "/v1/sessions", json={"agent_id": agent["id"], "session_role_ids": [role["id"]]}
+    )
+    assert created.status_code == 201, created.text
+    session = created.json()
+    archived = client.post(f"/v1/roles/{role['id']}/archive")
+    assert archived.status_code == 200, archived.text
+    rejected = client.post(
+        "/v1/sessions", json={"agent_id": agent["id"], "session_role_ids": [role["id"]]}
+    )
+    assert rejected.status_code == 409 and rejected.json()["code"] == "role_archived"
+
+    unavailable = client.get(f"/v1/sessions/{session['id']}")
+    assert unavailable.status_code == 200
+    assert unavailable.json()["session_role_ids"] == [role["id"]]
+    assert unavailable.json()["unavailable_session_role_ids"] == [role["id"]]
+
+    for body in ({"session_role_ids": []}, {"agent_role_ids": []}):
+        response = client.patch(f"/v1/sessions/{session['id']}", json=body, headers=MERGE_PATCH)
+        assert response.status_code == 400, response.text
+        assert response.json()["code"] == "validation_error"
+
+
 def test_session_filter_by_agent_and_survive_archive():
     store = InMemorySessionStore()
     client = TestClient(_agent_app(store=store))
@@ -1211,6 +1293,7 @@ def test_get_info(client_and_store):
         "tool-call-labels",
         "agents",
         "agent-roles",
+        "session-roles",
         "agent-scope",
         "agent-memory-tools",
         "memory-permissions-v2",

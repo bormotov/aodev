@@ -10,6 +10,7 @@ Generated DTO modules reuse class names (``Message``, ``Turn``, ``ToolCall``,
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -207,6 +208,9 @@ def session_to_dto(
     *,
     waiting_for_user: bool | None = None,
     include_panel: bool = False,
+    agent_role_ids: Sequence[str] | None = None,
+    session_role_ids: Sequence[str] | None = None,
+    unavailable_session_role_ids: Sequence[str] | None = None,
 ) -> session_models.Session:
     fields: dict[str, Any] = {
         "id": session.id,
@@ -220,6 +224,12 @@ def session_to_dto(
         "message_count": summary.message_count,
         "participants": participants_from_session(session),
     }
+    if agent_role_ids is not None:
+        fields["agent_role_ids"] = list(agent_role_ids)
+    if session_role_ids is not None:
+        fields["session_role_ids"] = list(session_role_ids)
+    if unavailable_session_role_ids is not None:
+        fields["unavailable_session_role_ids"] = list(unavailable_session_role_ids)
     if session.lineage is not None:
         fields["lineage"] = asdict(session.lineage)
     if session.assignment is not None:
@@ -241,6 +251,9 @@ def session_to_json(
     include_project_id: bool = False,
     waiting_for_user: bool | None = None,
     include_panel: bool = False,
+    agent_role_ids: Sequence[str] | None = None,
+    session_role_ids: Sequence[str] | None = None,
+    unavailable_session_role_ids: Sequence[str] | None = None,
 ) -> dict:
     """Serialize a session for the wire, leaving absent labels out entirely.
 
@@ -257,6 +270,9 @@ def session_to_json(
         active_turn_id=active_turn_id,
         waiting_for_user=waiting_for_user,
         include_panel=include_panel,
+        agent_role_ids=agent_role_ids,
+        session_role_ids=session_role_ids,
+        unavailable_session_role_ids=unavailable_session_role_ids,
     ).model_dump(
         mode="json", exclude_unset=True, exclude=None if include_project_id else {"project_id"}
     )

@@ -165,3 +165,21 @@ matching binary. Preserve the upgraded database together with the credential
 key file if MCP records will be recovered later. The database backup and key
 file together are sensitive. Reconcile any later agent, role and session
 writes before reverting.
+
+## Session database version 36
+
+Version 36 adds `session_roles`, an ordered child table of session-to-role
+references keyed by session and role with a unique position per session.
+Session deletion cascades; role rows are never deleted by this table, so a
+reference keeps its identity through role archival and restoration. Existing
+sessions acquire no rows and keep their agent references, metadata, messages
+and turns; the upgrade copies no role contents or global membership. Creation
+validates the deduplicated selection as active roles under the same write
+transaction that stores the session, so a concurrent archival either commits
+first (creation fails with `role_archived`) or waits for creation.
+
+To roll back an upgrade from version 35, stop the server and restore the
+verified `<session-db>.bak-35` with the matching older binary. Use the backup
+for the original schema when skipping versions. Restoring discards session
+role assignments created later, but leaves roles, agents and the separate
+memory database in place. Reconcile later writes before reverting.

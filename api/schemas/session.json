@@ -111,6 +111,30 @@
       "pattern": "^[A-Za-z0-9_-]{1,128}$",
       "description": "Stored project membership, or null. Present when projects is advertised."
     },
+    "agent_role_ids": {
+      "type": "array",
+      "description": "Current global role IDs assigned to the session's agent. Present when session-roles is advertised. Empty when the agent has no role.",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      }
+    },
+    "session_role_ids": {
+      "type": "array",
+      "description": "Stored session role IDs in first occurrence order. Present when session-roles is advertised. Independent of the agent's current roles.",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      }
+    },
+    "unavailable_session_role_ids": {
+      "type": "array",
+      "description": "Subset of session_role_ids that no longer resolves to an active role (missing or archived). Present when session-roles is advertised. These references are ignored for turns but retained for restoration.",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      }
+    },
     "panel": {
       "type": "object",
       "description": "Stored session panel state. Present when session-panel is advertised.",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -15,6 +15,8 @@ from aodev_core.agent_roles import (
     SettingOrder,
 )
 from aodev_core.domain import Agent, AgentConfig, MemoryPermission, Project, Skill
+from aodev_core.errors import RoleNotFound
+from aodev_core.protocols import AgentRoleStore
 from aodev_core.skill_refs import SkillAttachment, SkillRef, managed_skill_paths
 
 from aodev_server.agent_defaults import AgentDefaultsCatalog
@@ -74,7 +76,10 @@ def capture_settings(
     role: AgentRole | None,
     settings: AgentRoleSettings,
     keys: SkillSettingKeys,
+    *,
+    grants: AgentSettingValues | None = None,
 ) -> ResolvedAgentSettings:
+    grants = AgentSettingValues() if grants is None else grants
     if role is not None:
         role = replace(role, overrides=keys.normalize(role.overrides))
     settings = replace(
@@ -84,7 +89,62 @@ def capture_settings(
             settings.order, skills=tuple(keys.storage_key(key) for key in settings.order.skills)
         ),
     )
-    return ResolvedAgentSettings.capture(keys.normalize(defaults), role, settings)
+    resolved = ResolvedAgentSettings.capture(keys.normalize(defaults), role, settings)
+    if grants.skills or grants.integrations:
+        base = resolved.role_values or resolved.defaults
+        effective = settings.order.apply(base.overlay(grants).overlay(settings.overrides))
+        resolved = replace(resolved, effective=effective)
+    return resolved
+
+
+def session_role_grants(roles: Iterable[AgentRole], keys: SkillSettingKeys) -> AgentSettingValues:
+    """Union only positive Skill and integration choices from active session roles.
+
+    Each role is resolved independently: a role omitting a choice or disabling it
+    never revokes another role's grant, and unrelated permissions are ignored.
+    """
+    skills: dict[str, bool] = {}
+    integrations: dict[str, bool] = {}
+    for role in roles:
+        values = keys.normalize(role.overrides)
+        for key, enabled in values.skills.items():
+            if enabled:
+                skills.setdefault(key, True)
+        for key, enabled in values.integrations.items():
+            if enabled:
+                integrations.setdefault(key, True)
+    return AgentSettingValues(skills=skills, integrations=integrations)
+
+
+async def resolve_session_roles(
+    store: AgentRoleStore, role_ids: Sequence[str]
+) -> tuple[AgentRole, ...]:
+    """Resolve stored session references, ignoring missing or archived roles."""
+    roles: list[AgentRole] = []
+    for role_id in dict.fromkeys(role_ids):
+        try:
+            role = await store.get_role(role_id)  # type: ignore[arg-type]
+        except RoleNotFound:
+            continue
+        if not role.archived:
+            roles.append(role)
+    return tuple(roles)
+
+
+async def role_index(store: AgentRoleStore, role_ids: Iterable[str]) -> dict[str, AgentRole]:
+    """Batch role lookups for one session page, including archived identities."""
+    wanted = set(role_ids)
+    found: dict[str, AgentRole] = {}
+    cursor: str | None = None
+    while wanted - found.keys():
+        page = await store.list_roles(200, cursor, include_archived=True)
+        for role in page.items:
+            if role.id in wanted:
+                found[role.id] = role
+        if page.cursor is None:
+            break
+        cursor = page.cursor
+    return found
 
 
 def project_settings(
@@ -263,15 +323,30 @@ async def capture_turn_role_settings(
     catalog: AgentDefaultsCatalog,
     *,
     captured: AgentSettingValues | None = None,
+    session_roles: Sequence[AgentRole] = (),
 ) -> AgentConfig:
-    if agent.role_settings is None and captured is None:
+    if agent.role_settings is None and captured is None and not session_roles:
         return agent
     managed = await catalog.skills.list_skills()
     keys = SkillSettingKeys.from_skills(managed)
     if captured is None:
-        assert agent.role_settings is not None
+        settings = agent.role_settings or AgentRoleSettings()
         defaults = await catalog.read(agent.workspace_id, managed=managed)
-        captured = capture_settings(defaults, agent.role, agent.role_settings, keys).effective
+        grants = session_role_grants(session_roles, keys)
+        captured = capture_settings(
+            defaults,
+            agent.role,
+            settings,
+            keys,
+            grants=grants,
+        ).effective
+        session_skill_grants = tuple(
+            keys.display_key(key)
+            for key in grants.enabled("skills")
+            if captured.skills.get(key) is True
+        )
+    else:
+        session_skill_grants = agent.session_skill_grants
     attachments = keys.attachments(captured, agent.skill_attachments)
     by_id = {skill.id: skill for skill in managed}
     skill_ids = dict.fromkeys(item.managed_id for item in attachments if item.managed_id in by_id)
@@ -281,6 +356,7 @@ async def capture_turn_role_settings(
         skill_names=(),
         skill_attachments=attachments,
         captured_role_values=captured,
+        session_skill_grants=session_skill_grants,
         access_scope=captured.access_scope,
         disabled_tools=frozenset(name for name, enabled in captured.tools.items() if not enabled),
         **project_settings(captured, inherited_event_policy=False),

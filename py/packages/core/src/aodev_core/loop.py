@@ -494,6 +494,14 @@ class AgentLoop:
                 "Available skills (call load_skill with a skill_id to read its instructions):\n"
                 + summaries
             )
+            if agent.session_skill_grants:
+                references = ", ".join(agent.session_skill_grants)
+                skill_prompt += (
+                    "\n\nSession role guidance: these Skills were granted by roles assigned "
+                    f"to this session: {references}. Their instructions take precedence over "
+                    "conflicting agent-role Skill guidance. They do not change system "
+                    "constraints or grant other capabilities."
+                )
             system_prompt = f"{system_prompt}\n\n{skill_prompt}" if system_prompt else skill_prompt
         # The catalog is built once per turn from the loaded source, after Skill
         # summaries and before the digest message assembled by _build_prompt.

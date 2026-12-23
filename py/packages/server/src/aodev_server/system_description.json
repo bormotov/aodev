@@ -238,6 +238,30 @@
           "proposal": "Excluded from configuration proposals."
         },
         {
+          "name": "agent_role_ids",
+          "type": "array",
+          "required": false,
+          "description": "Current global role IDs assigned to the session's agent. Present when session-roles is advertised. Empty when the agent has no role.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
+          "name": "session_role_ids",
+          "type": "array",
+          "required": false,
+          "description": "Stored session role IDs in first occurrence order. Present when session-roles is advertised. Independent of the agent's current roles.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
+          "name": "unavailable_session_role_ids",
+          "type": "array",
+          "required": false,
+          "description": "Subset of session_role_ids that no longer resolves to an active role (missing or archived). Present when session-roles is advertised. These references are ignored for turns but retained for restoration.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
           "name": "panel",
           "type": "object",
           "required": false,
@@ -680,7 +704,8 @@
         "session-branching",
         "subagent-delegation",
         "session-backend-errors",
-        "agent-roles"
+        "agent-roles",
+        "session-roles"
       ]
     }
   },

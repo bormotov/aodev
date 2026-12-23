@@ -23,6 +23,41 @@
   credential never changes who a request is seen as. Turn input stays strict — a client-supplied
   `author` is rejected with `400 validation_error`, because the server owns author assignment.
 
+## Session roles
+
+- `POST /v1/sessions` accepts optional `session_role_ids` in both creation modes
+  (by `agent_id` and the deprecated inline configuration). Servers that support it
+  advertise `session-roles` alongside `agents` and `agent-roles`. The field is an
+  array of active global role IDs and defaults to empty. Repeated IDs collapse in
+  first occurrence order. `null`, a non-array or a malformed ID returns
+  `400 validation_error`; an unknown role returns `404 role_not_found` and an
+  archived role returns `409 role_archived`. A failed request creates no session.
+- Every session representation from create, list, get and rename includes
+  `agent_role_ids` for the agent's current global membership,
+  `session_role_ids` for the stored assignment and
+  `unavailable_session_role_ids` for the missing or archived subset. Collections
+  are arrays, empty when nothing applies. The `agent` object keeps describing the
+  agent's own configuration; session roles never modify it.
+- Assignments are immutable. `PATCH /v1/sessions/{session_id}` with
+  `session_role_ids` or `agent_role_ids` returns `400 validation_error`.
+  Archiving a role keeps stored references: the ID remains in `session_role_ids`
+  and is reported in `unavailable_session_role_ids` until the same role ID is
+  restored. Branches and delegated sessions start with no session roles.
+
+For example, with an agent that has no role and two active roles:
+
+```json
+POST /v1/sessions
+{"agent_id": "agent-42", "session_role_ids": ["role-a", "role-b", "role-a"]}
+
+201 Created
+{
+  "agent_role_ids": [],
+  "session_role_ids": ["role-a", "role-b"],
+  "unavailable_session_role_ids": []
+}
+```
+
 ## Authorship
 
 - Message authors: every transcript message carries an immutable author identity — a `kind` and an

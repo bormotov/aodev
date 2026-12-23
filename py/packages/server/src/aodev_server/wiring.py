@@ -8,13 +8,17 @@ from pathlib import Path
 from aodev_core.domain import AgentConfig, SkillContext
 from aodev_core.loop import AgentLoop
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES
-from aodev_core.protocols import DocumentationSource, Memory, SkillStore
+from aodev_core.protocols import AgentRoleStore, DocumentationSource, Memory, SkillStore
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from aodev_store import StubMemory
 from loguru import logger
 
 from aodev_server.agent_defaults import AgentDefaultsCatalog, AgentDefaultsUnavailable
-from aodev_server.agent_role_settings import capture_turn_role_settings, migrate_role_settings
+from aodev_server.agent_role_settings import (
+    capture_turn_role_settings,
+    migrate_role_settings,
+    resolve_session_roles,
+)
 from aodev_server.composition import (
     backend_model_bindings,
     build_loop,
@@ -141,7 +145,12 @@ async def build_graph(
         initial_directory=context.project_root,
     )
     if role_catalog is not None:
-        agent = await capture_turn_role_settings(agent, role_catalog)
+        session_roles = (
+            await resolve_session_roles(store, session.role_ids)
+            if isinstance(store, AgentRoleStore)
+            else ()
+        )
+        agent = await capture_turn_role_settings(agent, role_catalog, session_roles=session_roles)
     turn_agent, tools = await resolve_turn_capabilities(
         agent,
         context,

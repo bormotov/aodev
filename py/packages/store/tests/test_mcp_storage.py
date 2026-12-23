@@ -24,7 +24,7 @@ async def test_upgrade_and_reopen(tmp_path, monkeypatch):
         await store.patch_integration("native", lambda _: native)
         await store.aclose()
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 35
+    assert await store.schema_version() == 36
     assert (await store.get_agent("agent")).integration_ids == ("native",)
     assert await store.get_integrations(("native",)) == {"native": (native, None)}
     assert await store.list_mcp_integrations() == ()

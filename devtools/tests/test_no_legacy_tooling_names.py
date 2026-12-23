@@ -18,7 +18,9 @@ LEGACY_TOKENS = ("aodev-tools", "aodev_tools")
 
 # Anchored so it never matches agent-tool paths such as `aodev_core/tools.py`,
 # `aodev_core/tools/` or package names containing `tools`, nor `devtools/`.
-ROOT_TOOLS_DIR_PATTERN = re.compile(r"(^|[^A-Za-z0-9_./-])tools/")
+# MCP JSON-RPC method names (`tools/list`, `tools/call`) are protocol identifiers,
+# not references to a repository-root `tools/` directory.
+ROOT_TOOLS_DIR_PATTERN = re.compile(r"(^|[^A-Za-z0-9_./-])tools/(?!list\b|call\b)")
 
 # Explicit allowlist: historical records, this change's own text, the capability spec that
 # defines the forbidden tokens, and the guard module itself.
@@ -82,6 +84,8 @@ def test_agent_tool_paths_are_not_flagged() -> None:
         "aodev_core/tools/foo.py",
         "devtools/pyproject.toml",
         "rs/xtask/src/main.rs",
+        'assert method == "tools/list"',
+        '"method": "tools/call"',
     ]
     negative_texts = [
         "run aodev-tools api lint\n",

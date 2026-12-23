@@ -15,6 +15,7 @@ from pathlib import Path
 from aodev_core.domain import (
     AgentConfig,
     BackendConfig,
+    Skill,
     SkillContext,
     ToolMode,
 )
@@ -35,7 +36,7 @@ from aodev_core.protocols import (
 )
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
-from aodev_core.skill_refs import built_in_skill_path
+from aodev_core.skill_refs import SkillRef, built_in_skill_path
 from aodev_core.tools import ToolRegistry as CoreToolRegistry
 
 from aodev_server.config import LoadedBackends
@@ -220,6 +221,32 @@ def inventory_tool_registry(
     return build_tools(backend, workspace_root, exec_enabled, edit_enabled, write_enabled)
 
 
+def _eligible_session_skill_grants(
+    grants: tuple[str, ...], skills: tuple[Skill, ...], context: SkillContext
+) -> tuple[str, ...]:
+    """Keep granted references that resolve to a Skill visible in this context."""
+    names = {skill.name.strip() for skill in skills}
+    managed = {skill.id for skill in skills}
+    eligible: list[str] = []
+    for reference in grants:
+        ref = SkillRef.parse(reference)
+        if ref.managed_id is not None:
+            match = ref.managed_id in managed
+        elif ref.built_in:
+            match = ref.name in names
+        elif ref.workspace_id is not None:
+            match = (
+                ref.workspace_id == context.workspace_id
+                and (ref.project_id is None or ref.project_id == context.project_id)
+                and ref.name in names
+            )
+        else:
+            match = ref.name in names
+        if match and reference not in eligible:
+            eligible.append(reference)
+    return tuple(eligible)
+
+
 async def resolve_turn_capabilities(
     agent: AgentConfig,
     context: SkillContext,
@@ -239,6 +266,12 @@ async def resolve_turn_capabilities(
         return replace(agent, skills=(), skill_origins=()), tools
     built_in_skills = discover_built_in_skills(built_in_roots)
     agent = resolve_effective_agent(agent, context, built_in_skills=built_in_skills)
+    agent = replace(
+        agent,
+        session_skill_grants=_eligible_session_skill_grants(
+            agent.session_skill_grants, agent.skills, context
+        ),
+    )
     if integrations is not None and mode is not ToolMode.none:
         if getattr(integrations, "supports_sessions", False):
             contributions = await integrations.contributions(

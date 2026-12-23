@@ -54,6 +54,8 @@ def parse(*items):
         edit("backend", "backend", "stub", api_key="example"),
         edit("integration", "integration", "linear", endpoint="https://other.example"),
         edit("skill", "skill", "skill", body="https://someone:private@example.com"),
+        edit("session", "session", "session", session_role_ids=["role"]),
+        edit("session", "session", "session", agent_role_ids=["role"]),
     ],
 )
 def test_malformed_and_privileged_fields_are_rejected(item):
@@ -789,3 +791,31 @@ async def test_mcp_selection_can_be_proposed_but_connection_edits_are_operator_o
     }
     with pytest.raises(InvalidChangePlan):
         await prepare_review(parse(edit("mcp", "integration", "mcp-fixture", skill=None)), current)
+
+
+async def test_stored_session_assignment_fields_are_rejected_on_application(tmp_path):
+    from types import SimpleNamespace
+
+    from aodev_server.configuration_plan_application import _apply_item
+
+    store, current = await context(tmp_path)
+    session_id = current.snapshot.session.id
+    item = SimpleNamespace(
+        kind="session",
+        operation="update",
+        fields={"title": "New", "session_role_ids": ["role"]},
+        key="session",
+        target_id=session_id,
+    )
+    with pytest.raises(ValueError, match="not configurable"):
+        await _apply_item(
+            store,
+            item,
+            SimpleNamespace(synthetic={}),
+            {},
+            SimpleNamespace(),
+            None,
+            None,
+            None,
+        )
+    assert (await store.get(session_id)).title == ""

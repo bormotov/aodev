@@ -12,6 +12,7 @@ import os
 from dataclasses import replace
 
 import pytest
+from aodev_core.agent_roles import AgentRole
 from aodev_core.authors import builtin_tool_author, client_executor_author, local_human_author
 from aodev_core.domain import (
     Agent,
@@ -36,6 +37,8 @@ from aodev_core.errors import (
     AgentNameConflict,
     AgentNotFound,
     AmbiguousSessionId,
+    RoleArchived,
+    RoleNotFound,
     SessionConflict,
     SessionNotFound,
 )
@@ -1899,3 +1902,100 @@ async def test_user_input_event_marks_round_trip(user_input_store) -> None:
 
     with pytest.raises(ValueError):
         await user_input_store.record_user_input_event_mark("turn-1", session.id, -1)
+
+
+async def test_session_creation_defaults_to_empty_role_references(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    created = await _create(session_store)
+    assert created.role_ids == ()
+    assert (await session_store.get(created.id)).role_ids == ()
+    summary = next(item for item in (await session_store.list(10)).items if item.id == created.id)
+    assert summary.role_ids == ()
+
+    agent = await session_store.create_agent(Agent(id="agent-roles", name="Agent"))
+    from_agent = await session_store.create_for_agent(agent.id)
+    assert from_agent.role_ids == ()
+    assert (await session_store.get(from_agent.id)).role_ids == ()
+
+
+async def test_session_roles_are_ordered_distinct_references(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    first = await session_store.create_role(AgentRole("role-a", "Role A"))
+    second = await session_store.create_role(AgentRole("role-b", "Role B"))
+    session = await session_store.create(AGENT, role_ids=["role-b", "role-a", "role-b"])
+    assert session.role_ids == (second.id, first.id)
+    assert (await session_store.get(session.id)).role_ids == (second.id, first.id)
+    summary = next(item for item in (await session_store.list(10)).items if item.id == session.id)
+    assert summary.role_ids == (second.id, first.id)
+
+    other = await session_store.create(AGENT, role_ids=[first.id])
+    assert other.role_ids == (first.id,)
+    assert (await session_store.get(session.id)).role_ids == (second.id, first.id)
+
+    edited = await session_store.patch_role(
+        first.id,
+        lambda role: replace(role, overrides=role.overrides.patch({"system_information": True})),
+    )
+    assert edited.overrides.system_information is True
+    assert (await session_store.get(session.id)).role_ids == (second.id, first.id)
+
+
+async def test_session_creation_rejects_unavailable_roles_atomically(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    missing = "missing-role"
+    with pytest.raises(RoleNotFound):
+        await session_store.create(AGENT, role_ids=[missing])
+    assert (await session_store.list(10)).items == ()
+
+    role = await session_store.create_role(AgentRole("role-archived", "Archived"))
+    await session_store.archive_role(role.id)
+    with pytest.raises(RoleArchived):
+        await session_store.create(AGENT, role_ids=[role.id])
+    with pytest.raises(RoleArchived):
+        await session_store.create_for_agent(
+            (await session_store.create_agent(Agent(id="agent", name="Agent"))).id,
+            role_ids=[role.id],
+        )
+    assert (await session_store.list(10)).items == ()
+
+
+async def test_session_role_references_survive_archival_and_deletion(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    role = await session_store.create_role(AgentRole("role-shared", "Shared"))
+    first = await session_store.create(AGENT, role_ids=[role.id])
+    second = await session_store.create(AGENT, role_ids=[role.id])
+
+    # Session references alone never block role archival.
+    assert (await session_store.archive_role(role.id)).archived
+    assert (await session_store.get(first.id)).role_ids == (role.id,)
+    assert (await session_store.get(second.id)).role_ids == (role.id,)
+    assert (await session_store.restore_role(role.id)).archived is False
+
+    await session_store.delete(first.id)
+    with pytest.raises(SessionNotFound):
+        await session_store.get(first.id)
+    assert (await session_store.get(second.id)).role_ids == (role.id,)
+    assert (await session_store.archive_role(role.id)).archived
+
+
+async def test_concurrent_role_archive_with_session_creation(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    role = await session_store.create_role(AgentRole("role-race", "Race"))
+    created, archived = await asyncio.gather(
+        session_store.create(AGENT, role_ids=[role.id]),
+        session_store.archive_role(role.id),
+        return_exceptions=True,
+    )
+    sessions = (await session_store.list(10)).items
+    if isinstance(created, RoleArchived):
+        assert not sessions
+        assert not isinstance(archived, BaseException)
+    else:
+        assert created.role_ids == (role.id,)
+        assert (await session_store.get_role(role.id)).archived
+        assert [item.id for item in sessions] == [created.id]

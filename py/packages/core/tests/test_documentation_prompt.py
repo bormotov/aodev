@@ -184,3 +184,37 @@ async def test_documentation_catalog_and_digest_do_not_depend_on_read_permission
         name.value for name in MemoryToolName
     }
     assert memory_names == expected
+
+
+@pytest.mark.parametrize("grants", [(), ("/alpha", "/beta")])
+async def test_session_skill_grants_identify_source_and_precedence(
+    grants: tuple[str, ...],
+) -> None:
+    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
+    store = FakeStore()
+    agent = AgentConfig(
+        id="agent",
+        name="agent",
+        system_prompt="Be helpful.",
+        skills=(
+            Skill("skill-a", "alpha", "Alpha help", "body"),
+            Skill("skill-b", "beta", "Beta help", "body"),
+        ),
+        session_skill_grants=grants,
+    )
+    session = await store.create(agent)
+
+    [
+        event
+        async for event in loop_for(backend, store, MemoryService(FakeMemory())).run(
+            agent, session.id, user_input="go"
+        )
+    ]
+    system = backend.requests[0].messages[0].text
+    if not grants:
+        assert "Session role guidance" not in system
+        return
+    assert "Session role guidance" in system
+    assert "/alpha, /beta" in system
+    assert "take precedence over conflicting agent-role Skill guidance" in system
+    assert "do not change system constraints" in system

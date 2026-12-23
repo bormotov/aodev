@@ -559,12 +559,18 @@ class AgentConfig:
     access_scope: AccessScope | None = None
     disabled_tools: frozenset[str] = frozenset()
     captured_role_values: AgentSettingValues | None = None
+    session_skill_grants: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _validate_integration_ids(self.integration_ids)
         _validate_memory_tools(self.memory_tools)
         _validate_system_information_enabled(self.system_information_enabled)
         _validate_change_plan_policy(self.change_plans_enabled, self.capability_ceiling)
+        if not isinstance(self.session_skill_grants, tuple) or any(
+            not isinstance(reference, str) or not reference
+            for reference in self.session_skill_grants
+        ):
+            raise ValueError("session Skill grants must be a tuple of nonempty references")
         if self.memory_save_on_events is not None and type(self.memory_save_on_events) is not bool:
             raise ValueError("memory_save_on_events must be a boolean or null")
         if not isinstance(self.skills, tuple) or not all(
@@ -818,6 +824,15 @@ class Session:
     panel: SessionPanel = SessionPanel()
     lineage: SessionLineage | None = None
     assignment: DelegatedAssignment | None = None
+    role_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.role_ids, tuple) or any(
+            not isinstance(role_id, str) or not role_id for role_id in self.role_ids
+        ):
+            raise ValueError("session role IDs must be a tuple of nonempty strings")
+        if len(set(self.role_ids)) != len(self.role_ids):
+            raise ValueError("session role IDs must be distinct")
 
 
 class MemoryMode(StrEnum):
@@ -1049,6 +1064,7 @@ class SessionSummary:
     created_at: str  # ISO 8601 UTC
     updated_at: str  # ISO 8601 UTC
     message_count: int
+    role_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -42,10 +42,11 @@ async def test_upgrade_preserves_existing_branches(tmp_path, monkeypatch):
         )
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 35
+    assert await store.schema_version() == 36
     child = await store.get(branch.session_id)
     assert child.lineage.parent_session_id == root.id
     assert child.assignment is None
+    assert child.role_ids == ()
     assert child.messages[0].text == "Existing work"
     with sqlite3.connect(path.with_suffix(".db.bak-28")) as backup:
         assert backup.execute("PRAGMA user_version").fetchone() == (28,)
@@ -146,6 +147,7 @@ async def test_self_delegation_respects_inherited_and_local_limits(
     )
     parent = await start_architect(store, ceiling=parent_limit)
     _, worker = await admit(store, parent, "first")
+    assert (await store.get(worker.session_id)).role_ids == ()
     grandchild, turn = await admit(store, worker, "second")
     assert grandchild.depth == 2
     with pytest.raises(ToolArgumentError, match="depth 3 exceeds the limit of 2"):

@@ -70,7 +70,8 @@
           "session-branching",
           "subagent-delegation",
           "session-backend-errors",
-          "agent-roles"
+          "agent-roles",
+          "session-roles"
         ]
       },
       "uniqueItems": true

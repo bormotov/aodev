@@ -214,10 +214,13 @@ class AgentStore(Protocol):
         backend_models: Mapping[str, str] | None = None,
         workspace_id: str | None = None,
         project_id: str | None = None,
+        role_ids: Sequence[str] = (),
     ) -> Session:
         """Atomically select an eligible active agent and create a session.
 
-        An out-of-scope agent raises AgentNotFound.
+        An out-of-scope agent raises AgentNotFound. ``role_ids`` are validated
+        as active global roles under the same lock or transaction and stored
+        with the session in first occurrence order.
         """
         ...
 
@@ -418,6 +421,7 @@ class SessionStore(Protocol):
         *,
         workspace_id: str | None = None,
         project_id: str | None = None,
+        role_ids: Sequence[str] = (),
     ) -> Session: ...
 
     async def get(self, session_id: str) -> Session: ...

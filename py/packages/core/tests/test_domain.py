@@ -100,6 +100,14 @@ def test_identifiers_are_opaque_strings() -> None:
     assert session.id == "not-a-uuid-and-not-a-path"
 
 
+def test_session_role_ids_default_to_empty_and_stay_ordered() -> None:
+    assert Session(id="session-1").role_ids == ()
+    roles = Session(id="session-1", role_ids=("role-b", "role-a"))
+    assert roles.role_ids == ("role-b", "role-a")
+    with pytest.raises(ValueError, match="distinct"):
+        Session(id="session-1", role_ids=("role-a", "role-a"))
+
+
 def test_author_requires_a_kind_and_an_id() -> None:
     with pytest.raises(ValueError, match="kind"):
         Author(kind="", id="local-human")

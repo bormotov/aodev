@@ -447,6 +447,10 @@ export const text = {
   agent: "Agent",
   selectAgent: "Select an agent",
   noActiveAgents: "No active agents are available.",
+  sessionRoles: "Agent role in this chat",
+  noAgentRole: "None",
+  noAvailableRoles: "No other active roles are available.",
+  loadMoreRoles: "Load more roles",
   creating: "Creating…",
   agentsUnavailable:
     "Agent management and new chat are unavailable on this server.",

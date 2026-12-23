@@ -52,6 +52,7 @@ class Capability(Enum):
     subagent_delegation = "subagent-delegation"
     session_backend_errors = "session-backend-errors"
     agent_roles = "agent-roles"
+    session_roles = "session-roles"
 
 
 class Info(BaseModel):

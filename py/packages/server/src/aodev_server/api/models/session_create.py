@@ -6,6 +6,10 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 
+class SessionRoleId(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
 class SessionCreateByAgent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -22,6 +26,19 @@ class SessionCreateByAgent(BaseModel):
         None,
         description=("Requires projects. Omission or null creates a projectless session."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    session_role_ids: list[SessionRoleId] | None = Field(
+        None,
+        description=(
+            "Requires session-roles. Active g"
+            "lobal role IDs to grant for this"
+            " session in addition to the agen"
+            "t's current roles. Repeated IDs "
+            "collapse in first occurrence ord"
+            "er. Omission defaults to empty; "
+            "null, a non-array or a malformed"
+            " ID is rejected.\n"
+        ),
     )
 
 
@@ -73,6 +90,19 @@ class SessionCreateInline(BaseModel):
         None,
         description=("Requires projects. Omission or null creates a projectless session."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    session_role_ids: list[SessionRoleId] | None = Field(
+        None,
+        description=(
+            "Requires session-roles. Active g"
+            "lobal role IDs to grant for this"
+            " session in addition to the reso"
+            "lved agent's current roles. Repe"
+            "ated IDs collapse in first occur"
+            "rence order. Omission defaults t"
+            "o empty; null, a non-array or a "
+            "malformed ID is rejected.\n"
+        ),
     )
 
 

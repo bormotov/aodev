@@ -9,6 +9,18 @@ from typing import Any, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
 
+class AgentRoleId(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class SessionRoleId(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class UnavailableSessionRoleId(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
 class Panel(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -352,6 +364,38 @@ class Session(BaseModel):
         None,
         description=("Stored project membership, or null. Present when projects is advertised."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    agent_role_ids: list[AgentRoleId] | None = Field(
+        None,
+        description=(
+            "Current global role IDs assigned"
+            " to the session's agent. Present"
+            " when session-roles is advertise"
+            "d. Empty when the agent has no r"
+            "ole."
+        ),
+    )
+    session_role_ids: list[SessionRoleId] | None = Field(
+        None,
+        description=(
+            "Stored session role IDs in first"
+            " occurrence order. Present when "
+            "session-roles is advertised. Ind"
+            "ependent of the agent's current "
+            "roles."
+        ),
+    )
+    unavailable_session_role_ids: list[UnavailableSessionRoleId] | None = Field(
+        None,
+        description=(
+            "Subset of session_role_ids that "
+            "no longer resolves to an active "
+            "role (missing or archived). Pres"
+            "ent when session-roles is advert"
+            "ised. These references are ignor"
+            "ed for turns but retained for re"
+            "storation."
+        ),
     )
     panel: Panel | None = Field(
         None, description=("Stored session panel state. Present when session-panel is advertised.")

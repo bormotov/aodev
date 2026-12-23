@@ -101,6 +101,7 @@ class _Record:
     memory_save_seq: int = 0
     compaction: SessionCompaction | None = None
     panel: SessionPanel = SessionPanel()
+    role_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -633,8 +634,10 @@ class InMemorySessionStore:
         *,
         workspace_id: str | None = None,
         project_id: str | None = None,
+        role_ids: Sequence[str] = (),
     ) -> Session:
         self._ensure_open()
+        selected_role_ids = self._validated_role_ids(role_ids)
         agent_scope = agent.workspace_id
         if project_id is not None:
             self._require_project(project_id).require_workspace(workspace_id)
@@ -647,7 +650,7 @@ class InMemorySessionStore:
             if successor.is_eligible_in_workspace(agent_scope):
                 agent = replace(agent, id=successor.id)
                 self._agents[successor.id] = self._agent_record(agent, successor)
-                return self._insert_session(successor.id, title, project_id)
+                return self._insert_session(successor.id, title, project_id, selected_role_ids)
 
         current = self._agents.get(agent.id)
         if current is not None and not current.archived:
@@ -655,7 +658,7 @@ class InMemorySessionStore:
                 self._agents[agent.id] = self._agent_record(agent, current)
                 if successor is not None and not successor.archived:
                     del self._inline_successors[agent.id]
-                return self._insert_session(agent.id, title, project_id)
+                return self._insert_session(agent.id, title, project_id, selected_role_ids)
             if project_id is not None:
                 raise AgentNotFound(agent.id)
 
@@ -668,7 +671,7 @@ class InMemorySessionStore:
             self._inline_successors[agent.id] = snapshot.id
         elif successor is not None and not successor.archived:
             del self._inline_successors[agent.id]
-        return self._insert_session(snapshot.id, title, project_id)
+        return self._insert_session(snapshot.id, title, project_id, selected_role_ids)
 
     @staticmethod
     def _agent_record(config: AgentConfig, current: Agent | None = None) -> Agent:
@@ -704,8 +707,10 @@ class InMemorySessionStore:
         backend_models: Mapping[str, str] | None = None,
         workspace_id: str | None = None,
         project_id: str | None = None,
+        role_ids: Sequence[str] = (),
     ) -> Session:
         self._ensure_open()
+        selected_role_ids = self._validated_role_ids(role_ids)
         agent = self._require_agent(agent_id)
         if not agent.is_eligible_in_workspace(workspace_id):
             raise AgentNotFound(agent_id)
@@ -713,9 +718,23 @@ class InMemorySessionStore:
             raise AgentArchived(agent_id)
         if project_id is not None:
             self._require_project(project_id).require_workspace(workspace_id)
-        return self._insert_session(agent_id, title, project_id)
+        return self._insert_session(agent_id, title, project_id, selected_role_ids)
 
-    def _insert_session(self, agent_id: str, title: str | None, project_id: str | None) -> Session:
+    def _validated_role_ids(self, role_ids: Sequence[str]) -> tuple[str, ...]:
+        """Deduplicate in first occurrence order and require every role to be active."""
+        selected = tuple(dict.fromkeys(role_ids))
+        for role_id in selected:
+            if self._require_role(role_id).archived:
+                raise RoleArchived(role_id)
+        return selected
+
+    def _insert_session(
+        self,
+        agent_id: str,
+        title: str | None,
+        project_id: str | None,
+        role_ids: tuple[str, ...] = (),
+    ) -> Session:
         session_id = self._ids.new_id()
         now = self._clock.now()
         record = _Record(
@@ -726,6 +745,7 @@ class InMemorySessionStore:
             created_at=now,
             updated_at=now,
             project_id=project_id,
+            role_ids=role_ids,
         )
         self._sessions[session_id] = record
         return Session(
@@ -737,6 +757,7 @@ class InMemorySessionStore:
             messages=(),
             created_at=now.isoformat(),
             updated_at=now.isoformat(),
+            role_ids=role_ids,
         )
 
     async def get(self, session_id: str) -> Session:
@@ -754,6 +775,7 @@ class InMemorySessionStore:
             updated_at=record.updated_at.isoformat(),
             compaction=record.compaction,
             panel=record.panel,
+            role_ids=record.role_ids,
         )
 
     async def append(
@@ -1628,6 +1650,7 @@ class InMemorySessionStore:
                     created_at=record.created_at.isoformat(),
                     updated_at=record.updated_at.isoformat(),
                     message_count=len(record.messages),
+                    role_ids=record.role_ids,
                 )
                 for record in page
             ),

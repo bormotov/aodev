@@ -182,12 +182,22 @@ tools, prompts or Skills.
   string and the step limit defaults to `100`. An explicit model must match the
   selected backend's configured binding. Both forms accept an optional `title`.
   Mixing inline fields with `agent_id` returns `400 validation_error`.
+- Servers advertising `session-roles` also accept optional `session_role_ids`
+  in both creation forms. The array holds active global role IDs, defaults to
+  empty and collapses repeats in first occurrence order. `null`, a non-array or
+  a malformed ID returns `400 validation_error`; unknown and archived roles
+  return `404 role_not_found` and `409 role_archived`. A failed request creates
+  no session. Assignments are immutable: `updateSession` rejects
+  `session_role_ids` and `agent_role_ids` with `400 validation_error`.
 - Servers advertising `agents` include the persisted `agent_id` and the
   current configuration in `agent`. Existing sessions resolve the current
   agent settings and attached Skills on each read and turn. A null model uses
   the backend default. An unrecoverable historical agent is returned
   as `agent: null` with its stored reference. The `listSessions` agent filter
   accepts the returned reference and preserves historical filter matches.
+  With `session-roles`, every representation also carries `agent_role_ids`,
+  `session_role_ids` and `unavailable_session_role_ids` as arrays. The agent
+  object still describes only the agent's own configuration.
 - `createTurn` returns `202` immediately with a `Turn` (status `running`) and
   the id of the appended user message. Progress is observed through
   `streamTurnEvents`. Closing or losing that connection does NOT cancel the

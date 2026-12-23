@@ -69,6 +69,7 @@ from aodev_core.loop import AgentLoop
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES, MemoryService
 from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger, save_session_memory
 from aodev_core.protocols import (
+    AgentRoleStore,
     AgentStore,
     InferenceBackend,
     InterruptionStore,
@@ -93,7 +94,7 @@ from aodev_store import SqliteSessionStore, StubMemory
 from loguru import logger
 
 from aodev_server.agent_defaults import AgentDefaultsCatalog
-from aodev_server.agent_role_settings import capture_turn_role_settings
+from aodev_server.agent_role_settings import capture_turn_role_settings, resolve_session_roles
 from aodev_server.api.mappers import event_from_core, turn_to_dto, user_input_request_to_json
 from aodev_server.api.models import event as event_models
 from aodev_server.change_plan_application import ApplicationRequest
@@ -998,10 +999,16 @@ class TurnRunner:
                 self._store, session, self._skill_context, workspace_roots
             )
             if self._role_catalog is not None:
+                session_roles = (
+                    await resolve_session_roles(self._store, session.role_ids)
+                    if isinstance(self._store, AgentRoleStore)
+                    else ()
+                )
                 agent = await capture_turn_role_settings(
                     agent,
                     replace(self._role_catalog, workspace_roots=workspace_roots),
                     captured=resume_role_values,
+                    session_roles=session_roles,
                 )
             workspace = None
             if self._tools is not None:
@@ -1623,6 +1630,11 @@ class TurnRunner:
                         if agent.captured_role_values is not None
                         else {}
                     ),
+                    **(
+                        {"session_skill_grants": list(agent.session_skill_grants)}
+                        if agent.session_skill_grants
+                        else {}
+                    ),
                 },
             )
             # Reserve the sequence high-water mark before making the event
@@ -1783,6 +1795,11 @@ class TurnRunner:
         calls = tuple(ToolCall(**call) for call in continuation.get("remaining_calls", ()))
         role_values = continuation.get("role_values")
         captured = AgentSettingValues(**role_values) if isinstance(role_values, dict) else None
+        session_skill_grants = continuation.get("session_skill_grants")
+        if isinstance(session_skill_grants, list) and all(
+            isinstance(reference, str) for reference in session_skill_grants
+        ):
+            agent = replace(agent, session_skill_grants=tuple(session_skill_grants))
         state.task = asyncio.create_task(
             self._run_turn(
                 state,

@@ -30,7 +30,7 @@ from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.tools import StubTool, ToolRegistry
 from aodev_inference import StubInferenceBackend
 from aodev_server.agent_defaults import AgentDefaultsCatalog
-from aodev_server.agent_role_settings import capture_turn_role_settings
+from aodev_server.agent_role_settings import capture_turn_role_settings, resolve_session_roles
 from aodev_server.api.app import create_app
 from aodev_server.composition import resolve_turn_capabilities
 from aodev_server.conformance_backend import ConformanceBackend
@@ -308,11 +308,20 @@ async def test_cli_graph_resolves_current_project_skills_and_event_memory_policy
             ),
         )
     )
+    session_role = await store.create_role(
+        AgentRole(
+            RoleId("session-role"),
+            "Session role",
+            AgentSettingValues(skills={f"/{workspace_id}/first/first": True}),
+        )
+    )
     agent = await store.create_agent(
         Agent("agent", "Agent", role_settings=AgentRoleSettings(role.id))
     )
     sessions = [
-        await store.create_for_agent(agent.id, workspace_id=workspace_id, project_id=name)
+        await store.create_for_agent(
+            agent.id, workspace_id=workspace_id, project_id=name, role_ids=[session_role.id]
+        )
         for name in ("first", "second")
     ]
     loaded = make_loaded_backends()
@@ -332,6 +341,15 @@ async def test_cli_graph_resolves_current_project_skills_and_event_memory_policy
     assert [skill.name for skill in first.turn_agent.skills] == ["first"]
     assert second.turn_agent.skills == ()
     assert first.turn_agent.memory_save_on_events is False
+    await store.archive_role(session_role.id)
+    unavailable = await build_graph(
+        loaded,
+        store,
+        session_id=sessions[1].id,
+        workspace_root=workspace,
+        memory_save_on_events=True,
+    )
+    assert unavailable.turn_agent.skills == ()
     await store.patch_role(
         role.id,
         lambda previous: replace(
@@ -596,3 +614,270 @@ def test_configured_skills_do_not_enable_tools_on_toolless_backend():
             "location"
         ]
         run_turn(client, session, "Go")
+
+
+async def test_session_role_grants_union_before_agent_pins_and_follow_registry_edits() -> None:
+    from aodev_core.memory_tools import MEMORY_SKILL_NAME
+    from aodev_core.skill_refs import SkillRef, built_in_skill_path
+
+    alpha = str(SkillRef("managed", managed_id="alpha"))
+    beta = str(SkillRef("managed", managed_id="beta"))
+
+    store = InMemorySessionStore()
+    await store.create_skill(Skill("alpha", "Alpha", "Description", "Body"))
+    await store.create_skill(Skill("beta", "Beta", "Description", "Body"))
+    catalog = AgentDefaultsCatalog(store, {})
+    first = await store.create_role(
+        AgentRole(
+            RoleId("first"),
+            "First",
+            AgentSettingValues(
+                skills={"/Alpha": True, built_in_skill_path(MEMORY_SKILL_NAME): False},
+                integrations={"shared": True, "only-first": True},
+                tools={"memory_read": False, "pwd": True},
+                access_scope=AccessScope.project,
+                change_plans=True,
+                delegation_max_depth=9,
+            ),
+        )
+    )
+    second = await store.create_role(
+        AgentRole(
+            RoleId("second"),
+            "Second",
+            AgentSettingValues(
+                skills={"/Alpha": False, "/Beta": True},
+                integrations={"shared": True, "only-second": True},
+            ),
+        )
+    )
+    agent = await store.create_agent(
+        Agent(
+            "agent",
+            "Agent",
+            role_settings=AgentRoleSettings(
+                overrides=AgentSettingValues(
+                    skills={"/Beta": False},
+                    integrations={"shared": False},
+                    tools={"memory_read": True},
+                )
+            ),
+        )
+    )
+    session = await store.create_for_agent(agent.id, role_ids=[first.id, second.id])
+
+    async def capture() -> AgentSettingValues:
+        current = (await store.get(session.id)).agent
+        roles = await resolve_session_roles(store, session.role_ids)
+        configured = await capture_turn_role_settings(current, catalog, session_roles=roles)
+        assert configured.captured_role_values is not None
+        return configured.captured_role_values
+
+    captured = await capture()
+    assert captured.skills[alpha] is True
+    assert captured.skills[beta] is False
+    assert dict(captured.integrations) == {
+        "shared": False,
+        "only-first": True,
+        "only-second": True,
+    }
+    assert captured.access_scope is AccessScope.everywhere
+    assert captured.tools.get("pwd") is not True
+    assert captured.change_plans is False
+    assert captured.delegation_max_depth == 2
+
+    # Each turn re-resolves the registry, and archived references are ignored.
+    await store.patch_role(
+        second.id,
+        lambda role: replace(
+            role,
+            overrides=role.overrides.patch({"integrations": {"only-second": False, "later": True}}),
+        ),
+    )
+    assert dict((await capture()).integrations)["later"] is True
+    await store.archive_role(first.id)
+    after_archive = await capture()
+    assert "only-first" not in after_archive.integrations
+    assert after_archive.integrations["later"] is True
+
+
+async def test_session_role_denial_does_not_suppress_an_automatic_guide() -> None:
+    from pathlib import Path
+
+    import aodev_server
+    from aodev_core.memory_tools import MEMORY_SKILL_NAME
+    from aodev_core.skill_refs import built_in_skill_path
+
+    store = InMemorySessionStore()
+    catalog = AgentDefaultsCatalog(store, {})
+    role = await store.create_role(
+        AgentRole(
+            RoleId("quiet"),
+            "Quiet",
+            AgentSettingValues(skills={built_in_skill_path(MEMORY_SKILL_NAME): False}),
+        )
+    )
+    agent = await store.create_agent(
+        Agent(
+            "agent",
+            "Agent",
+            role_settings=AgentRoleSettings(
+                overrides=AgentSettingValues(tools={"memory_read": True})
+            ),
+        )
+    )
+    session = await store.create_for_agent(agent.id)
+    configured = await capture_turn_role_settings(session.agent, catalog, session_roles=(role,))
+    selected, _ = await resolve_turn_capabilities(
+        configured,
+        SkillContext(),
+        StubInferenceBackend(),
+        ToolRegistry(),
+        None,
+        built_in_roots=(Path(aodev_server.__file__).parent / "built_in_skills",),
+        memory_tools_service=SimpleNamespace(supports_agent_tools=True),
+    )
+    assert MEMORY_SKILL_NAME in {skill.name.strip() for skill in selected.skills}
+
+
+async def test_session_role_grants_register_a_shared_integration_once_and_skip_unready() -> None:
+    store = InMemorySessionStore()
+    catalog = AgentDefaultsCatalog(store, {})
+    first = await store.create_role(
+        AgentRole(
+            RoleId("first"),
+            "First",
+            AgentSettingValues(integrations={"demo": True}, tools={"memory_read": True}),
+        )
+    )
+    second = await store.create_role(
+        AgentRole(
+            RoleId("second"),
+            "Second",
+            AgentSettingValues(integrations={"demo": True, "unready": True}),
+        )
+    )
+    agent = await store.create_agent(
+        Agent(
+            "agent",
+            "Agent",
+            role_settings=AgentRoleSettings(
+                overrides=AgentSettingValues(tools={"memory_read": False})
+            ),
+        )
+    )
+    session = await store.create_for_agent(agent.id, role_ids=[first.id, second.id])
+    calls: list[tuple[str, ...]] = []
+
+    async def contributions(ids):
+        calls.append(tuple(ids))
+        if "demo" in ids:
+            return (
+                IntegrationContribution("demo", (IntegrationTool("demo", StubTool("demo")),), None),
+            )
+        return ()
+
+    current = (await store.get(session.id)).agent
+    roles = await resolve_session_roles(store, session.role_ids)
+    configured = await capture_turn_role_settings(current, catalog, session_roles=roles)
+    assert configured.integration_ids == ("demo", "unready")
+    assert "memory_read" in configured.disabled_tools
+    assert "memory_read" not in configured.memory_tools
+    _, tools = await resolve_turn_capabilities(
+        configured,
+        SkillContext(),
+        StubInferenceBackend(),
+        ToolRegistry(),
+        SimpleNamespace(contributions=contributions),
+    )
+    assert calls == [("demo", "unready")]
+    assert [spec.name for spec in tools.specs()] == ["demo"]
+
+
+def test_waiting_turn_retains_session_skill_grants_after_restart(tmp_path: Path) -> None:
+    import functools
+    from uuid import uuid4
+
+    class RecordingBackend(ConformanceBackend):
+        def __init__(self):
+            super().__init__()
+            self.systems: list[str] = []
+
+        async def stream(self, request):
+            self.systems.append(request.messages[0].text)
+            async for chunk in super().stream(request):
+                yield chunk
+
+    database = tmp_path / "sessions.db"
+    stores: list[SqliteSessionStore] = []
+
+    def app(backend):
+        store = SqliteSessionStore(database)
+        stores.append(store)
+        return create_app(
+            settings=_settings(),
+            backends={"conformance": backend},
+            store=store,
+            turn_store=store,
+            workspace_root=tmp_path,
+            clock=SystemClock(),
+            ids=Uuid4IdGenerator(),
+        )
+
+    before = RecordingBackend()
+    with TestClient(app(before)) as client:
+        skill = client.post(
+            "/v1/skills",
+            json={
+                "name": f"Session guide {uuid4().hex}",
+                "description": "Test guide",
+                "body": "Instructions",
+            },
+        )
+        assert skill.status_code == 201, skill.text
+        reference = skill.json().get("skill_ref") or f"/{skill.json()['name']}"
+        role = client.post(
+            "/v2/roles",
+            json={
+                "name": f"Session role {uuid4().hex}",
+                "overrides": {"skills": {reference: True}},
+            },
+        )
+        assert role.status_code == 201, role.text
+        agent = client.post("/v2/agents", json={"name": "Agent", "backend_id": "conformance"})
+        assert agent.status_code == 201, agent.text
+        store = stores[-1]
+        session = client.portal.call(
+            functools.partial(
+                store.create_for_agent, agent.json()["id"], role_ids=[role.json()["id"]]
+            )
+        )
+        path = f"/v1/sessions/{session.id}"
+        turn = client.post(f"{path}/turns", json={"text": "/ask-user"})
+        assert turn.status_code == 202, turn.text
+        pending = wait_until(client, f"{path}/user-input", lambda data: bool(data["items"]))
+        request_id = pending["items"][0]["id"]
+        turn_id = turn.headers["location"].rsplit("/", 1)[-1]
+        checkpoint = client.portal.call(store.get_user_input, turn_id)
+        assert checkpoint.continuation["session_skill_grants"] == [reference]
+        assert "Session role guidance" in before.systems[0]
+        assert reference in before.systems[0]
+        edited = client.patch(
+            f"/v2/roles/{role.json()['id']}",
+            json={"overrides": {"skills": {reference: None}}},
+            headers=PATCH,
+        )
+        assert edited.status_code == 200, edited.text
+
+    after = RecordingBackend()
+    with TestClient(app(after)) as client:
+        dismissed = client.post(f"{path}/user-input/{request_id}/dismiss")
+        assert dismissed.status_code == 202, dismissed.text
+        terminal = wait_until(
+            client, turn.headers["location"], lambda data: data["status"] != "running"
+        )
+        assert terminal["status"] == "finished", terminal
+        assert "Session role guidance" in after.systems[0]
+        assert reference in after.systems[0]
+        run_turn(client, path, "Next turn")
+        assert reference not in after.systems[-1]

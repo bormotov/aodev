@@ -41,9 +41,10 @@ async def test_upgrade_from_27_and_restore_verified_backup(tmp_path, monkeypatch
         await store.append(source.id, [UserMessage("before", (TextPart("before"),))])
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 35
+    assert await store.schema_version() == 36
     assert (await store.get(source.id)).lineage is None
     child = await text_branch(store, source.id, "after")
+    assert (await store.get(child.session_id)).role_ids == ()
     backup = path.with_suffix(".db.bak-27")
     restored = tmp_path / "restored.db"
     shutil.copyfile(backup, restored)

@@ -58,6 +58,7 @@
 | Session belongs to a project | New chat, Project selection or the project’s new-chat action | Project settings, Project sessions |
 | Disk Skill belongs to a project | Skill file in a stored project's configured directory | Project settings, Project Skills |
 | Session uses an agent | New chat, Agent selection | Agent settings, Chats affected by these settings. The summary uses a 24-hour cutoff, shows up to five recent titles, and counts the remaining chats. |
+| Session selects extra roles | New chat, Agent role in this chat | Role settings, Agents and sessions referencing this role. Archived roles stay referenced by sessions and are reported as unavailable until restored. |
 ## Integrations and MCP connections
 
 When the server advertises `mcp-integrations`, System → Integrations groups the catalog into Native and

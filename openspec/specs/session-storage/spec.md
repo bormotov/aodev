@@ -37,13 +37,13 @@ A session SHALL reference a stored agent by opaque ID and SHALL NOT store a copy
 
 ### Requirement: Inline session creation resolves to a persisted agent
 
-Existing CLI and HTTP creation paths SHALL resolve to a persisted agent and store only its reference in the session. They SHALL preserve request validation and title behavior, and SHALL NOT create per-session configuration overrides.
+Existing CLI and HTTP creation paths SHALL resolve to a persisted agent and store its reference separately from any session role IDs. They SHALL preserve request validation and title behavior, and SHALL NOT create per-session configuration overrides.
 
 #### Scenario: Inline configuration is persisted as agent configuration
 
 - **WHEN** a caller creates a session through the supported inline compatibility path
 - **THEN** the supplied configuration is resolved to a persisted agent before the session is stored
-- **AND** the session stores only that agent's reference
+- **AND** the session stores the agent reference and any requested session role IDs without copying configuration
 
 #### Scenario: New session references an active agent
 
@@ -563,3 +563,18 @@ Both stores SHALL record OpenSpec change events for a project in the shared sess
 
 - **WHEN** a session's feed is read after OpenSpec events in its project and in another project
 - **THEN** it contains the events of its own project in sequence order and none of the other project's
+
+### Requirement: Store immutable session role references
+Both session stores SHALL validate active session roles and commit their ordered, distinct IDs atomically with the session and its agent reference. They MUST NOT copy role contents or global membership. Existing sessions SHALL acquire an empty selection under the verified backup and transactional migration policy.
+
+#### Scenario: Reopen a chat
+- **WHEN** a session is reopened after a rename and a server restart
+- **THEN** it retains the same session role IDs in first occurrence order and resolves current role contents
+
+#### Scenario: Upgrade an existing database
+- **WHEN** a database without session roles is upgraded
+- **THEN** all prior sessions have empty session role lists and unchanged agent references, metadata and history
+
+#### Scenario: Concurrent archive
+- **WHEN** a selected role becomes archived before creation validates and commits under the store's write lock
+- **THEN** creation fails without storing a session or partial assignment

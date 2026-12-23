@@ -81,6 +81,8 @@ from aodev_core.errors import (
     ProjectNameConflict,
     ProjectNotFound,
     ProjectWorkspaceMismatch,
+    RoleArchived,
+    RoleNotFound,
     SessionBranchError,
     SessionBusy,
     SessionConflict,
@@ -151,6 +153,7 @@ from aodev_server.agent_role_settings import (
     legacy_agent_settings,
     legacy_patch_settings,
     migrate_role_settings,
+    role_index,
 )
 from aodev_server.api.agent_roles import (
     LEGACY_FIELDS,
@@ -1083,6 +1086,7 @@ def create_app(
             capabilities.append("agent-memory-tools")
         if role_api is not None and role_api.ready:
             capabilities.append("agent-roles")
+            capabilities.append("session-roles")
         if system_information_supported:
             capabilities.append("agent-system-information")
         if memory_save_supported:
@@ -3612,6 +3616,10 @@ def create_app(
                 not isinstance(supplied_project, str) or not _OPAQUE_ID.fullmatch(supplied_project)
             ):
                 return _agent_validation_problem(request, "invalid project_id", ["project_id"])
+        if isinstance(body, dict) and body.get("session_role_ids", []) is None:
+            return _agent_validation_problem(
+                request, "session_role_ids must be an array", ["session_role_ids"]
+            )
         try:
             parsed = session_create_models.SessionCreate.model_validate(body, strict=True)
         except ValidationError as exc:
@@ -3633,6 +3641,13 @@ def create_app(
             )
         root = parsed.root
         project_id = root.project_id
+        role_ids = tuple(item.root for item in (root.session_role_ids or ()))
+        if role_ids and (role_api is None or not role_api.ready):
+            return _agent_validation_problem(
+                request,
+                "session role selection requires the session-roles capability",
+                ["session_role_ids"],
+            )
         try:
             if isinstance(root, session_create_models.SessionCreateByAgent):
                 if not agents_supported:
@@ -3651,6 +3666,7 @@ def create_app(
                     backend_models=backend_bindings,
                     workspace_id=active_workspace_id,
                     project_id=project_id,
+                    role_ids=role_ids,
                 )
             else:
                 # Read the deprecated inline fields from the raw body rather than
@@ -3683,9 +3699,28 @@ def create_app(
                     title=root.title,
                     workspace_id=active_workspace_id,
                     project_id=project_id,
+                    role_ids=role_ids,
                 )
         except (ProjectNotFound, ProjectWorkspaceMismatch):
             return _project_problem(request, 404, "project_not_found", "Project not found")
+        except RoleNotFound as exc:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/role-not-found",
+                title="Role not found",
+                status=404,
+                code="role_not_found",
+                detail=str(exc),
+            )
+        except RoleArchived as exc:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/role-archived",
+                title="Role archived",
+                status=409,
+                code="role_archived",
+                detail=str(exc),
+            )
         except AgentNotFound as exc:
             return _agent_not_found_problem(request, exc.agent_id)
         except AgentArchived as exc:
@@ -3722,10 +3757,17 @@ def create_app(
         agent_id = request.query_params.get("agent_id")
         cursor = request.query_params.get("cursor")
         page = await store.list(limit=limit, cursor=cursor, agent_id=agent_id, **project_filter)
+        roles = (
+            await role_index(
+                store, [role_id for summary in page.items for role_id in summary.role_ids]
+            )
+            if role_api is not None
+            else {}
+        )
         items = []
         for summary in page.items:
             session = await store.get(summary.id)
-            items.append(await _session_detail(session))
+            items.append(await _session_detail(session, roles))
         return _json_response(request, {"items": items, "next_cursor": page.cursor})
 
     async def get_session(request: Request) -> Response:
@@ -3743,7 +3785,7 @@ def create_app(
             )
         return _json_response(request, await _session_detail(session))
 
-    async def _session_detail(session: Session) -> dict:
+    async def _session_detail(session: Session, roles: dict | None = None) -> dict:
         if (
             role_api is not None
             and session.agent is not None
@@ -3759,8 +3801,26 @@ def create_app(
             created_at=session.created_at or "",
             updated_at=session.updated_at or "",
             message_count=len(session.messages),
+            role_ids=session.role_ids,
         )
         active = await runner.active_turn_for_session(session.id)
+        role_fields: dict = {}
+        if role_api is not None:
+            roles = roles if roles is not None else await role_index(store, session.role_ids)
+            agent_role = (
+                session.agent.role_settings.role_id
+                if session.agent is not None and session.agent.role_settings is not None
+                else None
+            )
+            role_fields = {
+                "agent_role_ids": (agent_role,) if agent_role is not None else (),
+                "session_role_ids": session.role_ids,
+                "unavailable_session_role_ids": tuple(
+                    role_id
+                    for role_id in session.role_ids
+                    if role_id not in roles or roles[role_id].archived
+                ),
+            }
         detail = session_to_json(
             session,
             summary,
@@ -3768,6 +3828,7 @@ def create_app(
             include_project_id=projects_supported,
             include_panel=session_panel_supported,
             waiting_for_user=await _waiting_for_user(session.id),
+            **role_fields,
         )
         if branch_store is not None and session.assignment is None:
             detail["branch_boundary"] = await branch_store.branch_boundary(session.id)

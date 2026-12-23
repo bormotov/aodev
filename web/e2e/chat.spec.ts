@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { resetSessions, seedAgent, seedSession } from "./helpers";
+import { AUTH, resetSessions, seedAgent, seedSession } from "./helpers";
 
 let activeAgent: { id: string; name: string };
 
@@ -737,4 +737,66 @@ test("shows 'No sessions yet' when database is empty", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
   await page.goto("/#");
   await expect(page.getByText("No sessions yet.")).toBeVisible();
+});
+
+test("selects session roles in New chat by keyboard and recovers from a rejected role", async ({
+  page,
+  request,
+}) => {
+  const suffix = Date.now();
+  const extraName = `Session role ${suffix}`;
+  const inheritedName = `Inherited role ${suffix}`;
+  const extraRole = await (
+    await request.post("/v2/roles", {
+      headers: AUTH,
+      data: { name: extraName },
+    })
+  ).json();
+  const inherited = await (
+    await request.post("/v2/roles", {
+      headers: AUTH,
+      data: { name: inheritedName },
+    })
+  ).json();
+  const agent = await seedAgent(request);
+  const assigned = await request.patch(`/v2/agents/${agent.id}`, {
+    headers: { ...AUTH, "Content-Type": "application/merge-patch+json" },
+    data: { settings: { role_id: inherited.id } },
+  });
+  expect(assigned.ok()).toBeTruthy();
+
+  await page.goto("/#token=e2e-secret");
+  await page.getByRole("link", { name: "New chat" }).click();
+  await page.getByRole("combobox", { name: "Agent" }).selectOption(agent.id);
+  const picker = page.getByRole("group", { name: "Agent role in this chat" });
+  await expect(picker.getByText(`Role: ${inheritedName}`)).toBeVisible();
+  await expect(
+    picker.getByRole("checkbox", { name: inheritedName }),
+  ).toHaveCount(0);
+  const extra = picker.getByRole("checkbox", { name: extraName });
+  await extra.focus();
+  await page.keyboard.press("Space");
+  await expect(extra).toBeChecked();
+
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(picker).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBe(true);
+  }
+
+  const archived = await request.post(`/v1/roles/${extraRole.id}/archive`, {
+    headers: AUTH,
+  });
+  expect(archived.ok()).toBeTruthy();
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByText("Role archived")).toBeVisible();
+  await expect(page).toHaveURL(/#\/new$/);
+  await expect(page.getByRole("checkbox", { name: extraName })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
 });

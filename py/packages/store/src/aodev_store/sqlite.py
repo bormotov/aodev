@@ -182,7 +182,8 @@ PROPOSAL_PERMISSION_SCHEMA_VERSION = 32
 CONFIGURATION_OUTCOMES_SCHEMA_VERSION = 33
 MEMORY_PERMISSIONS_SCHEMA_VERSION = 34
 MCP_SCHEMA_VERSION = 35
-SCHEMA_VERSION = MCP_SCHEMA_VERSION
+SESSION_ROLES_SCHEMA_VERSION = 36
+SCHEMA_VERSION = SESSION_ROLES_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT id, column_id, title, description, taker_kind, taker_id
@@ -909,6 +910,19 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         );
         CREATE INDEX mcp_integrations_skill ON mcp_integrations(skill_id);
         CREATE TABLE mcp_retired_ids (id TEXT PRIMARY KEY);
+        """,
+    ),
+    (
+        SESSION_ROLES_SCHEMA_VERSION,
+        """
+        CREATE TABLE session_roles (
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            role_id TEXT NOT NULL REFERENCES agent_roles(id) ON DELETE RESTRICT,
+            position INTEGER NOT NULL CHECK (position >= 0),
+            PRIMARY KEY (session_id, role_id),
+            UNIQUE (session_id, position)
+        );
+        CREATE INDEX session_roles_role ON session_roles(role_id, session_id);
         """,
     ),
 )
@@ -3499,8 +3513,10 @@ class SqliteSessionStore:
         *,
         workspace_id: str | None = None,
         project_id: str | None = None,
+        role_ids: Sequence[str] = (),
     ) -> Session:
         async with self._agent_transaction() as conn:
+            selected_role_ids = await self._validate_session_roles(conn, role_ids)
             agent_scope = agent.workspace_id
             if project_id is not None:
                 project = await self._require_project(conn, project_id)
@@ -3517,7 +3533,9 @@ class SqliteSessionStore:
                 if successor.is_eligible_in_workspace(agent_scope):
                     agent = replace(agent, id=successor.id)
                     await self._replace_agent(conn, successor, self._inline_agent(agent, successor))
-                    return await self._insert_session(conn, agent.id, title, project_id)
+                    return await self._insert_session(
+                        conn, agent.id, title, project_id, selected_role_ids
+                    )
                 # A successor that left the inline scope keeps its chats and
                 # releases the slot for the next compatible implicit agent.
                 await conn.execute(
@@ -3541,7 +3559,7 @@ class SqliteSessionStore:
                     agent = successor_snapshot
                 else:
                     await self._replace_agent(conn, current, self._inline_agent(agent, current))
-            return await self._insert_session(conn, agent.id, title, project_id)
+            return await self._insert_session(conn, agent.id, title, project_id, selected_role_ids)
 
     @staticmethod
     def _inline_agent(config: AgentConfig, current: Agent) -> Agent:
@@ -3563,8 +3581,10 @@ class SqliteSessionStore:
         backend_models: Mapping[str, str] | None = None,
         workspace_id: str | None = None,
         project_id: str | None = None,
+        role_ids: Sequence[str] = (),
     ) -> Session:
         async with self._agent_transaction() as conn:
+            selected_role_ids = await self._validate_session_roles(conn, role_ids)
             agent = await self._require_agent(conn, agent_id)
             if not agent.is_eligible_in_workspace(workspace_id):
                 raise AgentNotFound(agent_id)
@@ -3573,10 +3593,32 @@ class SqliteSessionStore:
             if project_id is not None:
                 project = await self._require_project(conn, project_id)
                 project.require_workspace(workspace_id)
-            return await self._insert_session(conn, agent.id, title, project_id)
+            return await self._insert_session(conn, agent.id, title, project_id, selected_role_ids)
+
+    async def _validate_session_roles(
+        self, conn: aiosqlite.Connection, role_ids: Sequence[str]
+    ) -> tuple[str, ...]:
+        """Deduplicate in first occurrence order and require every role to be active."""
+        selected = tuple(dict.fromkeys(role_ids))
+        if SCHEMA_VERSION < SESSION_ROLES_SCHEMA_VERSION:
+            return ()
+        for role_id in selected:
+            row = await (
+                await conn.execute("SELECT archived FROM agent_roles WHERE id = ?", (role_id,))
+            ).fetchone()
+            if row is None:
+                raise RoleNotFound(role_id)
+            if row["archived"]:
+                raise RoleArchived(role_id)
+        return selected
 
     async def _insert_session(
-        self, conn: aiosqlite.Connection, agent_id: str, title: str | None, project_id: str | None
+        self,
+        conn: aiosqlite.Connection,
+        agent_id: str,
+        title: str | None,
+        project_id: str | None,
+        role_ids: tuple[str, ...] = (),
     ) -> Session:
         session_id = self._ids.new_id()
         now = self._clock.now().isoformat()
@@ -3589,6 +3631,11 @@ class SqliteSessionStore:
             """,
             (session_id, agent_id, title_value, now, now, agent_id, project_id),
         )
+        if role_ids and SCHEMA_VERSION >= SESSION_ROLES_SCHEMA_VERSION:
+            await conn.executemany(
+                "INSERT INTO session_roles (session_id, role_id, position) VALUES (?, ?, ?)",
+                ((session_id, role_id, position) for position, role_id in enumerate(role_ids)),
+            )
         return Session(
             id=session_id,
             agent=await self._resolve_agent(conn, agent_id),
@@ -3597,6 +3644,7 @@ class SqliteSessionStore:
             title=title_value,
             created_at=now,
             updated_at=now,
+            role_ids=role_ids,
         )
 
     async def get(self, session_id: str) -> Session:
@@ -3656,6 +3704,7 @@ class SqliteSessionStore:
                     (session_id,),
                 )
                 edge = await link.fetchone()
+            role_ids = (await self._session_role_ids(conn, [session_id])).get(session_id, ())
             return Session(
                 lineage=SessionLineage(*edge) if edge is not None else None,
                 assignment=await self._assignment_for(conn, session_id)
@@ -3673,7 +3722,28 @@ class SqliteSessionStore:
                 updated_at=row["updated_at"],
                 compaction=compaction,
                 panel=panel,
+                role_ids=role_ids,
             )
+
+    @staticmethod
+    async def _session_role_ids(
+        conn: aiosqlite.Connection, session_ids: Sequence[str]
+    ) -> dict[str, tuple[str, ...]]:
+        """Read ordered session role references for a page in one query."""
+        if not session_ids or SCHEMA_VERSION < SESSION_ROLES_SCHEMA_VERSION:
+            return {}
+        placeholders = ", ".join("?" for _ in session_ids)
+        rows = await (
+            await conn.execute(
+                f"SELECT session_id, role_id FROM session_roles "
+                f"WHERE session_id IN ({placeholders}) ORDER BY session_id, position",
+                tuple(session_ids),
+            )
+        ).fetchall()
+        grouped: dict[str, list[str]] = {}
+        for row in rows:
+            grouped.setdefault(row["session_id"], []).append(row["role_id"])
+        return {session_id: tuple(ids) for session_id, ids in grouped.items()}
 
     @staticmethod
     async def _assignment_for(
@@ -5918,6 +5988,7 @@ class SqliteSessionStore:
 
             has_more = len(rows) > limit
             page_rows = rows[:limit]
+            role_ids = await self._session_role_ids(conn, [row["id"] for row in page_rows])
             next_cursor: str | None = None
             if page_rows and has_more:
                 last = page_rows[-1]
@@ -5932,6 +6003,7 @@ class SqliteSessionStore:
                         created_at=row["created_at"],
                         updated_at=row["updated_at"],
                         message_count=int(row["message_count"]),
+                        role_ids=role_ids.get(row["id"], ()),
                     )
                     for row in page_rows
                 ),

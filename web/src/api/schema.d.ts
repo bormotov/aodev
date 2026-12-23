@@ -1623,6 +1623,9 @@ export interface paths {
          *     With agent-scope, an agent bound outside the active workspace is
          *     ineligible and returns 404 agent_not_found. Existing sessions retain
          *     their agent reference when the agent's scope changes.
+         *     With session-roles, either creation mode accepts optional
+         *     session_role_ids. They are validated as active roles and stored with the
+         *     session; they add to the agent's current roles without changing the agent.
          */
         post: operations["createSession"];
         delete?: never;
@@ -1661,8 +1664,8 @@ export interface paths {
         /**
          * Update a session
          * @description JSON merge patch. Only title is mutable, plus panel on implementations advertising
-         *     session-panel. A project_id field returns validation_error.
-         *     A `title` of `null` clears the title.
+         *     session-panel. A project_id field returns validation_error, as do session_role_ids
+         *     with session-roles. A `title` of `null` clears the title.
          */
         patch: operations["updateSession"];
         trace?: never;
@@ -3907,6 +3910,13 @@ export interface components {
             title?: string | null;
             /** @description Requires projects. Omission or null creates a projectless session. */
             project_id?: string | null;
+            /**
+             * @description Requires session-roles. Active global role IDs to grant for this
+             *     session in addition to the agent's current roles. Repeated IDs
+             *     collapse in first occurrence order. Omission defaults to empty;
+             *     null, a non-array or a malformed ID is rejected.
+             */
+            session_role_ids?: string[];
         };
         /** @deprecated */
         SessionCreateInline: {
@@ -3941,6 +3951,13 @@ export interface components {
             title?: string | null;
             /** @description Requires projects. Omission or null creates a projectless session. */
             project_id?: string | null;
+            /**
+             * @description Requires session-roles. Active global role IDs to grant for this
+             *     session in addition to the resolved agent's current roles. Repeated
+             *     IDs collapse in first occurrence order. Omission defaults to empty;
+             *     null, a non-array or a malformed ID is rejected.
+             */
+            session_role_ids?: string[];
         };
         Session: {
             /** @description Opaque session identifier. */
@@ -3982,6 +3999,12 @@ export interface components {
             message_count: number;
             /** @description Stored project membership, or null. Present when projects is advertised. */
             project_id?: string | null;
+            /** @description Current global role IDs assigned to the session's agent. Present when session-roles is advertised. Empty when the agent has no role. */
+            agent_role_ids?: string[];
+            /** @description Stored session role IDs in first occurrence order. Present when session-roles is advertised. Independent of the agent's current roles. */
+            session_role_ids?: string[];
+            /** @description Subset of session_role_ids that no longer resolves to an active role (missing or archived). Present when session-roles is advertised. These references are ignored for turns but retained for restoration. */
+            unavailable_session_role_ids?: string[];
             panel?: components["schemas"]["SessionPanel"];
             branch_boundary?: components["schemas"]["SessionBranchBoundary"];
             lineage?: components["schemas"]["SessionLineage"];
@@ -4363,8 +4386,8 @@ export interface components {
             server_version?: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
+            /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -9330,7 +9353,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Agent or project does not exist or is out of scope (agent_not_found or project_not_found) */
+            /** @description Agent or project does not exist or is out of scope (agent_not_found or project_not_found), or a session role is unknown (role_not_found) */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -9339,7 +9362,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The selected agent is archived (agent_archived) */
+            /** @description The selected agent or a session role is archived (agent_archived or role_archived) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9453,7 +9476,7 @@ export interface operations {
                     "application/json": components["schemas"]["Session"];
                 };
             };
-            /** @description Invalid request, including attempted project reassignment (validation_error) */
+            /** @description Invalid request, including attempted project or session role reassignment (validation_error) */
             400: {
                 headers: {
                     [name: string]: unknown;

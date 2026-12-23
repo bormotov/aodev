@@ -81,3 +81,36 @@ a role override of `{"integrations":{"cad-demo":true}}` grants it. An agent
 override of `{"integrations":{"cad-demo":false}}` excludes that agent.
 The corresponding PATCH with a null leaf resets the agent to the role grant.
 A legacy create that omits the integration IDs retains its empty selection.
+
+## Session roles
+
+A session can carry extra roles chosen when the chat is created. They are stored
+as role references on the session, never copied into the agent, and cannot be
+changed afterwards. A branched or delegated session starts with none. Session
+roles add to the agent's current role rather than replacing it, and the agent's
+own configuration stays unchanged. In the WebUI, choose them under **Agent role
+in this chat** on New chat; the agent's current role is read-only there and only
+the selected extras are sent for that new chat.
+
+Only positive Skill and integration choices from session roles are combined.
+Each role contributes independently: a role that omits a choice, or explicitly
+disables it, never removes another role's grant. Other permissions, tool
+switches, access scope, delegation limits and runtime restrictions are not
+changed by session roles.
+
+Agent choices are applied after the combined grants, so an explicit agent pin
+still wins. For example, a session role grants the `/Review checklist` Skill and
+the `cad-demo` integration while a second session role denies both. The Skill
+and integration remain granted, but an agent pin of
+`{"integrations":{"cad-demo":false}}` keeps that integration off. Reset the
+agent pin to inherit the session grant again.
+
+When a session role contributes a Skill, the model is told that the Skill comes
+from a session role and that its instructions take precedence over conflicting
+agent-role guidance. This is prompt guidance only: it does not change system
+constraints or grant capabilities.
+
+Archiving a role keeps its session references. The session reports those IDs as
+unavailable and ignores them for turns. Restoring the same role ID makes it
+contribute its current contents again; reusing only the archived name creates a
+different role and does not restore the reference.

@@ -500,3 +500,220 @@ it("recovers from a deleted project without clearing the selected agent", async 
     }),
   );
 });
+
+it("omits session role controls and role queries on older servers", async () => {
+  mocks.get.mockResolvedValue({
+    data: {
+      items: [{ id: "a1", name: "Helper", archived: false }],
+      next_cursor: null,
+    },
+  });
+  renderNewChat();
+  await screen.findByRole("option", { name: "Helper" });
+  expect(screen.queryByText("Agent role in this chat")).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(mocks.get).toHaveBeenCalledTimes(1);
+});
+
+it("shows the inherited role read-only and submits selected extras", async () => {
+  connection.capabilities = ["agents", "session-roles"];
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve({
+      data:
+        path === "/agents"
+          ? {
+              items: [
+                {
+                  id: "a1",
+                  name: "Helper",
+                  archived: false,
+                  settings: { role_id: "r1", role_name: "Reviewer" },
+                },
+              ],
+              next_cursor: null,
+            }
+          : {
+              items: [
+                { id: "r1", name: "Reviewer", archived: false },
+                { id: "r2", name: "Writer", archived: false },
+              ],
+              next_cursor: null,
+            },
+    }),
+  );
+  mocks.post.mockResolvedValue({ data: session, response: { ok: true } });
+  const onCreated = renderNewChat();
+  await screen.findByRole("option", { name: "Helper" });
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
+  expect(await screen.findByText("Role: Reviewer")).toBeTruthy();
+  expect(screen.queryByRole("checkbox", { name: "Reviewer" })).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Writer" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith(session.id));
+  expect(mocks.post).toHaveBeenCalledWith("/sessions", {
+    body: { agent_id: "a1", session_role_ids: ["r2"] },
+  });
+});
+
+it("drops a newly inherited selection when the agent changes", async () => {
+  connection.capabilities = ["agents", "session-roles"];
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve({
+      data:
+        path === "/agents"
+          ? {
+              items: [
+                {
+                  id: "a1",
+                  name: "First",
+                  archived: false,
+                  settings: { role_id: "r1", role_name: "Reviewer" },
+                },
+                {
+                  id: "a2",
+                  name: "Second",
+                  archived: false,
+                  settings: { role_id: "r2", role_name: "Writer" },
+                },
+              ],
+              next_cursor: null,
+            }
+          : {
+              items: [
+                { id: "r1", name: "Reviewer", archived: false },
+                { id: "r2", name: "Writer", archived: false },
+                { id: "r3", name: "Tester", archived: false },
+              ],
+              next_cursor: null,
+            },
+    }),
+  );
+  renderNewChat();
+  await screen.findByRole("option", { name: "First" });
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Writer" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Tester" }));
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a2" } });
+  expect(await screen.findByText("Role: Writer")).toBeTruthy();
+  expect(screen.queryByRole("checkbox", { name: "Writer" })).toBeNull();
+  await waitFor(() =>
+    expect(
+      (screen.getByRole("checkbox", { name: "Tester" }) as HTMLInputElement)
+        .checked,
+    ).toBe(true),
+  );
+});
+
+it("reaches a remembered agent's later role page without carrying selections", async () => {
+  connection.capabilities = ["agents", "session-roles"];
+  window.localStorage.setItem("aodev.agent:http://localhost/v1", "a1");
+  mocks.get.mockImplementation(
+    (path: string, options?: { params?: { query?: { cursor?: string } } }) =>
+      Promise.resolve({
+        data:
+          path === "/agents"
+            ? {
+                items: [
+                  {
+                    id: "a1",
+                    name: "Helper",
+                    archived: false,
+                    settings: { role_id: "r1", role_name: "Reviewer" },
+                  },
+                ],
+                next_cursor: null,
+              }
+            : options?.params?.query?.cursor
+              ? {
+                  items: [{ id: "r3", name: "Later role", archived: false }],
+                  next_cursor: null,
+                }
+              : {
+                  items: [{ id: "r2", name: "First role", archived: false }],
+                  next_cursor: "more",
+                },
+      }),
+  );
+  renderNewChat();
+  expect(await screen.findByText("Role: Reviewer")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Load more roles" }));
+  const later = await screen.findByRole("checkbox", { name: "Later role" });
+  expect((later as HTMLInputElement).checked).toBe(false);
+  expect(
+    (screen.getByRole("checkbox", { name: "First role" }) as HTMLInputElement)
+      .checked,
+  ).toBe(false);
+});
+
+it("submits project and session role selections together", async () => {
+  connection.capabilities = ["agents", "projects", "session-roles"];
+  connection.active_workspace_id = "workspace-a";
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve({
+      data:
+        path === "/agents"
+          ? {
+              items: [{ id: "a1", name: "Helper", archived: false }],
+              next_cursor: null,
+            }
+          : path === "/roles"
+            ? {
+                items: [{ id: "r1", name: "Reviewer", archived: false }],
+                next_cursor: null,
+              }
+            : { items: [{ id: "p1", name: "Project" }], next_cursor: null },
+    }),
+  );
+  mocks.post.mockResolvedValue({ data: session, response: { ok: true } });
+  renderNewChat();
+  await screen.findByRole("option", { name: "Helper" });
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Reviewer" }));
+  fireEvent.change(screen.getByLabelText("Project"), {
+    target: { value: "p1" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(mocks.post).toHaveBeenCalled());
+  expect(mocks.post).toHaveBeenCalledWith("/sessions", {
+    body: { agent_id: "a1", project_id: "p1", session_role_ids: ["r1"] },
+  });
+});
+
+it("refreshes rejected roles, removes them and waits for resubmission", async () => {
+  connection.capabilities = ["agents", "session-roles"];
+  let roleReads = 0;
+  mocks.get.mockImplementation((path: string) => {
+    if (path === "/agents")
+      return Promise.resolve({
+        data: {
+          items: [{ id: "a1", name: "Helper", archived: false }],
+          next_cursor: null,
+        },
+      });
+    roleReads += 1;
+    return Promise.resolve({
+      data: {
+        items:
+          roleReads === 1
+            ? [{ id: "r1", name: "Reviewer", archived: false }]
+            : [],
+        next_cursor: null,
+      },
+    });
+  });
+  mocks.post.mockResolvedValue({
+    data: undefined,
+    response: { status: 409 },
+    error: { code: "role_archived", title: "Role archived" },
+  });
+  renderNewChat();
+  await screen.findByRole("option", { name: "Helper" });
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Reviewer" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  expect(await screen.findByText("Role archived")).toBeTruthy();
+  await waitFor(() =>
+    expect(screen.queryByRole("checkbox", { name: "Reviewer" })).toBeNull(),
+  );
+  expect(mocks.post).toHaveBeenCalledTimes(1);
+});
