@@ -52,6 +52,7 @@ class ModelRequested:
     step: int
     message_count: int
     author: Author
+    participant_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +61,7 @@ class ModelDelta:
     text: str
     author: Author
     part: str = "text"
+    participant_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +74,10 @@ class ModelResponded:
     @property
     def author(self) -> Author | None:
         return self.message.author
+
+    @property
+    def participant_id(self) -> str | None:
+        return self.message.participant_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +99,10 @@ class ModelInterrupted:
         return self.message.author
 
     @property
+    def participant_id(self) -> str | None:
+        return self.message.participant_id
+
+    @property
     def interruption(self) -> Interruption | None:
         generation = self.message.generation
         return generation.interruption if generation is not None else None
@@ -103,6 +113,7 @@ class ToolCalled:
     call: ToolCall
     author: Author
     tool_author: Author | None = None
+    participant_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +124,10 @@ class ToolReturned:
     @property
     def author(self) -> Author | None:
         return self.message.author
+
+    @property
+    def participant_id(self) -> str | None:
+        return self.message.participant_id
 
 
 @dataclass(frozen=True, slots=True)

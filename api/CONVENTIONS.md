@@ -504,6 +504,24 @@ requests. The author identifies the producer of the message content, while
 derived from the configured agent and all persisted message authors.
 `GET /v1/me` returns the authenticated viewer as a participant.
 
+Every full Session response also carries `session_participants`: exactly one
+`user` and one `agent` membership created with the session. Each has an opaque
+membership `id` unique within the session; the agent membership carries
+`agent_id` and, with session-roles, the ordered `session_role_ids` that own the
+chat's role selection. Membership IDs are stable for the session's lifetime,
+survive agent edits and archival, and confer no permissions. The two lists are
+independent: `participants` remains author-derived and may include tools, while
+`session_participants` never changes.
+
+Messages, output tool calls and participant-produced turn and session events
+carry an optional `participant_id` referencing that membership. The field is
+omitted for system, automated and cross-session input, memory recall, project
+broadcasts and delegation records. It never replaces `author`, `source`,
+`tool_author` or provenance: a tool result keeps its executor author while its
+`participant_id` identifies the invoking agent. Client input is strict:
+`session_participants` is rejected in session creation and patch bodies, and
+`participant_id` is rejected in turn input.
+
 ## Skills
 
 Implementations advertising `skills` expose protected createSkill, listSkills,

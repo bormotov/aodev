@@ -230,6 +230,14 @@
           "proposal": "Excluded from configuration proposals."
         },
         {
+          "name": "session_participants",
+          "type": "array",
+          "required": true,
+          "description": "The fixed memberships of this chat: exactly one user and one agent, recorded at creation and independent of history paging. Membership IDs are opaque and confer no permissions.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
           "name": "project_id",
           "type": "string | null",
           "required": false,

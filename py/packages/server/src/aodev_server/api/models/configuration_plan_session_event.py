@@ -35,3 +35,14 @@ class ConfigurationPlanSessionEvent(BaseModel):
         ..., description="Originating turn identifier.", pattern="^[A-Za-z0-9_-]{1,128}$"
     )
     status: Status
+    participant_id: str | None = Field(
+        None,
+        description=(
+            "Responsible session membership f"
+            "or the transition, omitted when "
+            "none. Submission identifies the "
+            "proposing agent; a reviewer's de"
+            "cision identifies the user."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )

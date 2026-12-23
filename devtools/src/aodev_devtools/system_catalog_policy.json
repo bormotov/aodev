@@ -217,6 +217,7 @@
         "session.lineage",
         "session.message_count",
         "session.project_id",
+        "session.session_participants",
         "session.session_role_ids",
         "session.unavailable_session_role_ids",
         "session.updated_at",

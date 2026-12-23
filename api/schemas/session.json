@@ -10,7 +10,8 @@
     "created_at",
     "updated_at",
     "message_count",
-    "participants"
+    "participants",
+    "session_participants"
   ],
   "properties": {
     "id": {
@@ -103,6 +104,15 @@
         "$ref": "#/$defs/Participant"
       }
     },
+    "session_participants": {
+      "type": "array",
+      "description": "The fixed memberships of this chat: exactly one user and one agent, recorded at creation and independent of history paging. Membership IDs are opaque and confer no permissions.",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "$ref": "#/$defs/SessionParticipant"
+      }
+    },
     "project_id": {
       "type": [
         "string",
@@ -193,6 +203,65 @@
         }
       },
       "additionalProperties": false
+    },
+    "SessionParticipant": {
+      "type": "object",
+      "description": "One fixed membership of a chat. Exactly one user and one agent membership exist per session and neither is editable through the API.",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "user",
+            "agent"
+          ],
+          "description": "Membership kind."
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Opaque membership identifier, unique within the session."
+        },
+        "agent_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Stored agent reference. Present only on the agent membership."
+        },
+        "session_role_ids": {
+          "type": "array",
+          "description": "Ordered session role selection owned by the agent membership. Present with session-roles and matching the session fields.",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "agent"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "agent_id"
+            ]
+          },
+          "else": {
+            "properties": {
+              "agent_id": false,
+              "session_role_ids": false
+            }
+          }
+        }
+      ]
     },
     "Skill": {
       "title": "Skill",
@@ -289,6 +358,17 @@
           "kind": "human",
           "id": "local-human"
         }
+      ],
+      "session_participants": [
+        {
+          "kind": "user",
+          "id": "p1"
+        },
+        {
+          "kind": "agent",
+          "id": "p2",
+          "agent_id": "agent-1"
+        }
       ]
     },
     {
@@ -316,6 +396,17 @@
         {
           "kind": "human",
           "id": "local-human"
+        }
+      ],
+      "session_participants": [
+        {
+          "kind": "user",
+          "id": "p1"
+        },
+        {
+          "kind": "agent",
+          "id": "p2",
+          "agent_id": "agent-1"
         }
       ]
     }

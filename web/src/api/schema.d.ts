@@ -2752,6 +2752,12 @@ export interface components {
             turn_id: string;
             /** @enum {string} */
             status: "pending_review" | "applied" | "declined";
+            /**
+             * @description Responsible session membership for the transition, omitted when
+             *     none. Submission identifies the proposing agent; a reviewer's
+             *     decision identifies the user.
+             */
+            participant_id?: string;
         } & (unknown & unknown & unknown);
         /** @description Metadata for a visible change plan. */
         ChangePlanMetadata: {
@@ -3064,6 +3070,11 @@ export interface components {
             source: "project" | "workspace" | "global" | "built-in";
             turn_id: string;
             user_message_id: string;
+            /**
+             * @description Responsible session membership for the invocation, omitted when
+             *     none. A user-invoked template command identifies the user.
+             */
+            participant_id?: string;
         } | {
             /** @constant */
             type: "command.invoked";
@@ -3140,6 +3151,12 @@ export interface components {
             turn_id: string;
             /** @enum {string} */
             status: "pending_review" | "applied" | "declined";
+            /**
+             * @description Responsible session membership for the transition, omitted when
+             *     none. Submission identifies the proposing agent; a reviewer's
+             *     decision identifies the user.
+             */
+            participant_id?: string;
         } & (unknown & unknown & unknown);
         /** @description A memory scope and, for a non-system scope, its opaque binding ID. */
         MemoryScope: components["schemas"]["SystemMemoryScope"] | components["schemas"]["BoundMemoryScope"];
@@ -3771,6 +3788,26 @@ export interface components {
             /** @description Display label when known. */
             label?: string;
         };
+        /**
+         * @description One fixed membership of a chat. Exactly one user and one agent
+         *     membership exist per session and neither is editable through the API.
+         */
+        SessionParticipant: {
+            /**
+             * @description Membership kind.
+             * @enum {string}
+             */
+            kind: "user" | "agent";
+            /** @description Opaque membership identifier, unique within the session. */
+            id: string;
+            /** @description Stored agent reference. Present only on the agent membership. */
+            agent_id?: string;
+            /**
+             * @description Ordered session role selection owned by the agent membership.
+             *     Present with session-roles and matching the session fields.
+             */
+            session_role_ids?: string[];
+        } & unknown;
         ProjectBoardColumn: {
             id: string;
             /** @enum {string} */
@@ -3995,6 +4032,12 @@ export interface components {
             updated_at: string;
             /** @description The configured agent and all distinct authors in the session. */
             participants: components["schemas"]["Participant"][];
+            /**
+             * @description The fixed memberships of this chat: exactly one user and one agent,
+             *     recorded at creation and independent of history paging. Membership
+             *     IDs are opaque and confer no permissions.
+             */
+            session_participants: components["schemas"]["SessionParticipant"][];
             /** @description Number of messages in the session history. */
             message_count: number;
             /** @description Stored project membership, or null. Present when projects is advertised. */
@@ -4096,6 +4139,11 @@ export interface components {
             };
             /** @description Optional harness-resolved display label for the call target, such as a Skill name. Display metadata only; not model input. */
             label?: string;
+            /**
+             * @description Responsible session membership for this call, omitted when no
+             *     local participant is responsible.
+             */
+            participant_id?: string;
         };
         Usage: {
             prompt_tokens?: number | null;
@@ -4142,6 +4190,11 @@ export interface components {
             content: (components["schemas"]["TextPart"] | components["schemas"]["UnknownPart"])[];
             /** Format: date-time */
             created_at?: string;
+            /**
+             * @description Responsible session membership for this message. Omitted for
+             *     system, automated and cross-session records.
+             */
+            participant_id?: string;
         };
         AssistantMessage: {
             author: components["schemas"]["Author"];
@@ -4156,6 +4209,11 @@ export interface components {
             created_at?: string;
             tool_calls?: components["schemas"]["ToolCall"][] | null;
             generation?: components["schemas"]["GenerationInfo"] | null;
+            /**
+             * @description Responsible session membership for this message. Omitted for
+             *     system, automated and cross-session records.
+             */
+            participant_id?: string;
         };
         ToolMessage: {
             author: components["schemas"]["Author"];
@@ -4169,6 +4227,11 @@ export interface components {
             /** Format: date-time */
             created_at?: string;
             tool_call_id: string;
+            /**
+             * @description Responsible session membership for this message. Omitted for
+             *     system, automated and cross-session records.
+             */
+            participant_id?: string;
         };
         Message: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolMessage"];
         ContentPart: components["schemas"]["TextPart"] | components["schemas"]["ReasoningPart"] | components["schemas"]["UnknownPart"];
@@ -4285,6 +4348,12 @@ export interface components {
             text?: string;
             /** @description Producer of the event. Equals message.author when a message is included. */
             author?: components["schemas"]["Author"];
+            /**
+             * @description Responsible session membership for the event, omitted when no local
+             *     participant is responsible. Equals message.participant_id when a
+             *     message is included.
+             */
+            participant_id?: string;
             /** @description Resolved executor of tool.called, omitted for unresolved calls. */
             tool_author?: components["schemas"]["Author"];
             /** @description Attributable failure source (turn.failed only), equal to turn.source. */
@@ -4305,6 +4374,8 @@ export interface components {
                 arguments?: Record<string, never>;
                 /** @description Optional harness-resolved display label for the call target, such as a Skill name. Display metadata only; not model input. */
                 label?: string;
+                /** @description Responsible session membership for the call, omitted when none. */
+                participant_id?: string;
             };
             /** @description Id of the tool call being returned (tool.returned only). */
             tool_call_id?: string | null;

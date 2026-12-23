@@ -6815,6 +6815,13 @@ components:
             - pending_review
             - applied
             - declined
+        participant_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: |
+            Responsible session membership for the transition, omitted when
+            none. Submission identifies the proposing agent; a reviewer's
+            decision identifies the user.
       additionalProperties: false
       allOf:
         - if:
@@ -7828,6 +7835,12 @@ components:
           user_message_id:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,128}$
+          participant_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+            description: |
+              Responsible session membership for the invocation, omitted when
+              none. A user-invoked template command identifies the user.
         additionalProperties: false
       - type: object
         required:
@@ -8019,6 +8032,13 @@ components:
             - pending_review
             - applied
             - declined
+        participant_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: |
+            Responsible session membership for the transition, omitted when
+            none. Submission identifies the proposing agent; a reviewer's
+            decision identifies the user.
       additionalProperties: false
       allOf:
         - if:
@@ -9729,6 +9749,46 @@ components:
           description: Display label when known.
       additionalProperties: false
 
+    SessionParticipant:
+      type: object
+      description: |
+        One fixed membership of a chat. Exactly one user and one agent
+        membership exist per session and neither is editable through the API.
+      required: [kind, id]
+      properties:
+        kind:
+          type: string
+          enum: [user, agent]
+          description: Membership kind.
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque membership identifier, unique within the session.
+        agent_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Stored agent reference. Present only on the agent membership.
+        session_role_ids:
+          type: array
+          description: |
+            Ordered session role selection owned by the agent membership.
+            Present with session-roles and matching the session fields.
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+      allOf:
+        - if:
+            properties:
+              kind:
+                const: agent
+          then:
+            required: [agent_id]
+          else:
+            properties:
+              agent_id: false
+              session_role_ids: false
+
     ProjectBoardColumn:
       type: object
       properties:
@@ -10188,7 +10248,7 @@ components:
 
     Session:
       type: object
-      required: [id, title, created_at, updated_at, message_count, participants]
+      required: [id, title, created_at, updated_at, message_count, participants, session_participants]
       properties:
         id:
           type: string
@@ -10248,6 +10308,16 @@ components:
           description: The configured agent and all distinct authors in the session.
           items:
             $ref: '#/components/schemas/Participant'
+        session_participants:
+          type: array
+          description: |
+            The fixed memberships of this chat: exactly one user and one agent,
+            recorded at creation and independent of history paging. Membership
+            IDs are opaque and confer no permissions.
+          minItems: 2
+          maxItems: 2
+          items:
+            $ref: '#/components/schemas/SessionParticipant'
         message_count:
           type: integer
           minimum: 0
@@ -10486,6 +10556,12 @@ components:
           type: string
           minLength: 1
           description: Optional harness-resolved display label for the call target, such as a Skill name. Display metadata only; not model input.
+        participant_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: |
+            Responsible session membership for this call, omitted when no
+            local participant is responsible.
       additionalProperties: false
     Usage:
       type: object
@@ -10598,6 +10674,12 @@ components:
         created_at:
           type: string
           format: date-time
+        participant_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: |
+            Responsible session membership for this message. Omitted for
+            system, automated and cross-session records.
       additionalProperties: false
     AssistantMessage:
       type: object
@@ -10634,6 +10716,12 @@ components:
           anyOf:
           - $ref: '#/components/schemas/GenerationInfo'
           - type: 'null'
+        participant_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: |
+            Responsible session membership for this message. Omitted for
+            system, automated and cross-session records.
       additionalProperties: false
     ToolMessage:
       type: object
@@ -10663,6 +10751,12 @@ components:
         tool_call_id:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
+        participant_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: |
+            Responsible session membership for this message. Omitted for
+            system, automated and cross-session records.
       additionalProperties: false
     Message:
       oneOf:
@@ -10894,6 +10988,13 @@ components:
         author:
           $ref: '#/components/schemas/Author'
           description: Producer of the event. Equals message.author when a message is included.
+        participant_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: |
+            Responsible session membership for the event, omitted when no local
+            participant is responsible. Equals message.participant_id when a
+            message is included.
         tool_author:
           $ref: '#/components/schemas/Author'
           description: Resolved executor of tool.called, omitted for unresolved calls.
@@ -10928,6 +11029,10 @@ components:
               type: string
               minLength: 1
               description: Optional harness-resolved display label for the call target, such as a Skill name. Display metadata only; not model input.
+            participant_id:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,128}$
+              description: Responsible session membership for the call, omitted when none.
           additionalProperties: false
           description: The tool call (tool.called only).
         tool_call_id:

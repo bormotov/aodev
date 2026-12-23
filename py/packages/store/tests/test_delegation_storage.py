@@ -42,7 +42,7 @@ async def test_upgrade_preserves_existing_branches(tmp_path, monkeypatch):
         )
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 36
+    assert await store.schema_version() == sqlite_store.SCHEMA_VERSION
     child = await store.get(branch.session_id)
     assert child.lineage.parent_session_id == root.id
     assert child.assignment is None
@@ -417,3 +417,48 @@ async def test_active_assignments_recheck_recursive_deletion_and_keep_history(tm
     assert count == 3
     await store.delete(parent.session_id, confirmation=eligible)
     assert await store.count_sessions() == 0
+
+
+async def test_self_delegation_records_keep_no_local_participant(tmp_path):
+    from aodev_core.authors import agent_author
+
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    await store.create_agent(
+        Agent(
+            "worker",
+            "Worker",
+            delegation=DelegationSettings(
+                (DelegationExecutor("worker", "Self review"),), max_depth=2
+            ),
+        )
+    )
+    parent_session = await store.create_for_agent("worker")
+    parent_turn = Turn("parent-turn", parent_session.id, "running", backend_id="stub")
+    await store.create_turn(parent_turn)
+    assignment, worker_turn = await admit(store, parent_turn, "self-call", executor_id="worker")
+    worker = await store.get(worker_turn.session_id)
+    assert worker.agent_participant.agent_id == "worker"
+    launch = next(
+        message for message in worker.messages if message.id == worker_turn.input_message_id
+    )
+    assert launch.author == agent_author("worker")
+    assert launch.participant_id is None
+    assert launch.delegation is not None and launch.delegation.id == assignment.id
+
+    assert await store.finish_turn(parent_turn.id, status="finished")
+    await store.finish_turn(
+        worker_turn.id,
+        status="finished",
+        assignment_disposition=AssignmentDisposition(
+            AssignmentStatus.completed, result="Self review done"
+        ),
+    )
+    delivery = await store.admit_delegation_result(
+        parent_session.id, backend_ids=frozenset({"stub"})
+    )
+    assert delivery is not None
+    delivered = (await store.get(parent_session.id)).messages[-1]
+    assert delivered.author == agent_author("worker")
+    assert delivered.participant_id is None
+    assert delivered.delegation is not None
+    assert delivered.delegation.result == "Self review done"

@@ -33,6 +33,7 @@ from aodev_core.domain import (
     Project,
     Session,
     SessionCompaction,
+    SessionParticipant,
     SessionSummary,
     Skill,
     TextPart,
@@ -46,6 +47,7 @@ from aodev_core.errors import (
     AgentNameConflict,
     AgentNotFound,
     AmbiguousSessionId,
+    ParticipantReferenceError,
     ProjectConflict,
     ProjectInUse,
     ProjectNameConflict,
@@ -101,7 +103,26 @@ class _Record:
     memory_save_seq: int = 0
     compaction: SessionCompaction | None = None
     panel: SessionPanel = SessionPanel()
-    role_ids: tuple[str, ...] = ()
+    participants: tuple[SessionParticipant, ...] = ()
+
+    @property
+    def role_ids(self) -> tuple[str, ...]:
+        agent = next(
+            (participant for participant in self.participants if participant.kind == "agent"),
+            None,
+        )
+        return agent.role_ids if agent is not None else ()
+
+    def participant_ids(self) -> set[str]:
+        return {participant.id for participant in self.participants}
+
+    @property
+    def agent_participant_id(self) -> str | None:
+        agent = next(
+            (participant for participant in self.participants if participant.kind == "agent"),
+            None,
+        )
+        return agent.id if agent is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -737,6 +758,12 @@ class InMemorySessionStore:
     ) -> Session:
         session_id = self._ids.new_id()
         now = self._clock.now()
+        participants = (
+            SessionParticipant(id=self._ids.new_id(), kind="user"),
+            SessionParticipant(
+                id=self._ids.new_id(), kind="agent", agent_id=agent_id, role_ids=role_ids
+            ),
+        )
         record = _Record(
             id=session_id,
             agent_id=agent_id,
@@ -745,7 +772,7 @@ class InMemorySessionStore:
             created_at=now,
             updated_at=now,
             project_id=project_id,
-            role_ids=role_ids,
+            participants=participants,
         )
         self._sessions[session_id] = record
         return Session(
@@ -757,7 +784,7 @@ class InMemorySessionStore:
             messages=(),
             created_at=now.isoformat(),
             updated_at=now.isoformat(),
-            role_ids=role_ids,
+            participants=participants,
         )
 
     async def get(self, session_id: str) -> Session:
@@ -775,8 +802,14 @@ class InMemorySessionStore:
             updated_at=record.updated_at.isoformat(),
             compaction=record.compaction,
             panel=record.panel,
-            role_ids=record.role_ids,
+            participants=record.participants,
         )
+
+    @staticmethod
+    def _require_known_participant(record: _Record, message: Message) -> None:
+        participant_id = getattr(message, "participant_id", None)
+        if participant_id is not None and participant_id not in record.participant_ids():
+            raise ParticipantReferenceError(participant_id, record.id)
 
     async def append(
         self,
@@ -791,6 +824,8 @@ class InMemorySessionStore:
             raise SessionConflict(session_id, len(record.messages), len(record.messages))
         if expected_count is not None and len(record.messages) != expected_count:
             raise SessionConflict(session_id, expected_count, len(record.messages))
+        for message in messages:
+            self._require_known_participant(record, message)
         now = self._clock.now()
         stored: list[Message] = []
         for message in messages:
@@ -909,6 +944,20 @@ class InMemorySessionStore:
     def _insert_command_invocation(self, invocation: CommandInvocation, owner: str | None) -> None:
         if invocation.id in self._command_invocations:
             raise StorageError("duplicate command invocation identity")
+        if invocation.participant_id is None and invocation.user_message_id is not None:
+            record = self._sessions.get(invocation.session_id)
+            message = next(
+                (
+                    item
+                    for item in (record.messages if record is not None else ())
+                    if item.id == invocation.user_message_id
+                ),
+                None,
+            )
+            if message is not None:
+                invocation = replace(
+                    invocation, participant_id=getattr(message, "participant_id", None)
+                )
         timestamp = datetime.fromisoformat(invocation.created_at)
         self._command_invocations[invocation.id] = invocation
         if owner is not None:
@@ -1161,6 +1210,7 @@ class InMemorySessionStore:
             raise SessionNotFound(turn.session_id)
         if len(record.messages) != expected_count:
             raise SessionConflict(turn.session_id, expected_count, len(record.messages))
+        self._require_known_participant(record, message)
         now = self._clock.now()
         stored = stored_message(message, now.isoformat())
         if message.command is not None:
@@ -1173,6 +1223,7 @@ class InMemorySessionStore:
                     turn.started_at,
                     turn.id,
                     message.id,
+                    participant_id=message.participant_id,
                 ),
                 None,
             )
@@ -1289,6 +1340,7 @@ class InMemorySessionStore:
             raise SessionNotFound(session_id)
         if len(record.messages) != expected_count:
             raise SessionConflict(session_id, expected_count, len(record.messages))
+        self._require_known_participant(record, message)
         now = self._clock.now()
         stored = stored_message(message, now.isoformat())
         updated_turn = Turn(
@@ -1488,6 +1540,9 @@ class InMemorySessionStore:
             content=(TextPart(content),),
             tool_call_id=checkpoint.call_id,
             author=producer,
+            # The linked result belongs to the agent that asked; the human
+            # answer stays an actor record, not the result producer.
+            participant_id=record.agent_participant_id,
         )
         self._sessions[checkpoint.session_id] = replace(
             record,
@@ -1572,11 +1627,25 @@ class InMemorySessionStore:
             # receives coherent tool history.
             record = self._sessions.get(checkpoint.session_id)
             if record is not None:
+                agent_participant = record.agent_participant_id
                 now = self._clock.now().isoformat()
+                projected = tuple(
+                    replace(
+                        message,
+                        participant_id=(
+                            message.participant_id
+                            if message.participant_id is not None
+                            else agent_participant
+                        ),
+                    )
+                    if message.participant_id is None and agent_participant is not None
+                    else message
+                    for message in closing
+                )
                 self._sessions[checkpoint.session_id] = replace(
                     record,
                     messages=record.messages
-                    + tuple(stored_message(message, now) for message in closing),
+                    + tuple(stored_message(message, now) for message in projected),
                     updated_at=self._clock.now(),
                 )
         return True

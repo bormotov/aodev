@@ -146,7 +146,7 @@ async def build_graph(
     )
     if role_catalog is not None:
         session_roles = (
-            await resolve_session_roles(store, session.role_ids)
+            await resolve_session_roles(store, session.selected_role_ids)
             if isinstance(store, AgentRoleStore)
             else ()
         )

@@ -37,6 +37,7 @@ from aodev_core.errors import (
     AgentNameConflict,
     AgentNotFound,
     AmbiguousSessionId,
+    ParticipantReferenceError,
     RoleArchived,
     RoleNotFound,
     SessionConflict,
@@ -1999,3 +2000,100 @@ async def test_concurrent_role_archive_with_session_creation(
         assert created.role_ids == (role.id,)
         assert (await session_store.get_role(role.id)).archived
         assert [item.id for item in sessions] == [created.id]
+
+
+async def test_session_membership_is_one_stable_user_and_agent_pair(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    created = await _create(session_store)
+    members = created.participants
+    assert [participant.kind for participant in members] == ["user", "agent"]
+    assert len({participant.id for participant in members}) == 2
+    user, agent = created.user_participant, created.agent_participant
+    assert user is not None and user.agent_id is None
+    assert agent is not None and agent.agent_id == created.agent_id == AGENT.id
+
+    stored = await session_store.get(created.id)
+    assert stored.participants == members
+    summary = next(item for item in (await session_store.list(10)).items if item.id == created.id)
+    assert summary.role_ids == ()
+
+    # Reconfiguring the agent leaves the memberships and their IDs unchanged.
+    await session_store.patch_agent(AGENT.id, lambda current: replace(current, name="Later"))
+    assert (await session_store.get(created.id)).participants == members
+
+    from_agent = await session_store.create_for_agent(AGENT.id)
+    assert {participant.kind for participant in from_agent.participants} == {"user", "agent"}
+    assert from_agent.agent_participant.agent_id == AGENT.id
+    assert {participant.id for participant in from_agent.participants}.isdisjoint(
+        {participant.id for participant in members}
+    )
+
+    # Archival keeps the memberships and their references.
+    await session_store.archive_agent(AGENT.id)
+    assert (await session_store.get(created.id)).participants == members
+
+
+async def test_session_roles_belong_to_the_agent_membership(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    first = await session_store.create_role(AgentRole("role-a", "Role A"))
+    second = await session_store.create_role(AgentRole("role-b", "Role B"))
+    session = await session_store.create(AGENT, role_ids=[second.id, first.id])
+    assert session.role_ids == (second.id, first.id)
+    assert session.agent_participant.role_ids == (second.id, first.id)
+    assert session.user_participant.role_ids == ()
+
+    other = await _create(session_store)
+    assert other.role_ids == ()
+    assert other.agent_participant.role_ids == ()
+
+    # Archiving keeps the reference; restoring keeps its order.
+    assert (await session_store.archive_role(first.id)).archived
+    assert (await session_store.get(session.id)).role_ids == (second.id, first.id)
+    assert (await session_store.restore_role(first.id)).archived is False
+    assert (await session_store.get(session.id)).role_ids == (second.id, first.id)
+
+
+async def test_attributed_messages_round_trip_and_reject_foreign_members(
+    session_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    session = await _create(session_store)
+    foreign = await _create(session_store)
+    agent_id = session.agent_participant.id
+    user_id = session.user_participant.id
+    messages = (
+        UserMessage("m-1", (TextPart("hi"),), author=local_human_author(), participant_id=user_id),
+        AssistantMessage(
+            "m-2",
+            (TextPart("checking"),),
+            tool_calls=(ToolCall(id="c-1", name="echo", participant_id=agent_id),),
+            author=Author(kind="agent", id=AGENT.id),
+            participant_id=agent_id,
+        ),
+        ToolMessage(
+            "m-3",
+            "c-1",
+            (TextPart("done"),),
+            author=builtin_tool_author("echo"),
+            participant_id=agent_id,
+        ),
+    )
+    stored = await session_store.append(session.id, messages)
+    assert [message.participant_id for message in stored] == [user_id, agent_id, agent_id]
+    restored = (await session_store.get(session.id)).messages
+    assert [message.participant_id for message in restored] == [user_id, agent_id, agent_id]
+    assert restored[1].tool_calls[0].participant_id == agent_id
+    page = await session_store.list_messages(session.id, 1)
+    assert page.items[0].participant_id == user_id
+
+    forged = UserMessage(
+        "m-4",
+        (TextPart("forged"),),
+        author=local_human_author(),
+        participant_id=foreign.user_participant.id,
+    )
+    with pytest.raises(ParticipantReferenceError):
+        await session_store.append(session.id, [forged])
+    assert len((await session_store.get(session.id)).messages) == 3
+    assert (await session_store.get(foreign.id)).messages == ()

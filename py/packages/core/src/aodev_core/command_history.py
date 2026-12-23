@@ -41,6 +41,7 @@ class CommandInvocation:
     user_message_id: str | None = None
     status: Literal["running", "done", "failed"] | None = None
     result: CommandResult | None = None
+    participant_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

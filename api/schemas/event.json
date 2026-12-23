@@ -48,6 +48,11 @@
       "$ref": "message.json#/$defs/Author",
       "description": "Producer of the event. Equals message.author when a message is included."
     },
+    "participant_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Responsible session membership for the event, omitted when no local participant is responsible. Equals message.participant_id when a message is included."
+    },
     "tool_author": {
       "$ref": "message.json#/$defs/Author",
       "description": "Resolved executor of tool.called, omitted for unresolved calls."
@@ -90,6 +95,11 @@
           "type": "string",
           "minLength": 1,
           "description": "Optional harness-resolved display label for the call target, such as a Skill name. Display metadata only; not model input."
+        },
+        "participant_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Responsible session membership for the call, omitted when none."
         }
       },
       "additionalProperties": false,

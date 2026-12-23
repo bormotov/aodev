@@ -112,3 +112,20 @@ POST /v1/sessions
   and exact-text deduplication; activity already covered by a lifecycle save is skipped. The
   compact event reports the boundary, size and memory disposition. Original messages and their
   IDs remain in the transcript; later turns use the summary followed by the retained suffix.
+
+## Session membership and attribution
+
+- Every session has exactly one `user` and one `agent` membership, created with it and returned as
+  `session_participants`. Membership IDs are opaque, stable for the session's lifetime and confer no
+  permissions. The agent membership references the stored agent (`agent_id`) and owns the chat's
+  role selection (`session_role_ids`, with session-roles); the user membership represents the local
+  human. The existing author-derived `participants` list is unchanged and may include tools.
+- Messages, output tool calls and participant-produced turn and session events carry an optional
+  `participant_id` naming the responsible membership. It is omitted for system, automated and
+  cross-session input, memory recall, project broadcasts and delegation records. It never replaces
+  `author`, `tool_author` or `source`: a tool result keeps its executor author while the invoking
+  agent is the responsible member.
+- Branches project inherited references into the reading branch's own memberships; source history is
+  never rewritten. Entries without a matching member stay unassigned.
+- Client input stays strict: `session_participants` is rejected in session creation and patch bodies,
+  and `participant_id` in turn input.

@@ -183,3 +183,36 @@ verified `<session-db>.bak-35` with the matching older binary. Use the backup
 for the original schema when skipping versions. Restoring discards session
 role assignments created later, but leaves roles, agents and the separate
 memory database in place. Reconcile later writes before reverting.
+
+## Session database version 37
+
+Version 37 adds fixed session membership. Each session gets exactly one `user`
+and one `agent` row in `session_participants`; the agent row references the
+session's stored agent and the pair carries unique opaque IDs. The ordered role
+selection moves from `session_roles` to `session_participant_roles`, owned by
+the agent participant, in the same positions. Existing unavailable role
+references move without revalidation. The migration verifies that every
+session has both memberships, that each agent membership references its stored
+agent and that the ordered role rows match the old ownership table before it
+retires that table. A failed check aborts the upgrade transaction.
+
+The same version adds nullable `participant_id` references to messages,
+command invocations and change-plan events. History is backfilled only where
+responsibility is unambiguous: confirmed local human input identifies the user
+participant, assistant output whose author is the session agent identifies the
+agent participant, and a tool result identifies the invoking agent only when
+exactly one earlier call carries its call ID. Unknown authors, ambiguous or
+orphan call links, delegated input and automated notices stay unassigned. Tool
+calls stored on attributed assistant messages receive the same reference.
+Command invocations inherit the reference of their linked user message, and
+change-plan events identify the proposing agent on submission and the reviewer
+on a decision. Authors, content, ordering, IDs, boundaries, call linkage,
+delegation metadata and retained events are otherwise unchanged.
+
+To roll back an upgrade from version 36, stop the server and restore the
+verified `<session-db>.bak-36` with the matching older binary. Use the backup
+for the original schema when skipping versions. Restoring discards memberships,
+attribution and any later session writes, but leaves agents, roles and the
+separate memory database in place. Reconcile later writes before reverting.
+Branches project inherited attribution into the reading branch's membership at
+read time; source rows are never rewritten.

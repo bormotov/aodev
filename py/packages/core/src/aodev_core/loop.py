@@ -211,13 +211,21 @@ class AgentLoop:
     def _scrub_calls(self, calls: Sequence[ToolCall]) -> tuple[ToolCall, ...]:
         return tuple(self._scrub_call(call) for call in calls)
 
-    def _labeled_call(self, call: ToolCall, tool: object) -> ToolCall:
+    @staticmethod
+    def _with_participant(call: ToolCall, participant_id: str | None) -> ToolCall:
+        if participant_id is None or call.participant_id == participant_id:
+            return call
+        return replace(call, participant_id=participant_id)
+
+    def _labeled_call(
+        self, call: ToolCall, tool: object, participant_id: str | None = None
+    ) -> ToolCall:
         """Return the scrubbed call with a resolved display label when available.
 
         Labels are display metadata: a missing hook, a non-string result, or a
         lookup error leaves the call unchanged and never fails the turn.
         """
-        scrubbed = self._scrub_call(call)
+        scrubbed = self._with_participant(self._scrub_call(call), participant_id)
         if not isinstance(tool, LabeledTool):
             return scrubbed
         try:
@@ -231,10 +239,13 @@ class AgentLoop:
         return replace(scrubbed, label=label) if label else scrubbed
 
     def _labeled_resolved_call(
-        self, call: ToolCall, resolved: tuple[Tool, Author] | Exception
+        self,
+        call: ToolCall,
+        resolved: tuple[Tool, Author] | Exception,
+        participant_id: str | None = None,
     ) -> ToolCall:
         tool = resolved if isinstance(resolved, Exception) else resolved[0]
-        return self._labeled_call(call, tool)
+        return self._labeled_call(call, tool, participant_id)
 
     def _labeled_calls(
         self,
@@ -243,6 +254,7 @@ class AgentLoop:
         memory_tools: ToolRegistry,
         ask_user_tool: AskUserTool | None,
         allowed: Callable[[str], bool] | None,
+        participant_id: str | None = None,
     ) -> tuple[ToolCall, ...]:
         labeled: list[ToolCall] = []
         for call in calls:
@@ -252,7 +264,7 @@ class AgentLoop:
                 )
             except Exception as exc:
                 resolved = exc
-            labeled.append(self._labeled_resolved_call(call, resolved))
+            labeled.append(self._labeled_resolved_call(call, resolved, participant_id))
         return tuple(labeled)
 
     @staticmethod
@@ -341,6 +353,13 @@ class AgentLoop:
             )
             return
 
+        user_participant_id = (
+            session.user_participant.id if session.user_participant is not None else None
+        )
+        agent_participant_id = (
+            session.agent_participant.id if session.agent_participant is not None else None
+        )
+
         if not already_persisted and user_message is None:
             if user_input is None:
                 yield self._failure(
@@ -354,7 +373,16 @@ class AgentLoop:
                 id=self._ids.new_id(),
                 content=(TextPart(user_input),),
                 author=local_human_author(),
+                participant_id=user_participant_id,
             )
+        elif (
+            not already_persisted
+            and isinstance(user_message, UserMessage)
+            and user_message.participant_id is None
+            and user_message.delegation is None
+            and (user_message.author is None or user_message.author.kind == HUMAN_KIND)
+        ):
+            user_message = replace(user_message, participant_id=user_participant_id)
 
         # The caller resolves the current agent once at turn start. Session
         # reads here are for transcript history; never replace that stable
@@ -528,7 +556,12 @@ class AgentLoop:
             steps = resume_steps
         pending_calls = resume_calls
         labeled_calls = self._labeled_calls(
-            resume_calls, skill_loader, memory_tools, ask_user_tool, allowed
+            resume_calls,
+            skill_loader,
+            memory_tools,
+            ask_user_tool,
+            allowed,
+            agent_participant_id,
         )
         disposition_prompt = (
             "Use finish_assignment to provide the result or a failure reason. "
@@ -557,8 +590,16 @@ class AgentLoop:
                 except Exception as exc:
                     resolved = exc
                 tool_author = None if isinstance(resolved, Exception) else resolved[1]
-                labeled_call = labeled_by_id.get(call.id) or self._scrub_call(call)
-                yield ToolCalled(call=labeled_call, author=author, tool_author=tool_author)
+                labeled_call = self._with_participant(
+                    labeled_by_id.get(call.id) or self._scrub_call(call),
+                    agent_participant_id,
+                )
+                yield ToolCalled(
+                    call=labeled_call,
+                    author=author,
+                    tool_author=tool_author,
+                    participant_id=labeled_call.participant_id,
+                )
                 log.info("tool called name={} call_id={}", call.name, call.id)
 
                 # Eligible ``ask_user``: suspend at the committed tool boundary
@@ -601,6 +642,7 @@ class AgentLoop:
                         content=(TextPart(result.content),),
                         tool_call_id=result.tool_call_id,
                         author=result_author,
+                        participant_id=agent_participant_id,
                     )
                 ]
                 if result.assignment_disposition is not None:
@@ -612,6 +654,7 @@ class AgentLoop:
                             content=(TextPart("Skipped after the assignment disposition.")),
                             tool_call_id=skipped.id,
                             author=result_author,
+                            participant_id=agent_participant_id,
                         )
                         for skipped in pending_calls[index + 1 :]
                     )
@@ -655,7 +698,12 @@ class AgentLoop:
 
             steps += 1
             prompt = self._build_prompt(system_prompt, digest, messages)
-            yield ModelRequested(step=steps, message_count=len(prompt), author=author)
+            yield ModelRequested(
+                step=steps,
+                message_count=len(prompt),
+                author=author,
+                participant_id=agent_participant_id,
+            )
             log.info("model requested step={} message_count={}", steps, len(prompt))
 
             if self._backend.capabilities.tool_mode is ToolMode.none and tool_specs:
@@ -676,6 +724,7 @@ class AgentLoop:
                     log=log,
                     agent=agent,
                     author=author,
+                    participant_id=agent_participant_id,
                     session_id=session_id,
                     turn_id=resolved_turn_id,
                     prompt=prompt,
@@ -744,7 +793,11 @@ class AgentLoop:
                                 kept = chunk.text[: detection.end - detector.consumed]
                                 if kept:
                                     yield ModelDelta(
-                                        step=steps, text=kept, author=author, part=part
+                                        step=steps,
+                                        text=kept,
+                                        author=author,
+                                        part=part,
+                                        participant_id=agent_participant_id,
                                     )
                                     accumulator.add(
                                         ReasoningDelta(kept)
@@ -756,6 +809,7 @@ class AgentLoop:
                                     log=log,
                                     agent=agent,
                                     author=author,
+                                    participant_id=agent_participant_id,
                                     steps=steps,
                                     started=started,
                                     expected_count=expected_count,
@@ -771,6 +825,7 @@ class AgentLoop:
                                 text=chunk.text,
                                 author=author,
                                 part=part,
+                                participant_id=agent_participant_id,
                             )
                             accumulator.add(chunk)
                             continue
@@ -811,13 +866,19 @@ class AgentLoop:
             )
 
             labeled_calls = self._labeled_calls(
-                completion.tool_calls, skill_loader, memory_tools, ask_user_tool, allowed
+                completion.tool_calls,
+                skill_loader,
+                memory_tools,
+                ask_user_tool,
+                allowed,
+                agent_participant_id,
             )
             assistant_message = AssistantMessage(
                 id=self._ids.new_id(),
                 content=completion.content,
                 tool_calls=labeled_calls,
                 author=author,
+                participant_id=agent_participant_id,
                 generation=GenerationInfo(
                     backend_id=agent.backend_id,
                     model=completion.model,
@@ -886,6 +947,7 @@ class AgentLoop:
         log,
         agent: AgentConfig,
         author: Author,
+        participant_id: str | None = None,
         session_id: str,
         turn_id: str,
         prompt: Sequence[Message],
@@ -965,12 +1027,17 @@ class AgentLoop:
                                         ReasoningPart(kept) if is_reasoning else TextPart(kept)
                                     )
                                     yield ModelDelta(
-                                        step=steps, text=kept, author=author, part=part
+                                        step=steps,
+                                        text=kept,
+                                        author=author,
+                                        part=part,
+                                        participant_id=participant_id,
                                     )
                                 interrupted, failed = self._interruption_events(
                                     log=log,
                                     agent=agent,
                                     author=author,
+                                    participant_id=participant_id,
                                     steps=steps,
                                     started=started,
                                     expected_count=expected_count,
@@ -990,6 +1057,7 @@ class AgentLoop:
                                 text=chunk.text,
                                 author=author,
                                 part=part,
+                                participant_id=participant_id,
                             )
                             continue
                         if not isinstance(chunk, ToolCallChunk):
@@ -1005,12 +1073,15 @@ class AgentLoop:
                             )
                         except Exception as exc:
                             label_resolved = exc
-                        labeled_call = self._labeled_resolved_call(call, label_resolved)
+                        labeled_call = self._labeled_resolved_call(
+                            call, label_resolved, participant_id
+                        )
                         assistant = AssistantMessage(
                             id=self._ids.new_id(),
                             content=tuple(segment),
                             tool_calls=(labeled_call,),
                             author=author,
+                            participant_id=participant_id,
                             generation=GenerationInfo(backend_id=agent.backend_id),
                         )
                         stored = await self._sessions.append(
@@ -1046,7 +1117,12 @@ class AgentLoop:
                         except Exception as exc:
                             resolved = exc
                         tool_author = None if isinstance(resolved, Exception) else resolved[1]
-                        yield ToolCalled(call=labeled_call, author=author, tool_author=tool_author)
+                        yield ToolCalled(
+                            call=labeled_call,
+                            author=author,
+                            tool_author=tool_author,
+                            participant_id=labeled_call.participant_id,
+                        )
                         log.info("tool called name={} call_id={}", call.name, call.id)
                         result = await executor.execute(call, resolved)
                         tool_message = ToolMessage(
@@ -1054,6 +1130,7 @@ class AgentLoop:
                             content=(TextPart(result.content),),
                             tool_call_id=result.tool_call_id,
                             author=result.author,
+                            participant_id=participant_id,
                         )
                         stored_tool = await self._sessions.append(
                             session_id, [tool_message], expected_count=expected_count
@@ -1110,6 +1187,7 @@ class AgentLoop:
             id=self._ids.new_id(),
             content=tuple(segment),
             author=author,
+            participant_id=participant_id,
             generation=GenerationInfo(
                 backend_id=agent.backend_id,
                 model=done.model,
@@ -1225,12 +1303,24 @@ class AgentLoop:
             )
         for message in history:
             parts = tuple(part for part in message.content if isinstance(part, TextPart))
-            # Author identity is transcript metadata, never model input, so the
-            # prompt drops it even though the stored message keeps it.
+            # Author and membership identity are transcript metadata, never
+            # model input, so the prompt drops them even though the stored
+            # message keeps them. Nested tool calls lose attribution too.
             if isinstance(message, SystemMessage):
                 messages.append(replace(message, content=parts))
+            elif isinstance(message, AssistantMessage):
+                calls = tuple(replace(call, participant_id=None) for call in message.tool_calls)
+                messages.append(
+                    replace(
+                        message,
+                        content=parts,
+                        author=None,
+                        participant_id=None,
+                        tool_calls=calls,
+                    )
+                )
             else:
-                messages.append(replace(message, content=parts, author=None))
+                messages.append(replace(message, content=parts, author=None, participant_id=None))
         return tuple(messages)
 
     def _elapsed_ms(self, started: datetime) -> int:
@@ -1260,6 +1350,7 @@ class AgentLoop:
         log,
         agent: AgentConfig,
         author: Author,
+        participant_id: str | None = None,
         steps: int,
         started: datetime,
         expected_count: int,
@@ -1277,6 +1368,7 @@ class AgentLoop:
             id=self._ids.new_id(),
             content=tuple(content),
             author=author,
+            participant_id=participant_id,
             generation=GenerationInfo(
                 backend_id=agent.backend_id,
                 finish_reason="interrupted",

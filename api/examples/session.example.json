@@ -35,5 +35,16 @@
       "kind": "human",
       "id": "local-human"
     }
+  ],
+  "session_participants": [
+    {
+      "kind": "user",
+      "id": "p1"
+    },
+    {
+      "kind": "agent",
+      "id": "p2",
+      "agent_id": "agent-1"
+    }
   ]
 }

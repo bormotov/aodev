@@ -802,8 +802,10 @@ def test_waiting_turn_retains_session_skill_grants_after_restart(tmp_path: Path)
         def __init__(self):
             super().__init__()
             self.systems: list[str] = []
+            self.requests = []
 
         async def stream(self, request):
+            self.requests.append(request)
             self.systems.append(request.messages[0].text)
             async for chunk in super().stream(request):
                 yield chunk
@@ -879,5 +881,10 @@ def test_waiting_turn_retains_session_skill_grants_after_restart(tmp_path: Path)
         assert terminal["status"] == "finished", terminal
         assert "Session role guidance" in after.systems[0]
         assert reference in after.systems[0]
+        for request in (*before.requests, *after.requests):
+            for message in request.messages:
+                assert getattr(message, "participant_id", None) is None
+                if hasattr(message, "tool_calls"):
+                    assert all(call.participant_id is None for call in message.tool_calls)
         run_turn(client, path, "Next turn")
         assert reference not in after.systems[-1]

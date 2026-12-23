@@ -20,7 +20,8 @@ DEFAULT_OLLAMA_MODEL = "gemma4:12b"
 async def test_ollama_live_stream():
     url = os.environ.get("AODEV_OLLAMA_URL", DEFAULT_OLLAMA_URL)
     model = os.environ.get("AODEV_OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)
-    backend = OllamaBackend(backend_id="live", base_url=url, model=model)
+    # Release the model after the request so later llama.cpp tests have GPU memory.
+    backend = OllamaBackend(backend_id="live", base_url=url, model=model, keep_alive="0")
 
     from aodev_core.domain import CompletionRequest
 

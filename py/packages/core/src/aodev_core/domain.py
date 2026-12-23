@@ -63,6 +63,42 @@ class Author:
             raise ValueError("author id is required")
 
 
+SessionParticipantKind = Literal["user", "agent"]
+
+
+@dataclass(frozen=True, slots=True)
+class SessionParticipant:
+    """One fixed membership of a chat.
+
+    Membership ids are opaque, unique within the session and confer no
+    authority. Exactly one user and one agent membership belong to each
+    session: the agent membership references the stored agent and owns the
+    chat-specific role selection, while the user membership is the local human.
+    """
+
+    id: str
+    kind: SessionParticipantKind
+    agent_id: str | None = None
+    role_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id:
+            raise ValueError("session participant id is required")
+        if self.kind not in ("user", "agent"):
+            raise ValueError("session participant kind must be user or agent")
+        if not isinstance(self.role_ids, tuple) or any(
+            not isinstance(role_id, str) or not role_id for role_id in self.role_ids
+        ):
+            raise ValueError("session participant role IDs must be nonempty strings")
+        if len(set(self.role_ids)) != len(self.role_ids):
+            raise ValueError("session participant role IDs must be distinct")
+        if self.kind == "agent":
+            if not isinstance(self.agent_id, str) or not self.agent_id:
+                raise ValueError("the agent participant references an agent")
+        elif self.agent_id is not None or self.role_ids:
+            raise ValueError("the user participant has no agent or role references")
+
+
 @dataclass(frozen=True, slots=True)
 class ToolCall:
     """A request from the model to invoke a tool."""
@@ -71,6 +107,10 @@ class ToolCall:
     name: str
     arguments: Mapping[str, Any] = field(default_factory=dict)
     label: str | None = None
+    participant_id: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_participant_id(self.participant_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +162,11 @@ def _validate_parts(content: tuple[ContentPart, ...], *, reasoning: bool, unknow
 def _validate_author(author: Author | None) -> None:
     if author is not None and not isinstance(author, Author):
         raise ValueError("author must be an Author")
+
+
+def _validate_participant_id(participant_id: str | None) -> None:
+    if participant_id is not None and (not isinstance(participant_id, str) or not participant_id):
+        raise ValueError("participant id must be nonempty text")
 
 
 class _MessageText:
@@ -202,6 +247,7 @@ class UserMessage(_MessageText):
     content: tuple[ContentPart, ...]
     created_at: str | None = None
     author: Author | None = None
+    participant_id: str | None = None
     allow_unknown: InitVar[bool] = False
     command: CommandProvenance | None = None
     delegation: DelegatedAssignment | None = None
@@ -212,6 +258,7 @@ class UserMessage(_MessageText):
             raise ValueError("message id is required")
         _validate_parts(self.content, reasoning=False, unknown=allow_unknown)
         _validate_author(self.author)
+        _validate_participant_id(self.participant_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +269,7 @@ class AssistantMessage(_MessageText):
     generation: GenerationInfo | None = None
     created_at: str | None = None
     author: Author | None = None
+    participant_id: str | None = None
     allow_unknown: InitVar[bool] = False
     role: Literal["assistant"] = field(default="assistant", init=False)
 
@@ -230,6 +278,7 @@ class AssistantMessage(_MessageText):
             raise ValueError("message id is required")
         _validate_parts(self.content, reasoning=True, unknown=allow_unknown)
         _validate_author(self.author)
+        _validate_participant_id(self.participant_id)
         if not isinstance(self.tool_calls, tuple) or not all(
             isinstance(c, ToolCall) for c in self.tool_calls
         ):
@@ -243,6 +292,7 @@ class ToolMessage(_MessageText):
     content: tuple[ContentPart, ...]
     created_at: str | None = None
     author: Author | None = None
+    participant_id: str | None = None
     allow_unknown: InitVar[bool] = False
     role: Literal["tool"] = field(default="tool", init=False)
 
@@ -253,6 +303,7 @@ class ToolMessage(_MessageText):
             raise ValueError("tool_call_id is required")
         _validate_parts(self.content, reasoning=False, unknown=allow_unknown)
         _validate_author(self.author)
+        _validate_participant_id(self.participant_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -825,6 +876,7 @@ class Session:
     lineage: SessionLineage | None = None
     assignment: DelegatedAssignment | None = None
     role_ids: tuple[str, ...] = ()
+    participants: tuple[SessionParticipant, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.role_ids, tuple) or any(
@@ -833,6 +885,45 @@ class Session:
             raise ValueError("session role IDs must be a tuple of nonempty strings")
         if len(set(self.role_ids)) != len(self.role_ids):
             raise ValueError("session role IDs must be distinct")
+        if not isinstance(self.participants, tuple) or any(
+            not isinstance(participant, SessionParticipant) for participant in self.participants
+        ):
+            raise ValueError("session participants must be SessionParticipant records")
+        if not self.participants:
+            return
+        if sorted(participant.kind for participant in self.participants) != ["agent", "user"]:
+            raise ValueError("a session has exactly one user and one agent participant")
+        if len({participant.id for participant in self.participants}) != len(self.participants):
+            raise ValueError("session participant IDs must be distinct")
+        agent = next(
+            participant for participant in self.participants if participant.kind == "agent"
+        )
+        if self.agent_id is not None and agent.agent_id != self.agent_id:
+            raise ValueError("the agent participant references the session agent")
+        if self.role_ids and self.role_ids != agent.role_ids:
+            raise ValueError("session role IDs belong to the agent participant")
+        if self.role_ids != agent.role_ids:
+            object.__setattr__(self, "role_ids", agent.role_ids)
+
+    @property
+    def user_participant(self) -> SessionParticipant | None:
+        return next(
+            (participant for participant in self.participants if participant.kind == "user"),
+            None,
+        )
+
+    @property
+    def agent_participant(self) -> SessionParticipant | None:
+        return next(
+            (participant for participant in self.participants if participant.kind == "agent"),
+            None,
+        )
+
+    @property
+    def selected_role_ids(self) -> tuple[str, ...]:
+        """Role selection owned by the agent membership, falling back to legacy input."""
+        agent = self.agent_participant
+        return agent.role_ids if agent is not None else self.role_ids
 
 
 class MemoryMode(StrEnum):

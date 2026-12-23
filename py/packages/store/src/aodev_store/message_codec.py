@@ -106,6 +106,7 @@ def row_to_message(row) -> Message:
         "content": tuple(parts),
         "created_at": row["created_at"],
         "author": author_from_json(row["author_json"]),
+        "participant_id": row["participant_id"] if "participant_id" in row.keys() else None,
         "allow_unknown": True,
     }
     if row["role"] == "user":
@@ -136,6 +137,7 @@ def row_to_message(row) -> Message:
                 name=call["name"],
                 arguments=call.get("arguments", {}),
                 label=call.get("label"),
+                participant_id=call.get("participant_id"),
             )
             for call in json.loads(row["tool_calls"] or "[]")
         )

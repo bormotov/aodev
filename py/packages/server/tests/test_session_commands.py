@@ -426,3 +426,35 @@ async def test_branch_command_history_rechecks_resource_access(tmp_path):
         assert invocation.result == inherited.result
     finally:
         await runner.shutdown(1)
+
+
+async def test_template_command_event_and_message_identify_the_local_user(tmp_path):
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent", name="Agent"))
+    user_id = session.user_participant.id
+    assert user_id is not None
+    write_template(tmp_path, ".opencode/commands", "review", "Review the work.")
+    backend = ScriptedBackend(Completion(content="reply"))
+    runner = _build_runner(store=store, backends={"stub": backend})
+    commands = runner.session_commands(tmp_path, allow_session)
+    try:
+        accepted = await commands.admit(session.id, ACTOR, CommandInput("review"))
+        assert accepted.turn is not None
+        turn = await _wait_for_terminal(runner, accepted.turn.id)
+        assert turn.status == "finished"
+
+        messages = (await store.get(session.id)).messages
+        user_message = messages[0]
+        assert user_message.command is not None
+        assert user_message.command.invocation_id == accepted.invocation_id
+        assert user_message.participant_id == user_id
+        invocation = (await store.list_command_invocations(session.id, 10)).items[0]
+        assert invocation.participant_id == user_id
+        from aodev_core.command_history import CommandSessionEvent
+
+        events = await store.list_session_feed_events(session.id, ACTOR.id, after=0)
+        invoked = next(event for event in events if isinstance(event, CommandSessionEvent))
+        assert invoked.type == "command.invoked"
+        assert invoked.invocation.participant_id == user_id
+    finally:
+        await runner.shutdown(1)

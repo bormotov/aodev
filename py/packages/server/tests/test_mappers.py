@@ -2,23 +2,34 @@
 
 from __future__ import annotations
 
-from aodev_core.authors import agent_author
+from aodev_core.authors import agent_author, builtin_tool_author
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
+    Author,
     BackendConfig,
     Completion,
+    GenerationInfo,
+    Interruption,
     Session,
+    SessionParticipant,
     SessionSummary,
     TextPart,
     ToolCall,
+    ToolMessage,
+    ToolResult,
     Turn,
     UserMessage,
 )
 from aodev_core.errors import BackendErrorKind
 from aodev_core.events import (
+    MemoryRecalled,
     ModelDelta,
+    ModelInterrupted,
+    ModelRequested,
     ModelResponded,
+    ToolCalled,
+    ToolReturned,
     TurnFailed,
     TurnFailureReason,
     TurnStarted,
@@ -66,6 +77,11 @@ def test_session_to_dto_includes_active_turn_and_timestamps() -> None:
         id="s-1",
         agent=AgentConfig(id="a-1", name="x", system_prompt="p", backend_id="b", max_steps=4),
         title="My Session",
+        agent_id="a-1",
+        participants=(
+            SessionParticipant(id="p-1", kind="user"),
+            SessionParticipant(id="p-2", kind="agent", agent_id="a-1"),
+        ),
     )
     summary = SessionSummary(
         id="s-1",
@@ -87,7 +103,14 @@ def test_session_to_dto_includes_active_turn_and_timestamps() -> None:
 
 
 def test_session_to_dto_omits_agent_and_turn_when_none() -> None:
-    session = Session(id="s-1", title="")
+    session = Session(
+        id="s-1",
+        title="",
+        participants=(
+            SessionParticipant(id="p-1", kind="user"),
+            SessionParticipant(id="p-2", kind="agent", agent_id="a-1"),
+        ),
+    )
     summary = SessionSummary(
         id="s-1",
         agent_id="",
@@ -245,3 +268,123 @@ def test_event_from_core_terminal_includes_turn() -> None:
     assert ev.turn.reason == "backend_error"
     assert ev.source == ev.turn.source
     assert ev.source.model_dump() == {"kind": "agent", "id": "a-1"}
+
+
+def test_message_dto_preserves_membership_and_round_trips_author() -> None:
+    call = ToolCall(id="c-1", name="echo", arguments={"x": 1}, participant_id="p-2")
+    message = AssistantMessage(
+        id="m-1",
+        content=(TextPart("hello"),),
+        tool_calls=(call,),
+        author=agent_author("a-1"),
+        participant_id="p-2",
+    )
+    dto = message_to_dto(message)
+    data = dto.model_dump(mode="json", exclude_none=True)
+    assert data["participant_id"] == "p-2"
+    assert data["tool_calls"][0]["participant_id"] == "p-2"
+    back = message_dto_to_domain(dto)
+    assert back.participant_id == "p-2"
+    assert back.author == agent_author("a-1")
+    assert back.tool_calls[0].participant_id == "p-2"
+
+    tool = ToolMessage(
+        id="m-2",
+        tool_call_id="c-1",
+        content=(TextPart("done"),),
+        author=builtin_tool_author("echo"),
+        participant_id="p-2",
+    )
+    tool_data = message_to_dto(tool).model_dump(mode="json", exclude_none=True)
+    assert tool_data["participant_id"] == "p-2"
+    restored = message_dto_to_domain(message_to_dto(tool))
+    assert restored.participant_id == "p-2"
+    assert restored.author == builtin_tool_author("echo")
+
+
+def test_event_from_core_maps_participant_attribution() -> None:
+    author = agent_author("a-1")
+    requested = event_from_core(
+        ModelRequested(step=1, message_count=2, author=author, participant_id="p-2"), "t-1"
+    )
+    assert requested.participant_id == "p-2"
+    delta = event_from_core(
+        ModelDelta(step=1, text="hi", author=author, participant_id="p-2"), "t-1"
+    )
+    assert delta.participant_id == "p-2"
+
+    responded = event_from_core(
+        ModelResponded(
+            step=1,
+            completion=Completion(content=(TextPart("reply"),)),
+            duration_ms=3,
+            message=AssistantMessage(
+                id="m-1",
+                content=(TextPart("reply"),),
+                author=author,
+                participant_id="p-2",
+            ),
+        ),
+        "t-1",
+    )
+    assert responded.participant_id == responded.message.root.participant_id == "p-2"
+
+    call = ToolCall(id="c-1", name="echo", arguments={}, participant_id="p-2")
+    called = event_from_core(
+        ToolCalled(
+            call=call,
+            author=author,
+            tool_author=builtin_tool_author("echo"),
+            participant_id="p-2",
+        ),
+        "t-1",
+    )
+    assert called.participant_id == called.tool_call.participant_id == "p-2"
+    assert called.author.model_dump() == {"kind": "agent", "id": "a-1"}
+
+    returned = event_from_core(
+        ToolReturned(
+            result=ToolResult(tool_call_id="c-1", content="done"),
+            message=ToolMessage(
+                id="m-2",
+                tool_call_id="c-1",
+                content=(TextPart("done"),),
+                author=builtin_tool_author("echo"),
+                participant_id="p-2",
+            ),
+        ),
+        "t-1",
+    )
+    assert returned.participant_id == returned.message.root.participant_id == "p-2"
+    assert returned.author.model_dump() == {
+        "kind": "tool",
+        "id": builtin_tool_author("echo").id,
+    }
+
+    interrupted = event_from_core(
+        ModelInterrupted(
+            step=1,
+            expected_count=1,
+            message=AssistantMessage(
+                id="m-3",
+                content=(TextPart("partial"),),
+                author=author,
+                participant_id="p-2",
+                generation=GenerationInfo(
+                    backend_id="b",
+                    finish_reason="interrupted",
+                    interruption=Interruption(
+                        kind="repetition_detected", part="text", sample="aaaa"
+                    ),
+                ),
+            ),
+        ),
+        "t-1",
+    )
+    assert interrupted.participant_id == "p-2"
+
+    recall = event_from_core(
+        MemoryRecalled(records=(), author=Author(kind="memory", id="mem")),
+        "t-1",
+    )
+    assert recall.participant_id is None

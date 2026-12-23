@@ -42,14 +42,16 @@ async def test_v25_migrates_projects_and_sessions_with_a_verified_v24_backup(
         await old.aclose()
 
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == 36
+    assert await upgraded.schema_version() == sqlite_store.SCHEMA_VERSION
     assert not await upgraded.is_board_enabled(project.workspace_id, project.id)
     await upgraded.set_board_enabled(project.workspace_id, project.id, True)
     await upgraded.aclose()
 
     reopened = SqliteSessionStore(path)
     assert await reopened.list_projects() == (replace(project, board_enabled=True), sibling)
-    assert await reopened.get(session.id) == session
+    restored = await reopened.get(session.id)
+    assert replace(restored, participants=()) == replace(session, participants=())
+    assert {participant.kind for participant in restored.participants} == {"user", "agent"}
     assert await reopened.is_board_enabled(project.workspace_id, project.id)
     assert not await reopened.is_board_enabled(sibling.workspace_id, sibling.id)
     async with reopened._connect() as conn:

@@ -3794,6 +3794,7 @@ def create_app(
             session = replace(
                 session, agent=await capture_turn_role_settings(session.agent, role_api.catalog)
             )
+        session_role_ids = session.selected_role_ids
         summary = SessionSummary(
             id=session.id,
             agent_id=session.agent.id if session.agent else "",
@@ -3801,12 +3802,12 @@ def create_app(
             created_at=session.created_at or "",
             updated_at=session.updated_at or "",
             message_count=len(session.messages),
-            role_ids=session.role_ids,
+            role_ids=session_role_ids,
         )
         active = await runner.active_turn_for_session(session.id)
         role_fields: dict = {}
         if role_api is not None:
-            roles = roles if roles is not None else await role_index(store, session.role_ids)
+            roles = roles if roles is not None else await role_index(store, session_role_ids)
             agent_role = (
                 session.agent.role_settings.role_id
                 if session.agent is not None and session.agent.role_settings is not None
@@ -3814,10 +3815,10 @@ def create_app(
             )
             role_fields = {
                 "agent_role_ids": (agent_role,) if agent_role is not None else (),
-                "session_role_ids": session.role_ids,
+                "session_role_ids": session_role_ids,
                 "unavailable_session_role_ids": tuple(
                     role_id
-                    for role_id in session.role_ids
+                    for role_id in session_role_ids
                     if role_id not in roles or roles[role_id].archived
                 ),
             }
@@ -4523,6 +4524,11 @@ def create_app(
                     "session_id": event.session_id,
                     "turn_id": event.turn_id,
                     "status": event.status.value,
+                    **(
+                        {"participant_id": event.participant_id}
+                        if event.participant_id is not None
+                        else {}
+                    ),
                 },
             )
 
@@ -4559,6 +4565,8 @@ def create_app(
                         "turn_id": invocation.turn_id,
                         "user_message_id": invocation.user_message_id,
                     }
+                    if invocation.participant_id is not None:
+                        item["participant_id"] = invocation.participant_id
             elif event.type == "command.completed":
                 item = {
                     **base,
@@ -4583,7 +4591,7 @@ def create_app(
                     payload
                 ).model_dump(mode="json")
             return session_event_models.CommandSessionEvent.model_validate(item).model_dump(
-                mode="json"
+                mode="json", exclude_unset=True
             )
 
         async def event_generator() -> AsyncIterator[str]:

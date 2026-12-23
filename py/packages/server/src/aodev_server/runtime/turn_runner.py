@@ -522,8 +522,17 @@ class TurnRunner:
     async def _start_text_turn(
         self, session: Session, actor: Author, text: str, command: CommandProvenance | None = None
     ) -> Turn:
+        participant_id = (
+            session.user_participant.id
+            if actor.kind == HUMAN_KIND and session.user_participant is not None
+            else None
+        )
         message = UserMessage(
-            id=self._ids.new_id(), content=(TextPart(text),), author=actor, command=command
+            id=self._ids.new_id(),
+            content=(TextPart(text),),
+            author=actor,
+            participant_id=participant_id,
+            command=command,
         )
         return await self._start_session_turn(session, message)
 
@@ -559,11 +568,21 @@ class TurnRunner:
             turn_id = self._ids.new_id()
             user_message_id = self._ids.new_id()
 
+            participant_id = getattr(user_message, "participant_id", None)
+            if (
+                participant_id is None
+                and isinstance(user_message, UserMessage)
+                and user_message.delegation is None
+                and (user_message.author is None or user_message.author.kind == HUMAN_KIND)
+                and session.user_participant is not None
+            ):
+                participant_id = session.user_participant.id
             stored_user = UserMessage(
                 id=user_message_id,
                 content=user_message.content,
                 created_at=user_message.created_at,
                 author=user_message.author,
+                participant_id=participant_id,
                 command=user_message.command if isinstance(user_message, UserMessage) else None,
             )
             expected_count = len(session.messages)
@@ -1000,7 +1019,7 @@ class TurnRunner:
             )
             if self._role_catalog is not None:
                 session_roles = (
-                    await resolve_session_roles(self._store, session.role_ids)
+                    await resolve_session_roles(self._store, session.selected_role_ids)
                     if isinstance(self._store, AgentRoleStore)
                     else ()
                 )
@@ -1144,7 +1163,17 @@ class TurnRunner:
                     # running (session reserved) without a terminal event.
                     # Wait discovery is store-backed, independent of this
                     # event buffer.
-                    await self._publish_checkpoint(state, core_event, workspace, agent)
+                    await self._publish_checkpoint(
+                        state,
+                        core_event,
+                        workspace,
+                        agent,
+                        participant_id=(
+                            session.agent_participant.id
+                            if session.agent_participant is not None
+                            else None
+                        ),
+                    )
                     if state.terminal:
                         return
                     state.event_count += 1
@@ -1594,6 +1623,8 @@ class TurnRunner:
         event: TurnSuspended,
         workspace: Workspace | None,
         agent: AgentConfig,
+        *,
+        participant_id: str | None = None,
     ) -> None:
         """Persist the pending checkpoint after a committed tool boundary.
 
@@ -1646,6 +1677,7 @@ class TurnRunner:
                 event_models.TurnEvent(
                     type=event_models.Type.user_input_requested,
                     turn_id=checkpoint.turn_id,
+                    participant_id=participant_id,
                     request=user_input_request_to_json(checkpoint),
                 )
             )
@@ -1744,10 +1776,19 @@ class TurnRunner:
             await user_input.record_user_input_event_mark(
                 turn_id, checkpoint.session_id, state.log.next_seq()
             )
+        participant_id = None
+        if outcome in (UserInputOutcome.answered, UserInputOutcome.dismissed):
+            try:
+                session = await self._store.get(checkpoint.session_id)
+            except SessionNotFound:
+                session = None
+            if session is not None and session.user_participant is not None:
+                participant_id = session.user_participant.id
         await state.log.append(
             event_models.TurnEvent(
                 type=event_models.Type.user_input_resolved,
                 turn_id=turn_id,
+                participant_id=participant_id,
                 request=user_input_request_to_json(checkpoint),
                 outcome=outcome.value,
             )
@@ -1835,7 +1876,14 @@ class TurnRunner:
         async with self._input_lock(turn_id):
             checkpoint = await user_input.get_user_input(turn_id)
             closing: list[ToolMessage] = []
+            agent_participant_id = None
             if checkpoint is not None:
+                try:
+                    session = await self._store.get(session_id)
+                except SessionNotFound:
+                    session = None
+                if session is not None and session.agent_participant is not None:
+                    agent_participant_id = session.agent_participant.id
                 queue = (checkpoint.continuation or {}).get("remaining_calls", ())
                 unresolved = [call["id"] for call in queue]
                 if checkpoint.phase is UserInputPhase.pending:
@@ -1846,6 +1894,7 @@ class TurnRunner:
                         content=(TextPart("[tool error] Cancelled while waiting for user input."),),
                         tool_call_id=call_id,
                         author=client_executor_author(),
+                        participant_id=agent_participant_id,
                     )
                     for call_id in unresolved
                 ]

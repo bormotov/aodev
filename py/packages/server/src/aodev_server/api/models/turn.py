@@ -76,6 +76,15 @@ class ToolCall(BaseModel):
         ),
         min_length=1,
     )
+    participant_id: str | None = Field(
+        None,
+        description=(
+            "Responsible session membership f"
+            "or this call, omitted when no lo"
+            "cal participant is responsible."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class Usage(BaseModel):
@@ -205,6 +214,16 @@ class ToolMessage(BaseModel):
     created_at: AwareDatetime | None = None
     tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     author: Author
+    participant_id: str | None = Field(
+        None,
+        description=(
+            "Responsible session membership f"
+            "or this message. Omitted for sys"
+            "tem, automated and cross-session"
+            " records."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class Turn(BaseModel):
@@ -343,6 +362,16 @@ class UserMessage(BaseModel):
             " agent or executor respectively."
         ),
     )
+    participant_id: str | None = Field(
+        None,
+        description=(
+            "Responsible session membership f"
+            "or this message. Omitted for sys"
+            "tem, automated and cross-session"
+            " records."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class AssistantMessage(BaseModel):
@@ -356,3 +385,13 @@ class AssistantMessage(BaseModel):
     tool_calls: list[ToolCall] | None = None
     generation: GenerationInfo | None = None
     author: Author
+    participant_id: str | None = Field(
+        None,
+        description=(
+            "Responsible session membership f"
+            "or this message. Omitted for sys"
+            "tem, automated and cross-session"
+            " records."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )

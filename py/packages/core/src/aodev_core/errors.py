@@ -258,3 +258,18 @@ class StorageError(RuntimeError):
     def __init__(self, detail: str) -> None:
         self.detail = detail
         super().__init__(f"storage error: {detail}")
+
+
+class ParticipantReferenceError(ValueError):
+    """Raised when a contribution names a participant outside its session.
+
+    Membership references are session-scoped: a message or event may only name
+    one of the fixed participants committed with its own session.
+    """
+
+    def __init__(self, participant_id: str, session_id: str) -> None:
+        self.participant_id = participant_id
+        self.session_id = session_id
+        super().__init__(
+            f"participant {participant_id!r} does not belong to session {session_id!r}"
+        )

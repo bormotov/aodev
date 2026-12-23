@@ -137,3 +137,4 @@ class ChangePlanEvent:
     turn_id: str
     status: ChangePlanStatus
     configuration: bool = False
+    participant_id: str | None = None

@@ -470,6 +470,8 @@ async def test_session_stream_survives_turn_completion_and_replays(plan_store):
     app = make_app(plan_store, settings=settings, backend=_SubmitBackend(PLAN))
     session = await plan_store.create_for_agent("agent")
     other_session = await plan_store.create_for_agent("agent")
+    user_id = session.user_participant.id
+    agent_id = session.agent_participant.id
     path = f"/v1/sessions/{session.id}/events"
     pending_path = f"/v1/sessions/{session.id}/change-plans"
     async with app.router.lifespan_context(app), http_client(app, token=token) as client:
@@ -493,13 +495,19 @@ async def test_session_stream_survives_turn_completion_and_replays(plan_store):
                 "session_id": session.id,
                 "turn_id": turn_id,
                 "status": "pending_review",
+                "participant_id": agent_id,
             }
             plan_path = f"/v1/change-plans/{submitted['plan_id']}"
             pending = (await client.get(pending_path)).json()["items"]
             assert [plan["id"] for plan in pending] == [submitted["plan_id"]]
             assert (await client.post(f"{plan_path}/apply")).status_code == 200
             applied = await read_sse_event(live)
-            assert applied[1] == {**submitted, "type": "change_plan.applied", "status": "applied"}
+            assert applied[1] == {
+                **submitted,
+                "type": "change_plan.applied",
+                "status": "applied",
+                "participant_id": user_id,
+            }
 
         second = await seed_plan(plan_store, session.id, key="second")
         async with open_sse(app, path, token=token, last_event_id=submitted_id) as resumed:
@@ -513,6 +521,7 @@ async def test_session_stream_survives_turn_completion_and_replays(plan_store):
                 **second_submitted,
                 "type": "change_plan.declined",
                 "status": "declined",
+                "participant_id": user_id,
             }
             assert len({submitted_id, applied[0], second_id, declined_id}) == 4
         assert (await client.get(pending_path)).json()["items"] == []

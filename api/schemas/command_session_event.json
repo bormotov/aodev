@@ -57,6 +57,11 @@
         "user_message_id": {
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "participant_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Responsible session membership for the invocation, omitted when none. A user-invoked template command identifies the user."
         }
       },
       "additionalProperties": false

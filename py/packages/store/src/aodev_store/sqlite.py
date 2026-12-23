@@ -25,6 +25,7 @@ from aodev_core.agent_roles import (
     SettingOrder,
 )
 from aodev_core.authors import (
+    HUMAN_KIND,
     agent_author,
     builtin_tool_author,
     local_human_author,
@@ -73,6 +74,7 @@ from aodev_core.domain import (
     Session,
     SessionCompaction,
     SessionLineage,
+    SessionParticipant,
     SessionSummary,
     Skill,
     SkillFile,
@@ -92,6 +94,7 @@ from aodev_core.errors import (
     AgentNameConflict,
     AgentNotFound,
     AmbiguousSessionId,
+    ParticipantReferenceError,
     ProjectConflict,
     ProjectInUse,
     ProjectNameConflict,
@@ -183,7 +186,8 @@ CONFIGURATION_OUTCOMES_SCHEMA_VERSION = 33
 MEMORY_PERMISSIONS_SCHEMA_VERSION = 34
 MCP_SCHEMA_VERSION = 35
 SESSION_ROLES_SCHEMA_VERSION = 36
-SCHEMA_VERSION = SESSION_ROLES_SCHEMA_VERSION
+SESSION_PARTICIPANTS_SCHEMA_VERSION = 37
+SCHEMA_VERSION = SESSION_PARTICIPANTS_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT id, column_id, title, description, taker_kind, taker_id
@@ -199,22 +203,24 @@ _COMMAND_PROVENANCE = """
 """
 _SESSION_FEED = """
     SELECT e.sequence, e.recorded_at, e.plan_id, e.status AS plan_status,
+           e.participant_id AS event_participant_id,
            NULL AS invocation_id, NULL AS type, NULL AS board_project_id,
            NULL AS openspec_project_id, e.session_id AS origin_session_id
     FROM command_ancestry AS ancestry JOIN change_plan_events AS e ON e.session_id = ancestry.id
     WHERE reviewer_id = ? AND (ancestry.events IS NULL OR e.sequence <= ancestry.events)
     UNION ALL
-    SELECT e.sequence, e.recorded_at, NULL, NULL, e.invocation_id, e.type, NULL, NULL, e.session_id
+    SELECT e.sequence, e.recorded_at, NULL, NULL, NULL, e.invocation_id, e.type,
+           NULL, NULL, e.session_id
     FROM command_ancestry AS ancestry
     JOIN command_session_events AS e ON e.session_id = ancestry.id
     WHERE ancestry.events IS NULL OR e.sequence <= ancestry.events
     UNION ALL
-    SELECT event.sequence, event.recorded_at, NULL, NULL, NULL, NULL,
+    SELECT event.sequence, event.recorded_at, NULL, NULL, NULL, NULL, NULL,
            event.project_id, NULL, session.id
     FROM project_board_events AS event
     JOIN sessions AS session ON session.id = ? AND session.project_id = event.project_id
     UNION ALL
-    SELECT event.sequence, event.recorded_at, NULL, NULL, NULL, NULL,
+    SELECT event.sequence, event.recorded_at, NULL, NULL, NULL, NULL, NULL,
            NULL, event.project_id, session.id
     FROM project_openspec_events AS event
     JOIN sessions AS session ON session.id = ? AND session.project_id = event.project_id
@@ -925,6 +931,170 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         CREATE INDEX session_roles_role ON session_roles(role_id, session_id);
         """,
     ),
+    (
+        SESSION_PARTICIPANTS_SCHEMA_VERSION,
+        """
+        CREATE TABLE session_participants (
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('user', 'agent')),
+            agent_id TEXT REFERENCES agents(id) ON DELETE RESTRICT,
+            position INTEGER NOT NULL CHECK (position >= 0),
+            PRIMARY KEY (session_id, id),
+            UNIQUE (id),
+            UNIQUE (session_id, kind),
+            UNIQUE (session_id, position),
+            CHECK ((kind = 'agent') = (agent_id IS NOT NULL))
+        );
+        CREATE INDEX session_participants_agent ON session_participants(agent_id)
+            WHERE agent_id IS NOT NULL;
+
+        INSERT INTO session_participants (session_id, id, kind, agent_id, position)
+            SELECT id, id || '-user', 'user', NULL, 0 FROM sessions;
+        INSERT INTO session_participants (session_id, id, kind, agent_id, position)
+            SELECT id, id || '-agent', 'agent', agent_ref, 1 FROM sessions;
+
+        CREATE TABLE session_participant_roles (
+            session_id TEXT NOT NULL,
+            participant_id TEXT NOT NULL,
+            role_id TEXT NOT NULL REFERENCES agent_roles(id) ON DELETE RESTRICT,
+            position INTEGER NOT NULL CHECK (position >= 0),
+            PRIMARY KEY (session_id, participant_id, role_id),
+            UNIQUE (session_id, participant_id, position),
+            FOREIGN KEY (session_id, participant_id)
+                REFERENCES session_participants(session_id, id) ON DELETE CASCADE
+        );
+        CREATE INDEX session_participant_roles_role
+            ON session_participant_roles(role_id, session_id);
+
+        INSERT INTO session_participant_roles (session_id, participant_id, role_id, position)
+            SELECT role.session_id, participant.id, role.role_id, role.position
+            FROM session_roles AS role
+            JOIN session_participants AS participant
+              ON participant.session_id = role.session_id AND participant.kind = 'agent';
+
+        -- Abort the transaction unless both memberships exist for every
+        -- session, each agent membership references the stored agent, and the
+        -- ordered role selection moved without loss before retiring the old
+        -- ownership table.
+        CREATE TABLE session_participant_migration_guard (
+            ok INTEGER NOT NULL CHECK (ok = 1)
+        );
+        INSERT INTO session_participant_migration_guard
+            SELECT CASE WHEN
+                (SELECT COUNT(*) FROM session_participants)
+                    = 2 * (SELECT COUNT(*) FROM sessions)
+                AND NOT EXISTS (
+                    SELECT 1 FROM sessions AS session
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM session_participants AS participant
+                        WHERE participant.session_id = session.id
+                          AND participant.kind = 'agent'
+                          AND participant.agent_id = session.agent_ref
+                    )
+                )
+                AND (SELECT COUNT(*) FROM session_participant_roles)
+                    = (SELECT COUNT(*) FROM session_roles)
+                AND NOT EXISTS (
+                    SELECT session_id, role_id, position FROM session_roles
+                    EXCEPT
+                    SELECT session_id, role_id, position FROM session_participant_roles
+                )
+            THEN 1 ELSE 0 END;
+        DROP TABLE session_participant_migration_guard;
+        DROP TABLE session_roles;
+
+        ALTER TABLE messages ADD COLUMN participant_id TEXT
+            REFERENCES session_participants(id) ON DELETE SET NULL;
+        ALTER TABLE command_invocations ADD COLUMN participant_id TEXT
+            REFERENCES session_participants(id) ON DELETE SET NULL;
+        ALTER TABLE change_plan_events ADD COLUMN participant_id TEXT
+            REFERENCES session_participants(id) ON DELETE SET NULL;
+
+        -- Backfill only where evidence identifies the responsible local
+        -- member. Unknown, automated, delegated and cross-session records stay
+        -- unassigned.
+        UPDATE messages SET participant_id = (
+            SELECT participant.id FROM session_participants AS participant
+            WHERE participant.session_id = messages.session_id
+              AND participant.kind = 'user'
+        )
+        WHERE role = 'user'
+          AND json_extract(author_json, '$.kind') = 'human'
+          AND json_extract(author_json, '$.id') = 'local-human'
+          AND delegation_json IS NULL;
+
+        UPDATE messages SET participant_id = (
+            SELECT participant.id FROM session_participants AS participant
+            JOIN sessions AS session ON session.id = participant.session_id
+            WHERE participant.session_id = messages.session_id
+              AND participant.kind = 'agent'
+              AND participant.agent_id = session.agent_ref
+        )
+        WHERE role = 'assistant'
+          AND json_extract(author_json, '$.kind') = 'agent'
+          AND json_extract(author_json, '$.id') = (
+              SELECT session.agent_ref FROM sessions AS session
+              WHERE session.id = messages.session_id
+          );
+
+        -- A tool result belongs to the invoker only when exactly one earlier
+        -- call in the same visible history carries its call ID.
+        UPDATE messages AS result SET participant_id = (
+            SELECT call_message.participant_id
+            FROM messages AS call_message,
+                 json_each(call_message.tool_calls) AS call
+            WHERE call_message.session_id = result.session_id
+              AND call_message.seq < result.seq
+              AND call_message.role = 'assistant'
+              AND json_extract(call.value, '$.id') = result.tool_call_id
+              AND call_message.participant_id IS NOT NULL
+        )
+        WHERE result.role = 'tool'
+          AND result.tool_call_id IS NOT NULL
+          AND (
+              SELECT COUNT(*)
+              FROM messages AS call_message,
+                   json_each(call_message.tool_calls) AS call
+              WHERE call_message.session_id = result.session_id
+                AND call_message.seq < result.seq
+                AND call_message.role = 'assistant'
+                AND json_extract(call.value, '$.id') = result.tool_call_id
+          ) = 1;
+
+        UPDATE messages
+        SET tool_calls = (
+            SELECT json_group_array(
+                json_set(call.value, '$.participant_id', messages.participant_id)
+            )
+            FROM json_each(messages.tool_calls) AS call
+        )
+        WHERE role = 'assistant'
+          AND participant_id IS NOT NULL
+          AND json_array_length(tool_calls) > 0;
+
+        UPDATE command_invocations SET participant_id = (
+            SELECT message.participant_id
+            FROM messages AS message
+            WHERE message.session_id = command_invocations.session_id
+              AND message.id = command_invocations.user_message_id
+        )
+        WHERE user_message_id IS NOT NULL;
+
+        UPDATE change_plan_events SET participant_id = (
+            SELECT CASE
+                WHEN change_plan_events.status = 'pending_review' THEN agent.id
+                ELSE user.id
+            END
+            FROM change_plans AS plan
+            JOIN session_participants AS agent
+              ON agent.session_id = plan.session_id AND agent.kind = 'agent'
+            JOIN session_participants AS user
+              ON user.session_id = plan.session_id AND user.kind = 'user'
+            WHERE plan.id = change_plan_events.plan_id
+        );
+        """,
+    ),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -956,6 +1126,19 @@ _BRANCH_COMMAND_HISTORY = """
         FROM command_ancestry AS parent
         JOIN session_lineage AS edge ON edge.session_id = parent.id
     )
+"""
+
+
+_BRANCH_PARTICIPANTS = """
+    WITH RECURSIVE ancestry(id) AS (
+        SELECT ?
+        UNION ALL
+        SELECT edge.parent_session_id
+        FROM ancestry JOIN session_lineage AS edge ON edge.session_id = ancestry.id
+    )
+    SELECT participant.session_id, participant.id, participant.kind, participant.agent_id
+    FROM ancestry JOIN session_participants AS participant
+      ON participant.session_id = ancestry.id
 """
 
 
@@ -1157,6 +1340,8 @@ def _tool_calls_to_json(tool_calls: tuple[ToolCall, ...]) -> str:
         data = {"id": call.id, "name": call.name, "arguments": dict(call.arguments)}
         if call.label is not None:
             data["label"] = call.label
+        if call.participant_id is not None:
+            data["participant_id"] = call.participant_id
         calls.append(data)
     return json.dumps(calls, ensure_ascii=False)
 
@@ -1171,6 +1356,7 @@ def _tool_calls_from_json(text: str | None) -> tuple[ToolCall, ...]:
             name=item["name"],
             arguments=item.get("arguments", {}),
             label=item.get("label"),
+            participant_id=item.get("participant_id"),
         )
         for item in data
     )
@@ -2801,14 +2987,46 @@ class SqliteSessionStore:
             if await self._has_table(conn, "session_event_sequence")
             else None
         )
-        await conn.execute(
-            """
-            INSERT INTO change_plan_events
-                (sequence, plan_id, session_id, reviewer_id, status, recorded_at)
-            SELECT ?, id, session_id, reviewer_id, ?, ? FROM change_plans WHERE id = ?
-            """,
-            (sequence, status, _sortable_timestamp(self._clock.now().isoformat()), plan_id),
-        )
+        actor_kind = "agent" if status is ChangePlanStatus.PENDING_REVIEW else "user"
+        attributed = SCHEMA_VERSION >= SESSION_PARTICIPANTS_SCHEMA_VERSION
+        participant_id = None
+        if attributed:
+            actor = await (
+                await conn.execute(
+                    """
+                    SELECT participant.id FROM session_participants AS participant
+                    JOIN change_plans AS plan ON plan.session_id = participant.session_id
+                    WHERE plan.id = ? AND participant.kind = ?
+                    """,
+                    (plan_id, actor_kind),
+                )
+            ).fetchone()
+            participant_id = actor["id"] if actor is not None else None
+        if attributed:
+            await conn.execute(
+                """
+                INSERT INTO change_plan_events
+                    (sequence, plan_id, session_id, reviewer_id, status, recorded_at,
+                     participant_id)
+                SELECT ?, id, session_id, reviewer_id, ?, ?, ? FROM change_plans WHERE id = ?
+                """,
+                (
+                    sequence,
+                    status,
+                    _sortable_timestamp(self._clock.now().isoformat()),
+                    participant_id,
+                    plan_id,
+                ),
+            )
+        else:
+            await conn.execute(
+                """
+                INSERT INTO change_plan_events
+                    (sequence, plan_id, session_id, reviewer_id, status, recorded_at)
+                SELECT ?, id, session_id, reviewer_id, ?, ? FROM change_plans WHERE id = ?
+                """,
+                (sequence, status, _sortable_timestamp(self._clock.now().isoformat()), plan_id),
+            )
 
     @staticmethod
     async def _next_session_event(conn: aiosqlite.Connection) -> int:
@@ -3110,7 +3328,7 @@ class SqliteSessionStore:
             result = await conn.execute(
                 """
                 SELECT event.sequence, event.plan_id, event.session_id, plan.turn_id, event.status,
-                       (plan.review_json IS NOT NULL) AS configuration_plan
+                       (plan.review_json IS NOT NULL) AS configuration_plan, event.participant_id
                 FROM change_plan_events AS event
                 JOIN change_plans AS plan ON plan.id = event.plan_id
                 WHERE event.session_id = ? AND event.reviewer_id = ? AND event.sequence > ?
@@ -3126,6 +3344,7 @@ class SqliteSessionStore:
                     row["turn_id"],
                     ChangePlanStatus(row["status"]),
                     bool(row["configuration_plan"]),
+                    row["participant_id"],
                 )
                 for row in await result.fetchall()
             )
@@ -3631,11 +3850,36 @@ class SqliteSessionStore:
             """,
             (session_id, agent_id, title_value, now, now, agent_id, project_id),
         )
-        if role_ids and SCHEMA_VERSION >= SESSION_ROLES_SCHEMA_VERSION:
+        participants = (
+            SessionParticipant(id=self._ids.new_id(), kind="user"),
+            SessionParticipant(
+                id=self._ids.new_id(), kind="agent", agent_id=agent_id, role_ids=role_ids
+            ),
+        )
+        if SCHEMA_VERSION >= SESSION_PARTICIPANTS_SCHEMA_VERSION:
             await conn.executemany(
-                "INSERT INTO session_roles (session_id, role_id, position) VALUES (?, ?, ?)",
-                ((session_id, role_id, position) for position, role_id in enumerate(role_ids)),
+                """
+                INSERT INTO session_participants (session_id, id, kind, agent_id, position)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    (session_id, participant.id, participant.kind, participant.agent_id, position)
+                    for position, participant in enumerate(participants)
+                ),
             )
+            agent_participant = participants[1]
+            if role_ids:
+                await conn.executemany(
+                    """
+                    INSERT INTO session_participant_roles
+                        (session_id, participant_id, role_id, position)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        (session_id, agent_participant.id, role_id, position)
+                        for position, role_id in enumerate(role_ids)
+                    ),
+                )
         return Session(
             id=session_id,
             agent=await self._resolve_agent(conn, agent_id),
@@ -3644,7 +3888,7 @@ class SqliteSessionStore:
             title=title_value,
             created_at=now,
             updated_at=now,
-            role_ids=role_ids,
+            participants=participants,
         )
 
     async def get(self, session_id: str) -> Session:
@@ -3671,14 +3915,19 @@ class SqliteSessionStore:
                 _message_history()
                 + f"""
                 SELECT id, seq, role, content_json, generation_json, tool_calls,
-                       tool_call_id, created_at, author_json, {metadata}
+                       tool_call_id, created_at, author_json, {metadata},
+                       messages.session_id AS source_session_id
                 FROM visible_messages AS messages
                 ORDER BY seq
                 """,
                 (session_id,),
             )
             message_rows = await cursor.fetchall()
-            messages = tuple(row_to_message(row) for row in message_rows)
+            projection = await self._participant_projection(conn, session_id)
+            messages = tuple(
+                self._project_participant(row_to_message(row), row["source_session_id"], projection)
+                for row in message_rows
+            )
             compaction = None
             if (
                 compacted
@@ -3704,7 +3953,9 @@ class SqliteSessionStore:
                     (session_id,),
                 )
                 edge = await link.fetchone()
-            role_ids = (await self._session_role_ids(conn, [session_id])).get(session_id, ())
+            participants = (await self._session_participants(conn, [session_id])).get(
+                session_id, ()
+            )
             return Session(
                 lineage=SessionLineage(*edge) if edge is not None else None,
                 assignment=await self._assignment_for(conn, session_id)
@@ -3722,28 +3973,110 @@ class SqliteSessionStore:
                 updated_at=row["updated_at"],
                 compaction=compaction,
                 panel=panel,
-                role_ids=role_ids,
+                participants=participants,
             )
 
     @staticmethod
-    async def _session_role_ids(
+    async def _session_participants(
         conn: aiosqlite.Connection, session_ids: Sequence[str]
-    ) -> dict[str, tuple[str, ...]]:
-        """Read ordered session role references for a page in one query."""
-        if not session_ids or SCHEMA_VERSION < SESSION_ROLES_SCHEMA_VERSION:
+    ) -> dict[str, tuple[SessionParticipant, ...]]:
+        """Read fixed memberships and ordered role selections for a page."""
+        if not session_ids or SCHEMA_VERSION < SESSION_PARTICIPANTS_SCHEMA_VERSION:
             return {}
         placeholders = ", ".join("?" for _ in session_ids)
         rows = await (
             await conn.execute(
-                f"SELECT session_id, role_id FROM session_roles "
-                f"WHERE session_id IN ({placeholders}) ORDER BY session_id, position",
+                f"""
+                SELECT participant.session_id, participant.id, participant.kind,
+                       participant.agent_id, role.role_id
+                FROM session_participants AS participant
+                LEFT JOIN session_participant_roles AS role
+                  ON role.session_id = participant.session_id
+                 AND role.participant_id = participant.id
+                WHERE participant.session_id IN ({placeholders})
+                ORDER BY participant.session_id, participant.position, role.position
+                """,
                 tuple(session_ids),
             )
         ).fetchall()
-        grouped: dict[str, list[str]] = {}
+        grouped: dict[str, dict[str, dict]] = {}
         for row in rows:
-            grouped.setdefault(row["session_id"], []).append(row["role_id"])
-        return {session_id: tuple(ids) for session_id, ids in grouped.items()}
+            members = grouped.setdefault(row["session_id"], {})
+            entry = members.setdefault(
+                row["id"],
+                {
+                    "kind": row["kind"],
+                    "agent_id": row["agent_id"],
+                    "roles": [],
+                },
+            )
+            if row["role_id"] is not None:
+                entry["roles"].append(row["role_id"])
+        return {
+            session_id: tuple(
+                SessionParticipant(
+                    id=participant_id,
+                    kind=entry["kind"],
+                    agent_id=entry["agent_id"],
+                    role_ids=tuple(entry["roles"]),
+                )
+                for participant_id, entry in members.items()
+            )
+            for session_id, members in grouped.items()
+        }
+
+    async def _participant_projection(
+        self, conn: aiosqlite.Connection, session_id: str
+    ) -> dict[tuple[str, str], str]:
+        """Map inherited membership references into the reading branch.
+
+        A source participant resolves to the local participant of the same
+        kind and, for agents, the same agent identity. Source rows stay
+        untouched; references without a local counterpart project to nothing.
+        """
+        if SCHEMA_VERSION < SESSION_PARTICIPANTS_SCHEMA_VERSION:
+            return {}
+        rows = await (await conn.execute(_BRANCH_PARTICIPANTS, (session_id,))).fetchall()
+
+        def key(row) -> tuple[str, str | None]:
+            return row["kind"], row["agent_id"] if row["kind"] == "agent" else None
+
+        local = {key(row): row["id"] for row in rows if row["session_id"] == session_id}
+        return {
+            (row["session_id"], row["id"]): local[selector]
+            for row in rows
+            if (selector := key(row)) in local
+        }
+
+    @staticmethod
+    def _project_participant(
+        message: Message,
+        source_session_id: str,
+        projection: dict[tuple[str, str], str],
+    ) -> Message:
+        """Replace a source membership reference with its local projection."""
+        participant_id = getattr(message, "participant_id", None)
+
+        def project(value: str | None) -> str | None:
+            return projection.get((source_session_id, value)) if value is not None else None
+
+        projected = project(participant_id)
+        calls = None
+        if isinstance(message, AssistantMessage) and message.tool_calls:
+            calls = tuple(
+                replace(call, participant_id=project(call.participant_id))
+                if call.participant_id != project(call.participant_id)
+                else call
+                for call in message.tool_calls
+            )
+        if projected == participant_id and calls is None:
+            return message
+        changes: dict = {"participant_id": projected}
+        if calls is not None:
+            changes["tool_calls"] = calls
+        if hasattr(message, "allow_unknown"):
+            changes["allow_unknown"] = True
+        return replace(message, **changes)
 
     @staticmethod
     async def _assignment_for(
@@ -3970,7 +4303,14 @@ class SqliteSessionStore:
             await self._insert_turn(conn, turn)
             if checkpoint is None:
                 message = UserMessage(
-                    id=message_id, content=(TextPart(payload["text"]),), author=actor
+                    id=message_id,
+                    content=(TextPart(payload["text"]),),
+                    author=actor,
+                    participant_id=(
+                        session.user_participant.id
+                        if actor.kind == HUMAN_KIND and session.user_participant is not None
+                        else None
+                    ),
                 )
                 await conn.execute("INSERT INTO session_branch_dispatch VALUES (?)", (turn.id,))
             else:
@@ -4037,6 +4377,11 @@ class SqliteSessionStore:
             content=(TextPart(render_user_input_answer(request, answer)),),
             tool_call_id=source.call_id,
             author=builtin_tool_author("ask_user"),
+            participant_id=(
+                await self._session_participant_id(conn, turn.session_id, "agent")
+                if SCHEMA_VERSION >= SESSION_PARTICIPANTS_SCHEMA_VERSION
+                else None
+            ),
         )
 
     async def branch_dispatches(self) -> tuple[Turn, ...]:
@@ -4460,6 +4805,9 @@ class SqliteSessionStore:
             raise SessionNotFound(session_id)
         if await self._compaction_reserved(conn, session_id):
             raise SessionConflict(session_id, current_count, current_count)
+        attributed = SCHEMA_VERSION >= SESSION_PARTICIPANTS_SCHEMA_VERSION
+        if attributed:
+            await self._require_known_participants(conn, session_id, messages)
         now = self._clock.now().isoformat()
         next_seq = current_count
         stored: list[Message] = []
@@ -4467,28 +4815,29 @@ class SqliteSessionStore:
             if isinstance(message, SystemMessage):
                 raise ValueError("system messages cannot be stored in sessions")
             seq = next_seq + index
-            await conn.execute(
-                """
-                INSERT INTO messages
-                    (session_id, seq, id, role, content_json, tool_calls,
-                     tool_call_id, created_at, generation_json, author_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    session_id,
-                    seq,
-                    message.id,
-                    message.role,
-                    parts_to_json(message),
-                    _tool_calls_to_json(
-                        message.tool_calls if isinstance(message, AssistantMessage) else ()
-                    ),
-                    message.tool_call_id if message.role == "tool" else None,
-                    message.created_at or now,
-                    generation_to_json(message),
-                    author_to_json(message.author),
-                ),
+            columns = (
+                "session_id, seq, id, role, content_json, tool_calls, "
+                "tool_call_id, created_at, generation_json, author_json"
             )
+            values: tuple = (
+                session_id,
+                seq,
+                message.id,
+                message.role,
+                parts_to_json(message),
+                _tool_calls_to_json(
+                    message.tool_calls if isinstance(message, AssistantMessage) else ()
+                ),
+                message.tool_call_id if message.role == "tool" else None,
+                message.created_at or now,
+                generation_to_json(message),
+                author_to_json(message.author),
+            )
+            if attributed:
+                columns += ", participant_id"
+                values += (getattr(message, "participant_id", None),)
+            placeholders = ", ".join("?" for _ in values)
+            await conn.execute(f"INSERT INTO messages ({columns}) VALUES ({placeholders})", values)
             if isinstance(message, UserMessage) and message.delegation is not None:
                 await conn.execute(
                     "UPDATE messages SET delegation_json = ? WHERE session_id = ? AND seq = ?",
@@ -4497,6 +4846,47 @@ class SqliteSessionStore:
             stored.append(stored_message(message, now))
         await conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
         return stored
+
+    @staticmethod
+    async def _session_participant_id(
+        conn: aiosqlite.Connection, session_id: str, kind: str
+    ) -> str | None:
+        row = await (
+            await conn.execute(
+                "SELECT id FROM session_participants WHERE session_id = ? AND kind = ?",
+                (session_id, kind),
+            )
+        ).fetchone()
+        return row["id"] if row is not None else None
+
+    async def _require_known_participants(
+        self, conn: aiosqlite.Connection, session_id: str, messages: Sequence[Message]
+    ) -> None:
+        """Reject the whole write when a contribution names a foreign member."""
+        referenced: set[str] = set()
+        for message in messages:
+            participant_id = getattr(message, "participant_id", None)
+            if participant_id is not None:
+                referenced.add(participant_id)
+            if isinstance(message, AssistantMessage):
+                referenced.update(
+                    call.participant_id
+                    for call in message.tool_calls
+                    if call.participant_id is not None
+                )
+        if not referenced:
+            return
+        placeholders = ", ".join("?" for _ in referenced)
+        rows = await (
+            await conn.execute(
+                f"SELECT id FROM session_participants "
+                f"WHERE session_id = ? AND id IN ({placeholders})",
+                (session_id, *sorted(referenced)),
+            )
+        ).fetchall()
+        missing = referenced - {row["id"] for row in rows}
+        if missing:
+            raise ParticipantReferenceError(sorted(missing)[0], session_id)
 
     async def _compaction_reserved(self, conn: aiosqlite.Connection, session_id: str) -> bool:
         if await self._running_compaction(conn, session_id):
@@ -4545,10 +4935,15 @@ class SqliteSessionStore:
                 boundary, previous = boundaries[0]
                 if boundary <= previous:
                     return None
+                participant = (
+                    ", participant_id"
+                    if SCHEMA_VERSION >= SESSION_PARTICIPANTS_SCHEMA_VERSION
+                    else ""
+                )
                 cursor = await conn.execute(
-                    """
+                    f"""
                     SELECT id, seq, role, content_json, generation_json, tool_calls,
-                           tool_call_id, created_at, author_json
+                           tool_call_id, created_at, author_json{participant}
                     FROM messages
                     WHERE session_id = ? AND seq > ? AND seq <= ? AND role IN ('user', 'assistant')
                     ORDER BY seq DESC LIMIT ?
@@ -4585,7 +4980,8 @@ class SqliteSessionStore:
             metadata = await self._message_metadata_columns(conn)
             sql = _message_history() + (
                 "SELECT id, seq, role, content_json, generation_json, tool_calls, "
-                f"tool_call_id, created_at, author_json, {metadata} "
+                f"tool_call_id, created_at, author_json, {metadata}, "
+                "messages.session_id AS source_session_id "
                 "FROM visible_messages AS messages WHERE 1 = 1"
             )
             if visible_only:
@@ -4597,7 +4993,11 @@ class SqliteSessionStore:
             params.append(limit + 1)
             cur = await conn.execute(sql, params)
             rows = await cur.fetchall()
-        messages = tuple(row_to_message(row) for row in rows[:limit])
+            projection = await self._participant_projection(conn, session_id)
+        messages = tuple(
+            self._project_participant(row_to_message(row), row["source_session_id"], projection)
+            for row in rows[:limit]
+        )
         next_cursor: str | None = None
         if len(rows) > limit and rows:
             next_cursor = str(rows[limit - 1]["seq"])
@@ -4609,9 +5009,14 @@ class SqliteSessionStore:
             if await self._has_table(conn, "command_invocations")
             else "NULL AS command_json"
         )
+        columns = (
+            f"{command}, participant_id"
+            if SCHEMA_VERSION >= SESSION_PARTICIPANTS_SCHEMA_VERSION
+            else command
+        )
         if SCHEMA_VERSION >= DELEGATION_SCHEMA_VERSION:
-            return f"{command}, delegation_json"
-        return command
+            return f"{columns}, delegation_json"
+        return columns
 
     async def begin_command_invocation(self, invocation: CommandInvocation, owner: str) -> None:
         async with self._agent_transaction() as conn:
@@ -4647,25 +5052,39 @@ class SqliteSessionStore:
         *,
         display: CommandDisplay | None = None,
     ) -> None:
+        attributed = SCHEMA_VERSION >= SESSION_PARTICIPANTS_SCHEMA_VERSION
+        participant_id = invocation.participant_id
+        if attributed and participant_id is None and invocation.user_message_id is not None:
+            row = await (
+                await conn.execute(
+                    "SELECT participant_id FROM messages WHERE session_id = ? AND id = ?",
+                    (invocation.session_id, invocation.user_message_id),
+                )
+            ).fetchone()
+            if row is not None:
+                participant_id = row["participant_id"]
+        columns = (
+            "id, session_id, name, source, created_at, turn_id, user_message_id, "
+            "status, owner, display_json"
+        )
+        values: tuple = (
+            invocation.id,
+            invocation.session_id,
+            invocation.name,
+            invocation.source,
+            invocation.created_at,
+            invocation.turn_id,
+            invocation.user_message_id,
+            invocation.status,
+            owner,
+            json.dumps(asdict(display), ensure_ascii=False) if display else None,
+        )
+        if attributed:
+            columns += ", participant_id"
+            values += (participant_id,)
+        placeholders = ", ".join("?" for _ in values)
         await conn.execute(
-            """
-            INSERT INTO command_invocations (
-                id, session_id, name, source, created_at, turn_id, user_message_id, status, owner,
-                display_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                invocation.id,
-                invocation.session_id,
-                invocation.name,
-                invocation.source,
-                invocation.created_at,
-                invocation.turn_id,
-                invocation.user_message_id,
-                invocation.status,
-                owner,
-                json.dumps(asdict(display), ensure_ascii=False) if display else None,
-            ),
+            f"INSERT INTO command_invocations ({columns}) VALUES ({placeholders})", values
         )
         await self._record_command_session_event(
             conn, invocation.id, invocation.session_id, "command.invoked", invocation.created_at
@@ -4758,6 +5177,7 @@ class SqliteSessionStore:
             CommandResult(**json.loads(row["result_json"]))
             if row["result_json"] is not None
             else None,
+            row["participant_id"] if "participant_id" in row.keys() else None,
         )
 
     async def list_command_invocations(
@@ -4852,6 +5272,7 @@ class SqliteSessionStore:
                             row["plan_turn_id"],
                             ChangePlanStatus(row["plan_status"]),
                             bool(row["configuration_plan"]),
+                            row["event_participant_id"],
                         )
                     )
                     continue
@@ -5159,6 +5580,7 @@ class SqliteSessionStore:
                         turn.started_at,
                         turn.id,
                         message.id,
+                        participant_id=message.participant_id,
                     ),
                     None,
                     display=message.command.display,
@@ -5382,27 +5804,33 @@ class SqliteSessionStore:
                     raise SessionNotFound(session_id)
                 if isinstance(message, SystemMessage):
                     raise ValueError("system messages cannot be stored in sessions")
+                attributed = SCHEMA_VERSION >= SESSION_PARTICIPANTS_SCHEMA_VERSION
+                if attributed:
+                    await self._require_known_participants(conn, session_id, (message,))
                 now = self._clock.now().isoformat()
                 next_seq = current_count
+                columns = (
+                    "session_id, seq, id, role, content_json, tool_calls, "
+                    "tool_call_id, created_at, generation_json, author_json"
+                )
+                values: tuple = (
+                    session_id,
+                    next_seq + 1,
+                    message.id,
+                    message.role,
+                    parts_to_json(message),
+                    _tool_calls_to_json(message.tool_calls),
+                    None,
+                    message.created_at or now,
+                    generation_to_json(message),
+                    author_to_json(message.author),
+                )
+                if attributed:
+                    columns += ", participant_id"
+                    values += (message.participant_id,)
+                placeholders = ", ".join("?" for _ in values)
                 await conn.execute(
-                    """
-                    INSERT INTO messages
-                        (session_id, seq, id, role, content_json, tool_calls,
-                         tool_call_id, created_at, generation_json, author_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        session_id,
-                        next_seq + 1,
-                        message.id,
-                        message.role,
-                        parts_to_json(message),
-                        _tool_calls_to_json(message.tool_calls),
-                        None,
-                        message.created_at or now,
-                        generation_to_json(message),
-                        author_to_json(message.author),
-                    ),
+                    f"INSERT INTO messages ({columns}) VALUES ({placeholders})", values
                 )
                 cursor = await conn.execute(
                     """
@@ -5642,31 +6070,42 @@ class SqliteSessionStore:
                     return None
                 content = content_for(checkpoint)
                 now = self._clock.now().isoformat()
+                attributed = SCHEMA_VERSION >= SESSION_PARTICIPANTS_SCHEMA_VERSION
                 message = ToolMessage(
                     id=self._ids.new_id(),
                     content=(TextPart(content),),
                     tool_call_id=checkpoint.call_id,
                     author=producer,
-                )
-                await conn.execute(
-                    """
-                    INSERT INTO messages
-                        (session_id, seq, id, role, content_json, tool_calls,
-                         tool_call_id, created_at, generation_json, author_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        checkpoint.session_id,
-                        checkpoint.history_position + 1,
-                        message.id,
-                        message.role,
-                        parts_to_json(message),
-                        _tool_calls_to_json(()),
-                        message.tool_call_id,
-                        now,
-                        generation_to_json(message),
-                        author_to_json(message.author),
+                    # The linked result belongs to the agent that asked; the
+                    # human answer stays an actor record.
+                    participant_id=(
+                        await self._session_participant_id(conn, checkpoint.session_id, "agent")
+                        if attributed
+                        else None
                     ),
+                )
+                columns = (
+                    "session_id, seq, id, role, content_json, tool_calls, "
+                    "tool_call_id, created_at, generation_json, author_json"
+                )
+                values: tuple = (
+                    checkpoint.session_id,
+                    checkpoint.history_position + 1,
+                    message.id,
+                    message.role,
+                    parts_to_json(message),
+                    _tool_calls_to_json(()),
+                    message.tool_call_id,
+                    now,
+                    generation_to_json(message),
+                    author_to_json(message.author),
+                )
+                if attributed:
+                    columns += ", participant_id"
+                    values += (message.participant_id,)
+                placeholders = ", ".join("?" for _ in values)
+                await conn.execute(
+                    f"INSERT INTO messages ({columns}) VALUES ({placeholders})", values
                 )
                 await conn.execute(
                     "UPDATE user_input_checkpoints "
@@ -5782,26 +6221,35 @@ class SqliteSessionStore:
                     # Close unresolved calls in the suspended batch so a later
                     # turn receives coherent tool history.
                     seq = await self._history_position(conn, session_id)
+                    attributed = SCHEMA_VERSION >= SESSION_PARTICIPANTS_SCHEMA_VERSION
+                    agent_participant = (
+                        await self._session_participant_id(conn, session_id, "agent")
+                        if attributed
+                        else None
+                    )
                     for offset, message in enumerate(closing, start=1):
+                        columns = (
+                            "session_id, seq, id, role, content_json, tool_calls, "
+                            "tool_call_id, created_at, generation_json, author_json"
+                        )
+                        values: tuple = (
+                            session_id,
+                            seq + offset,
+                            message.id,
+                            message.role,
+                            parts_to_json(message),
+                            _tool_calls_to_json(()),
+                            message.tool_call_id,
+                            message.created_at or now,
+                            generation_to_json(message),
+                            author_to_json(message.author),
+                        )
+                        if attributed:
+                            columns += ", participant_id"
+                            values += (message.participant_id or agent_participant,)
+                        placeholders = ", ".join("?" for _ in values)
                         await conn.execute(
-                            """
-                            INSERT INTO messages
-                                (session_id, seq, id, role, content_json, tool_calls,
-                                 tool_call_id, created_at, generation_json, author_json)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                session_id,
-                                seq + offset,
-                                message.id,
-                                message.role,
-                                parts_to_json(message),
-                                _tool_calls_to_json(()),
-                                message.tool_call_id,
-                                message.created_at or now,
-                                generation_to_json(message),
-                                author_to_json(message.author),
-                            ),
+                            f"INSERT INTO messages ({columns}) VALUES ({placeholders})", values
                         )
                     await conn.execute(
                         "UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id)
@@ -5988,7 +6436,7 @@ class SqliteSessionStore:
 
             has_more = len(rows) > limit
             page_rows = rows[:limit]
-            role_ids = await self._session_role_ids(conn, [row["id"] for row in page_rows])
+            participants = await self._session_participants(conn, [row["id"] for row in page_rows])
             next_cursor: str | None = None
             if page_rows and has_more:
                 last = page_rows[-1]
@@ -6003,7 +6451,14 @@ class SqliteSessionStore:
                         created_at=row["created_at"],
                         updated_at=row["updated_at"],
                         message_count=int(row["message_count"]),
-                        role_ids=role_ids.get(row["id"], ()),
+                        role_ids=next(
+                            (
+                                participant.role_ids
+                                for participant in participants.get(row["id"], ())
+                                if participant.kind == "agent"
+                            ),
+                            (),
+                        ),
                     )
                     for row in page_rows
                 ),

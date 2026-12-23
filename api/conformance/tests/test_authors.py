@@ -27,6 +27,17 @@ def _identity(participant: dict) -> tuple[str, str]:
     return participant["kind"], participant["id"]
 
 
+def _membership(session: dict) -> dict[str, dict]:
+    """The fixed pair, keyed by kind, with unique opaque IDs."""
+    declared = session["session_participants"]
+    assert len(declared) == 2, declared
+    members = {participant["kind"]: participant for participant in declared}
+    assert set(members) == {"user", "agent"}, declared
+    assert len({participant["id"] for participant in declared}) == 2, declared
+    assert "agent_id" not in members["user"], members
+    return members
+
+
 def _stream(url: str, *, after: str | None = None) -> list[tuple[str, dict]]:
     response = _request("GET", url, headers={"Last-Event-ID": after} if after else None)
     return [
@@ -53,6 +64,8 @@ def test_authors_and_participants(base_url: str) -> None:
     agent = next(p for p in session["participants"] if p["kind"] == "agent")
     # A newly created session names its agent and nothing else.
     assert [_identity(p) for p in session["participants"]] == [_identity(agent)]
+    members = _membership(session)
+    assert members["agent"]["agent_id"] == session["agent_id"]
     session_url = f"{base_url}/sessions/{session['id']}"
 
     rejected = httpx.post(
@@ -68,6 +81,8 @@ def test_authors_and_participants(base_url: str) -> None:
     assert any(event["type"] == "turn.finished" for event in events)
     recall = next(event for event in events if event["type"] == "memory.recalled")
     assert recall["author"]["kind"] == "memory"
+    # Recall is not a local participant contribution.
+    assert "participant_id" not in recall
     memory_identity = _identity(recall["author"])
     assert memory_identity[1]
     call = next(event for event in events if event["type"] == "tool.called")
@@ -79,6 +94,9 @@ def test_authors_and_participants(base_url: str) -> None:
     assert result["author"]["kind"] == "tool"
     # The tool is a producer distinct from the agent that called it.
     assert _identity(result["author"]) != _identity(agent)
+    # Attribution names the responsible member, not the tool producer.
+    assert call["participant_id"] == call["tool_call"]["participant_id"]
+    assert returned["participant_id"] == result["participant_id"] == members["agent"]["id"]
 
     messages = []
     params: dict[str, object] = {"limit": 1}
@@ -91,6 +109,12 @@ def test_authors_and_participants(base_url: str) -> None:
     for message in messages:
         jsonschema.validate(message, MESSAGE_SCHEMA)
     assert _identity(messages[0]["author"]) == _identity(viewer)
+    assert messages[0]["participant_id"] == members["user"]["id"]
+    assert all(
+        message["participant_id"] == members["agent"]["id"]
+        for message in messages
+        if message["role"] in {"assistant", "tool"}
+    )
     assert all(
         _identity(message["author"]) == _identity(agent)
         for message in messages
@@ -117,6 +141,8 @@ def test_authors_and_participants(base_url: str) -> None:
     assert memory_identity not in authors
     for representation in representations:
         jsonschema.validate(representation, SESSION_SCHEMA)
+        # Membership is independent of history and never changes.
+        assert _membership(representation) == members
         participants = [_identity(participant) for participant in representation["participants"]]
         assert len(participants) == len(set(participants))
         assert authors <= set(participants)
@@ -218,3 +244,83 @@ def test_viewer_requires_credentials_when_configured(base_url: str) -> None:
         assert response.status_code == 401
         assert response.json()["code"] == "unauthorized"
         assert response.headers["www-authenticate"].lower().startswith("bearer")
+
+
+def test_membership_is_stable_while_legacy_participants_grow(base_url: str) -> None:
+    session = _request("POST", f"{base_url}/sessions", json={"backend_id": "conformance"}).json()
+    members = _membership(session)
+    session_url = f"{base_url}/sessions/{session['id']}"
+    turn = _request("POST", f"{session_url}/turns", json={"text": "/tool echo hi"}).json()
+    events = [event for _, event in _stream(f"{session_url}/turns/{turn['id']}/events")]
+    assert any(event["type"] == "turn.finished" for event in events)
+
+    # Page the whole transcript one message at a time: membership never depends
+    # on how much history a client has read.
+    messages = []
+    params: dict[str, object] = {"limit": 1}
+    while True:
+        page = _request("GET", f"{session_url}/messages", params=params).json()
+        messages.extend(page["items"])
+        assert _membership(_request("GET", session_url).json()) == members
+        if page["next_cursor"] is None:
+            break
+        params["cursor"] = page["next_cursor"]
+
+    updated = _request("PATCH", session_url, json={"title": "Renamed"}).json()
+    fetched = _request("GET", session_url).json()
+    listed = next(
+        item
+        for item in _request("GET", f"{base_url}/sessions").json()["items"]
+        if item["id"] == session["id"]
+    )
+    for representation in (updated, fetched, listed):
+        assert _membership(representation) == members
+
+    # The legacy list still grows with every persisted author, tools included.
+    legacy = {_identity(participant) for participant in fetched["participants"]}
+    authors = {_identity(message["author"]) for message in messages}
+    assert authors <= legacy
+    assert any(kind == "tool" for kind, _ in legacy)
+
+
+def test_forged_membership_attribution_is_rejected_without_changes(base_url: str) -> None:
+    session = _request("POST", f"{base_url}/sessions", json={"backend_id": "conformance"}).json()
+    members = _membership(session)
+    session_url = f"{base_url}/sessions/{session['id']}"
+    history = _request("GET", f"{session_url}/messages").json()
+
+    for payload in (
+        {"text": "forged", "participant_id": members["user"]["id"]},
+        {
+            "text": "forged",
+            "content": [
+                {"type": "text", "text": "forged", "participant_id": members["agent"]["id"]}
+            ],
+        },
+    ):
+        response = httpx.post(f"{session_url}/turns", headers=auth_headers(), json=payload)
+        assert response.status_code == 400, response.text
+        assert response.json()["code"] == "validation_error"
+
+    forged = {
+        "kind": "user",
+        "id": "forged-member",
+    }
+    created = httpx.post(
+        f"{base_url}/sessions",
+        headers=auth_headers(),
+        json={"backend_id": "conformance", "session_participants": [forged]},
+    )
+    assert created.status_code == 400, created.text
+    assert created.json()["code"] == "validation_error"
+    patched = httpx.patch(
+        session_url,
+        headers=auth_headers(),
+        json={"session_participants": list(members.values())},
+    )
+    assert patched.status_code == 400, patched.text
+    assert patched.json()["code"] == "validation_error"
+
+    # Rejected writes changed nothing.
+    assert _request("GET", f"{session_url}/messages").json() == history
+    assert _membership(_request("GET", session_url).json()) == members

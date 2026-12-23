@@ -29,6 +29,16 @@ class CommandSessionEvent1(BaseModel):
     source: Source
     turn_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     user_message_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    participant_id: str | None = Field(
+        None,
+        description=(
+            "Responsible session membership f"
+            "or the invocation, omitted when "
+            "none. A user-invoked template co"
+            "mmand identifies the user."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class CommandSessionEvent2(BaseModel):

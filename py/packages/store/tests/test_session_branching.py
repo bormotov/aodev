@@ -41,7 +41,7 @@ async def test_upgrade_from_27_and_restore_verified_backup(tmp_path, monkeypatch
         await store.append(source.id, [UserMessage("before", (TextPart("before"),))])
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 36
+    assert await store.schema_version() == sqlite_store.SCHEMA_VERSION
     assert (await store.get(source.id)).lineage is None
     child = await text_branch(store, source.id, "after")
     assert (await store.get(child.session_id)).role_ids == ()
@@ -217,3 +217,224 @@ async def test_branch_preserves_compaction_and_only_captured_command_results(tmp
     assert [(event.type, event.invocation.id) for event in events] == [
         ("command.invoked", pending.id)
     ]
+
+
+async def test_inherited_attribution_projects_into_the_reading_branch(tmp_path):
+    from aodev_core.agent_roles import AgentRole
+    from aodev_core.authors import builtin_tool_author
+    from aodev_core.domain import AssistantMessage, ToolCall, ToolMessage
+
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    role = await store.create_role(AgentRole("role-1", "Reviewer"))
+    root = await store.create(AgentConfig("agent", "Agent"), role_ids=[role.id])
+    user_id = root.user_participant.id
+    agent_id = root.agent_participant.id
+    await store.append(
+        root.id,
+        [
+            UserMessage(
+                "human-input",
+                (TextPart("please check"),),
+                author=local_human_author(),
+                participant_id=user_id,
+            ),
+            AssistantMessage(
+                "call-message",
+                (TextPart("checking"),),
+                tool_calls=(ToolCall(id="call-1", name="echo", participant_id=agent_id),),
+                participant_id=agent_id,
+            ),
+            ToolMessage(
+                "call-result",
+                "call-1",
+                (TextPart("checked"),),
+                author=builtin_tool_author("echo"),
+                participant_id=agent_id,
+            ),
+            # System input stays unassigned in every branch.
+            UserMessage("system-input", (TextPart("notice"),), author=None),
+        ],
+    )
+
+    child = await text_branch(store, root.id, "child")
+    branch = await store.get(child.session_id)
+    # A branch starts with an empty role selection.
+    assert branch.role_ids == ()
+    assert branch.agent_participant.role_ids == ()
+    local_user = branch.user_participant.id
+    local_agent = branch.agent_participant.id
+    assert {local_user, local_agent}.isdisjoint({user_id, agent_id})
+    inherited = {
+        message.id: message for message in branch.messages if not message.id.startswith("branch")
+    }
+    assert inherited["human-input"].participant_id == local_user
+    assert inherited["call-message"].participant_id == local_agent
+    assert inherited["call-message"].tool_calls[0].participant_id == local_agent
+    assert inherited["call-result"].participant_id == local_agent
+    assert inherited["system-input"].participant_id is None
+    branch_input = next(
+        message for message in branch.messages if message.id == child.input_message_id
+    )
+    assert branch_input.participant_id == local_user
+
+    # Paginated replay agrees with the full read.
+    paged = []
+    cursor = None
+    while True:
+        page = await store.list_messages(branch.id, 1, cursor)
+        paged.extend(page.items)
+        cursor = page.cursor
+        if cursor is None:
+            break
+    assert [(item.id, item.participant_id) for item in paged] == [
+        (item.id, item.participant_id) for item in branch.messages
+    ]
+
+    # The source rows are untouched.
+    source = {message.id: message for message in (await store.get(root.id)).messages}
+    assert source["human-input"].participant_id == user_id
+    assert source["call-message"].participant_id == agent_id
+    assert source["call-result"].participant_id == agent_id
+
+
+async def test_nested_prefixes_project_at_each_boundary_and_retries_are_stable(tmp_path):
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    root = await store.create(AgentConfig("agent", "Agent"))
+    await store.append(
+        root.id,
+        [
+            UserMessage(
+                "root-input",
+                (TextPart("root"),),
+                author=local_human_author(),
+                participant_id=root.user_participant.id,
+            )
+        ],
+    )
+    child = await text_branch(store, root.id, "child")
+    await store.finish_turn(child.id, status="finished")
+    # The same source session belongs to the nested prefix.
+    await store.append(
+        child.session_id,
+        [
+            UserMessage(
+                "child-input",
+                (TextPart("child"),),
+                author=local_human_author(),
+                participant_id=(await store.get(child.session_id)).user_participant.id,
+            )
+        ],
+    )
+    boundary = await store.branch_boundary(child.session_id)
+    grandchild = await text_branch(store, child.session_id, "grandchild", boundary=boundary)
+    nested = await store.get(grandchild.session_id)
+    by_id = {message.id: message for message in nested.messages}
+    assert by_id["root-input"].participant_id == nested.user_participant.id
+    assert by_id["child-input"].participant_id == nested.user_participant.id
+
+    # A retried submission returns the committed branch and the same pair.
+    retried = await text_branch(store, child.session_id, "grandchild", boundary=boundary)
+    assert retried.id == grandchild.id
+    assert retried.session_id == grandchild.session_id
+    assert (await store.get(retried.session_id)).participants == nested.participants
+
+
+async def test_branch_answer_uses_the_local_agent_and_inherited_call(tmp_path):
+    from aodev_core.authors import builtin_tool_author
+    from aodev_core.domain import AssistantMessage, GenerationInfo, ToolCall, Turn
+    from aodev_core.user_input import build_user_input_request
+
+    class Ids:
+        def __init__(self) -> None:
+            self.count = 0
+
+        def new_id(self) -> str:
+            self.count += 1
+            return f"id-{self.count}"
+
+    store = SqliteSessionStore(tmp_path / "sessions.db", ids=Ids())
+    source = await store.create(AgentConfig("agent", "Agent"))
+    user_id = source.user_participant.id
+    agent_id = source.agent_participant.id
+    await store.append(
+        source.id,
+        [
+            UserMessage(
+                "human",
+                (TextPart("go"),),
+                author=local_human_author(),
+                participant_id=user_id,
+            ),
+            AssistantMessage(
+                "call",
+                (),
+                tool_calls=(ToolCall("ask-1", "ask_user", participant_id=agent_id),),
+                author=None,
+                participant_id=agent_id,
+                generation=GenerationInfo(backend_id="stub"),
+            ),
+        ],
+    )
+    await store.create_turn(
+        Turn(
+            "turn-1",
+            source.id,
+            "running",
+            backend_id="stub",
+            input_message_id="human",
+            started_at="2026-01-01T00:00:00Z",
+        )
+    )
+    request = build_user_input_request(
+        {
+            "questions": [
+                {
+                    "text": "Deploy where?",
+                    "mode": "single",
+                    "options": [{"label": "Staging"}, {"label": "Production"}],
+                }
+            ]
+        },
+        request_id="req-1",
+        ids=Ids(),
+    )
+    await store.publish_user_input(
+        "turn-1",
+        session_id=source.id,
+        request=request,
+        call_id="ask-1",
+        actor=local_human_author(),
+        history_position=2,
+    )
+    turn = await store.admit_branch(
+        source.id,
+        local_human_author(),
+        {
+            "kind": "answer",
+            "operation_id": "branch-answer",
+            "expected_boundary": await store.branch_boundary(source.id),
+            "turn_id": "turn-1",
+            "request_id": request.id,
+            "answer": {
+                "answers": [
+                    {"question_id": request.questions[0].id, "text": "Staging"},
+                ]
+            },
+        },
+        workspace_id=None,
+        backend_ids=frozenset({"stub"}),
+    )
+    child = await store.get(turn.session_id)
+    local_agent = child.agent_participant.id
+    answer = next(
+        message
+        for message in child.messages
+        if message.role == "tool" and message.tool_call_id == "ask-1"
+    )
+    assert answer.participant_id == local_agent
+    assert answer.author == builtin_tool_author("ask_user")
+    assert child.agent_participant.id != agent_id
+    # The source checkpoint and history remain untouched.
+    source_after = await store.get(source.id)
+    assert all(message.role != "tool" for message in source_after.messages)
+    assert source_after.messages[0].participant_id == user_id

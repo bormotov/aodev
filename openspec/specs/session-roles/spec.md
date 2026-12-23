@@ -7,11 +7,11 @@ Let users extend an agent for one chat using roles from the global registry whil
 ## Requirements
 
 ### Requirement: User-only assignments at creation
-Only the user SHALL be able to assign session roles, exclusively when creating the chat. The selection SHALL default to empty. Agent tools and change plans MUST NOT assign or mutate session roles.
+Only the user SHALL be able to assign session roles, exclusively when creating the chat. The selection SHALL default to empty and belong exclusively to the new session’s agent participant. Agent tools and change plans MUST NOT assign or mutate session roles.
 
 #### Scenario: Isolate two chats
 - **WHEN** the user selects a reviewer role in one chat and creates another with the same agent and no selection
-- **THEN** only the first chat has the reviewer assignment and the agent remains unchanged
+- **THEN** only the first chat’s agent participant has the reviewer assignment and the agent remains unchanged
 
 #### Scenario: Branch a chat
 - **WHEN** the user branches a chat with session roles

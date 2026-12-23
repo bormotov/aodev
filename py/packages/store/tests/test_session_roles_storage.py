@@ -45,7 +45,12 @@ async def test_session_roles_migration_backup_and_reopen(
             sqlite_store,
             "MIGRATIONS",
             tuple(
-                (version, sql + " INVALID SQL;" if version == 36 else sql)
+                (
+                    version,
+                    sql + " INVALID SQL;"
+                    if version == sqlite_store.SESSION_PARTICIPANTS_SCHEMA_VERSION
+                    else sql,
+                )
                 for version, sql in migrations
             ),
         )
@@ -60,7 +65,7 @@ async def test_session_roles_migration_backup_and_reopen(
         return
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 36
+    assert await store.schema_version() == sqlite_store.SCHEMA_VERSION
     with closing(sqlite3.connect(path.with_suffix(".db.bak-35"))) as backup:
         assert backup.execute("PRAGMA user_version").fetchone() == (35,)
         assert backup.execute("PRAGMA integrity_check").fetchone() == ("ok",)
@@ -70,10 +75,14 @@ async def test_session_roles_migration_backup_and_reopen(
     assert upgraded.role_ids == ()
     assert [message.text for message in upgraded.messages] == ["kept"]
     assert upgraded.agent_id == agent.id
+    assert {participant.kind for participant in upgraded.participants} == {"user", "agent"}
+    assert upgraded.agent_participant is not None
+    assert upgraded.agent_participant.agent_id == agent.id
     assert await store.get_role(role.id) == role
 
     created = await store.create_for_agent(agent.id, role_ids=[role.id, role.id])
     assert created.role_ids == (role.id,)
+    assert created.agent_participant.role_ids == (role.id,)
     await store.patch_role(
         role.id,
         lambda current: AgentRole(
@@ -89,15 +98,22 @@ async def test_session_roles_migration_backup_and_reopen(
         assert (await reopened.get_role(role.id)).overrides.system_information is True
         with closing(sqlite3.connect(path)) as db:
             rows = db.execute(
-                "SELECT session_id, role_id, position FROM session_roles ORDER BY position"
+                "SELECT session_id, participant_id, role_id, position "
+                "FROM session_participant_roles ORDER BY position"
             ).fetchall()
-            assert rows == [(created.id, role.id, 0)]
-            columns = {row[1] for row in db.execute("PRAGMA table_info(session_roles)")}
-            assert "overrides" not in columns
+            assert rows == [(created.id, created.agent_participant.id, role.id, 0)]
+            assert db.execute(
+                "SELECT COUNT(*) FROM session_participants WHERE session_id IN (?, ?)",
+                (created.id, legacy.id),
+            ).fetchone() == (4,)
         await reopened.delete(created.id)
         with closing(sqlite3.connect(path)) as db:
             assert db.execute(
-                "SELECT COUNT(*) FROM session_roles WHERE session_id = ?", (created.id,)
+                "SELECT COUNT(*) FROM session_participant_roles WHERE session_id = ?",
+                (created.id,),
+            ).fetchone() == (0,)
+            assert db.execute(
+                "SELECT COUNT(*) FROM session_participants WHERE session_id = ?", (created.id,)
             ).fetchone() == (0,)
     finally:
         await reopened.aclose()

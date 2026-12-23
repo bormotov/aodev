@@ -39,6 +39,38 @@ def finish(client, session, turn):
         assert read_until_terminal(records)[-1]["event"] == "turn.finished"
 
 
+def _without_participant(record: dict) -> dict:
+    """Drop membership references so inherited content can be compared."""
+    stripped = {key: value for key, value in record.items() if key != "participant_id"}
+    if stripped.get("tool_calls"):
+        stripped["tool_calls"] = [
+            {key: value for key, value in call.items() if key != "participant_id"}
+            for call in stripped["tool_calls"]
+        ]
+    return stripped
+
+
+def _assert_inherited_prefix(source_messages, child_messages, source, child):
+    source_members = {item["kind"]: item["id"] for item in source["session_participants"]}
+    child_members = {item["kind"]: item["id"] for item in child["session_participants"]}
+    kind_by_source_id = {member_id: kind for kind, member_id in source_members.items()}
+    assert len(child_messages) == len(source_messages)
+    for original, projected in zip(source_messages, child_messages, strict=True):
+        assert _without_participant(projected) == _without_participant(original)
+        if "participant_id" in original:
+            kind = kind_by_source_id[original["participant_id"]]
+            assert projected["participant_id"] == child_members[kind]
+        for original_call, projected_call in zip(
+            original.get("tool_calls") or [],
+            projected.get("tool_calls") or [],
+            strict=True,
+        ):
+            assert _without_participant(projected_call) == _without_participant(original_call)
+            if "participant_id" in original_call:
+                kind = kind_by_source_id[original_call["participant_id"]]
+                assert projected_call["participant_id"] == child_members[kind]
+
+
 def test_text_branch_retry_and_protected_deletion(branch_api):
     client = branch_api
     source = create_session(client)
@@ -59,7 +91,7 @@ def test_text_branch_retry_and_protected_deletion(branch_api):
     child = receipt["session"]
     finish(client, child, receipt["turn"])
     assert child["lineage"]["parent_session_id"] == source["id"]
-    assert _messages(client, child)[: len(prefix)] == prefix
+    _assert_inherited_prefix(prefix, _messages(client, child)[: len(prefix)], source, child)
     assert _messages(client, source) == prefix
 
     later = assert_json(
@@ -139,7 +171,8 @@ def test_branch_preserves_answer_and_unfinished_batch(branch_api):
 
     source_messages = _messages(client, source)
     child_messages = _messages(client, child)
-    assert child_messages[: len(prefix)] == source_messages[: len(prefix)] == prefix
+    assert source_messages[: len(prefix)] == prefix
+    _assert_inherited_prefix(prefix, child_messages[: len(prefix)], source, child)
     for messages in (source_messages, child_messages):
         results = [m["tool_call_id"] for m in messages if m["role"] == "tool"]
         assert results == ["ask-batch-before", "conformance-ask-1", "ask-batch-after"]

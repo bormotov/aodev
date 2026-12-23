@@ -223,6 +223,25 @@ def session_to_dto(
         "updated_at": _parse_aware(summary.updated_at),
         "message_count": summary.message_count,
         "participants": participants_from_session(session),
+        "session_participants": [
+            session_models.SessionParticipant.model_validate(
+                {
+                    "kind": participant.kind,
+                    "id": participant.id,
+                    **(
+                        {"agent_id": participant.agent_id}
+                        if participant.agent_id is not None
+                        else {}
+                    ),
+                    **(
+                        {"session_role_ids": list(participant.role_ids)}
+                        if session_role_ids is not None and participant.kind == "agent"
+                        else {}
+                    ),
+                }
+            )
+            for participant in session.participants
+        ],
     }
     if agent_role_ids is not None:
         fields["agent_role_ids"] = list(agent_role_ids)
@@ -338,6 +357,9 @@ def message_to_dto(
     }
     if message.created_at:
         data["created_at"] = message.created_at
+    participant_id = getattr(message, "participant_id", None)
+    if participant_id is not None:
+        data["participant_id"] = participant_id
     if include_command and isinstance(message, UserMessage) and message.command is not None:
         data["command"] = asdict(message.command)
     if isinstance(message, UserMessage) and message.delegation is not None:
@@ -366,7 +388,12 @@ def message_dto_to_domain(message: message_models.Message) -> Message:
         for p in data["content"]
     )
     common = dict(
-        id=data["id"], content=parts, created_at=data.get("created_at"), allow_unknown=True
+        id=data["id"],
+        content=parts,
+        created_at=data.get("created_at"),
+        author=Author(**data["author"]) if data.get("author") is not None else None,
+        participant_id=data.get("participant_id"),
+        allow_unknown=True,
     )
     if data["role"] == "user":
         return UserMessage(**common)
@@ -480,6 +507,7 @@ def event_from_core(
             turn_id=turn_id,
             step=core_event.step,
             author=event_models.Author(**asdict(core_event.author)),
+            participant_id=core_event.participant_id,
         )
     if isinstance(core_event, ModelDelta):
         return event_models.TurnEvent(
@@ -489,6 +517,7 @@ def event_from_core(
             part=event_models.Part(core_event.part),
             text=core_event.text,
             author=event_models.Author(**asdict(core_event.author)),
+            participant_id=core_event.participant_id,
         )
     if isinstance(core_event, (ModelResponded, ToolReturned)):
         # Read the event author from the serialized message, including any
@@ -505,6 +534,7 @@ def event_from_core(
                 step=core_event.step,
                 message=message,
                 author=message.root.author,
+                participant_id=message.root.participant_id,
             )
         return event_models.TurnEvent(
             type=event_models.Type.tool_returned,
@@ -513,6 +543,7 @@ def event_from_core(
             tool_result=core_event.result.content,
             message=message,
             author=message.root.author,
+            participant_id=message.root.participant_id,
         )
     if isinstance(core_event, ModelInterrupted):
         interruption = core_event.interruption
@@ -523,6 +554,7 @@ def event_from_core(
             turn_id=turn_id,
             step=core_event.step,
             author=event_models.Author(kind=author.kind, id=author.id),
+            participant_id=core_event.participant_id,
             message_id=core_event.message.id,
             interruption=event_models.Interruption(
                 kind=interruption.kind,
@@ -533,10 +565,12 @@ def event_from_core(
             ),
         )
     if isinstance(core_event, ToolCalled):
+        call_participant_id = core_event.participant_id or core_event.call.participant_id
         return event_models.TurnEvent(
             type=event_models.Type.tool_called,
             turn_id=turn_id,
             author=event_models.Author(**asdict(core_event.author)),
+            participant_id=call_participant_id,
             tool_author=event_models.Author(**asdict(core_event.tool_author))
             if core_event.tool_author is not None
             else None,
@@ -545,6 +579,7 @@ def event_from_core(
                 name=core_event.call.name,
                 arguments=dict(core_event.call.arguments),
                 label=core_event.call.label,
+                participant_id=call_participant_id,
             ),
         )
     if isinstance(core_event, TurnFinished):

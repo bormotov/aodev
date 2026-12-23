@@ -17,7 +17,13 @@ from pathlib import Path
 
 import httpx
 import pytest
-from aodev_core.authors import agent_author, builtin_tool_author, local_human_author, runtime_author
+from aodev_core.authors import (
+    agent_author,
+    builtin_tool_author,
+    client_executor_author,
+    local_human_author,
+    runtime_author,
+)
 from aodev_core.domain import (
     Agent,
     AgentConfig,
@@ -2467,3 +2473,114 @@ async def test_system_guides_namesake_wins_over_built_in():
         assert second.messages[-1].text == guide.body
     finally:
         await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
+async def test_turn_events_history_and_replay_carry_member_attribution():
+    store = InMemorySessionStore()
+    backend = AskUserBackend(ASK_QUESTION)
+    runner = _build_runner(store=store, backends={"stub": backend})
+    session = await store.create(AgentConfig(id="agent-1", name="aodev", backend_id="stub"))
+    turn = await runner.start_turn(
+        session.id,
+        UserMessage(id="u-ask", content=(TextPart("go"),), author=local_human_author()),
+    )
+    checkpoint = await _wait_for_wait(runner, session.id)
+    assert session.user_participant is not None and session.agent_participant is not None
+    user_id = session.user_participant.id
+    agent_id = session.agent_participant.id
+
+    assert await runner.submit_user_input(
+        session.id,
+        turn.id,
+        checkpoint.request.id,
+        _answer_for(checkpoint),
+        local_human_author(),
+    )
+    final = await _wait_for_terminal(runner, turn.id)
+    assert final.status == "finished"
+
+    full = await _collect(runner, turn.id)
+    events = [event for _, event in full]
+    by_type: dict[str, list] = {}
+    for event in events:
+        by_type.setdefault(event.type.value, []).append(event)
+
+    recall = by_type["memory.recalled"][0]
+    assert recall.participant_id is None
+    assert recall.author.kind == "memory"
+    for event in events:
+        if event.type.value.startswith("model."):
+            assert event.participant_id == agent_id
+            assert event.author.model_dump() == {"kind": "agent", "id": "agent-1"}
+    called = by_type["tool.called"][0]
+    assert called.participant_id == called.tool_call.participant_id == agent_id
+    assert called.author.model_dump() == {"kind": "agent", "id": "agent-1"}
+    assert called.tool_author.model_dump() == {
+        "kind": "tool",
+        "id": builtin_tool_author(ASK_USER_TOOL_NAME).id,
+    }
+    requested = by_type["user_input.requested"][0]
+    assert requested.participant_id == agent_id
+    resolved = by_type["user_input.resolved"][0]
+    assert resolved.participant_id == user_id
+    assert by_type["turn.finished"][0].participant_id is None
+
+    stored = (await store.get(session.id)).messages
+    assert [message.role for message in stored] == ["user", "assistant", "tool", "assistant"]
+    assert [message.participant_id for message in stored] == [
+        user_id,
+        agent_id,
+        agent_id,
+        agent_id,
+    ]
+    assert stored[0].author == local_human_author()
+    assert stored[1].tool_calls[0].participant_id == agent_id
+    assert stored[2].author == builtin_tool_author(ASK_USER_TOOL_NAME)
+    assert stored[2].tool_call_id == "ask-1"
+    by_id = {message.id: message for message in stored}
+    for event in events:
+        if event.message is None:
+            continue
+        message = event.message.root
+        history = by_id[message.id]
+        assert event.author.model_dump() == {
+            "kind": history.author.kind,
+            "id": history.author.id,
+        }
+        assert event.participant_id == message.participant_id == history.participant_id
+
+    cursor = full[1][0]
+    replay = await _collect(runner, turn.id, after=cursor)
+    assert [event.model_dump(mode="json") for _, event in replay] == [
+        event.model_dump(mode="json") for seq, event in full if seq > cursor
+    ]
+    await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_wait_closes_linked_results_with_agent_membership():
+    store = InMemorySessionStore()
+    runner = _build_runner(store=store, backends={"stub": AskUserBackend(ASK_QUESTION)})
+    session, turn, checkpoint = await _start_ask_turn(runner, store)
+    agent_id = session.agent_participant.id
+
+    assert await runner.cancel_user_input(
+        session.id, turn.id, finished_at="2026-01-01T00:01:00Z", reason="user cancelled"
+    )
+    stored = (await store.get(session.id)).messages
+    closing = stored[-1]
+    assert closing.role == "tool" and closing.tool_call_id == "ask-1"
+    assert closing.author == client_executor_author()
+    assert closing.participant_id == agent_id
+
+    events = [event for _, event in await _collect(runner, turn.id)]
+    requested = next(event for event in events if event.type.value == "user_input.requested")
+    assert requested.participant_id == agent_id
+    assert not any(event.type.value == "user_input.resolved" for event in events)
+    cancelled = events[-1]
+    assert cancelled.type.value == "turn.cancelled"
+    assert cancelled.participant_id is None
+    resolution = await store.get_user_input_resolution(session.id, checkpoint.request.id)
+    assert resolution is not None and resolution.outcome.value == "cancelled"
+    await runner.shutdown(grace_seconds=0)

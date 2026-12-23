@@ -89,6 +89,37 @@ class Participant(BaseModel):
     label: str | None = None
 
 
+class Kind(Enum):
+    user = "user"
+    agent = "agent"
+
+
+class SessionParticipant(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Kind = Field(..., description="Membership kind.")
+    id: str = Field(
+        ...,
+        description=("Opaque membership identifier, unique within the session."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    agent_id: str | None = Field(
+        None,
+        description=("Stored agent reference. Present only on the agent membership."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    session_role_ids: list[SessionRoleId] | None = Field(
+        None,
+        description=(
+            "Ordered session role selection o"
+            "wned by the agent membership. Pr"
+            "esent with session-roles and mat"
+            "ching the session fields."
+        ),
+    )
+
+
 class Provenance(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -184,6 +215,19 @@ class Session(BaseModel):
     updated_at: AwareDatetime = Field(..., description="Last update time, RFC 3339 UTC.")
     message_count: int = Field(..., description="Number of messages in the session history.", ge=0)
     participants: list[Participant]
+    session_participants: list[SessionParticipant] = Field(
+        ...,
+        description=(
+            "The fixed memberships of this ch"
+            "at: exactly one user and one age"
+            "nt, recorded at creation and ind"
+            "ependent of history paging. Memb"
+            "ership IDs are opaque and confer"
+            " no permissions."
+        ),
+        max_length=2,
+        min_length=2,
+    )
     project_id: str | None = Field(
         None,
         description=("Stored project membership, or null. Present when projects is advertised."),

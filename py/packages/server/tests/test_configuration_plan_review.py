@@ -319,6 +319,7 @@ async def test_configuration_plan_stream_and_reviewer_bound_pagination(tmp_path)
             assert turn.status_code == 202, turn.text
             event_id, event = await read_sse_event(live)
             assert event["type"] == "configuration_plan.submitted"
+            assert event["participant_id"] == session.agent_participant.id
         plan_url = f"/v1/configuration-plans/{event['plan_id']}"
         plan = await store.get_change_plan(event["plan_id"], "local-human", configuration=True)
         assert plan is not None
@@ -384,6 +385,7 @@ async def test_configuration_plan_stream_and_reviewer_bound_pagination(tmp_path)
                 **event,
                 "type": "configuration_plan.declined",
                 "status": "declined",
+                "participant_id": session.user_participant.id,
             }
         assert (await store.get_role(role.id)).name == "Intervening"
 

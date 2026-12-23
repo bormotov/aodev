@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Literal
 
+from aodev_core.authors import HUMAN_KIND
 from aodev_core.command_history import (
     CommandEvent,
     CommandHistoryStore,
@@ -211,6 +212,11 @@ class SessionCommands:
             "system",
             self._clock.now().isoformat(),
             status="running",
+            participant_id=(
+                session.user_participant.id
+                if actor.kind == HUMAN_KIND and session.user_participant is not None
+                else None
+            ),
         )
 
         async def execute() -> CommandResult | CommandEvent:

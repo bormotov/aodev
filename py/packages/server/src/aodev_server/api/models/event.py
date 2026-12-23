@@ -49,6 +49,11 @@ class ToolCall(BaseModel):
         ),
         min_length=1,
     )
+    participant_id: str | None = Field(
+        None,
+        description=("Responsible session membership for the call, omitted when none."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class Outcome(Enum):
@@ -103,6 +108,15 @@ class ToolCall1(BaseModel):
             "ata only; not model input."
         ),
         min_length=1,
+    )
+    participant_id: str | None = Field(
+        None,
+        description=(
+            "Responsible session membership f"
+            "or this call, omitted when no lo"
+            "cal participant is responsible."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
     )
 
 
@@ -228,6 +242,16 @@ class ToolMessage(BaseModel):
     created_at: AwareDatetime | None = None
     tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     author: Author
+    participant_id: str | None = Field(
+        None,
+        description=(
+            "Responsible session membership f"
+            "or this message. Omitted for sys"
+            "tem, automated and cross-session"
+            " records."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class Mode(Enum):
@@ -406,6 +430,16 @@ class UserMessage(BaseModel):
             " agent or executor respectively."
         ),
     )
+    participant_id: str | None = Field(
+        None,
+        description=(
+            "Responsible session membership f"
+            "or this message. Omitted for sys"
+            "tem, automated and cross-session"
+            " records."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class AssistantMessage(BaseModel):
@@ -419,6 +453,16 @@ class AssistantMessage(BaseModel):
     tool_calls: list[ToolCall1] | None = None
     generation: GenerationInfo | None = None
     author: Author
+    participant_id: str | None = Field(
+        None,
+        description=(
+            "Responsible session membership f"
+            "or this message. Omitted for sys"
+            "tem, automated and cross-session"
+            " records."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class Message(RootModel[UserMessage | AssistantMessage | ToolMessage]):
@@ -497,6 +541,17 @@ class TurnEvent(BaseModel):
     author: Author | None = Field(
         None,
         description=("Producer of the event. Equals message.author when a message is included."),
+    )
+    participant_id: str | None = Field(
+        None,
+        description=(
+            "Responsible session membership f"
+            "or the event, omitted when no lo"
+            "cal participant is responsible. "
+            "Equals message.participant_id wh"
+            "en a message is included."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
     )
     tool_author: Author | None = Field(
         None, description=("Resolved executor of tool.called, omitted for unresolved calls.")

@@ -422,7 +422,14 @@ class SessionStore(Protocol):
         workspace_id: str | None = None,
         project_id: str | None = None,
         role_ids: Sequence[str] = (),
-    ) -> Session: ...
+    ) -> Session:
+        """Create a session with its fixed user and agent memberships.
+
+        The agent membership references the stored agent and owns ``role_ids``;
+        the user membership represents the local human. Both membership IDs are
+        generated once and are stable for the session's lifetime.
+        """
+        ...
 
     async def get(self, session_id: str) -> Session: ...
 
@@ -433,7 +440,11 @@ class SessionStore(Protocol):
         expected_count: int | None = None,
     ) -> Sequence[Message]:
         """Append messages and return the stored messages (with ids and
-        timestamps) so callers can report stable identifiers."""
+        timestamps) so callers can report stable identifiers.
+
+        A message's optional ``participant_id`` must name a membership of this
+        session; an invalid local reference rejects the whole append.
+        """
         ...
 
     async def list_messages(

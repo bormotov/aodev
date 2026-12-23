@@ -1989,12 +1989,14 @@ def test_cli_continues_session_with_configured_integration(tmp_path, monkeypatch
 
 
 def test_db_info(tmp_path):
+    from aodev_store import sqlite as sqlite_store
+
     db = tmp_path / "sessions.db"
     _create_cli_session(tmp_path, db, "hello")
     result = _run_cli(tmp_path, db, "db", "info")
     assert result.exit_code == 0
     assert str(db) in result.output
-    assert "schema version: 36" in result.output
+    assert f"schema version: {sqlite_store.SCHEMA_VERSION}" in result.output
     assert "sessions: 1" in result.output
     assert "messages: 2" in result.output
 

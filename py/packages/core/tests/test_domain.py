@@ -13,6 +13,7 @@ from aodev_core.domain import (
     Done,
     MemoryRecord,
     Session,
+    SessionParticipant,
     SystemMessage,
     TextDelta,
     TextPart,
@@ -106,6 +107,64 @@ def test_session_role_ids_default_to_empty_and_stay_ordered() -> None:
     assert roles.role_ids == ("role-b", "role-a")
     with pytest.raises(ValueError, match="distinct"):
         Session(id="session-1", role_ids=("role-a", "role-a"))
+
+
+def test_session_participant_kinds_and_agent_linkage() -> None:
+    user = SessionParticipant(id="p-1", kind="user")
+    agent = SessionParticipant(id="p-2", kind="agent", agent_id="agent-1", role_ids=("r-1",))
+    assert (user.agent_id, user.role_ids) == (None, ())
+    assert (agent.agent_id, agent.role_ids) == ("agent-1", ("r-1",))
+    for invalid in (
+        lambda: SessionParticipant(id="", kind="user"),
+        lambda: SessionParticipant(id="p", kind="tool"),  # type: ignore[arg-type]
+        lambda: SessionParticipant(id="p", kind="agent"),
+        lambda: SessionParticipant(id="p", kind="user", agent_id="agent-1"),
+        lambda: SessionParticipant(id="p", kind="user", role_ids=("r-1",)),
+        lambda: SessionParticipant(id="p", kind="agent", agent_id="a", role_ids=("r", "r")),
+    ):
+        with pytest.raises(ValueError):
+            invalid()
+
+
+def test_session_derives_legacy_role_accessor_from_agent_membership() -> None:
+    user = SessionParticipant(id="p-1", kind="user")
+    agent = SessionParticipant(
+        id="p-2", kind="agent", agent_id="agent-1", role_ids=("role-b", "role-a")
+    )
+    session = Session(id="session-1", agent_id="agent-1", participants=(user, agent))
+    assert session.role_ids == ("role-b", "role-a")
+    assert session.selected_role_ids == ("role-b", "role-a")
+    assert session.agent_participant == agent
+    assert session.user_participant == user
+    assert Session(id="legacy", role_ids=("role-c",)).selected_role_ids == ("role-c",)
+
+    with pytest.raises(ValueError, match="one user and one agent"):
+        Session(id="session-1", participants=(user,))
+    with pytest.raises(ValueError, match="distinct"):
+        Session(
+            id="session-1",
+            participants=(
+                user,
+                SessionParticipant(id=user.id, kind="agent", agent_id="agent-1"),
+            ),
+        )
+    with pytest.raises(ValueError, match="references the session agent"):
+        Session(id="session-1", agent_id="other", participants=(user, agent))
+    with pytest.raises(ValueError, match="belong to the agent participant"):
+        Session(id="session-1", role_ids=("role-c",), participants=(user, agent))
+
+
+def test_messages_carry_optional_participant_references() -> None:
+    for message in (
+        UserMessage(id="m-1", content=(TextPart("hi"),), participant_id="p-1"),
+        AssistantMessage(id="m-2", content=(TextPart("hi"),), participant_id="p-2"),
+        ToolMessage(id="m-3", content=(TextPart("hi"),), tool_call_id="c-1", participant_id="p-2"),
+    ):
+        assert message.participant_id in {"p-1", "p-2"}
+    call = ToolCall(id="c-1", name="echo", participant_id="p-2")
+    assert call.participant_id == "p-2"
+    with pytest.raises(ValueError, match="participant"):
+        UserMessage(id="m-1", content=(TextPart("hi"),), participant_id="")
 
 
 def test_author_requires_a_kind_and_an_id() -> None:
