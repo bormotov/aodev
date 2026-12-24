@@ -267,11 +267,7 @@ export function AgentLayeredSettings({
                   overridden={Object.hasOwn(overrides, key)}
                   disabled={busy || agent.archived}
                   onChange={(value) =>
-                    void write({
-                      [group]: {
-                        [key]: value === Boolean(role[key]) ? null : value,
-                      },
-                    })
+                    void write({ [group]: { [key]: value } })
                   }
                   onReset={() => void write({ [group]: { [key]: null } })}
                 />

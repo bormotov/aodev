@@ -117,6 +117,7 @@ const convSession = {
   agent_id: agent.id,
   title: "Refactor the API client",
   active_turn_id: null,
+  branch_boundary: "shots-boundary",
   project_id: "release-plan",
   panel: { open: false, tab: null },
   participants: [{ kind: "agent", id: agent.id, label: agent.name }],
@@ -845,6 +846,18 @@ const SUBJECTS = [
     viewport: { width: 1280, height: 800 },
   },
   {
+    name: "composer-branch",
+    hash: "#/sessions/sess-conv",
+    action: "branch-draft",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "composer-branch-narrow",
+    hash: "#/sessions/sess-conv",
+    action: "branch-draft",
+    viewport: { width: 390, height: 844 },
+  },
+  {
     name: "conversation-exec",
     hash: "#/sessions/sess-conv",
     projectBoard: true,
@@ -1034,6 +1047,7 @@ async function main() {
         (capability) =>
           ![
             "session-commands",
+            "session-branching",
             "projects",
             "project-kanban-board",
             "session-panel",
@@ -1041,6 +1055,8 @@ async function main() {
             "agent-roles",
           ].includes(capability),
       );
+      if (subject.action === "branch-draft")
+        info.capabilities.push("session-branching");
       if (subject.action === "show-commands")
         info.capabilities.push("session-commands");
       if (subject.name.startsWith("roles"))
@@ -1120,6 +1136,19 @@ async function main() {
             await page.getByRole("textbox", { name: "Message" }).fill("/");
             await page
               .getByRole("listbox", { name: "Session commands" })
+              .waitFor();
+          } else if (subject.action === "branch-draft") {
+            const composer = page.getByRole("textbox", { name: "Message" });
+            await composer.fill(
+              "Explore the alternative approach.\nKeep the shared context.\nWhat changes would be needed?",
+            );
+            await composer.press("Tab");
+            await page
+              .getByRole("button", { name: "Send", exact: true })
+              .press("Tab");
+            await page
+              .getByRole("tooltip")
+              .filter({ hasText: "Send in new branch" })
               .waitFor();
           } else if (subject.action === "expand-exec") {
             await page.locator("summary", { hasText: "exec: OK" }).click();

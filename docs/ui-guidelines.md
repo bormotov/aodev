@@ -75,10 +75,14 @@ or removing a relationship. Record where it is set or assigned and where the rev
 
 ## Conversation branches
 
-Select **New session** on the right side of the composer footer to send a reply in a branch.
-The same option is available when submitting a complete question form. The
-new session opens after the server accepts the input. You can return to the
-source session to send another reply or answer the original question.
+Use **Send in new branch**, the fork arrow immediately to the right of **Send**,
+to submit the draft directly into a branch. Send and Enter continue the
+current session, including supported slash commands. The fork arrow submits
+the original draft as literal text, including any leading slash.
+Both buttons have equal square targets, distinct icons and hover/focus hints.
+The complete question form offers a separate, initially off **New session**
+switch. The new session opens after the server accepts the input. You can return
+to the source session to send another reply or answer the original question.
 
 When you delete a session with branches, the confirmation shows how many
 sessions will be removed. If the subtree changes before deletion, open the

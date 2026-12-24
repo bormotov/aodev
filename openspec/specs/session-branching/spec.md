@@ -7,7 +7,7 @@ Let a user continue a conversation independently from the current input point wh
 ## Requirements
 
 ### Requirement: Branch on the next interactive submission
-With session branching advertised, the WebUI SHALL offer an initially unchecked “New session” control alongside the normal composer submission and alongside submission of the complete ask_user form. In the composer, it SHALL appear on the right side of the same row as the backend selector. Success SHALL open the resulting branch. Ordinary submission SHALL retain existing behavior.
+With session branching advertised, the WebUI SHALL place a secondary Send in new branch button immediately right of primary Send in the composer input row and remove the composer destination switch. Only explicit activation of the branch button SHALL branch composer text. The complete ask_user form SHALL retain its initially unchecked “New session” control. Success SHALL open the resulting branch. Ordinary submission SHALL retain existing behavior.
 
 #### Scenario: Follow two written suggestions
 - **WHEN** the user sends “Develop B” in a new session after an assistant offered A and B
@@ -16,6 +16,32 @@ With session branching advertised, the WebUI SHALL offer an initially unchecked 
 #### Scenario: Branch eligibility
 - **WHEN** the source is running without an eligible interactive input point or the client requests a past boundary
 - **THEN** branch submission is rejected without creating a session
+
+#### Scenario: Choose the destination once
+- **WHEN** the user clicks the fork arrow or activates its focused button with Enter or Space
+- **THEN** the WebUI submits the draft once as literal branch text and opens the branch on acceptance
+- **AND** both buttons have distinct accessible names and show their respective actions on hover or focus
+
+#### Scenario: Default submission
+- **WHEN** the user activates Send or submits with Enter in the text field
+- **THEN** the current session handles the submission, including supported commands
+- **AND** Shift+Enter still inserts a newline
+
+#### Scenario: Unavailable actions
+- **WHEN** the server omits session-branching
+- **THEN** the composer offers no branch action
+
+#### Scenario: Prevent duplicate or empty submissions
+- **WHEN** the draft is blank or either submission is pending
+- **THEN** neither send action can submit
+
+#### Scenario: Running turn
+- **WHEN** the composer shows Stop during a turn
+- **THEN** neither send button is present
+
+#### Scenario: Failed branch
+- **WHEN** the branch submission fails
+- **THEN** the source stays open with the draft and error, without an automatic ordinary send or a lasting branch mode
 
 ### Requirement: Independent session with a fixed prefix
 A branch SHALL identify its parent and fixed inclusive history boundary. Transcript reads and model context SHALL respect that boundary through nested branches and compaction. Each branch SHALL start an independent agent instance with its own execution identities, queue and capacity. Existing authorization SHALL apply to inherited history and project resources.

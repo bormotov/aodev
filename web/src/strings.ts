@@ -712,6 +712,7 @@ export const text = {
   sessionDefault: "Session default",
   stop: "Stop",
   send: "Send",
+  sendInNewBranch: "Send in new branch",
   invalidUrl:
     "Enter an HTTP(S) server URL without credentials, query or fragment.",
   turnOutcome: (outcome: string) => `Turn ${outcome}.`,

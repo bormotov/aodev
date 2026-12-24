@@ -1687,11 +1687,6 @@ details[open] > .transcript-disclosure .transcript-chevron {
   display: flex;
   align-items: center;
 }
-.composer-chip > .composer-new-session {
-  margin-inline-start: auto;
-  max-width: 18rem;
-  white-space: normal;
-}
 .command-picker {
   position: absolute;
   z-index: 10;

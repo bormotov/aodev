@@ -2,7 +2,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
   ArrowDownToLine,
-  ArrowUp,
   Bot,
   ChevronRight,
   Copy,
@@ -30,10 +29,15 @@ import { streamTurn } from "../../api/stream";
 import { Page } from "../../app/Page";
 import { pushRoute, replaceRoute, routeHref } from "../../app/routes";
 import { MarkdownText } from "../../components/MarkdownText";
-import { ConfirmDialog, Menu } from "../../components/overlays";
+import {
+  ConfirmDialog,
+  Menu,
+  Tooltip,
+  TooltipProvider,
+} from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { ToolResultContent } from "../../components/ToolResultContent";
-import { Button, IconButton, StatusDot, Switch } from "../../components/ui";
+import { Button, IconButton, StatusDot } from "../../components/ui";
 import { text as ui } from "../../strings";
 import {
   changePlanScope,
@@ -1115,7 +1119,6 @@ export function Chat({
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
   const [sending, setSending] = useState(false);
-  const [newSession, setNewSession] = useState(false);
   const [stoppingAssignment, setStoppingAssignment] = useState(false);
   const branchRetry = useRef<{ key: string; body: BranchInput } | undefined>(
     undefined,
@@ -1516,10 +1519,6 @@ export function Chat({
   async function send(textOverride?: string) {
     const text = textOverride ?? input;
     if (!text.trim() || turnId || sendingRef.current) return;
-    if (branching && newSession && textOverride === undefined) {
-      await submitBranch({ kind: "text", text });
-      return;
-    }
     sendingRef.current = true;
     setSending(true);
     setAnnouncement("");
@@ -2200,15 +2199,52 @@ export function Chat({
                   <Square size={14} fill="currentColor" aria-hidden="true" />
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className="composer-action composer-action-icon"
-                  onClick={() => void send()}
-                  disabled={!input.trim() || sending}
-                  aria-label={ui.send}
-                >
-                  <ArrowUp size={16} strokeWidth={1.5} aria-hidden="true" />
-                </button>
+                <TooltipProvider>
+                  <Tooltip text={ui.send}>
+                    <Button
+                      variant="primary"
+                      className="composer-action composer-action-icon"
+                      onClick={() => void send()}
+                      disabled={!input.trim() || sending}
+                      aria-label={ui.send}
+                    >
+                      {/* Google Material Symbols: North (Outlined, Apache-2.0). */}
+                      <svg
+                        width="24"
+                        height="24"
+                        viewBox="0 -960 960 960"
+                        fill="currentColor"
+                        aria-hidden="true"
+                      >
+                        <path d="M440-80v-647L256-544l-56-56 280-280 280 280-56 57-184-184v647h-80Z" />
+                      </svg>
+                    </Button>
+                  </Tooltip>
+                  {branching && (
+                    <Tooltip text={ui.sendInNewBranch}>
+                      <Button
+                        className="composer-action composer-action-icon"
+                        onClick={() => {
+                          if (branching && composerEnabled && input.trim())
+                            void submitBranch({ kind: "text", text: input });
+                        }}
+                        disabled={!input.trim() || sending}
+                        aria-label={ui.sendInNewBranch}
+                      >
+                        {/* Google Material Symbols: Fork Right (Outlined, Apache-2.0). */}
+                        <svg
+                          width="26"
+                          height="26"
+                          viewBox="0 -960 960 960"
+                          fill="currentColor"
+                          aria-hidden="true"
+                        >
+                          <path d="M360-120v-567l-64 63-56-56 160-160 160 160-56 57-64-64v261q35-31 79-44.5t88-13.5q11 0 21 1t19 3l-63-64 56-56 160 160-160 160-56-56 63-64q-11-2-22-3.5t-22-1.5q-54 0-99.5 30.5T440-280v160h-80Z" />
+                        </svg>
+                      </Button>
+                    </Tooltip>
+                  )}
+                </TooltipProvider>
               )}
             </div>
             <div className="composer-chip">
@@ -2245,15 +2281,6 @@ export function Chat({
                   ))}
                 </Menu.Content>
               </Menu.Root>
-              {branching && !turnId && (
-                <Switch
-                  label={ui.inNewSession}
-                  checked={newSession}
-                  disabled={!composerEnabled}
-                  onChange={setNewSession}
-                  className="composer-new-session"
-                />
-              )}
             </div>
           </div>
         )

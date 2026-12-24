@@ -146,36 +146,42 @@ test("branches a composer reply and confirms only the previewed subtree", async 
   await page.locator(`a[href="#/sessions/${source.id}"]`).click();
   const sourceUrl = page.url();
   const composer = page.getByRole("textbox", { name: "Message", exact: true });
-  const branchOption = page.getByRole("switch", { name: "New session" });
-  await expect(branchOption).not.toBeChecked();
-  const backendSelector = page.getByRole("button", {
-    name: /: Session default$/,
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const branch = page.getByRole("button", {
+    name: "Send in new branch",
+    exact: true,
   });
-  const backendBox = await backendSelector.boundingBox();
-  const switchBox = await page
-    .locator(".ui-switch")
-    .filter({ has: branchOption })
-    .locator(".ui-switch-track")
-    .boundingBox();
-  expect(backendBox).not.toBeNull();
-  expect(switchBox).not.toBeNull();
-  if (backendBox && switchBox) {
-    expect(switchBox.x).toBeGreaterThan(backendBox.x + backendBox.width);
-    expect(switchBox.y + switchBox.height / 2).toBeGreaterThan(backendBox.y);
-    expect(switchBox.y + switchBox.height / 2).toBeLessThan(
-      backendBox.y + backendBox.height,
-    );
+  await expect(page.getByRole("switch", { name: "New session" })).toHaveCount(
+    0,
+  );
+  await expect(send).toBeDisabled();
+  await expect(branch).toBeDisabled();
+  const sendBox = await send.boundingBox();
+  const branchBox = await branch.boundingBox();
+  const composerBox = await composer.boundingBox();
+  expect(sendBox).not.toBeNull();
+  expect(branchBox).not.toBeNull();
+  expect(composerBox).not.toBeNull();
+  if (sendBox && branchBox && composerBox) {
+    expect(sendBox.x).toBeGreaterThan(composerBox.x + composerBox.width);
+    expect(branchBox.x).toBeGreaterThan(sendBox.x + sendBox.width);
+    expect(branchBox.x - sendBox.x - sendBox.width).toBeLessThan(12);
+    expect(branchBox.width).toBeCloseTo(sendBox.width);
+    expect(branchBox.height).toBeCloseTo(sendBox.height);
+    expect(branchBox.y).toBeCloseTo(sendBox.y);
   }
   await composer.fill("Shared context");
   await composer.press("Enter");
   await expect(page.getByText("Assistant reply completed.")).toBeVisible();
   await expect(page).toHaveURL(sourceUrl);
 
-  await branchOption.press("Space");
-  await expect(branchOption).toBeChecked();
-  await expect(branchOption).toBeFocused();
+  await expect(composer).toBeEnabled();
   await composer.fill("Only in this branch");
-  await composer.press("Enter");
+  await composer.press("Tab");
+  await expect(send).toBeFocused();
+  await send.press("Tab");
+  await expect(branch).toBeFocused();
+  await branch.click();
   await expect(page).not.toHaveURL(sourceUrl);
   await expect(
     page.getByText("Only in this branch", { exact: true }).first(),

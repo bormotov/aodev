@@ -33,13 +33,15 @@
   dialogs live in `web/src/components/overlays.tsx`. Style shared controls with the CSS custom
   properties in `web/src/style.css` and keep UI copy in `web/src/strings.ts`.
 - Use the shared `Switch` in `components/ui.tsx` for independent on/off settings such as backend
-  enablement, memory filters, project options, chat branching and agent settings. Keep multi-item
+  enablement, memory filters, project options, structured answer branching and agent settings. Keep multi-item
   selection (agent Skill, integration and memory-tool choices; multiple-answer question options),
   Markdown task lists, OpenSpec task checklists and external document checkbox content as
   checkboxes; keep single-choice radio groups and one-off actions as radio buttons and buttons.
   Switch labels own the setting text, while hints, validation and save timing stay with the
   surrounding form. For inherited settings, keep override indicators and Reset as separate sibling
-  controls.
+  controls. The chat text composer uses adjacent Send and Send in new branch buttons.
+  Send and Enter retain ordinary command handling, while the branch button submits literal text.
+  Keep the separate New session switch for complete structured answers.
 - When adding, changing or removing a configurable relationship or direct membership,
   follow the [settings relationship guidelines](../docs/ui-guidelines.md#settings-relationships)
   and update both sides in the [settings relationship map](../docs/web-ui.md#settings-relationship-map).

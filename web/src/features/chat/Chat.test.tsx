@@ -442,10 +442,138 @@ it("keeps the accessible send icon visible for empty and nonempty drafts", async
   const composer = screen.getByRole("textbox", { name: "Message" });
   expect(send.querySelector("svg")).not.toBeNull();
   expect(send).toBeDisabled();
+  expect(
+    screen.queryByRole("button", { name: "Send in new branch" }),
+  ).not.toBeInTheDocument();
 
   await user.type(composer, "hello");
   expect(send.querySelector("svg")).not.toBeNull();
   expect(send).toBeEnabled();
+});
+
+const branchingConnection = {
+  ...commandConnection,
+  capabilities: [...commandConnection.capabilities, "session-branching"],
+};
+
+function mockBranchBoundary() {
+  const get = mocks.get.getMockImplementation();
+  mocks.get.mockImplementation((path, options) =>
+    path === "/sessions/{session_id}"
+      ? Promise.resolve({
+          data: { id: "s1", active_turn_id: null, branch_boundary: "boundary" },
+        })
+      : path.endsWith("/commands")
+        ? Promise.resolve({ data: { items: [], next_cursor: null } })
+        : get?.(path, options),
+  );
+}
+
+it.each([
+  "click",
+  "Enter",
+])("sends ordinary text in the source via %s with branching enabled", async (activation) => {
+  mockBranchBoundary();
+  let acceptRequest: (value: unknown) => void = () => {};
+  mocks.post.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        acceptRequest = resolve;
+      }),
+  );
+  renderChat(branchingConnection);
+  await screen.findByText("Second page");
+  const composer = screen.getByRole("textbox", { name: "Message" });
+  fireEvent.change(composer, { target: { value: "ordinary reply" } });
+  if (activation === "click")
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  else fireEvent.keyDown(composer, { key: "Enter" });
+  await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
+  expect(mocks.post).toHaveBeenCalledWith("/v2/sessions/{session_id}/turns", {
+    params: { path: { session_id: "s1" } },
+    body: { text: "ordinary reply" },
+  });
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "Send in new branch" }),
+  ).toBeDisabled();
+  act(() => acceptRequest({ data: { kind: "turn", turn: { id: "t1" } } }));
+  expect(
+    await screen.findByRole("button", { name: "Stop" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Send" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Send in new branch" }),
+  ).not.toBeInTheDocument();
+});
+
+it.each([
+  "Enter",
+  " ",
+])("branches literal text with %s and retries the same operation after failure", async (key) => {
+  mockBranchBoundary();
+  let rejectRequest: (error: Error) => void = () => {};
+  mocks.post
+    .mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectRequest = reject;
+        }),
+    )
+    .mockResolvedValueOnce({ data: { session: { id: "child" } } });
+  const user = userEvent.setup();
+  renderChat(branchingConnection);
+  await screen.findByText("Second page");
+  const composer = screen.getByRole("textbox", { name: "Message" });
+  const send = screen.getByRole("button", { name: "Send" });
+  const branch = screen.getByRole("button", { name: "Send in new branch" });
+  expect(send).toHaveClass("btn-primary");
+  expect(branch).toHaveClass("btn-secondary");
+  expect(
+    screen.queryByRole("switch", { name: "New session" }),
+  ).not.toBeInTheDocument();
+  fireEvent.change(composer, { target: { value: "   " } });
+  expect(send).toBeDisabled();
+  expect(branch).toBeDisabled();
+  fireEvent.change(composer, { target: { value: "/help  " } });
+  await user.hover(send);
+  expect(await screen.findByRole("tooltip")).toHaveTextContent("Send");
+  await user.unhover(send);
+  act(() => branch.focus());
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "Send in new branch",
+  );
+  await user.keyboard(key === "Enter" ? "{Enter}" : " ");
+  expect(mocks.post).toHaveBeenCalledTimes(1);
+  expect(mocks.post).toHaveBeenCalledWith("/sessions/{session_id}/branches", {
+    params: { path: { session_id: "s1" } },
+    body: {
+      kind: "text",
+      text: "/help  ",
+      operation_id: expect.any(String),
+      expected_boundary: "boundary",
+    },
+  });
+  expect(send).toBeDisabled();
+  expect(branch).toBeDisabled();
+  fireEvent.click(send);
+  fireEvent.click(branch);
+  fireEvent.keyDown(composer, { key: "Enter" });
+  expect(mocks.post).toHaveBeenCalledTimes(1);
+  act(() => rejectRequest(new TypeError("offline")));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "avoid sending twice",
+  );
+  expect(composer).toHaveValue("/help  ");
+  expect(send).toBeEnabled();
+  expect(branch).toBeEnabled();
+  await user.click(branch);
+  await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(2));
+  expect(mocks.post.mock.calls[1]).toEqual(mocks.post.mock.calls[0]);
+  expect(window.location.hash).toBe("#/sessions/child");
+  window.history.replaceState(null, "", "/");
 });
 
 it("loads and filters paginated session commands with keyboard completion", async () => {

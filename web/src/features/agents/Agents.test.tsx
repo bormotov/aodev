@@ -4118,7 +4118,7 @@ it("keeps layered MCP selections when saving other agent fields", async () => {
   connection.active_workspace_id = null;
 });
 
-it("clears a redundant layered integration override on return to inherited", async () => {
+it("pins an explicitly disabled integration even when it matches the parent until reset", async () => {
   connection.capabilities = [
     "agents",
     "agent-roles",
@@ -4191,21 +4191,27 @@ it("clears a redundant layered integration override on return to inherited", asy
     if (path === "/mcp-integrations") return Promise.resolve({ data: [mcp] });
     return Promise.resolve({ data: { items: [], next_cursor: null } });
   });
-  mocks.patch.mockResolvedValue({
-    data: {
-      ...agent,
-      integration_ids: [],
-      settings: {
-        ...configured,
-        overrides: {},
-        effective: {
-          ...configured.effective,
-          integrations: { blender: false },
-        },
+  const disabled = {
+    ...agent,
+    integration_ids: [],
+    settings: {
+      ...configured,
+      overrides: { integrations: { blender: false } },
+      effective: {
+        ...configured.effective,
+        integrations: { blender: false },
       },
     },
-    response: { status: 200 },
-  });
+  };
+  mocks.patch
+    .mockResolvedValueOnce({ data: disabled, response: { status: 200 } })
+    .mockResolvedValueOnce({
+      data: {
+        ...disabled,
+        settings: { ...disabled.settings, overrides: {} },
+      },
+      response: { status: 200 },
+    });
   renderAgents();
   await openEdit();
   fireEvent.click(
@@ -4213,6 +4219,19 @@ it("clears a redundant layered integration override on return to inherited", asy
   );
   await waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
   expect(mocks.patch.mock.calls[0][1]).toEqual(
+    expect.objectContaining({
+      body: { settings: { overrides: { integrations: { blender: false } } } },
+    }),
+  );
+  const reset = await screen.findByRole("button", {
+    name: "Reset Blender Agent value",
+  });
+  await waitFor(() =>
+    expect((reset as HTMLButtonElement).disabled).toBe(false),
+  );
+  fireEvent.click(reset);
+  await waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(2));
+  expect(mocks.patch.mock.calls[1][1]).toEqual(
     expect.objectContaining({
       body: { settings: { overrides: { integrations: { blender: null } } } },
     }),
