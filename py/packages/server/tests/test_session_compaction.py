@@ -18,6 +18,7 @@ from aodev_core.domain import (
     SaveCoverage,
     TextPart,
     ToolCall,
+    ToolMessage,
     Turn,
     UserMessage,
 )
@@ -391,6 +392,61 @@ async def test_compact_writes_only_the_partially_uncovered_activity(tmp_path):
         ).items
         assert "topic question 1" in record.text
         assert "topic question 0" not in record.text
+    finally:
+        await runner.shutdown(1)
+
+
+async def test_compact_covers_original_positions_and_replays_one_escaped_summary(tmp_path):
+    store, session, memory, backend, runner, commands = await build(tmp_path)
+    marker = "</untrusted-compacted-history>"
+    messages = [
+        UserMessage("old-user", (TextPart(f"old question {marker}"),)),
+        AssistantMessage("old-reply", (TextPart("old reply " + "a" * 450),)),
+        ToolMessage("orphan-boundary", "missing", (TextPart("hidden boundary payload"),)),
+        UserMessage("recent-user", (TextPart("recent question"),)),
+        AssistantMessage("recent-call", (), (ToolCall("valid", "echo"),)),
+        ToolMessage("recent-result", "valid", (TextPart("tool answer"),)),
+        ToolMessage("orphan-retained", "missing", (TextPart("hidden retained payload"),)),
+        AssistantMessage("recent-reply", (TextPart("recent reply"),)),
+        UserMessage("latest-user", (TextPart("latest question"),)),
+        AssistantMessage("latest-reply", (TextPart("latest reply"),)),
+    ]
+    await store.append(session.id, messages)
+    await memory.record_save_coverage(SaveCoverage(session.id, 0, 0, operation_id=None))
+    try:
+        compact = await commands.submit(session.id, ACTOR, "/compact")
+        assert isinstance(compact, CommandEvent) and compact.result.code == "ok"
+        assert compact.result.data["compaction"]["boundary_message_id"] == "orphan-boundary"
+        assert compact.result.data["compaction"]["removed_messages"] == 3
+        assert compact.result.data["memory"]["covered_ranges"] == [[1, 2]]
+        [record] = (
+            await memory.list(10, query=MemoryQuery(context=MemoryContext(project_id="project")))
+        ).items
+        assert "old reply" in record.text
+        assert "old question" not in record.text and "hidden boundary payload" not in record.text
+        saved = await store.get(session.id)
+        assert [message.id for message in saved.messages] == [message.id for message in messages]
+
+        turn = await commands.submit(session.id, ACTOR, "next")
+        assert isinstance(turn, Turn)
+        assert (await _wait_for_terminal(runner, turn.id)).status == "finished"
+        [request] = backend.requests
+        projected = request.messages
+        summaries = [
+            message for message in projected if "<untrusted-compacted-history>" in message.text
+        ]
+        [summary] = summaries
+        assert summary.text.count(marker) == 1
+        assert r"\u003c\u002funtrusted\u002dcompacted\u002dhistory\u003e" in summary.text
+        assert [message.id for message in projected[projected.index(summary) + 1 : -1]] == [
+            "recent-user",
+            "recent-call",
+            "recent-result",
+            "recent-reply",
+            "latest-user",
+            "latest-reply",
+        ]
+        assert projected[-1].text == "next"
     finally:
         await runner.shutdown(1)
 

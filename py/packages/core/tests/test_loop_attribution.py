@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
+import pytest
 from aodev_core.authors import (
     agent_author,
     builtin_tool_author,
@@ -25,6 +26,7 @@ from aodev_core.domain import (
     ToolCallChunk,
     ToolMessage,
     ToolMode,
+    Usage,
     UserMessage,
 )
 from aodev_core.events import (
@@ -41,6 +43,7 @@ from aodev_store import SqliteSessionStore
 from helpers import (
     FakeClock,
     FakeMemory,
+    FakeStore,
     FakeToolRegistry,
     RecordingTool,
     ScriptedBackend,
@@ -79,7 +82,7 @@ class RepetitionBackend:
 
 def _loop(
     backend,
-    store: SqliteSessionStore,
+    store: SqliteSessionStore | FakeStore,
     *,
     tools: FakeToolRegistry | None = None,
     repeat_count: int | None = None,
@@ -214,6 +217,87 @@ async def test_native_tool_round_trip_carries_agent_membership(tmp_path) -> None
     ]
     assert stored.messages[1].tool_calls[0].participant_id == agent_id
     _assert_prompt_strips_attribution(backend.requests[0])
+
+
+async def test_native_retry_reloads_the_completed_exchange_once(tmp_path) -> None:
+    store = SqliteSessionStore(tmp_path / "sessions.db", clock=FakeClock())
+    session = await store.create(AGENT)
+    call = ToolCall("call-1", "echo")
+    backend = NativeChunkBackend(
+        TextDelta("checking"), ToolCallChunk(call), TextDelta("done"), Done()
+    )
+    loop = _loop(backend, store, tools=FakeToolRegistry(RecordingTool("echo")))
+    waiting = iter((False, True))
+
+    async def can_wait() -> bool:
+        return next(waiting)
+
+    events = [
+        event
+        async for event in loop.run(
+            AGENT, session.id, user_input="go", assignment_can_wait=can_wait
+        )
+    ]
+
+    assert isinstance(events[-1], TurnFinished)
+    first, retry = backend.requests
+    assert first.conversation_id == retry.conversation_id == session.id
+    assert "still needs an explicit disposition" in retry.messages[0].text
+    assert [message.role for message in retry.messages[1:]] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    assert retry.messages[2].tool_calls == (call,)
+    assert retry.messages[3].tool_call_id == call.id
+    assert retry.messages[3].text == "result for echo"
+    _assert_prompt_strips_attribution(retry)
+
+
+@pytest.mark.parametrize(
+    "usage", [Usage(prompt_tokens=97, completion_tokens=3), Usage(completion_tokens=3), None]
+)
+async def test_request_accounting_uses_the_view_and_preserves_provider_usage(usage) -> None:
+    store = FakeStore()
+    session = await store.create(AGENT)
+    await store.append(
+        session.id,
+        [
+            UserMessage("u", (TextPart("start"),), author=local_human_author()),
+            AssistantMessage(
+                "foreign",
+                (TextPart("visible"),),
+                tool_calls=(ToolCall("private-call", "private-tool", {"secret": "private args"}),),
+                author=agent_author("other"),
+                participant_id="other-member",
+            ),
+            ToolMessage(
+                "private-result",
+                "private-call",
+                (TextPart("private result"),),
+                participant_id="other-member",
+            ),
+        ],
+    )
+    backend = ScriptedBackend(Completion(content=(TextPart("done"),), usage=usage))
+    loop = _loop(backend, store)
+    events = [event async for event in loop.run(AGENT, session.id, user_input="continue")]
+
+    [request] = backend.requests
+    [message] = request.messages
+    assert message.role == "user"
+    assert message.text.splitlines() == [
+        r'{"kind":"human","id":"local\u002dhuman"} start',
+        '{"kind":"agent","id":"other"} visible',
+        r'{"kind":"human","id":"local\u002dhuman"} continue',
+    ]
+    assert next(event for event in events if isinstance(event, ModelRequested)).message_count == 1
+    response = next(event for event in events if isinstance(event, ModelResponded))
+    assert response.completion.usage == usage
+    stored = await store.get(session.id)
+    assert stored.messages[-1].generation.usage == usage
+    assert len(stored.messages) == 5
 
 
 async def test_interruption_attributes_partial_message_and_deltas(tmp_path) -> None:

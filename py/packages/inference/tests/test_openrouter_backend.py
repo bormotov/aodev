@@ -60,6 +60,46 @@ async def _collect(backend: OpenRouterBackend, request=DEFAULT_REQUEST):
     return [chunk async for chunk in backend.stream(request)]
 
 
+async def test_wire_bytes_preserve_the_prompt_prefix_and_provider_cache_defaults():
+    bodies = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.content)
+        return httpx.Response(200, text=STOP + DONE)
+
+    backend = _backend(handle)
+    prefix = (
+        SystemMessage("s", (TextPart("Instructions"),)),
+        SystemMessage("d", (TextPart("Digest: café"),)),
+    )
+    user = UserMessage("u", (TextPart("hello"),))
+    continuation = (
+        AssistantMessage("a", (TextPart("checking"),), tool_calls=(ToolCall("c", "echo"),)),
+        ToolMessage("t", "c", (TextPart("ok"),)),
+    )
+    compacted = SystemMessage("summary", (TextPart("Earlier history"),))
+    next_user = UserMessage("next", (TextPart("next"),))
+    for history in ((user,), (user, *continuation), (compacted, next_user)):
+        await _collect(
+            backend, CompletionRequest(messages=(*prefix, *history), conversation_id="one")
+        )
+
+    start = (
+        '{"model":"vendor/fixture:free","messages":[{"role":"system","content":"Instructions"},'
+        '{"role":"system","content":"Digest: café"},'
+    ).encode()
+    input_message = b'{"role":"user","content":"hello"}'
+    end = b'],"stream":true}'
+    assert bodies == [
+        start + input_message + end,
+        start + input_message + b',{"role":"assistant","content":"checking","tool_calls":'
+        b'[{"id":"c","type":"function","function":{"name":"echo","arguments":"{}"}}]},'
+        b'{"role":"tool","content":"ok","tool_call_id":"c"}' + end,
+        start + b'{"role":"system","content":"Earlier history"},'
+        b'{"role":"user","content":"next"}' + end,
+    ]
+
+
 async def test_stream_maps_history_tools_parameters_and_usage():
     request = CompletionRequest(
         messages=(

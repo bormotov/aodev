@@ -19,7 +19,6 @@ from aodev_core.authors import (
     local_human_author,
     runtime_author,
 )
-from aodev_core.compaction import project_session_messages
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
@@ -35,7 +34,6 @@ from aodev_core.domain import (
     Message,
     ReasoningDelta,
     ReasoningPart,
-    Session,
     SystemMessage,
     TextDelta,
     TextPart,
@@ -81,6 +79,7 @@ from aodev_core.memory import (
     resolve_session_memory_context,
 )
 from aodev_core.memory_tools import session_memory_tools
+from aodev_core.participant_context import LOAD_SKILL_AUTHOR, LogSnapshot, view
 from aodev_core.protocols import (
     Clock,
     IdGenerator,
@@ -108,26 +107,7 @@ from aodev_core.user_input import (
     session_ask_user_tool,
 )
 
-LOAD_SKILL_AUTHOR = builtin_tool_author(LoadSkillTool.spec.name)
 ASK_USER_AUTHOR = builtin_tool_author(ASK_USER_TOOL_NAME)
-SYSTEM_INFORMATION_TOOL_NAMES = (
-    "system_self",
-    "system_describe",
-    "system_list",
-    "system_get",
-)
-SYSTEM_INFORMATION_LEGACY_TOOL_NAMES = (
-    "system_list_models",
-    "system_get_config",
-    "system_memory_stats",
-)
-SYSTEM_INFORMATION_PLACEHOLDER = (
-    "[System information result omitted. Call the tool again to read current state.]"
-)
-SYSTEM_INFORMATION_AUTHORS = frozenset(
-    builtin_tool_author(name)
-    for name in (*SYSTEM_INFORMATION_TOOL_NAMES, *SYSTEM_INFORMATION_LEGACY_TOOL_NAMES)
-)
 
 
 def _failure_detail(exc: BaseException) -> str:
@@ -388,11 +368,9 @@ class AgentLoop:
         # reads here are for transcript history; never replace that stable
         # turn configuration with a later read that can race with an edit.
         skills = agent.skills
-        # Retain tool-call linkage in the prompt while deferring historical
-        # payloads that could contain previously authorized inspection state.
-        full_history = session.messages
-        messages = self._project_history(session)
-        expected_count = len(full_history)
+        messages = list(session.messages)
+        historical_count = expected_count = len(messages)
+        compaction = session.compaction
         if not already_persisted:
             try:
                 await self._sessions.append(
@@ -697,7 +675,13 @@ class AgentLoop:
                 return
 
             steps += 1
-            prompt = self._build_prompt(system_prompt, digest, messages)
+            history = view(
+                LogSnapshot(tuple(messages), compaction, historical_count),
+                session.agent_participant,
+            )
+            prompt = self._build_prompt(
+                system_prompt, digest, tuple(item.message for item in history)
+            )
             yield ModelRequested(
                 step=steps,
                 message_count=len(prompt),
@@ -751,8 +735,9 @@ class AgentLoop:
                     yield event
                 if retry:
                     latest = await self._sessions.get(session_id)
-                    expected_count = len(latest.messages)
-                    messages = self._project_history(latest)
+                    messages = list(latest.messages)
+                    historical_count = expected_count = len(messages)
+                    compaction = latest.compaction
                     system_prompt = retry_prompt
                     pending_calls = ()
                     continue
@@ -1263,23 +1248,6 @@ class AgentLoop:
         except ToolNotFound as exc:
             return exc
 
-    @staticmethod
-    def _project_history(session: Session) -> list[Message]:
-        return [
-            replace(
-                message,
-                content=(
-                    TextPart("[Skill body omitted. Call load_skill to reload.]")
-                    if message.author == LOAD_SKILL_AUTHOR
-                    else TextPart(SYSTEM_INFORMATION_PLACEHOLDER),
-                ),
-            )
-            if isinstance(message, ToolMessage)
-            and message.author in {LOAD_SKILL_AUTHOR, *SYSTEM_INFORMATION_AUTHORS}
-            else message
-            for message in project_session_messages(session.messages, session.compaction)
-        ]
-
     def _build_prompt(
         self,
         system_prompt: str,
@@ -1301,27 +1269,7 @@ class AgentLoop:
                     content=(TextPart(digest),),
                 )
             )
-        for message in history:
-            parts = tuple(part for part in message.content if isinstance(part, TextPart))
-            # Author and membership identity are transcript metadata, never
-            # model input, so the prompt drops them even though the stored
-            # message keeps them. Nested tool calls lose attribution too.
-            if isinstance(message, SystemMessage):
-                messages.append(replace(message, content=parts))
-            elif isinstance(message, AssistantMessage):
-                calls = tuple(replace(call, participant_id=None) for call in message.tool_calls)
-                messages.append(
-                    replace(
-                        message,
-                        content=parts,
-                        author=None,
-                        participant_id=None,
-                        tool_calls=calls,
-                    )
-                )
-            else:
-                messages.append(replace(message, content=parts, author=None, participant_id=None))
-        return tuple(messages)
+        return (*messages, *history)
 
     def _elapsed_ms(self, started: datetime) -> int:
         finished = self._clock.now()

@@ -1,20 +1,19 @@
 """Deterministic context reduction and prompt projection."""
 
-from aodev_core.compaction import (
-    build_summary,
-    plan_compaction,
-    project_session_messages,
-    uncovered_ranges,
-)
+from aodev_core.authors import agent_author, builtin_tool_author, local_human_author
+from aodev_core.compaction import build_summary, plan_compaction, uncovered_ranges
 from aodev_core.domain import (
     AssistantMessage,
+    ReasoningPart,
     SaveCoverage,
     SessionCompaction,
+    SessionParticipant,
     TextPart,
     ToolCall,
     ToolMessage,
     UserMessage,
 )
+from aodev_core.participant_context import LogSnapshot, compaction_prompt, view
 
 
 def exchange(index: int, text: str | None = None) -> tuple[UserMessage, AssistantMessage]:
@@ -44,11 +43,14 @@ def test_plan_keeps_recent_exchanges_and_complete_tool_linkage():
     assert [message.id for message in plan.retained_messages] == ["u3", "a3", "u4", "a4"]
     assert "question 1" in plan.summary and "tool answer" in plan.summary
     assert "tool result" not in plan.summary
-    projected = project_session_messages(
-        messages, SessionCompaction(plan.summary, plan.boundary_message_id, "2026-12-05")
+    projected = view(
+        LogSnapshot(
+            tuple(messages), SessionCompaction(plan.summary, plan.boundary_message_id, "2026-12-05")
+        ),
+        None,
     )
-    assert [message.id for message in projected[1:]] == ["u3", "a3", "u4", "a4"]
-    assert len(projected[0].text.encode("utf-8")) < sum(
+    assert [entry.message.id for entry in projected[1:]] == ["u3", "a3", "u4", "a4"]
+    assert len(projected[0].message.text.encode("utf-8")) < sum(
         len(message.text.encode("utf-8")) for message in messages
     )
 
@@ -92,6 +94,131 @@ def test_no_plan_without_reducible_exchanges_or_reduction():
     assert first is not None
     committed = SessionCompaction(first.summary, first.boundary_message_id, "2026-12-05")
     assert plan_compaction(messages, committed) is None
+
+
+def test_foreign_private_activity_cannot_make_a_prefix_reducible():
+    participant = SessionParticipant("reader", "agent", agent_id="reader-agent")
+
+    def history(question: str, private: str) -> list:
+        return [
+            UserMessage(
+                "u1", (TextPart(question),), author=local_human_author(), participant_id="human"
+            ),
+            AssistantMessage(
+                "foreign",
+                (TextPart("Beta visible"), ReasoningPart("REASONING-" + private)),
+                tool_calls=(ToolCall("c", "lookup", {"private": "ARGUMENT-" + private}),),
+                author=agent_author("beta"),
+                participant_id="foreign-member",
+            ),
+            ToolMessage(
+                "result", "c", (TextPart("RESULT-" + private),), participant_id="foreign-member"
+            ),
+            *exchange(2),
+            *exchange(3),
+        ]
+
+    assert plan_compaction(history("short", ""), None, participant=participant) is None
+    assert plan_compaction(history("short", "x" * 6000), None, participant=participant) is None
+    plan = plan_compaction(
+        history("old topic", "x" * 6000) + list(exchange(4)), None, participant=participant
+    )
+    assert plan is not None
+    assert '{"kind":"agent","id":"beta"} Beta visible' in plan.summary
+    assert not any(marker in plan.summary for marker in ("REASONING-", "ARGUMENT-", "RESULT-"))
+
+
+def test_single_agent_compaction_keeps_the_original_placeholder_size_threshold():
+    user = UserMessage("u1", (TextPart("old"),))
+    call = ToolCall("c", "system_list")
+    assistant = AssistantMessage("a1", (TextPart("checking"),), tool_calls=(call,))
+    summary = "user: old\nassistant: checking"
+    old_overhead = 32
+    equal_size = (
+        len(compaction_prompt(summary).text.encode("utf-8"))
+        + old_overhead
+        - len(user.text.encode("utf-8"))
+        - len(assistant.text.encode("utf-8"))
+        - 3 * old_overhead
+    )
+    assert equal_size > 0
+
+    def history(size: int) -> list:
+        return [
+            user,
+            assistant,
+            ToolMessage(
+                "result", "c", (TextPart("x" * size),), author=builtin_tool_author(call.name)
+            ),
+            *exchange(2),
+            *exchange(3),
+        ]
+
+    assert plan_compaction(history(equal_size), None) is None
+    plan = plan_compaction(history(equal_size + 1), None)
+    assert plan is not None
+    assert plan.summary == summary
+    assert plan.boundary_message_id == "result"
+
+
+def test_missing_committed_boundary_falls_back_for_replay_and_prevents_a_new_plan():
+    messages = (*exchange(1), *exchange(2), *exchange(3))
+    missing = SessionCompaction("Earlier summary", "missing", "2026-12-05")
+
+    assert plan_compaction(messages, missing) is None
+    assert view(LogSnapshot(messages, missing), None) == view(LogSnapshot(messages), None)
+
+
+def test_boundary_uses_raw_positions_and_does_not_split_an_interleaved_batch():
+    participant = SessionParticipant("reader", "agent", agent_id="reader-agent")
+    call = ToolCall("crossing", "echo", participant_id=participant.id)
+    messages = (
+        *exchange(1),
+        AssistantMessage(
+            "private-call",
+            (ReasoningPart("private"),),
+            (ToolCall("hidden", "inspect"),),
+            participant_id="other",
+        ),
+        ToolMessage(
+            "private-boundary", "hidden", (TextPart("private result"),), participant_id="other"
+        ),
+        UserMessage("u2", (TextPart("run tool"),)),
+        AssistantMessage("a2", (), (call,), participant_id=participant.id),
+        UserMessage("u3", (TextPart("arrived during tool"),)),
+        ToolMessage("result", call.id, (TextPart("tool finished"),), participant_id=participant.id),
+        AssistantMessage("a3", (TextPart("answer"),), participant_id=participant.id),
+        *exchange(4),
+    )
+
+    plan = plan_compaction(messages, None, participant=participant)
+    assert plan is not None
+    assert plan.boundary_message_id == "private-boundary"
+    assert plan.removed_positions == (0, 1, 2, 3)
+    assert plan.removed_messages == messages[:4]
+    assert plan.retained_messages == messages[4:]
+    assert "private" not in plan.summary
+    compacted = SessionCompaction(plan.summary, plan.boundary_message_id, "2026-12-05")
+    projected = view(LogSnapshot(messages, compacted), participant)
+    assert [entry.message.id for entry in projected] == [
+        "compaction-summary",
+        "u2",
+        "a2",
+        "result",
+        "u3",
+        "a3",
+        "u4",
+        "a4",
+    ]
+    assert [entry.source_positions for entry in projected[1:]] == [
+        (4,),
+        (5,),
+        (7,),
+        (6,),
+        (8,),
+        (9,),
+        (10,),
+    ]
 
 
 def test_plan_redacts_the_summary_but_keeps_the_transcript():

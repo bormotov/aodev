@@ -9,6 +9,7 @@ must reproduce the capture exactly.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 
 import pytest
@@ -19,9 +20,11 @@ from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
     Capabilities,
+    Completion,
     CompletionChunk,
     CompletionRequest,
     Done,
+    MemoryRecord,
     Session,
     TextDelta,
     TextPart,
@@ -31,9 +34,17 @@ from aodev_core.domain import (
     UserMessage,
 )
 from aodev_core.loop import AgentLoop
+from aodev_core.memory import render_memory
 from aodev_store import SqliteSessionStore
 from aodev_store import sqlite as sqlite_store
-from helpers import FakeClock, FakeMemory, FakeToolRegistry, SequentialIds
+from helpers import (
+    FakeClock,
+    FakeMemory,
+    FakeToolRegistry,
+    RecordingTool,
+    ScriptedBackend,
+    SequentialIds,
+)
 
 STAMP = "2026-12-12T20:00:00+00:00"
 
@@ -325,7 +336,7 @@ GOLDEN: dict[str, list[dict]] = {
     "compacted": [
         _message("system", "You are helpful."),
         _message("system", COMPACTED_HISTORY),
-        _message("tool", "result", tool_call_id="call-1"),
+        # The seeded boundary covers the call. The remaining result is an orphan.
         _message("user", "next"),
     ],
     "branched": [
@@ -386,5 +397,80 @@ async def test_migrated_and_fresh_requests_match_the_capture_baseline(
         async for _ in loop.run(AGENT, legacy.id, user_input="next"):
             pass
         assert capture(backend.requests[0]) == GOLDEN["attributed"] == fresh
+    finally:
+        await store.aclose()
+
+
+async def test_turn_and_tool_continuation_keep_the_prompt_prefix_and_affinity(tmp_path) -> None:
+    store = SqliteSessionStore(tmp_path / "sessions.db", clock=FakeClock())
+    record = MemoryRecord("m1", "Remember café.", STAMP, STAMP)
+    memory = FakeMemory([record])
+    backend = ScriptedBackend(
+        Completion(
+            content=(TextPart("checking"),),
+            tool_calls=(ToolCall("call-1", "echo", {"text": "hello"}),),
+        ),
+        Completion(content=(TextPart("done"),)),
+        Completion(content=(TextPart("next reply"),)),
+    )
+    loop = AgentLoop(
+        backend=backend,
+        sessions=store,
+        memory=memory,
+        tools=FakeToolRegistry(RecordingTool("echo")),
+        clock=FakeClock(),
+        ids=SequentialIds("loop"),
+    )
+    try:
+        session = await store.create(AGENT)
+        async for _ in loop.run(AGENT, session.id, user_input="hello"):
+            pass
+        stored = await store.get(session.id)
+        boundary = stored.messages[-1].id
+        assert await store.claim_compaction(
+            session.id,
+            token="compact-1",
+            boundary_message_id=boundary,
+            expected_message_count=4,
+            previous_boundary_id=None,
+            claimed_at=STAMP,
+            stale_before="0",
+        )
+        assert await store.publish_compaction(
+            session.id,
+            token="compact-1",
+            summary="Summary of earlier work",
+            boundary_message_id=boundary,
+            event=CommandEvent(
+                "compact-1", session.id, "compact", STAMP, CommandResult("ok", "Earlier")
+            ),
+            published_at=STAMP,
+        )
+        async for _ in loop.run(AGENT, session.id, user_input="next"):
+            pass
+
+        prefix = [
+            _message("system", "You are helpful."),
+            _message("system", render_memory([record])),
+        ]
+        expected = [
+            [*prefix, _message("user", "hello")],
+            [
+                *prefix,
+                _message("user", "hello"),
+                _message("assistant", "checking", tool_calls=_CALL),
+                _message("tool", "result for echo", tool_call_id="call-1"),
+            ],
+            [*prefix, _message("system", COMPACTED_HISTORY), _message("user", "next")],
+        ]
+        assert len(backend.requests) == len(expected)
+        for request, messages in zip(backend.requests, expected, strict=True):
+            assert (
+                json.dumps(capture(request), ensure_ascii=False).encode()
+                == json.dumps(messages, ensure_ascii=False).encode()
+            )
+            assert request.conversation_id == session.id
+            assert request.temperature is request.max_tokens is None
+        assert len(memory.list_calls) == 2
     finally:
         await store.aclose()

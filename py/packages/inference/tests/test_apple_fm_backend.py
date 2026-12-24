@@ -580,6 +580,30 @@ async def test_session_reused_for_matching_history() -> None:
     assert sdk.sessions[0].prompts == ["User: hi", "User: again"]
 
 
+async def test_compacted_history_rebuilds_the_session_for_the_same_conversation() -> None:
+    sdk = _FakeSdk(scripts=[[("text", "hello")], [("text", "more")]])
+    backend = AppleFmBackend(backend_id="apple-1", sdk=sdk)
+    instructions = SystemMessage("s", (TextPart("Instructions"),))
+    first = CompletionRequest(
+        messages=(instructions, *_turn_one_messages()), conversation_id="conv-1"
+    )
+    [chunk async for chunk in backend.stream(first)]
+    compacted = CompletionRequest(
+        messages=(
+            instructions,
+            SystemMessage("summary", (TextPart("Earlier history"),)),
+            _turn_two_messages()[-1],
+        ),
+        conversation_id="conv-1",
+    )
+    [chunk async for chunk in backend.stream(compacted)]
+
+    original, rebuilt = sdk.sessions
+    assert original.closed
+    assert rebuilt.instructions == original.instructions == "Instructions"
+    assert rebuilt.prompts == ["Recalled memory:\nEarlier history\n\nUser: again"]
+
+
 async def test_divergent_history_rebuilds_session() -> None:
     sdk = _FakeSdk(scripts=[[("text", "hello")], [("text", "more")]])
     backend = AppleFmBackend(backend_id="apple-1", sdk=sdk)

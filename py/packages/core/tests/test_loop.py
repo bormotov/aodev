@@ -2070,6 +2070,7 @@ async def test_skill_summary_order_and_deferred_loading_across_turns() -> None:
     assert initial[0].text.index(first.description) < initial[0].text.index(second.description)
     assert "reserved" not in initial[0].text
     assert [message.text for message in initial[1:]] == [render_memory(memory.records), "go"]
+    assert backend.requests[1].messages[-1].text == first.body
 
     resumed = backend.requests[2].messages
     assert resumed[0].text == "System instructions"
@@ -2083,6 +2084,7 @@ async def test_skill_summary_order_and_deferred_loading_across_turns() -> None:
         "user",
     ]
     assert all(skill.body not in message.text for skill in (first, second) for message in resumed)
+    assert resumed[4].text == "[Skill body omitted. Call load_skill to reload.]"
     assert resumed[4].tool_call_id == call.id
     assert (await store.get(session.id)).messages[2].text == first.body
 
@@ -2236,6 +2238,13 @@ async def test_eligible_turn_suspends_at_ask_user_and_resumes() -> None:
     # was not replayed.
     echo_calls = [call.id for call in tool.calls]
     assert echo_calls == ["call-1", "call-3"]
+    replay = backend.requests[1].messages
+    assert [message.role for message in replay] == ["user", "assistant", "tool", "tool", "tool"]
+    assert (
+        [call.id for call in replay[1].tool_calls]
+        == [message.tool_call_id for message in replay[2:]]
+        == ["call-1", "call-2", "call-3"]
+    )
 
 
 async def test_native_mode_does_not_advertise_or_execute_ask_user() -> None:
@@ -2639,23 +2648,31 @@ async def test_native_interruption_releases_blocked_callbacks() -> None:
     "tool_name", ["system_list", "system_list_models", "system_get_config", "system_memory_stats"]
 )
 async def test_historical_system_information_results_are_replaced_in_prompts(tool_name) -> None:
-    from aodev_core.loop import SYSTEM_INFORMATION_PLACEHOLDER
+    from aodev_core.participant_context import SYSTEM_INFORMATION_PLACEHOLDER
 
-    backend = ScriptedBackend(Completion(content=(TextPart("reply"),)))
+    call = ToolCall(id="call-1", name=tool_name)
+    backend = ScriptedBackend(
+        Completion(tool_calls=(call,)),
+        Completion(content=(TextPart("reply"),)),
+        Completion(content=(TextPart("later"),)),
+    )
     store = FakeStore()
     agent = AgentConfig(id="agent-1", name="aodev")
     session = await store.create(agent)
-    stored = ToolMessage(
-        id="tool-1",
-        tool_call_id="call-1",
-        content=(TextPart("previous inspection payload"),),
-        author=builtin_tool_author(tool_name),
-    )
-    await store.append(session.id, [stored])
-    loop = build_loop(backend, store=store)
+    loop = build_loop(backend, store=store, tools=FakeToolRegistry(RecordingTool(tool_name)))
 
+    assert [event async for event in loop.run(agent, session.id, user_input="inspect")]
     assert [event async for event in loop.run(agent, session.id, user_input="next")]
-    prompt_texts = [message.text for message in backend.requests[0].messages]
-    assert SYSTEM_INFORMATION_PLACEHOLDER in prompt_texts
-    assert "previous inspection payload" not in prompt_texts
-    assert (await store.get(session.id)).messages[0].text == "previous inspection payload"
+    fresh = [
+        message for message in backend.requests[1].messages if isinstance(message, ToolMessage)
+    ]
+    replay = [
+        message for message in backend.requests[2].messages if isinstance(message, ToolMessage)
+    ]
+    assert [(message.tool_call_id, message.text) for message in fresh] == [
+        (call.id, f"result for {tool_name}")
+    ]
+    assert [(message.tool_call_id, message.text) for message in replay] == [
+        (call.id, SYSTEM_INFORMATION_PLACEHOLDER)
+    ]
+    assert (await store.get(session.id)).messages[2].text == f"result for {tool_name}"

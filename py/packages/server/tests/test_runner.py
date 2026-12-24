@@ -57,9 +57,9 @@ from aodev_core.errors import (
     StorageError,
 )
 from aodev_core.events import TurnFailureReason
-from aodev_core.loop import SYSTEM_INFORMATION_TOOL_NAMES
 from aodev_core.memory import MemoryService
 from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger
+from aodev_core.participant_context import SYSTEM_INFORMATION_TOOL_NAMES
 from aodev_core.runtime import Uuid4IdGenerator
 from aodev_core.skill_refs import SkillAttachment, SkillRef
 from aodev_core.tools import StubTool, ToolRegistry
