@@ -1377,6 +1377,7 @@ def _execution_spec(name: str, description: str, command_help: str) -> ToolSpec:
             "required": ["command"],
             "additionalProperties": False,
         },
+        reusable_approval_eligible=False,
     )
 
 
@@ -1514,6 +1515,7 @@ class EditTool:
                 "required": ["path", "old_text", "new_text"],
                 "additionalProperties": False,
             },
+            reusable_approval_eligible=False,
         )
 
     async def invoke(self, call: ToolCall) -> ToolResult:
@@ -1624,6 +1626,7 @@ class WriteTool:
                 "required": ["path", "text"],
                 "additionalProperties": False,
             },
+            reusable_approval_eligible=False,
         )
 
     async def invoke(self, call: ToolCall) -> ToolResult:

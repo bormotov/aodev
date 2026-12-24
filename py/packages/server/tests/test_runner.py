@@ -38,6 +38,7 @@ from aodev_core.domain import (
     Skill,
     TextDelta,
     TextPart,
+    ToolApproval,
     ToolCall,
     ToolCallChunk,
     ToolMessage,
@@ -2667,4 +2668,63 @@ async def test_cancelled_wait_closes_linked_results_with_agent_membership():
     assert cancelled.participant_id is None
     resolution = await store.get_user_input_resolution(session.id, checkpoint.request.id)
     assert resolution is not None and resolution.outcome.value == "cancelled"
+    await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
+async def test_effective_tool_removal_revokes_reusable_approval_permanently():
+    store = InMemorySessionStore()
+    runner = _build_runner(store=store)
+    session = await store.create(AgentConfig(id="agent-approval", name="Agent"))
+    participant_id = session.agent_participant.id
+    approval = ToolApproval(
+        id="approval-1",
+        session_id=session.id,
+        participant_id=participant_id,
+        tool_id=builtin_tool_author("echo").id,
+        tool_name="echo",
+        created_at="2026-01-01T00:00:00Z",
+    )
+    await store.create_tool_approval(approval)
+
+    await runner.sync_effective_tools(session.id, participant_id, frozenset())
+    assert await runner.list_tool_approvals(session.id) == ()
+
+    await runner.sync_effective_tools(
+        session.id, participant_id, frozenset({builtin_tool_author("echo").id})
+    )
+    assert await runner.list_tool_approvals(session.id) == ()
+    await runner.shutdown(grace_seconds=0)
+
+
+@pytest.mark.asyncio
+async def test_revocation_does_not_retract_an_already_admitted_call():
+    store = InMemorySessionStore()
+    runner = _build_runner(store=store)
+    session = await store.create(AgentConfig(id="agent-approval", name="Agent"))
+    participant_id = session.agent_participant.id
+    approval = ToolApproval(
+        id="approval-1",
+        session_id=session.id,
+        participant_id=participant_id,
+        tool_id=builtin_tool_author("echo").id,
+        tool_name="echo",
+        created_at="2026-01-01T00:00:00Z",
+    )
+    await store.create_tool_approval(approval)
+    runner._turns["turn-approval"] = SimpleNamespace(terminal=False)
+
+    admitted_id = await runner.authorize(
+        ToolCall(id="call-1", name="echo"),
+        builtin_tool_author("echo"),
+        session_id=session.id,
+        turn_id="turn-approval",
+        participant_id=participant_id,
+        eligible_for_reuse=True,
+    )
+    assert admitted_id == approval.id
+    assert await runner.revoke_tool_approval(session.id, approval.id)
+    assert admitted_id == approval.id
+    assert await runner.list_tool_approvals(session.id) == ()
+    runner._turns["turn-approval"].terminal = True
     await runner.shutdown(grace_seconds=0)

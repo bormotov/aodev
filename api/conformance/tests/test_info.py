@@ -75,6 +75,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "memory-permissions-v2",
         "stream-repetition-detection",
         "user-input",
+        "tool-approvals",
         "change-plans",
         "change-plan-review",
         "tool-call-labels",

@@ -60,6 +60,7 @@
           "agent-memory-tools",
           "agent-memory-save-events",
           "user-input",
+          "tool-approvals",
           "stream-repetition-detection",
           "openrouter-backend",
           "opencode-backend",

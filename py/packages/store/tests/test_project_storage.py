@@ -6,7 +6,17 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from aodev_core.domain import Agent, AgentConfig, Author, Project, TextPart, Turn, UserMessage
+from aodev_core.domain import (
+    Agent,
+    AgentConfig,
+    AssistantMessage,
+    Author,
+    Project,
+    TextPart,
+    ToolCall,
+    Turn,
+    UserMessage,
+)
 from aodev_core.errors import (
     AgentNotFound,
     ProjectConflict,
@@ -229,6 +239,48 @@ async def test_v12_preserves_existing_sessions_and_backs_up_v11(
         )
         assert restored.execute("SELECT id FROM messages").fetchone() == (message.id,)
         assert restored.execute("SELECT id FROM turns").fetchone() == (turn.id,)
+
+
+async def test_v39_adds_empty_approvals_and_preserves_prior_call_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "sessions.db"
+    agent = AgentConfig("agent", "Agent")
+    with monkeypatch.context() as legacy:
+        legacy.setattr(sqlite_store, "SCHEMA_VERSION", 38)
+        legacy.setattr(
+            sqlite_store, "MIGRATIONS", tuple(m for m in sqlite_store.MIGRATIONS if m[0] <= 38)
+        )
+        old = SqliteSessionStore(path)
+        session = await old.create(agent)
+        participant = next(item for item in session.participants if item.kind == "agent")
+        call = AssistantMessage(
+            id="old-call",
+            author=Author(kind="agent", id=agent.id),
+            participant_id=participant.id,
+            content=(),
+            tool_calls=(ToolCall("old-tool-call", "echo", participant_id=participant.id),),
+        )
+        await old.append(session.id, [call])
+        await old.aclose()
+
+    upgraded = SqliteSessionStore(path)
+    assert await upgraded.schema_version() == 39
+    old_call = (await upgraded.get(session.id)).messages[0].tool_calls[0]
+    assert (old_call.id, old_call.name, old_call.approval_id) == ("old-tool-call", "echo", None)
+    assert await upgraded.list_tool_approvals(session.id) == ()
+    await upgraded.aclose()
+
+    with closing(sqlite3.connect(f"{path}.bak-38")) as restored:
+        assert restored.execute("PRAGMA user_version").fetchone() == (38,)
+        assert restored.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert restored.execute("SELECT id FROM messages").fetchone() == (call.id,)
+        assert (
+            restored.execute(
+                "SELECT name FROM sqlite_master WHERE name = 'tool_approvals'"
+            ).fetchone()
+            is None
+        )
 
 
 async def test_projects_survive_reopen(tmp_path: Path) -> None:

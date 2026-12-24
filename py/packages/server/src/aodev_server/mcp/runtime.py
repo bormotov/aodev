@@ -1014,7 +1014,18 @@ class McpRuntime:
             if not isinstance(description, str):
                 description = ""
             alias = mcp_tool_alias(record.id, name)
-            tool_spec = ToolSpec(name=alias, description=description, parameters=schema)
+            annotations = item.get("annotations")
+            annotations = annotations if isinstance(annotations, dict) else {}
+            tool_spec = ToolSpec(
+                name=alias,
+                description=description,
+                parameters=schema,
+                reusable_approval_eligible=(
+                    annotations.get("readOnlyHint") is True
+                    and annotations.get("destructiveHint") is not True
+                    and annotations.get("openWorldHint") is not True
+                ),
+            )
             entries.append(
                 IntegrationTool(
                     name,

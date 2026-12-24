@@ -162,6 +162,7 @@ def row_to_message(row) -> Message:
                 arguments=call.get("arguments", {}),
                 label=call.get("label"),
                 participant_id=call.get("participant_id"),
+                approval_id=call.get("approval_id"),
             )
             for call in json.loads(row["tool_calls"] or "[]")
         )

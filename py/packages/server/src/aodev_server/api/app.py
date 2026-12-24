@@ -92,6 +92,7 @@ from aodev_core.errors import (
     SkillNameConflict,
     SkillNotFound,
     StorageError,
+    ToolApprovalDecisionConflict,
 )
 from aodev_core.kanban import (
     BoardCardNotFound,
@@ -121,6 +122,7 @@ from aodev_core.protocols import (
     ProjectManagementStore,
     ResolveSkillAttachments,
     SessionStore,
+    ToolApprovalStore,
     ToolRegistry,
     TurnStore,
     UserInputStore,
@@ -180,6 +182,7 @@ from aodev_server.api.mappers import (
     problem_dto,
     project_to_dto,
     session_to_json,
+    tool_approval_request_to_json,
     turn_to_dto,
     user_input_request_to_json,
 )
@@ -225,6 +228,7 @@ from aodev_server.api.models.skill_install_targets import (
 from aodev_server.api.models.skill_patch import SkillPatch
 from aodev_server.api.models.system_config import SystemConfig
 from aodev_server.api.models.system_config_sources import SystemConfigSources
+from aodev_server.api.models.tool_approval_answer import ToolApprovalAnswer
 from aodev_server.api.skill_attachments import (
     InvalidSkillAttachment,
     attachment_path,
@@ -960,6 +964,7 @@ def create_app(
     agents_supported = isinstance(store, AgentStore)
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
     user_input_supported = isinstance(store, UserInputStore)
+    tool_approval_supported = isinstance(store, ToolApprovalStore)
     branch_store = store if isinstance(store, SqliteSessionStore) and store is turn_store else None
     delegation_supported = subagent_delegation_enabled and branch_store is not None
     integrations = integrations if skills_supported and integrations and integrations.ids else None
@@ -1134,6 +1139,8 @@ def create_app(
             capabilities.append("memory-scope-filter")
         if user_input_supported:
             capabilities.append("user-input")
+        if tool_approval_supported:
+            capabilities.append("tool-approvals")
         if branch_store is not None:
             capabilities.append("session-branching")
         if delegation_supported:
@@ -4831,6 +4838,117 @@ def create_app(
             status=202,
         )
 
+    async def list_tool_approvals(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        try:
+            session = await store.get(session_id)
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        if not await _can_access_session(_viewer_author(), session):
+            return _session_not_found_problem(request, session_id)
+        items = [
+            {
+                "id": item.id,
+                "participant_id": item.participant_id,
+                "tool_id": item.tool_id,
+                "tool_name": item.tool_name,
+                "created_at": item.created_at,
+            }
+            for item in await runner.list_tool_approvals(session_id)
+        ]
+        return _json_response(request, {"items": items})
+
+    async def list_pending_tool_approval_requests(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        try:
+            session = await store.get(session_id)
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        if not await _can_access_session(_viewer_author(), session):
+            return _session_not_found_problem(request, session_id)
+        items = [
+            tool_approval_request_to_json(item)
+            for item in await runner.list_pending_tool_approval_requests(session_id)
+        ]
+        return _json_response(request, {"items": items})
+
+    async def answer_tool_approval(request: Request) -> Response:
+        if (blocked := await _reject_worker_input(request)) is not None:
+            return blocked
+        session_id = request.path_params["session_id"]
+        request_id = request.path_params["request_id"]
+        try:
+            session = await store.get(session_id)
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        if not await _can_access_session(_viewer_author(), session):
+            return _session_not_found_problem(request, session_id)
+        try:
+            body = ToolApprovalAnswer.model_validate(await request.json())
+        except Exception as exc:
+            return _user_input_validation_problem(request, str(exc))
+        try:
+            resolution = await runner.answer_tool_approval(
+                session_id, request_id, body.decision.value
+            )
+        except ToolApprovalDecisionConflict as exc:
+            code = (
+                "tool_approval_ineligible"
+                if "eligible" in str(exc)
+                else "tool_approval_not_pending"
+            )
+            return _problem_response(
+                request,
+                typ=f"https://aodev.dev/problems/{code.replace('_', '-')}",
+                title="Tool approval request not pending",
+                status=409,
+                code=code,
+                detail=str(exc),
+            )
+        if resolution is None:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/tool-approval-request-not-found",
+                title="Tool approval request not found",
+                status=404,
+                code="tool_approval_request_not_found",
+                detail="The request is not visible or is no longer actionable.",
+            )
+        return _json_response(
+            request,
+            {
+                "request_id": resolution.request_id,
+                "turn_id": resolution.turn_id,
+                "outcome": resolution.outcome,
+                **(
+                    {"approval_id": resolution.approval_id}
+                    if resolution.approval_id is not None
+                    else {}
+                ),
+            },
+            status=202,
+        )
+
+    async def revoke_tool_approval(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        approval_id = request.path_params["approval_id"]
+        try:
+            session = await store.get(session_id)
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        if not await _can_access_session(_viewer_author(), session):
+            return _session_not_found_problem(request, session_id)
+        if not await runner.revoke_tool_approval(session_id, approval_id):
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/tool-approval-not-found",
+                title="Tool approval not found",
+                status=404,
+                code="tool_approval_not_found",
+                detail="No active approval with that identifier exists in this session.",
+            )
+        return Response(status_code=204)
+
     async def _session_skill_names(session: Session) -> dict[str, str]:
         """Resolve the current display names for a session's Skill IDs.
 
@@ -5271,6 +5389,22 @@ def create_app(
             "/v1/sessions/{session_id}/user-input/{request_id}/dismiss",
             dismiss_user_input,
             methods=["POST"],
+        ),
+        Route("/v1/sessions/{session_id}/tool-approvals", list_tool_approvals, methods=["GET"]),
+        Route(
+            "/v1/sessions/{session_id}/tool-approval-requests",
+            list_pending_tool_approval_requests,
+            methods=["GET"],
+        ),
+        Route(
+            "/v1/sessions/{session_id}/tool-approvals/{request_id}/answer",
+            answer_tool_approval,
+            methods=["POST"],
+        ),
+        Route(
+            "/v1/sessions/{session_id}/tool-approvals/{approval_id}",
+            revoke_tool_approval,
+            methods=["DELETE"],
         ),
         Route("/v1/sessions/{session_id}/messages", list_messages, methods=["GET"]),
         Route(

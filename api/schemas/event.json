@@ -21,7 +21,9 @@
         "turn.failed",
         "turn.cancelled",
         "user_input.requested",
-        "user_input.resolved"
+        "user_input.resolved",
+        "tool_approval.requested",
+        "tool_approval.resolved"
       ],
       "description": "Event type."
     },
@@ -100,6 +102,11 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{1,128}$",
           "description": "Responsible session membership for the call, omitted when none."
+        },
+        "approval_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Reusable approval used to admit this call, omitted for one-off or unapproved calls."
         }
       },
       "additionalProperties": false,
@@ -126,6 +133,15 @@
       ],
       "description": "Resolution outcome (user_input.resolved only)."
     },
+    "approval_request": {
+      "$ref": "tool_approval_request.json",
+      "description": "Runtime-issued approval request (tool_approval events only)."
+    },
+    "approval_outcome": {
+      "type": "string",
+      "enum": ["allow_once", "allow_in_session", "denied", "cancelled", "failed", "expired"],
+      "description": "User or runtime resolution outcome (tool_approval.resolved only)."
+    },
     "turn": {
       "$ref": "turn.json",
       "description": "The Turn resource (terminal events only)."
@@ -140,7 +156,9 @@
     {"if": {"properties": {"type": {"const": "model.responded"}}, "required": ["type"]}, "then": {"required": ["message"], "properties": {"message": {"properties": {"role": {"const": "assistant"}}}}}},
     {"if": {"properties": {"type": {"const": "tool.returned"}}, "required": ["type"]}, "then": {"required": ["message"], "properties": {"message": {"properties": {"role": {"const": "tool"}}}}}},
     {"if": {"properties": {"type": {"enum": ["user_input.requested", "user_input.resolved"]}}}, "then": {"required": ["request"]}, "else": {"properties": {"request": false}}},
-    {"if": {"properties": {"type": {"const": "user_input.resolved"}}}, "then": {"required": ["outcome"]}, "else": {"properties": {"outcome": false}}}
+    {"if": {"properties": {"type": {"const": "user_input.resolved"}}}, "then": {"required": ["outcome"]}, "else": {"properties": {"outcome": false}}},
+    {"if": {"properties": {"type": {"enum": ["tool_approval.requested", "tool_approval.resolved"]}}}, "then": {"required": ["approval_request"]}, "else": {"properties": {"approval_request": false}}},
+    {"if": {"properties": {"type": {"const": "tool_approval.resolved"}}}, "then": {"required": ["approval_outcome"]}, "else": {"properties": {"approval_outcome": false}}}
   ],
   "additionalProperties": false
 }

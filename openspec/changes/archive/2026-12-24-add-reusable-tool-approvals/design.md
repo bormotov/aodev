@@ -14,6 +14,8 @@ Bind a runtime-created request to the pending call, session and acting membershi
 
 Resolve current tool availability and policy before looking up an approval. Consult approval state immediately before dispatch. Serialize revocation and dispatch admission so a later call cannot start under a revoked approval. Use tool-set updates to revoke a removed tool's approvals even if no call occurs while it is absent. Store the approval ID with the call independently of the active approval list. Branch and delegation creation use their own memberships and copy no approval data.
 
+Persist pending approval requests before publishing their stream events. The HTTP listing is authoritative after reconnects; events only signal that stored state changed. Bind answers to persisted requests and accept only the first decision, while making exact retries idempotent. Turn cancellation and failure close pending requests. Startup recovery expires requests for turns interrupted by a process restart before the API accepts answers.
+
 ## Risks / Trade-offs
 
 - A stale authorization decision could survive a policy change. Recheck policy and effective tool membership before dispatch, including after resumption.
@@ -21,4 +23,4 @@ Resolve current tool availability and policy before looking up an approval. Cons
 
 ## Migration Plan
 
-Add approval storage through the ordered session migration, initialized empty. Add optional call attribution to the contract and regenerate clients. Stop writers and restore the verified pre-upgrade backup with matching code for rollback.
+Add approval and pending request storage through the ordered session migration, initialized empty. Add optional call attribution and pending request recovery to the contract and regenerate clients. Stop writers and restore the verified pre-upgrade backup with matching code for rollback.

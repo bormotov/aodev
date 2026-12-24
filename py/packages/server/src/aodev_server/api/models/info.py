@@ -41,6 +41,7 @@ class Capability(Enum):
     agent_memory_tools = "agent-memory-tools"
     agent_memory_save_events = "agent-memory-save-events"
     user_input = "user-input"
+    tool_approvals = "tool-approvals"
     stream_repetition_detection = "stream-repetition-detection"
     openrouter_backend = "openrouter-backend"
     opencode_backend = "opencode-backend"

@@ -1,10 +1,10 @@
-# Spec Delta
+# tool-approvals Specification
 
 ## Purpose
 
 Let users reuse a tool approval within one chat and inspect or revoke the permission they granted.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Only the user issues an approval
 Only the user SHALL authorize a pending approval request by answering it. “Allow once” SHALL authorize only the pending call. “Allow in this chat” SHALL also create a reusable approval for an eligible tool. Agents MUST NOT create or widen approvals.
@@ -16,6 +16,25 @@ Only the user SHALL authorize a pending approval request by answering it. “All
 #### Scenario: Agent attempts to widen an approval
 - **WHEN** an agent attempts to issue or broaden an approval
 - **THEN** the system rejects the attempt and leaves the user's approvals unchanged
+
+### Requirement: Pending approval requests are durable and recoverable
+The runtime SHALL persist each approval request, bound to its session, participant, turn, tool call and canonical tool identity, before publishing a request event. The session SHALL expose its pending requests over HTTP. Stream events are notifications; persisted requests are the source of truth. The first authenticated user answer SHALL win. Repeating the same answer SHALL return the original resolution; a conflicting later answer SHALL be rejected. Cancelling or failing a turn SHALL close its pending requests. After server restart, requests belonging to interrupted turns SHALL expire, and late answers MUST NOT execute their calls.
+
+#### Scenario: Recover a request after chat reload
+- **WHEN** a user opens or reconnects to a chat with an unanswered request
+- **THEN** the pending request listing returns the persisted request
+
+#### Scenario: Repeat the same answer
+- **WHEN** the user retries an answer already accepted for a request
+- **THEN** the server returns the original resolution without appending another result or executing the call twice
+
+#### Scenario: Conflicting answer loses
+- **WHEN** a different answer follows an accepted answer for the same request
+- **THEN** the server rejects the conflicting answer and preserves the first decision
+
+#### Scenario: Interrupted request expires
+- **WHEN** a server restart interrupts a turn with a pending approval request
+- **THEN** the request is expired and a late answer cannot execute the pending tool call
 
 ### Requirement: Reusable approvals match one membership and exact tool
 A reusable approval SHALL match only the issuing chat, the invoking participant and the exact tool identity, including its integration instance. Matching SHALL have no argument patterns. Approvals MUST NOT be shared with other participants, sessions, subagents or forks.

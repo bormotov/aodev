@@ -91,6 +91,11 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{1,128}$",
           "description": "Responsible session membership for this call, omitted when no local participant is responsible."
+        },
+        "approval_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Reusable approval used to admit this call, omitted for one-off or unapproved calls."
         }
       },
       "additionalProperties": false

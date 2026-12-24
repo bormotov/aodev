@@ -85,6 +85,7 @@ from aodev_core.domain import (
     SkillProvenance,
     SystemMessage,
     TextPart,
+    ToolApproval,
     ToolCall,
     ToolMessage,
     Turn,
@@ -116,6 +117,7 @@ from aodev_core.errors import (
     SkillNameConflict,
     SkillNotFound,
     StorageError,
+    ToolApprovalDecisionConflict,
     ToolArgumentError,
 )
 from aodev_core.integrations import IntegrationSettings
@@ -138,6 +140,7 @@ from aodev_core.protocols import Clock, IdGenerator, ResolveLegacySettings, Reso
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.session_panel import BoardSessionEvent, SessionPanel
 from aodev_core.skill_refs import SkillAttachment, SkillRef, managed_skill_paths
+from aodev_core.tool_approvals import ToolApprovalRequest, ToolApprovalRequestStatus
 from aodev_core.user_input import (
     ChoiceMode,
     OptionAnswer,
@@ -195,7 +198,8 @@ MCP_SCHEMA_VERSION = 35
 SESSION_ROLES_SCHEMA_VERSION = 36
 SESSION_PARTICIPANTS_SCHEMA_VERSION = 37
 TURN_PARTICIPANT_STATE_SCHEMA_VERSION = 38
-SCHEMA_VERSION = TURN_PARTICIPANT_STATE_SCHEMA_VERSION
+TOOL_APPROVAL_SCHEMA_VERSION = 39
+SCHEMA_VERSION = TOOL_APPROVAL_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT id, column_id, title, description, taker_kind, taker_id
@@ -1153,6 +1157,48 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         ALTER TABLE messages ADD COLUMN turn_id TEXT;
         """,
     ),
+    (
+        TOOL_APPROVAL_SCHEMA_VERSION,
+        """
+        CREATE TABLE tool_approvals (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            participant_id TEXT NOT NULL,
+            tool_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (session_id, participant_id, tool_id),
+            FOREIGN KEY (session_id, participant_id)
+                REFERENCES session_participants(session_id, id) ON DELETE CASCADE
+        );
+        CREATE INDEX tool_approvals_session ON tool_approvals(session_id, created_at, id);
+
+        CREATE TABLE tool_approval_requests (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+            participant_id TEXT NOT NULL,
+            tool_call_id TEXT NOT NULL,
+            tool_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            eligible_for_reuse INTEGER NOT NULL CHECK (eligible_for_reuse IN (0, 1)),
+            status TEXT NOT NULL CHECK (
+                status IN ('pending', 'answered', 'cancelled', 'failed', 'expired')
+            ),
+            decision TEXT CHECK (
+                decision IS NULL OR decision IN ('allow_once', 'allow_in_session', 'deny')
+            ),
+            approval_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (turn_id, tool_call_id),
+            FOREIGN KEY (session_id, participant_id)
+                REFERENCES session_participants(session_id, id) ON DELETE CASCADE
+        );
+        CREATE INDEX tool_approval_requests_pending
+            ON tool_approval_requests(session_id, created_at, id) WHERE status = 'pending';
+        """,
+    ),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -1400,6 +1446,8 @@ def _tool_calls_to_json(tool_calls: tuple[ToolCall, ...]) -> str:
             data["label"] = call.label
         if call.participant_id is not None:
             data["participant_id"] = call.participant_id
+        if call.approval_id is not None:
+            data["approval_id"] = call.approval_id
         calls.append(data)
     return json.dumps(calls, ensure_ascii=False)
 
@@ -1415,6 +1463,7 @@ def _tool_calls_from_json(text: str | None) -> tuple[ToolCall, ...]:
             arguments=item.get("arguments", {}),
             label=item.get("label"),
             participant_id=item.get("participant_id"),
+            approval_id=item.get("approval_id"),
         )
         for item in data
     )
@@ -4197,6 +4246,278 @@ class SqliteSessionStore:
                 participants=participants,
             )
 
+    async def create_tool_approval(self, approval: ToolApproval) -> None:
+        async with self._agent_transaction() as conn:
+            exists = await (
+                await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (approval.session_id,))
+            ).fetchone()
+            if exists is None:
+                raise SessionNotFound(approval.session_id)
+            await conn.execute(
+                """INSERT INTO tool_approvals
+                   (id, session_id, participant_id, tool_id, tool_name, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(session_id, participant_id, tool_id) DO NOTHING""",
+                (
+                    approval.id,
+                    approval.session_id,
+                    approval.participant_id,
+                    approval.tool_id,
+                    approval.tool_name,
+                    approval.created_at,
+                ),
+            )
+
+    async def find_tool_approval(
+        self, session_id: str, participant_id: str, tool_id: str
+    ) -> ToolApproval | None:
+        async with self._connect() as conn:
+            exists = await (
+                await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+            ).fetchone()
+            if exists is None:
+                raise SessionNotFound(session_id)
+            row = await (
+                await conn.execute(
+                    """SELECT id, session_id, participant_id, tool_id, tool_name, created_at
+                       FROM tool_approvals
+                       WHERE session_id = ? AND participant_id = ? AND tool_id = ?""",
+                    (session_id, participant_id, tool_id),
+                )
+            ).fetchone()
+            return ToolApproval(**dict(row)) if row is not None else None
+
+    async def list_tool_approvals(self, session_id: str) -> tuple[ToolApproval, ...]:
+        async with self._connect() as conn:
+            exists = await (
+                await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+            ).fetchone()
+            if exists is None:
+                raise SessionNotFound(session_id)
+            rows = await (
+                await conn.execute(
+                    """SELECT id, session_id, participant_id, tool_id, tool_name, created_at
+                       FROM tool_approvals WHERE session_id = ? ORDER BY created_at, id""",
+                    (session_id,),
+                )
+            ).fetchall()
+            return tuple(ToolApproval(**dict(row)) for row in rows)
+
+    async def revoke_tool_approval(self, session_id: str, approval_id: str) -> bool:
+        async with self._agent_transaction() as conn:
+            exists = await (
+                await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+            ).fetchone()
+            if exists is None:
+                raise SessionNotFound(session_id)
+            cursor = await conn.execute(
+                "DELETE FROM tool_approvals WHERE session_id = ? AND id = ?",
+                (session_id, approval_id),
+            )
+            return cursor.rowcount > 0
+
+    async def revoke_tool_approvals_for_tool(
+        self, session_id: str, participant_id: str, tool_id: str
+    ) -> int:
+        async with self._agent_transaction() as conn:
+            exists = await (
+                await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+            ).fetchone()
+            if exists is None:
+                raise SessionNotFound(session_id)
+            cursor = await conn.execute(
+                """DELETE FROM tool_approvals
+                   WHERE session_id = ? AND participant_id = ? AND tool_id = ?""",
+                (session_id, participant_id, tool_id),
+            )
+            return cursor.rowcount
+
+    @staticmethod
+    def _tool_approval_request_from_row(row: aiosqlite.Row) -> ToolApprovalRequest:
+        return ToolApprovalRequest(
+            id=row["id"],
+            session_id=row["session_id"],
+            turn_id=row["turn_id"],
+            participant_id=row["participant_id"],
+            tool_call_id=row["tool_call_id"],
+            tool_id=row["tool_id"],
+            tool_name=row["tool_name"],
+            eligible_for_reuse=bool(row["eligible_for_reuse"]),
+            status=ToolApprovalRequestStatus(row["status"]),
+            decision=row["decision"],
+            approval_id=row["approval_id"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    async def create_tool_approval_request(self, request: ToolApprovalRequest) -> None:
+        async with self._agent_transaction() as conn:
+            turn = await (
+                await conn.execute(
+                    "SELECT session_id, status FROM turns WHERE id = ?", (request.turn_id,)
+                )
+            ).fetchone()
+            if turn is None or turn["session_id"] != request.session_id:
+                raise SessionNotFound(request.session_id)
+            if turn["status"] != "running":
+                raise SessionConflict(request.session_id)
+            await conn.execute(
+                """INSERT INTO tool_approval_requests
+                   (id, session_id, turn_id, participant_id, tool_call_id, tool_id,
+                    tool_name, eligible_for_reuse, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                (
+                    request.id,
+                    request.session_id,
+                    request.turn_id,
+                    request.participant_id,
+                    request.tool_call_id,
+                    request.tool_id,
+                    request.tool_name,
+                    int(request.eligible_for_reuse),
+                    request.created_at,
+                    request.updated_at or request.created_at,
+                ),
+            )
+
+    async def get_tool_approval_request(
+        self, session_id: str, request_id: str
+    ) -> ToolApprovalRequest | None:
+        async with self._connect() as conn:
+            exists = await (
+                await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+            ).fetchone()
+            if exists is None:
+                raise SessionNotFound(session_id)
+            row = await (
+                await conn.execute(
+                    "SELECT * FROM tool_approval_requests WHERE session_id = ? AND id = ?",
+                    (session_id, request_id),
+                )
+            ).fetchone()
+            return self._tool_approval_request_from_row(row) if row is not None else None
+
+    async def list_pending_tool_approval_requests(
+        self, session_id: str
+    ) -> tuple[ToolApprovalRequest, ...]:
+        async with self._connect() as conn:
+            exists = await (
+                await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+            ).fetchone()
+            if exists is None:
+                raise SessionNotFound(session_id)
+            rows = await (
+                await conn.execute(
+                    """SELECT * FROM tool_approval_requests
+                       WHERE session_id = ? AND status = 'pending'
+                       ORDER BY created_at, id""",
+                    (session_id,),
+                )
+            ).fetchall()
+            return tuple(self._tool_approval_request_from_row(row) for row in rows)
+
+    async def resolve_tool_approval_request(
+        self,
+        session_id: str,
+        request_id: str,
+        decision: str,
+        updated_at: str,
+        approval: ToolApproval | None = None,
+    ) -> tuple[ToolApprovalRequest, bool] | None:
+        async with self._agent_transaction() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT * FROM tool_approval_requests WHERE session_id = ? AND id = ?",
+                    (session_id, request_id),
+                )
+            ).fetchone()
+            if row is None:
+                exists = await (
+                    await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+                ).fetchone()
+                if exists is None:
+                    raise SessionNotFound(session_id)
+                return None
+            request = self._tool_approval_request_from_row(row)
+            if request.status is not ToolApprovalRequestStatus.pending:
+                if (
+                    request.status is ToolApprovalRequestStatus.answered
+                    and request.decision == decision
+                ):
+                    return request, False
+                raise ToolApprovalDecisionConflict(request.status.value)
+            if decision == "allow_in_session":
+                if not request.eligible_for_reuse or approval is None:
+                    raise ToolApprovalDecisionConflict("tool is not eligible for reusable approval")
+                if (
+                    approval.session_id != session_id
+                    or approval.participant_id != request.participant_id
+                    or approval.tool_id != request.tool_id
+                ):
+                    raise ToolApprovalDecisionConflict(
+                        "approval does not match the pending request"
+                    )
+                await conn.execute(
+                    """INSERT INTO tool_approvals
+                       (id, session_id, participant_id, tool_id, tool_name, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(session_id, participant_id, tool_id) DO NOTHING""",
+                    (
+                        approval.id,
+                        approval.session_id,
+                        approval.participant_id,
+                        approval.tool_id,
+                        approval.tool_name,
+                        approval.created_at,
+                    ),
+                )
+                existing = await (
+                    await conn.execute(
+                        """SELECT id FROM tool_approvals
+                           WHERE session_id = ? AND participant_id = ? AND tool_id = ?""",
+                        (session_id, request.participant_id, request.tool_id),
+                    )
+                ).fetchone()
+                approval_id = existing["id"]
+            else:
+                approval_id = None
+            await conn.execute(
+                """UPDATE tool_approval_requests
+                   SET status = 'answered', decision = ?, approval_id = ?, updated_at = ?
+                   WHERE id = ? AND status = 'pending'""",
+                (decision, approval_id, updated_at, request_id),
+            )
+            updated = await (
+                await conn.execute(
+                    "SELECT * FROM tool_approval_requests WHERE id = ?", (request_id,)
+                )
+            ).fetchone()
+            return self._tool_approval_request_from_row(updated), True
+
+    async def close_tool_approval_requests(
+        self, turn_id: str, status: ToolApprovalRequestStatus, updated_at: str
+    ) -> int:
+        if status not in (ToolApprovalRequestStatus.cancelled, ToolApprovalRequestStatus.failed):
+            raise ValueError("turn close status must be cancelled or failed")
+        async with self._agent_transaction() as conn:
+            cursor = await conn.execute(
+                """UPDATE tool_approval_requests SET status = ?, updated_at = ?
+                   WHERE turn_id = ? AND status = 'pending'""",
+                (status.value, updated_at, turn_id),
+            )
+            return cursor.rowcount
+
+    async def expire_interrupted_tool_approval_requests(self, updated_at: str) -> int:
+        async with self._agent_transaction() as conn:
+            cursor = await conn.execute(
+                """UPDATE tool_approval_requests
+                   SET status = 'expired', updated_at = ?
+                   WHERE status = 'pending'
+                     AND turn_id IN (SELECT id FROM turns WHERE status = 'running')""",
+                (updated_at,),
+            )
+            return cursor.rowcount
+
     @staticmethod
     async def _session_participants(
         conn: aiosqlite.Connection, session_ids: Sequence[str]
@@ -5058,6 +5379,35 @@ class SqliteSessionStore:
     ) -> Sequence[Message]:
         async with self._agent_transaction() as conn:
             return await self._append_messages(conn, session_id, messages, expected_count)
+
+    async def record_tool_call_approval(
+        self, session_id: str, call_id: str, approval_id: str
+    ) -> bool:
+        async with self._agent_transaction() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT seq, tool_calls FROM messages "
+                    "WHERE session_id = ? AND role = 'assistant'",
+                    (session_id,),
+                )
+            ).fetchall()
+            matches: list[tuple[int, tuple[ToolCall, ...]]] = []
+            for row in rows:
+                calls = _tool_calls_from_json(row["tool_calls"])
+                if any(call.id == call_id for call in calls):
+                    matches.append((row["seq"], calls))
+            if len(matches) != 1:
+                return False
+            seq, calls = matches[0]
+            updated = tuple(
+                replace(call, approval_id=approval_id) if call.id == call_id else call
+                for call in calls
+            )
+            await conn.execute(
+                "UPDATE messages SET tool_calls = ? WHERE session_id = ? AND seq = ?",
+                (_tool_calls_to_json(updated), session_id, seq),
+            )
+            return True
 
     async def append_model_step(
         self,
@@ -6108,6 +6458,17 @@ class SqliteSessionStore:
             ).fetchone()
             if row is None:
                 return False
+            if SCHEMA_VERSION >= TOOL_APPROVAL_SCHEMA_VERSION:
+                request_status = (
+                    ToolApprovalRequestStatus.cancelled
+                    if status == "cancelled"
+                    else ToolApprovalRequestStatus.failed
+                )
+                await conn.execute(
+                    """UPDATE tool_approval_requests SET status = ?, updated_at = ?
+                       WHERE turn_id = ? AND status = 'pending'""",
+                    (request_status.value, finished_at, turn_id),
+                )
             if record_backend_error:
                 await self._place_backend_error(conn, row["session_id"], turn_id)
             if SCHEMA_VERSION >= BRANCH_SCHEMA_VERSION:

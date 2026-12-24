@@ -1306,6 +1306,7 @@ def test_get_info(client_and_store):
         "session-commands",
         "session-backend-errors",
         "user-input",
+        "tool-approvals",
     }
     assert body["active_workspace_id"] is None
 

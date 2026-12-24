@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/tool_approval.json",
+  "title": "ToolApproval",
+  "type": "object",
+  "required": ["id", "participant_id", "tool_id", "tool_name", "created_at"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "participant_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "tool_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$", "description": "Canonical registered tool identity including its integration instance."},
+    "tool_name": {"type": "string", "minLength": 1, "description": "Display name only; not used for identity matching."},
+    "created_at": {"type": "string", "format": "date-time"}
+  },
+  "additionalProperties": false
+}

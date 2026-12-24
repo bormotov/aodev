@@ -470,6 +470,25 @@ heartbeats while waiting. After a restart whose replay is gone, a reconnect
 fails with `410 events_expired`; the client recovers the wait from
 `listPendingUserInput` and opens a fresh stream for subsequent events.
 
+Implementations advertising `tool-approvals` stream `tool_approval.requested`
+for a tool call that needs user authorization and `tool_approval.resolved` after
+the authenticated user answers it. Each event carries the runtime-issued
+`approval_request`; the resolution also carries `approval_outcome`. The
+`answerToolApprovalRequest` operation accepts `allow_once`,
+`allow_in_session` or `deny`. Structured `ask_user` answers are informational
+and never authorize tool calls. `tool.called` carries `approval_id` only when
+dispatch used an active reusable approval. Approval lookup follows current
+policy and effective tool availability checks. `listPendingToolApprovalRequests`
+at `GET /v1/sessions/{session_id}/tool-approval-requests` returns the persisted
+pending requests and is authoritative after chat open or reconnect; events only
+notify clients that state changed. Each request is stored with its session,
+participant, turn, tool call and canonical tool identity before the requested
+event is sent. The first answer wins, an identical retry returns its original
+resolution, and a conflicting retry returns `409 tool_approval_not_pending`.
+Cancellation or turn failure closes pending requests. On restart, requests for
+interrupted turns expire before answers are accepted, so a late answer cannot
+execute the call.
+
 ## Conformance Backend Profile
 
 To test turns deterministically without a model, an implementation started in
@@ -485,6 +504,14 @@ conformance mode exposes a backend with id `conformance`:
 - A user message `/fail` makes the backend fail.
 - A user message `/slow` keeps the turn running until it is cancelled.
 - A user message `/think <text>` emits `<text>` as reasoning before the normal reply.
+- A user message `/approval <case>` emits a tool call that suspends for the
+  `tool-approvals` decision flow. `echo-a` and `echo-b` expose the same display
+  name from distinct canonical integration identities; `command` is marked as
+  able to run arbitrary commands and is never eligible for reuse; `forbidden`
+  is disallowed by current effective policy and must not execute, even if an
+  approval record exists. The fixture completes the tool call after an accepted
+  one-off or reusable decision and can be repeated to inspect reuse and call
+  attribution.
 
 This profile is documented so that conformance suites can test turn behavior
 without a real model and with deterministic results.

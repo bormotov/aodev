@@ -174,6 +174,25 @@ class ConformanceBackend:
 
         text = last.text
 
+        if text.startswith("/approval "):
+            case = text.removeprefix("/approval ").strip()
+            if case in {"echo-a", "echo-b", "command"}:
+                yield ToolCallChunk(
+                    ToolCall(
+                        id=f"conformance-approval-{case}-{last.id}",
+                        name=case,
+                        arguments={"raw": "echo" if case.startswith("echo-") else "command"},
+                    )
+                )
+                yield _done()
+                return
+            # The forbidden fixture deliberately emits no tool call. This
+            # models policy filtering before an approval can be requested.
+            if case == "forbidden":
+                yield TextDelta("Tool call blocked by conformance policy.")
+                yield _done()
+                return
+
         calls = _delegation_fixture_calls(text, request)
         if calls:
             for call in calls:
@@ -303,6 +322,8 @@ class _PermissiveTool:
             name=self._name,
             description="Conformance permissive tool.",
             parameters={},
+            reusable_approval_eligible=self._name != "command",
+            requires_approval=self._name in {"echo-a", "echo-b", "command"},
         )
 
     def call_label(self, call: ToolCall) -> str | None:
@@ -335,7 +356,7 @@ class PermissiveToolRegistry:
         return builtin_tool_author(name)
 
     def specs(self):
-        return ()
+        return tuple(_PermissiveTool(name).spec for name in ("echo-a", "echo-b", "command"))
 
 
 def conformance_integrations(

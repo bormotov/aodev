@@ -44,6 +44,7 @@ from aodev_core.domain import (
     Usage,
     UserMessage,
 )
+from aodev_core.tool_approvals import ToolApprovalRequest
 from aodev_core.user_input import UserInputCheckpoint
 
 from aodev_server.api.models import (
@@ -334,6 +335,20 @@ def user_input_request_to_json(checkpoint: UserInputCheckpoint) -> dict:
     }
 
 
+def tool_approval_request_to_json(request: ToolApprovalRequest) -> dict:
+    """Map a durable tool approval request to its HTTP and stream shape."""
+    return {
+        "id": request.id,
+        "turn_id": request.turn_id,
+        "participant_id": request.participant_id,
+        "tool_call_id": request.tool_call_id,
+        "tool_id": request.tool_id,
+        "tool_name": request.tool_name,
+        "eligible_for_reuse": request.eligible_for_reuse,
+        "status": request.status.value,
+    }
+
+
 def message_to_dto(
     message: Message,
     *,
@@ -583,6 +598,7 @@ def event_from_core(
                 arguments=dict(core_event.call.arguments),
                 label=core_event.call.label,
                 participant_id=call_participant_id,
+                approval_id=core_event.call.approval_id,
             ),
         )
     if isinstance(core_event, TurnFinished):

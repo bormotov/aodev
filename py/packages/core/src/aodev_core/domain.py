@@ -100,6 +100,31 @@ class SessionParticipant:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolApproval:
+    """Reusable approval owned by one membership in one session."""
+
+    id: str
+    session_id: str
+    participant_id: str
+    tool_id: str
+    tool_name: str
+    created_at: str
+
+    def __post_init__(self) -> None:
+        if not all(
+            isinstance(value, str) and value
+            for value in (
+                self.id,
+                self.session_id,
+                self.participant_id,
+                self.tool_id,
+                self.tool_name,
+            )
+        ):
+            raise ValueError("tool approval identifiers and name are required")
+
+
+@dataclass(frozen=True, slots=True)
 class ToolCall:
     """A request from the model to invoke a tool."""
 
@@ -108,9 +133,11 @@ class ToolCall:
     arguments: Mapping[str, Any] = field(default_factory=dict)
     label: str | None = None
     participant_id: str | None = None
+    approval_id: str | None = None
 
     def __post_init__(self) -> None:
         _validate_participant_id(self.participant_id)
+        _validate_participant_id(self.approval_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,6 +367,8 @@ class ToolSpec:
     name: str
     description: str = ""
     parameters: Mapping[str, Any] = field(default_factory=dict)
+    reusable_approval_eligible: bool = True
+    requires_approval: bool = False
 
 
 @dataclass(frozen=True, slots=True)

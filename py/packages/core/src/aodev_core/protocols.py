@@ -37,6 +37,7 @@ from aodev_core.domain import (
     SessionSummary,
     Skill,
     SkillMetadata,
+    ToolApproval,
     ToolCall,
     ToolMessage,
     ToolResult,
@@ -44,6 +45,7 @@ from aodev_core.domain import (
     Turn,
     TurnExecution,
 )
+from aodev_core.tool_approvals import ToolApprovalRequest, ToolApprovalRequestStatus
 
 if TYPE_CHECKING:
     from aodev_core.change_plans import (
@@ -509,20 +511,6 @@ class SessionStore(Protocol):
         limit: int = 200,
     ) -> tuple[SessionFeedEvent, ...] | None: ...
 
-    async def aclose(self) -> None: ...
-
-
-@runtime_checkable
-class ParticipantStateStore(Protocol):
-    """Persists context by session and membership."""
-
-    async def get_participant_state(self, session_id: str, participant_id: str) -> ParticipantState:
-        """Read context or default values for a member with no context yet.
-
-        Raise SessionNotFound or ParticipantReferenceError for invalid ownership.
-        """
-        ...
-
     async def append_model_step(
         self,
         session_id: str,
@@ -538,6 +526,68 @@ class ParticipantStateStore(Protocol):
         A committed step cannot append again or add its usage again.
         """
         ...
+
+    async def aclose(self) -> None: ...
+
+
+@runtime_checkable
+class ParticipantStateStore(Protocol):
+    """Persists context by session and membership."""
+
+    async def get_participant_state(self, session_id: str, participant_id: str) -> ParticipantState:
+        """Read context or default values for a member with no context yet.
+
+        Raise SessionNotFound or ParticipantReferenceError for invalid ownership.
+        """
+        ...
+
+
+@runtime_checkable
+class ToolApprovalStore(Protocol):
+    """Durable active approvals and pending user decisions for tool calls."""
+
+    async def create_tool_approval(self, approval: ToolApproval) -> None: ...
+
+    async def find_tool_approval(
+        self, session_id: str, participant_id: str, tool_id: str
+    ) -> ToolApproval | None: ...
+
+    async def list_tool_approvals(self, session_id: str) -> tuple[ToolApproval, ...]: ...
+
+    async def revoke_tool_approval(self, session_id: str, approval_id: str) -> bool: ...
+
+    async def revoke_tool_approvals_for_tool(
+        self, session_id: str, participant_id: str, tool_id: str
+    ) -> int: ...
+
+    async def create_tool_approval_request(self, request: ToolApprovalRequest) -> None: ...
+
+    async def get_tool_approval_request(
+        self, session_id: str, request_id: str
+    ) -> ToolApprovalRequest | None: ...
+
+    async def list_pending_tool_approval_requests(
+        self, session_id: str
+    ) -> tuple[ToolApprovalRequest, ...]: ...
+
+    async def resolve_tool_approval_request(
+        self,
+        session_id: str,
+        request_id: str,
+        decision: str,
+        updated_at: str,
+        approval: ToolApproval | None = None,
+    ) -> tuple[ToolApprovalRequest, bool] | None: ...
+
+    async def close_tool_approval_requests(
+        self, turn_id: str, status: ToolApprovalRequestStatus, updated_at: str
+    ) -> int: ...
+
+    async def expire_interrupted_tool_approval_requests(self, updated_at: str) -> int: ...
+
+    async def record_tool_call_approval(
+        self, session_id: str, call_id: str, approval_id: str
+    ) -> bool: ...
 
 
 class MemoryList(Protocol):
@@ -626,6 +676,30 @@ class ToolRegistry(Protocol):
     def author_for(self, name: str) -> Author: ...
 
     def specs(self) -> Sequence[ToolSpec]: ...
+
+
+@runtime_checkable
+class ToolApprovalHandler(Protocol):
+    """Runtime admission boundary for a tool call in one session turn."""
+
+    async def sync_effective_tools(
+        self, session_id: str, participant_id: str, tool_ids: frozenset[str]
+    ) -> None: ...
+
+    async def authorize(
+        self,
+        call: ToolCall,
+        tool_author: Author,
+        *,
+        session_id: str,
+        turn_id: str,
+        participant_id: str,
+        eligible_for_reuse: bool,
+    ) -> str | None: ...
+
+    async def record_call_approval(
+        self, session_id: str, call_id: str, approval_id: str
+    ) -> bool: ...
 
 
 @runtime_checkable

@@ -4,6 +4,7 @@
       "inspection": "HTTP client operation outside agent inspection.",
       "proposal": "Operation is outside configuration proposals.",
       "entries": [
+        "answerToolApprovalRequest",
         "answerUserInput",
         "authorizeMcpIntegration",
         "completeMcpAuthorization",
@@ -46,7 +47,9 @@
         "invokeSessionCommand",
         "listDiskSkills",
         "listMessages",
+        "listPendingToolApprovalRequests",
         "listPendingUserInput",
+        "listToolApprovals",
         "listProjectOpenSpecArchive",
         "listSessionBackendErrors",
         "listSessionCommandInvocations",
@@ -56,6 +59,7 @@
         "listSkillInstallTargets",
         "previewSessionDeletion",
         "restoreRole",
+        "revokeToolApproval",
         "stopDelegatedAssignment",
         "streamSessionEvents",
         "streamTurnEvents",
@@ -713,6 +717,7 @@
         "system-configuration-write",
         "system-inventory",
         "tool-call-labels",
+        "tool-approvals",
         "turn-events-resume",
         "turns",
         "user-input"

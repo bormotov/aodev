@@ -190,6 +190,10 @@ class ToolExecutionError(RuntimeError):
         super().__init__(explanation if detail is None else detail)
 
 
+class ToolApprovalDenied(ToolExecutionError):
+    """The authenticated user declined a pending tool call."""
+
+
 class ToolArgumentError(ToolExecutionError, ValueError):
     """A call did not conform to the tool's advertised arguments."""
 
@@ -273,3 +277,7 @@ class ParticipantReferenceError(ValueError):
         super().__init__(
             f"participant {participant_id!r} does not belong to session {session_id!r}"
         )
+
+
+class ToolApprovalDecisionConflict(ValueError):
+    """A closed approval request received a conflicting or late decision."""

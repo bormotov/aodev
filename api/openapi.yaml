@@ -4846,6 +4846,152 @@ paths:
           $ref: '#/components/responses/ChangePlanUnauthorized'
         '500':
           $ref: '#/components/responses/ChangePlanInternalError'
+
+  /sessions/{session_id}/tool-approvals:
+    get:
+      tags: [tool-approvals]
+      operationId: listToolApprovals
+      summary: List active reusable tool approvals
+      description: |
+        Returns the active reusable approvals for this session. Implementations
+        supporting this operation advertise `tool-approvals`. Only approvals
+        matching the current effective tool set are returned; removal from that
+        set revokes the record permanently.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+      responses:
+        '200':
+          description: Active approvals
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolApprovalPage'
+        '404':
+          description: Session not found (session_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}/tool-approval-requests:
+    get:
+      tags: [tool-approvals]
+      operationId: listPendingToolApprovalRequests
+      summary: List pending tool approval requests
+      description: |
+        Returns persisted pending requests for this session. This listing is
+        the source of truth after chat open and reconnect; stream events only
+        notify clients that request state changed. Requests are bound to the
+        recorded session, participant, turn, call and canonical tool identity.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+      responses:
+        '200':
+          description: Pending requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolApprovalRequestPage'
+        '404':
+          description: Session not found (session_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}/tool-approvals/{request_id}/answer:
+    post:
+      tags: [tool-approvals]
+      operationId: answerToolApprovalRequest
+      summary: Answer a runtime-issued tool approval request
+      description: |
+        The authenticated user answers the exact pending request with a one-off
+        or reusable decision. `allow_once` authorizes only the pending call;
+        `allow_in_session` also creates an active approval when the tool is
+        eligible. The request is runtime-issued and bound to its session,
+        participant, call and canonical tool identity. Structured informational
+        input answers cannot create or broaden approvals. Agent-originated
+        requests are rejected. The first answer wins; an identical retry returns
+        the original resolution, while a conflicting answer is rejected. A
+        request closed by cancellation, failure or restart cannot execute its call.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+        - name: request_id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Runtime-issued approval request identifier.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ToolApprovalAnswer'
+            example:
+              decision: allow_in_session
+      responses:
+        '202':
+          description: Decision accepted and the pending call may resume
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolApprovalResolution'
+        '400':
+          description: Invalid decision (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Session or request not found (session_not_found, tool_approval_request_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request is closed, a conflicting answer already won, or the tool is not eligible for reusable approval (tool_approval_not_pending, tool_approval_ineligible)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /sessions/{session_id}/tool-approvals/{approval_id}:
+    delete:
+      tags: [tool-approvals]
+      operationId: revokeToolApproval
+      summary: Revoke an active reusable tool approval
+      description: |
+        Revokes the approval for subsequent calls. A call already admitted under
+        this approval continues. The approval identifier remains available in
+        earlier call attribution.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+        - name: approval_id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Active approval identifier.
+      responses:
+        '204':
+          description: Approval revoked
+        '404':
+          description: Session or approval not found (session_not_found, tool_approval_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /sessions/{session_id}/configuration-plans:
     get:
       tags:
@@ -9648,6 +9794,10 @@ components:
             - agent_model_binding_conflict
             - user_input_not_found
             - user_input_not_pending
+            - tool_approval_request_not_found
+            - tool_approval_not_found
+            - tool_approval_not_pending
+            - tool_approval_ineligible
             - change_plan_not_found
             - change_plan_not_pending
             - command_not_found
@@ -10575,6 +10725,10 @@ components:
           description: |
             Responsible session membership for this call, omitted when no
             local participant is responsible.
+        approval_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Reusable approval used to admit this call, omitted for one-off or unapproved calls.
       additionalProperties: false
     Usage:
       type: object
@@ -10977,6 +11131,18 @@ components:
             required: [outcome]
           else:
             properties: {outcome: false}
+        - if:
+            properties: {type: {enum: [tool_approval.requested, tool_approval.resolved]}}
+          then:
+            required: [approval_request]
+          else:
+            properties: {approval_request: false}
+        - if:
+            properties: {type: {const: tool_approval.resolved}}
+          then:
+            required: [approval_outcome]
+          else:
+            properties: {approval_outcome: false}
       properties:
         type:
           type: string
@@ -10994,6 +11160,8 @@ components:
             - turn.cancelled
             - user_input.requested
             - user_input.resolved
+            - tool_approval.requested
+            - tool_approval.resolved
           description: Event type.
         turn_id:
           type: string
@@ -11058,6 +11226,10 @@ components:
               type: string
               pattern: ^[A-Za-z0-9_-]{1,128}$
               description: Responsible session membership for the call, omitted when none.
+            approval_id:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,128}$
+              description: Reusable approval used to admit this call, omitted for one-off or unapproved calls.
           additionalProperties: false
           description: The tool call (tool.called only).
         tool_call_id:
@@ -11081,6 +11253,13 @@ components:
           type: string
           enum: [answered, dismissed]
           description: Resolution outcome (user_input.resolved only).
+        approval_request:
+          $ref: '#/components/schemas/ToolApprovalRequest'
+          description: Runtime-issued approval request (tool_approval events only).
+        approval_outcome:
+          type: string
+          enum: [allow_once, allow_in_session, denied, cancelled, failed, expired]
+          description: User decision for the pending approval request (tool_approval.resolved only).
         turn:
           $ref: '#/components/schemas/Turn'
           description: The Turn resource (terminal events only).
@@ -11102,6 +11281,114 @@ components:
         description:
           type: string
           description: Optional option detail. Literal untrusted display data.
+      additionalProperties: false
+
+    ToolApprovalRequest:
+      type: object
+      required: [id, turn_id, participant_id, tool_call_id, tool_id, tool_name, eligible_for_reuse, status]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Runtime-issued request identifier.
+        turn_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        participant_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Session membership that issued the pending call.
+        tool_call_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Exact call suspended while awaiting the user's answer.
+        tool_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Canonical registered tool identity including its integration instance.
+        tool_name:
+          type: string
+          minLength: 1
+          description: Display name only; not used for identity matching.
+        eligible_for_reuse:
+          type: boolean
+          description: False for destructive or arbitrary-command tools.
+        status:
+          type: string
+          enum: [pending, answered, cancelled, failed, expired]
+          description: Persisted request lifecycle state. The listing returns pending requests only.
+      additionalProperties: false
+
+    ToolApprovalAnswer:
+      type: object
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [allow_once, allow_in_session, deny]
+          description: User decision for this pending call.
+      additionalProperties: false
+
+    ToolApprovalResolution:
+      type: object
+      required: [request_id, turn_id, outcome]
+      properties:
+        request_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        turn_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        outcome:
+          type: string
+          enum: [allow_once, allow_in_session, denied]
+        approval_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Created reusable approval, present only for allow_in_session.
+      additionalProperties: false
+
+    ToolApproval:
+      type: object
+      required: [id, participant_id, tool_id, tool_name, created_at]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        participant_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        tool_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Canonical registered tool identity including its integration instance.
+        tool_name:
+          type: string
+          minLength: 1
+          description: Display name only; not used for identity matching.
+        created_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+
+    ToolApprovalPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ToolApproval'
+      additionalProperties: false
+
+    ToolApprovalRequestPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ToolApprovalRequest'
       additionalProperties: false
 
     UserInputQuestion:
@@ -11230,10 +11517,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
+          description: MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, tool-approvals, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]

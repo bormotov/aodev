@@ -23,6 +23,8 @@ class Type(Enum):
     turn_cancelled = "turn.cancelled"
     user_input_requested = "user_input.requested"
     user_input_resolved = "user_input.resolved"
+    tool_approval_requested = "tool_approval.requested"
+    tool_approval_resolved = "tool_approval.resolved"
 
 
 class Part(Enum):
@@ -54,11 +56,27 @@ class ToolCall(BaseModel):
         description=("Responsible session membership for the call, omitted when none."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
+    approval_id: str | None = Field(
+        None,
+        description=(
+            "Reusable approval used to admit this call, omitted for one-off or unapproved calls."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class Outcome(Enum):
     answered = "answered"
     dismissed = "dismissed"
+
+
+class ApprovalOutcome(Enum):
+    allow_once = "allow_once"
+    allow_in_session = "allow_in_session"
+    denied = "denied"
+    cancelled = "cancelled"
+    failed = "failed"
+    expired = "expired"
 
 
 class Author(BaseModel):
@@ -115,6 +133,13 @@ class ToolCall1(BaseModel):
             "Responsible session membership f"
             "or this call, omitted when no lo"
             "cal participant is responsible."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    approval_id: str | None = Field(
+        None,
+        description=(
+            "Reusable approval used to admit this call, omitted for one-off or unapproved calls."
         ),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
@@ -281,6 +306,36 @@ class Option(BaseModel):
 
 
 class Status1(Enum):
+    pending = "pending"
+    answered = "answered"
+    cancelled = "cancelled"
+    failed = "failed"
+    expired = "expired"
+
+
+class ToolApprovalRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    turn_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    participant_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    tool_id: str = Field(
+        ...,
+        description=("Canonical registered tool identity including its integration instance."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    tool_name: str = Field(
+        ..., description=("Display name only; not used for identity matching."), min_length=1
+    )
+    eligible_for_reuse: bool = Field(
+        ..., description=("False for destructive or arbitrary-command tools.")
+    )
+    status: Status1
+
+
+class Status2(Enum):
     running = "running"
     finished = "finished"
     failed = "failed"
@@ -309,7 +364,7 @@ class Turn(BaseModel):
         description=("Id of the session this turn belongs to."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
-    status: Status1 = Field(
+    status: Status2 = Field(
         ..., description=("Turn status. Exactly one terminal status when not running.")
     )
     reason: str | None = Field(
@@ -598,5 +653,11 @@ class TurnEvent(BaseModel):
     )
     outcome: Outcome | None = Field(
         None, description=("Resolution outcome (user_input.resolved only).")
+    )
+    approval_request: ToolApprovalRequest | None = Field(
+        None, description=("Runtime-issued approval request (tool_approval events only).")
+    )
+    approval_outcome: ApprovalOutcome | None = Field(
+        None, description=("User or runtime resolution outcome (tool_approval.resolved only).")
     )
     turn: Turn | None = Field(None, description="The Turn resource (terminal events only).")

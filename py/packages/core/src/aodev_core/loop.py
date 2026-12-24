@@ -51,6 +51,7 @@ from aodev_core.errors import (
     SessionConflict,
     SessionNotFound,
     StorageError,
+    ToolApprovalDenied,
     ToolNotFound,
 )
 from aodev_core.events import (
@@ -89,6 +90,7 @@ from aodev_core.protocols import (
     ParticipantStateStore,
     SessionStore,
     Tool,
+    ToolApprovalHandler,
     ToolRegistry,
 )
 from aodev_core.repetition import (
@@ -166,6 +168,7 @@ class AgentLoop:
         repetition_min_fragment_length: int = DEFAULT_MIN_FRAGMENT_LENGTH,
         repetition_repeat_count: int = DEFAULT_REPEAT_COUNT,
         sensitive_tools: frozenset[str] = frozenset(),
+        tool_approval_handler: ToolApprovalHandler | None = None,
     ) -> None:
         validate_repetition_settings(repetition_min_fragment_length, repetition_repeat_count)
         self._backend = backend
@@ -177,6 +180,7 @@ class AgentLoop:
         self._repetition_min_fragment_length = int(repetition_min_fragment_length)
         self._repetition_repeat_count = int(repetition_repeat_count)
         self._tools = tools
+        self._tool_approval_handler = tool_approval_handler
         self._clock = clock or SystemClock()
         self._ids = ids or Uuid4IdGenerator()
         # Calls to these tools carry content that must never enter the durable
@@ -531,6 +535,21 @@ class AgentLoop:
             tool_specs = tuple(spec for spec in tool_specs if allowed(spec.name))
         if capture_tools is not None:
             capture_tools(tool_specs)
+        if self._tool_approval_handler is not None and agent_participant_id is not None:
+            effective_tool_ids = set()
+            for spec in tool_specs:
+                resolved = self._resolve_tool(
+                    ToolCall(id="effective-tool", name=spec.name),
+                    skill_loader,
+                    memory_tools,
+                    ask_user_tool,
+                    allowed,
+                )
+                if not isinstance(resolved, Exception):
+                    effective_tool_ids.add(resolved[1].id)
+            await self._tool_approval_handler.sync_effective_tools(
+                session_id, agent_participant_id, frozenset(effective_tool_ids)
+            )
         author = agent_author(agent.id)
         native = self._backend.capabilities.tool_mode is ToolMode.native
         steps = 0
@@ -580,6 +599,33 @@ class AgentLoop:
                     labeled_by_id.get(call.id) or self._scrub_call(call),
                     agent_participant_id,
                 )
+                if (
+                    self._tool_approval_handler is not None
+                    and agent_participant_id is not None
+                    and not isinstance(resolved, Exception)
+                    and not isinstance(resolved[0], AskUserTool)
+                    and resolved[0].spec.requires_approval
+                ):
+                    tool, resolved_author = resolved
+                    try:
+                        approval_id = await self._tool_approval_handler.authorize(
+                            labeled_call,
+                            resolved_author,
+                            session_id=session_id,
+                            turn_id=resolved_turn_id,
+                            participant_id=agent_participant_id,
+                            eligible_for_reuse=tool.spec.reusable_approval_eligible,
+                        )
+                        if approval_id is not None:
+                            labeled_call = replace(labeled_call, approval_id=approval_id)
+                            if not await self._tool_approval_handler.record_call_approval(
+                                session_id, call.id, approval_id
+                            ):
+                                raise StorageError(
+                                    "tool call approval attribution could not be stored"
+                                )
+                    except ToolApprovalDenied as exc:
+                        resolved = exc
                 yield ToolCalled(
                     call=labeled_call,
                     author=author,
@@ -1158,6 +1204,35 @@ class AgentLoop:
                             )
                         except Exception as exc:
                             resolved = exc
+                        labeled_call = self._labeled_resolved_call(call, resolved, participant_id)
+                        if (
+                            self._tool_approval_handler is not None
+                            and participant_id is not None
+                            and not isinstance(resolved, Exception)
+                            and not isinstance(resolved[0], AskUserTool)
+                            and resolved[0].spec.requires_approval
+                        ):
+                            tool, resolved_author = resolved
+                            try:
+                                approval_id = await self._tool_approval_handler.authorize(
+                                    labeled_call,
+                                    resolved_author,
+                                    session_id=session_id,
+                                    turn_id=turn_id,
+                                    participant_id=participant_id,
+                                    eligible_for_reuse=tool.spec.reusable_approval_eligible,
+                                )
+                                if approval_id is not None:
+                                    labeled_call = replace(labeled_call, approval_id=approval_id)
+                                    call = replace(call, approval_id=approval_id)
+                                    if not await self._tool_approval_handler.record_call_approval(
+                                        session_id, call.id, approval_id
+                                    ):
+                                        raise StorageError(
+                                            "tool call approval attribution could not be stored"
+                                        )
+                            except ToolApprovalDenied as exc:
+                                resolved = exc
                         tool_author = None if isinstance(resolved, Exception) else resolved[1]
                         yield ToolCalled(
                             call=labeled_call,

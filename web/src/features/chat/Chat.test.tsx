@@ -201,6 +201,76 @@ it("loads every backend error page only for capable, scoped sessions", async () 
   );
 });
 
+it("recovers pending tool approvals, answers them, and lists revocation controls", async () => {
+  const capable = {
+    ...connection,
+    capabilities: ["sessions", "tool-approvals"],
+  };
+  const request = {
+    id: "approval-request-1",
+    turn_id: "turn-1",
+    participant_id: "participant-1",
+    tool_call_id: "call-1",
+    tool_id: "tool-1",
+    tool_name: "read_file",
+    eligible_for_reuse: true,
+    status: "pending",
+  };
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path.endsWith("/tool-approval-requests"))
+      return { data: { items: [request] } };
+    if (path.endsWith("/tool-approvals"))
+      return {
+        data: {
+          items: [
+            {
+              id: "approval-1",
+              participant_id: "participant-1",
+              tool_id: "tool-1",
+              tool_name: "read_file",
+              created_at: "2026-01-01T00:00:00Z",
+            },
+          ],
+        },
+      };
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    if (path === "/sessions/{session_id}")
+      return { data: { id: "s1", title: "", active_turn_id: null } };
+    if (path.endsWith("/messages"))
+      return { data: { items: [example], next_cursor: null } };
+    if (path.endsWith("/commands/invocations"))
+      return { data: { items: [], next_cursor: null } };
+    return { data: { id: "t1", status: "finished" } };
+  });
+  mocks.post.mockResolvedValue({
+    data: {
+      request_id: request.id,
+      turn_id: request.turn_id,
+      outcome: "allow_in_session",
+      approval_id: "approval-1",
+    },
+  });
+  renderChat(capable);
+  expect(await screen.findByText("Allow read_file?")).toBeInTheDocument();
+  expect(screen.getByText("Active approvals")).toBeInTheDocument();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Allow in this chat" }),
+  );
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith(
+      "/sessions/{session_id}/tool-approvals/{request_id}/answer",
+      expect.objectContaining({ body: { decision: "allow_in_session" } }),
+    ),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
+  expect(mocks.del).toHaveBeenCalledWith(
+    "/sessions/{session_id}/tool-approvals/{approval_id}",
+    expect.objectContaining({
+      params: { path: { session_id: "s1", approval_id: "approval-1" } },
+    }),
+  );
+});
+
 it("keeps histories scoped during session changes and retries a failed read", async () => {
   const capableConnection = {
     ...connection,

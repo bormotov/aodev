@@ -1,5 +1,12 @@
 # HTTP conformance
 
+Implementations advertising `tool-approvals` must pass
+`tests/test_tool_approvals.py`. Its deterministic `/approval <case>` fixture
+supports `echo-a`, `echo-b`, `command` and `forbidden` as described in the
+conformance backend profile. The suite verifies one-off and reusable decisions,
+canonical identity separation, policy precedence, active listing and revocation,
+call attribution, and that structured informational answers issue no approval.
+
 The tests use `CONFORMANCE_BASE_URL` with the `/v1` suffix and send
 `CONFORMANCE_TOKEN` as a bearer token when supplied. Set
 `CONFORMANCE_REQUIRE_MEMORY_PERMISSIONS_V2=1` when the implementation under

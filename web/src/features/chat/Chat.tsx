@@ -508,6 +508,7 @@ export function TranscriptMessage({
                   name={call.name}
                   label={call.label}
                   arguments={call.arguments}
+                  approvalId={call.approval_id}
                 />
               )}
               {dividerAfterCall?.id === call.id && dividerAfterCall.divider}
@@ -757,10 +758,12 @@ function TranscriptToolCall({
   name,
   label,
   arguments: args,
+  approvalId,
 }: {
   name: string;
   label?: string | null;
   arguments?: Record<string, unknown>;
+  approvalId?: string | null;
 }) {
   const preview = label ?? previewToolCall(name, args);
   return (
@@ -769,6 +772,7 @@ function TranscriptToolCall({
       title={ui.tool}
       label={preview ? `${name}: ${truncatePreview(preview)}` : name}
     >
+      {approvalId && <p>Authorized by reusable approval {approvalId}.</p>}
       <pre>{JSON.stringify(args, null, 2)}</pre>
     </TranscriptDisclosure>
   );
@@ -1267,6 +1271,70 @@ export function Chat({
     enabled: userInputEnabled && !assignment,
     turnId,
   });
+  const toolApprovalsEnabled =
+    connection.capabilities.includes("tool-approvals") && !assignment;
+  const [pendingApprovalRequests, setPendingApprovalRequests] = useState<
+    components["schemas"]["ToolApprovalRequest"][]
+  >([]);
+  const approvalsQuery = useQuery({
+    queryKey: ["tool-approvals", sessionId],
+    enabled: toolApprovalsEnabled,
+    queryFn: async () => {
+      const result = await api.GET("/sessions/{session_id}/tool-approvals", {
+        params: { path: { session_id: sessionId } },
+      });
+      return result.data?.items ?? [];
+    },
+  });
+  const discoverToolApprovals = useCallback(async () => {
+    if (!toolApprovalsEnabled) return;
+    const result = await api.GET(
+      "/sessions/{session_id}/tool-approval-requests",
+      {
+        params: { path: { session_id: sessionId } },
+      },
+    );
+    if (result.data) setPendingApprovalRequests(result.data.items);
+  }, [api, sessionId, toolApprovalsEnabled]);
+  useEffect(() => {
+    void discoverToolApprovals();
+  }, [discoverToolApprovals]);
+  const answerToolApproval = useCallback(
+    async (
+      requestId: string,
+      decision: components["schemas"]["ToolApprovalAnswer"]["decision"],
+    ) => {
+      const result = await api.POST(
+        "/sessions/{session_id}/tool-approvals/{request_id}/answer",
+        {
+          params: { path: { session_id: sessionId, request_id: requestId } },
+          body: { decision },
+        },
+      );
+      if (result.data) {
+        setPendingApprovalRequests((items) =>
+          items.filter((item) => item.id !== requestId),
+        );
+        await approvalsQuery.refetch();
+        return;
+      }
+      await discoverToolApprovals();
+    },
+    [api, approvalsQuery, discoverToolApprovals, sessionId],
+  );
+  const revokeToolApproval = useCallback(
+    async (approvalId: string) => {
+      await api.DELETE("/sessions/{session_id}/tool-approvals/{approval_id}", {
+        params: { path: { session_id: sessionId, approval_id: approvalId } },
+      });
+      cache.setQueryData<components["schemas"]["ToolApproval"][]>(
+        ["tool-approvals", sessionId],
+        (items) => items?.filter((item) => item.id !== approvalId),
+      );
+      await approvalsQuery.refetch();
+    },
+    [api, approvalsQuery, cache, sessionId],
+  );
   // Stable callbacks, safe to depend on from the stream effect below.
   const { onEvent: onUserInputEvent, discover: discoverUserInput } = userInput;
   useEffect(() => {
@@ -1332,6 +1400,8 @@ export function Chat({
         if (refreshPending) {
           await Promise.all([
             discoverUserInput(),
+            discoverToolApprovals(),
+            approvalsQuery.refetch(),
             cache.invalidateQueries({ queryKey: ["messages", sessionId] }),
             cache.invalidateQueries({ queryKey: ["session", sessionId] }),
           ]);
@@ -1350,6 +1420,13 @@ export function Chat({
         const event = JSON.parse(frame.data) as Event;
         setError("");
         onUserInputEvent(event);
+        if (
+          event.type === "tool_approval.requested" ||
+          event.type === "tool_approval.resolved"
+        ) {
+          void discoverToolApprovals();
+          void approvalsQuery.refetch();
+        }
         if (event.type === "turn.failed" && event.turn)
           rememberLiveFailure(event.turn);
         setDraft((old) => reduceTurn(old, Number(frame.id), event));
@@ -1362,6 +1439,7 @@ export function Chat({
         return terminal;
       },
       onExpired: async () => {
+        await Promise.all([discoverToolApprovals(), approvalsQuery.refetch()]);
         if (!userInputEnabled) {
           // Servers without structured input keep the terminal polling path.
           await pollUntilTerminal(false);
@@ -1401,6 +1479,8 @@ export function Chat({
     userInputEnabled,
     onUserInputEvent,
     discoverUserInput,
+    discoverToolApprovals,
+    approvalsQuery,
   ]);
   async function removeSession(id: string, confirmation?: string) {
     setError("");
@@ -2291,6 +2371,56 @@ export function Chat({
         {[announcement, userInput.announcement].filter(Boolean).join(" ")}
       </span>
       {problem && <ProblemNotice problem={problem} />}
+      {pendingApprovalRequests.map((item) => (
+        <section
+          className="question-card"
+          aria-label="Tool approval request"
+          key={item.id}
+        >
+          <h2>Allow {item.tool_name}?</h2>
+          <p>This call is waiting for your decision.</p>
+          <div className="button-row">
+            <Button
+              onClick={() => void answerToolApproval(item.id, "allow_once")}
+            >
+              Allow once
+            </Button>
+            {item.eligible_for_reuse && (
+              <Button
+                onClick={() =>
+                  void answerToolApproval(item.id, "allow_in_session")
+                }
+              >
+                Allow in this chat
+              </Button>
+            )}
+            <Button
+              variant="secondary"
+              onClick={() => void answerToolApproval(item.id, "deny")}
+            >
+              Deny
+            </Button>
+          </div>
+        </section>
+      ))}
+      {approvalsQuery.data?.length ? (
+        <section aria-label="Active tool approvals">
+          <h2>Active approvals</h2>
+          <ul>
+            {approvalsQuery.data.map((item) => (
+              <li key={item.id}>
+                {item.tool_name}{" "}
+                <Button
+                  variant="secondary"
+                  onClick={() => void revokeToolApproval(item.id)}
+                >
+                  Revoke
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {error && (
         <p role="alert">
           {error}{" "}

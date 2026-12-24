@@ -40,6 +40,7 @@ from aodev_core.domain import (
     Skill,
     SkillMetadata,
     TextPart,
+    ToolApproval,
     ToolMessage,
     Turn,
     TurnExecution,
@@ -67,12 +68,14 @@ from aodev_core.errors import (
     SkillNameConflict,
     SkillNotFound,
     StorageError,
+    ToolApprovalDecisionConflict,
 )
 from aodev_core.integrations import IntegrationSettings
 from aodev_core.openspec import OpenSpecSessionEvent
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.session_panel import SessionPanel
+from aodev_core.tool_approvals import ToolApprovalRequest, ToolApprovalRequestStatus
 from aodev_core.user_input import (
     UserInputAnswer,
     UserInputCheckpoint,
@@ -180,6 +183,8 @@ class InMemorySessionStore:
         self._user_input: dict[str, UserInputCheckpoint] = {}
         self._user_input_resolutions: dict[tuple[str, str], UserInputResolutionRecord] = {}
         self._user_input_event_marks: dict[str, int] = {}
+        self._tool_approvals: dict[str, ToolApproval] = {}
+        self._tool_approval_requests: dict[str, ToolApprovalRequest] = {}
         self._closed = False
 
     def _ensure_open(self) -> None:
@@ -930,6 +935,29 @@ class InMemorySessionStore:
         self._sessions[session_id] = updated
         return stored
 
+    async def record_tool_call_approval(
+        self, session_id: str, call_id: str, approval_id: str
+    ) -> bool:
+        record = self._sessions.get(session_id)
+        if record is None:
+            raise SessionNotFound(session_id)
+        matches = 0
+        messages: list[Message] = []
+        for message in record.messages:
+            if isinstance(message, AssistantMessage):
+                calls = tuple(
+                    replace(call, approval_id=approval_id) if call.id == call_id else call
+                    for call in message.tool_calls
+                )
+                if calls != message.tool_calls:
+                    matches += sum(call.id == call_id for call in message.tool_calls)
+                    message = replace(message, tool_calls=calls)
+            messages.append(message)
+        if matches != 1:
+            return False
+        self._sessions[session_id] = replace(record, messages=tuple(messages))
+        return True
+
     async def append_model_step(
         self,
         session_id: str,
@@ -1437,6 +1465,12 @@ class InMemorySessionStore:
             self._session_event_sequence += 1
             self._backend_error_placements[turn_id] = self._session_event_sequence, anchor
         self._turns[turn_id] = updated
+        request_status = (
+            ToolApprovalRequestStatus.cancelled
+            if status == "cancelled"
+            else ToolApprovalRequestStatus.failed
+        )
+        await self.close_tool_approval_requests(turn_id, request_status, finished_at)
         return True
 
     async def get_turn(self, turn_id: str) -> Turn | None:
@@ -1898,6 +1932,16 @@ class InMemorySessionStore:
         if session_id not in self._sessions:
             raise SessionNotFound(session_id)
         del self._sessions[session_id]
+        self._tool_approvals = {
+            approval_id: approval
+            for approval_id, approval in self._tool_approvals.items()
+            if approval.session_id != session_id
+        }
+        self._tool_approval_requests = {
+            request_id: request
+            for request_id, request in self._tool_approval_requests.items()
+            if request.session_id != session_id
+        }
         self._compaction_reservations.pop(session_id, None)
         self._command_event_ids.difference_update(
             event.id for event in self._command_events.pop(session_id, ())
@@ -1925,6 +1969,193 @@ class InMemorySessionStore:
             for turn_id, mark in self._user_input_event_marks.items()
             if turn_id not in session_turns
         }
+
+    async def create_tool_approval(self, approval: ToolApproval) -> None:
+        self._ensure_open()
+        record = self._sessions.get(approval.session_id)
+        if record is None:
+            raise SessionNotFound(approval.session_id)
+        if approval.participant_id not in record.participant_ids():
+            raise ParticipantReferenceError(approval.participant_id)
+        if (
+            await self.find_tool_approval(
+                approval.session_id, approval.participant_id, approval.tool_id
+            )
+            is None
+        ):
+            self._tool_approvals[approval.id] = approval
+
+    async def find_tool_approval(
+        self, session_id: str, participant_id: str, tool_id: str
+    ) -> ToolApproval | None:
+        self._ensure_open()
+        if session_id not in self._sessions:
+            raise SessionNotFound(session_id)
+        return next(
+            (
+                item
+                for item in self._tool_approvals.values()
+                if item.session_id == session_id
+                and item.participant_id == participant_id
+                and item.tool_id == tool_id
+            ),
+            None,
+        )
+
+    async def list_tool_approvals(self, session_id: str) -> tuple[ToolApproval, ...]:
+        self._ensure_open()
+        if session_id not in self._sessions:
+            raise SessionNotFound(session_id)
+        return tuple(
+            sorted(
+                (item for item in self._tool_approvals.values() if item.session_id == session_id),
+                key=lambda item: (item.created_at, item.id),
+            )
+        )
+
+    async def revoke_tool_approval(self, session_id: str, approval_id: str) -> bool:
+        self._ensure_open()
+        if session_id not in self._sessions:
+            raise SessionNotFound(session_id)
+        approval = self._tool_approvals.get(approval_id)
+        if approval is None or approval.session_id != session_id:
+            return False
+        del self._tool_approvals[approval_id]
+        return True
+
+    async def revoke_tool_approvals_for_tool(
+        self, session_id: str, participant_id: str, tool_id: str
+    ) -> int:
+        self._ensure_open()
+        if session_id not in self._sessions:
+            raise SessionNotFound(session_id)
+        ids = [
+            item.id
+            for item in self._tool_approvals.values()
+            if item.session_id == session_id
+            and item.participant_id == participant_id
+            and item.tool_id == tool_id
+        ]
+        for approval_id in ids:
+            del self._tool_approvals[approval_id]
+        return len(ids)
+
+    async def create_tool_approval_request(self, request: ToolApprovalRequest) -> None:
+        self._ensure_open()
+        record = self._sessions.get(request.session_id)
+        turn = self._turns.get(request.turn_id)
+        if record is None or turn is None or turn.session_id != request.session_id:
+            raise SessionNotFound(request.session_id)
+        if turn.status != "running":
+            raise SessionConflict(request.session_id)
+        if request.participant_id not in record.participant_ids():
+            raise ParticipantReferenceError(request.participant_id, request.session_id)
+        if any(
+            current.turn_id == request.turn_id and current.tool_call_id == request.tool_call_id
+            for current in self._tool_approval_requests.values()
+        ):
+            raise StorageError("tool approval request already exists for this call")
+        self._tool_approval_requests[request.id] = request
+
+    async def get_tool_approval_request(
+        self, session_id: str, request_id: str
+    ) -> ToolApprovalRequest | None:
+        self._ensure_open()
+        if session_id not in self._sessions:
+            raise SessionNotFound(session_id)
+        request = self._tool_approval_requests.get(request_id)
+        return request if request is not None and request.session_id == session_id else None
+
+    async def list_pending_tool_approval_requests(
+        self, session_id: str
+    ) -> tuple[ToolApprovalRequest, ...]:
+        self._ensure_open()
+        if session_id not in self._sessions:
+            raise SessionNotFound(session_id)
+        return tuple(
+            sorted(
+                (
+                    request
+                    for request in self._tool_approval_requests.values()
+                    if request.session_id == session_id
+                    and request.status is ToolApprovalRequestStatus.pending
+                ),
+                key=lambda request: (request.created_at or "", request.id),
+            )
+        )
+
+    async def resolve_tool_approval_request(
+        self,
+        session_id: str,
+        request_id: str,
+        decision: str,
+        updated_at: str,
+        approval: ToolApproval | None = None,
+    ) -> tuple[ToolApprovalRequest, bool] | None:
+        request = await self.get_tool_approval_request(session_id, request_id)
+        if request is None:
+            return None
+        if request.status is not ToolApprovalRequestStatus.pending:
+            if (
+                request.status is ToolApprovalRequestStatus.answered
+                and request.decision == decision
+            ):
+                return request, False
+            raise ToolApprovalDecisionConflict(request.status.value)
+        approval_id = None
+        if decision == "allow_in_session":
+            if not request.eligible_for_reuse or approval is None:
+                raise ToolApprovalDecisionConflict("tool is not eligible for reusable approval")
+            if (
+                approval.session_id != session_id
+                or approval.participant_id != request.participant_id
+                or approval.tool_id != request.tool_id
+            ):
+                raise ToolApprovalDecisionConflict("approval does not match the pending request")
+            existing = await self.find_tool_approval(
+                session_id, request.participant_id, request.tool_id
+            )
+            if existing is None:
+                await self.create_tool_approval(approval)
+                approval_id = approval.id
+            else:
+                approval_id = existing.id
+        resolved = replace(
+            request,
+            status=ToolApprovalRequestStatus.answered,
+            decision=decision,
+            approval_id=approval_id,
+            updated_at=updated_at,
+        )
+        self._tool_approval_requests[request_id] = resolved
+        return resolved, True
+
+    async def close_tool_approval_requests(
+        self, turn_id: str, status: ToolApprovalRequestStatus, updated_at: str
+    ) -> int:
+        if status not in (ToolApprovalRequestStatus.cancelled, ToolApprovalRequestStatus.failed):
+            raise ValueError("turn close status must be cancelled or failed")
+        closed = 0
+        for request_id, request in tuple(self._tool_approval_requests.items()):
+            if request.turn_id == turn_id and request.status is ToolApprovalRequestStatus.pending:
+                self._tool_approval_requests[request_id] = replace(
+                    request, status=status, updated_at=updated_at
+                )
+                closed += 1
+        return closed
+
+    async def expire_interrupted_tool_approval_requests(self, updated_at: str) -> int:
+        expired = 0
+        for request_id, request in tuple(self._tool_approval_requests.items()):
+            turn = self._turns.get(request.turn_id)
+            if request.status is ToolApprovalRequestStatus.pending and (
+                turn is not None and turn.status == "running"
+            ):
+                self._tool_approval_requests[request_id] = replace(
+                    request, status=ToolApprovalRequestStatus.expired, updated_at=updated_at
+                )
+                expired += 1
+        return expired
 
     async def resolve_id(self, prefix: str) -> str:
         matches = [session_id for session_id in self._sessions if session_id.startswith(prefix)]

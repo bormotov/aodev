@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/tool_approval_request_page.json",
+  "title": "ToolApprovalRequestPage",
+  "type": "object",
+  "required": ["items"],
+  "properties": {
+    "items": {"type": "array", "items": {"$ref": "https://aodev.dev/schemas/tool_approval_request.json"}}
+  },
+  "additionalProperties": false
+}

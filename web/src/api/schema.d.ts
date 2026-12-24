@@ -2067,6 +2067,102 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/tool-approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List active reusable tool approvals
+         * @description Returns the active reusable approvals for this session. Implementations
+         *     supporting this operation advertise `tool-approvals`. Only approvals
+         *     matching the current effective tool set are returned; removal from that
+         *     set revokes the record permanently.
+         */
+        get: operations["listToolApprovals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/tool-approval-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List pending tool approval requests
+         * @description Returns persisted pending requests for this session. This listing is
+         *     the source of truth after chat open and reconnect; stream events only
+         *     notify clients that request state changed. Requests are bound to the
+         *     recorded session, participant, turn, call and canonical tool identity.
+         */
+        get: operations["listPendingToolApprovalRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/tool-approvals/{request_id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer a runtime-issued tool approval request
+         * @description The authenticated user answers the exact pending request with a one-off
+         *     or reusable decision. `allow_once` authorizes only the pending call;
+         *     `allow_in_session` also creates an active approval when the tool is
+         *     eligible. The request is runtime-issued and bound to its session,
+         *     participant, call and canonical tool identity. Structured informational
+         *     input answers cannot create or broaden approvals. Agent-originated
+         *     requests are rejected. The first answer wins; an identical retry returns
+         *     the original resolution, while a conflicting answer is rejected. A
+         *     request closed by cancellation, failure or restart cannot execute its call.
+         */
+        post: operations["answerToolApprovalRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/tool-approvals/{approval_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke an active reusable tool approval
+         * @description Revokes the approval for subsequent calls. A call already admitted under
+         *     this approval continues. The approval identifier remains available in
+         *     earlier call attribution.
+         */
+        delete: operations["revokeToolApproval"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/configuration-plans": {
         parameters: {
             query?: never;
@@ -3734,7 +3830,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "role_not_found" | "role_archived" | "role_name_conflict" | "role_in_use" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_permissions_version_retired" | "memory_read_only" | "session_busy" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "mcp_operator_required" | "mcp_integration_not_found" | "mcp_integration_in_use" | "mcp_revision_conflict" | "mcp_invalid_oauth_state" | "integration_credential_unavailable" | "integration_not_found" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "role_not_found" | "role_archived" | "role_name_conflict" | "role_in_use" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_permissions_version_retired" | "memory_read_only" | "session_busy" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "mcp_operator_required" | "mcp_integration_not_found" | "mcp_integration_in_use" | "mcp_revision_conflict" | "mcp_invalid_oauth_state" | "integration_credential_unavailable" | "integration_not_found" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "tool_approval_request_not_found" | "tool_approval_not_found" | "tool_approval_not_pending" | "tool_approval_ineligible" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
             /** @description Accessible active assignment sessions blocking deletion. */
             blocking_session_ids?: string[];
             /** @description Active turn blocking session admission, when known. */
@@ -4150,6 +4246,8 @@ export interface components {
              *     local participant is responsible.
              */
             participant_id?: string;
+            /** @description Reusable approval used to admit this call, omitted for one-off or unapproved calls. */
+            approval_id?: string;
         };
         Usage: {
             prompt_tokens?: number | null;
@@ -4346,7 +4444,7 @@ export interface components {
              * @description Event type.
              * @enum {string}
              */
-            type: "turn.started" | "memory.recalled" | "model.requested" | "model.delta" | "model.responded" | "model.interrupted" | "tool.called" | "tool.returned" | "turn.finished" | "turn.failed" | "turn.cancelled" | "user_input.requested" | "user_input.resolved";
+            type: "turn.started" | "memory.recalled" | "model.requested" | "model.delta" | "model.responded" | "model.interrupted" | "tool.called" | "tool.returned" | "turn.finished" | "turn.failed" | "turn.cancelled" | "user_input.requested" | "user_input.resolved" | "tool_approval.requested" | "tool_approval.resolved";
             /** @description Originating turn ID. Matches message.turn_id or turn.id when present. */
             turn_id?: string;
             /** @description Backend step number (model.requested, model.delta, model.responded, model.interrupted). */
@@ -4388,6 +4486,8 @@ export interface components {
                 label?: string;
                 /** @description Responsible session membership for the call, omitted when none. */
                 participant_id?: string;
+                /** @description Reusable approval used to admit this call, omitted for one-off or unapproved calls. */
+                approval_id?: string;
             };
             /** @description Id of the tool call being returned (tool.returned only). */
             tool_call_id?: string | null;
@@ -4408,9 +4508,16 @@ export interface components {
              * @enum {string}
              */
             outcome?: "answered" | "dismissed";
+            /** @description Runtime-issued approval request (tool_approval events only). */
+            approval_request?: components["schemas"]["ToolApprovalRequest"];
+            /**
+             * @description User decision for the pending approval request (tool_approval.resolved only).
+             * @enum {string}
+             */
+            approval_outcome?: "allow_once" | "allow_in_session" | "denied" | "cancelled" | "failed" | "expired";
             /** @description The Turn resource (terminal events only). */
             turn?: components["schemas"]["Turn"];
-        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
         UserInputOption: {
             /** @description Opaque option identifier. */
             id: string;
@@ -4418,6 +4525,57 @@ export interface components {
             label: string;
             /** @description Optional option detail. Literal untrusted display data. */
             description?: string;
+        };
+        ToolApprovalRequest: {
+            /** @description Runtime-issued request identifier. */
+            id: string;
+            turn_id: string;
+            /** @description Session membership that issued the pending call. */
+            participant_id: string;
+            /** @description Exact call suspended while awaiting the user's answer. */
+            tool_call_id: string;
+            /** @description Canonical registered tool identity including its integration instance. */
+            tool_id: string;
+            /** @description Display name only; not used for identity matching. */
+            tool_name: string;
+            /** @description False for destructive or arbitrary-command tools. */
+            eligible_for_reuse: boolean;
+            /**
+             * @description Persisted request lifecycle state. The listing returns pending requests only.
+             * @enum {string}
+             */
+            status: "pending" | "answered" | "cancelled" | "failed" | "expired";
+        };
+        ToolApprovalAnswer: {
+            /**
+             * @description User decision for this pending call.
+             * @enum {string}
+             */
+            decision: "allow_once" | "allow_in_session" | "deny";
+        };
+        ToolApprovalResolution: {
+            request_id: string;
+            turn_id: string;
+            /** @enum {string} */
+            outcome: "allow_once" | "allow_in_session" | "denied";
+            /** @description Created reusable approval, present only for allow_in_session. */
+            approval_id?: string;
+        };
+        ToolApproval: {
+            id: string;
+            participant_id: string;
+            /** @description Canonical registered tool identity including its integration instance. */
+            tool_id: string;
+            /** @description Display name only; not used for identity matching. */
+            tool_name: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        ToolApprovalPage: {
+            items: components["schemas"]["ToolApproval"][];
+        };
+        ToolApprovalRequestPage: {
+            items: components["schemas"]["ToolApprovalRequest"][];
         };
         UserInputQuestion: {
             /** @description Opaque question identifier. */
@@ -4473,8 +4631,8 @@ export interface components {
             server_version?: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
+            /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -10583,6 +10741,163 @@ export interface operations {
             400: components["responses"]["ChangePlanValidationError"];
             401: components["responses"]["ChangePlanUnauthorized"];
             500: components["responses"]["ChangePlanInternalError"];
+        };
+    };
+    listToolApprovals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active approvals */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolApprovalPage"];
+                };
+            };
+            /** @description Session not found (session_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listPendingToolApprovalRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending requests */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolApprovalRequestPage"];
+                };
+            };
+            /** @description Session not found (session_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    answerToolApprovalRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+                /** @description Runtime-issued approval request identifier. */
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "decision": "allow_in_session"
+                 *     }
+                 */
+                "application/json": components["schemas"]["ToolApprovalAnswer"];
+            };
+        };
+        responses: {
+            /** @description Decision accepted and the pending call may resume */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolApprovalResolution"];
+                };
+            };
+            /** @description Invalid decision (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Session or request not found (session_not_found, tool_approval_request_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request is closed, a conflicting answer already won, or the tool is not eligible for reusable approval (tool_approval_not_pending, tool_approval_ineligible) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revokeToolApproval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+                /** @description Active approval identifier. */
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Approval revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session or approval not found (session_not_found, tool_approval_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     listSessionConfigurationPlans: {

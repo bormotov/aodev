@@ -230,3 +230,20 @@ To roll back an upgrade from version 37, stop the server and all CLI runs using
 the database. Restore the verified `<session-db>.bak-37` with matching older code.
 Use the original schema's backup after a multi-version upgrade. Reconcile session
 writes made after the backup. The separate memory database remains in place.
+
+## Session database version 39
+
+Version 39 adds `tool_approvals`, keyed by session, fixed participant membership
+and canonical tool identity, and `tool_approval_requests`, bound to a session,
+participant, turn and tool call. The approval table contains active records only;
+revocation deletes the active record, while earlier assistant messages retain the
+approval ID on the attributed tool call. Existing sessions and call history are
+unchanged and start with no reusable approvals or pending requests. Session
+deletion cascades both tables; branches and delegated sessions do not copy them.
+Pending requests for turns interrupted by server restart are marked expired
+before the API accepts answers.
+
+To roll back an upgrade from version 38, stop the server and restore the verified
+`<session-db>.bak-38` with matching older code. Use the backup for the original
+schema when skipping versions. Reconcile session writes made after the backup;
+the separate memory database remains in place.

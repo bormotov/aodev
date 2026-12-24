@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/tool_approval_answer.json",
+  "title": "ToolApprovalAnswer",
+  "type": "object",
+  "required": ["decision"],
+  "properties": {
+    "decision": {"type": "string", "enum": ["allow_once", "allow_in_session", "deny"]}
+  },
+  "additionalProperties": false
+}

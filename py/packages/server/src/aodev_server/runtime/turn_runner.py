@@ -40,6 +40,7 @@ from aodev_core.domain import (
     Session,
     SkillContext,
     TextPart,
+    ToolApproval,
     ToolCall,
     ToolMessage,
     ToolMode,
@@ -57,6 +58,8 @@ from aodev_core.errors import (
     SessionNotFound,
     SkillNotFound,
     StorageError,
+    ToolApprovalDecisionConflict,
+    ToolApprovalDenied,
 )
 from aodev_core.events import (
     ModelInterrupted,
@@ -79,6 +82,7 @@ from aodev_core.protocols import (
     RegisteredWorkspaceStore,
     SessionStore,
     SkillStore,
+    ToolApprovalStore,
     ToolRegistry,
     TurnExecutionStore,
     TurnStore,
@@ -86,6 +90,11 @@ from aodev_core.protocols import (
 )
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from aodev_core.skill_refs import SkillRef
+from aodev_core.tool_approvals import (
+    ToolApprovalRequest,
+    ToolApprovalRequestStatus,
+    ToolApprovalResolution,
+)
 from aodev_core.user_input import (
     UserInputAnswer,
     UserInputCheckpoint,
@@ -102,7 +111,12 @@ from aodev_server.agent_role_settings import (
     capture_turn_role_settings,
     resolve_session_roles,
 )
-from aodev_server.api.mappers import event_from_core, turn_to_dto, user_input_request_to_json
+from aodev_server.api.mappers import (
+    event_from_core,
+    tool_approval_request_to_json,
+    turn_to_dto,
+    user_input_request_to_json,
+)
 from aodev_server.api.models import event as event_models
 from aodev_server.change_plan_application import ApplicationRequest
 from aodev_server.change_plan_config import ChangePlanSettings
@@ -342,6 +356,8 @@ class TurnRunner:
         self._turns: dict[str, _TurnState] = {}
         self._active_by_session: dict[str, str] = {}
         self._input_locks: dict[str, asyncio.Lock] = {}
+        self._tool_approval_waiters: dict[str, asyncio.Future[ToolApprovalRequest]] = {}
+        self._tool_approval_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
         self._lock = asyncio.Lock()
         self._janitor: asyncio.Task | None = None
         self._delegation_dispatcher: asyncio.Task | None = None
@@ -360,6 +376,9 @@ class TurnRunner:
         if isinstance(self._store, CompactionStore):
             # Asynchronous reservations with a live owner survive startup.
             await self._store.clear_compaction_reservations()
+        tool_approvals = self._tool_approval_store()
+        if tool_approvals is not None:
+            await tool_approvals.expire_interrupted_tool_approval_requests(now)
         await self._turn_store.mark_orphans(
             reason=TurnFailureReason.SERVER_RESTARTED.value,
             detail="previous server process exited while turns were running",
@@ -1184,6 +1203,11 @@ class TurnRunner:
                 repetition_min_fragment_length=self._repetition_min_fragment_length,
                 repetition_repeat_count=self._repetition_repeat_count,
                 sensitive_tools=sensitive_tools,
+                tool_approval_handler=(
+                    self
+                    if self._tool_approval_store() is not None and session.assignment is None
+                    else None
+                ),
             )
             if claim is not None:
                 if not await claim():
@@ -1681,6 +1705,194 @@ class TurnRunner:
         if isinstance(self._store, UserInputStore):
             return self._store
         return None
+
+    def _tool_approval_store(self) -> ToolApprovalStore | None:
+        if isinstance(self._store, ToolApprovalStore):
+            return self._store
+        return None
+
+    async def sync_effective_tools(
+        self, session_id: str, participant_id: str, tool_ids: frozenset[str]
+    ) -> None:
+        """Permanently revoke approvals for tools absent from a turn's effective set."""
+        store = self._tool_approval_store()
+        if store is None:
+            return
+        for approval in await store.list_tool_approvals(session_id):
+            if approval.participant_id == participant_id and approval.tool_id not in tool_ids:
+                async with self._tool_approval_lock(session_id, participant_id, approval.tool_id):
+                    await store.revoke_tool_approval(session_id, approval.id)
+
+    async def authorize(
+        self,
+        call: ToolCall,
+        tool_author: Author,
+        *,
+        session_id: str,
+        turn_id: str,
+        participant_id: str,
+        eligible_for_reuse: bool,
+    ) -> str | None:
+        """Admit a resolved call after one authenticated answer or an exact reuse."""
+        store = self._tool_approval_store()
+        state = self._turns.get(turn_id)
+        if store is None or state is None or state.terminal:
+            raise StorageError("tool approval runtime is unavailable")
+        async with self._tool_approval_lock(session_id, participant_id, tool_author.id):
+            existing = await store.find_tool_approval(session_id, participant_id, tool_author.id)
+            if existing is not None:
+                return existing.id
+        request = ToolApprovalRequest(
+            id=self._ids.new_id(),
+            session_id=session_id,
+            turn_id=turn_id,
+            participant_id=participant_id,
+            tool_call_id=call.id,
+            tool_id=tool_author.id,
+            tool_name=call.label or call.name,
+            eligible_for_reuse=eligible_for_reuse,
+            created_at=self._clock.now().isoformat(),
+            updated_at=self._clock.now().isoformat(),
+        )
+        future: asyncio.Future[ToolApprovalRequest] = asyncio.get_running_loop().create_future()
+        async with self._input_lock(turn_id):
+            await store.create_tool_approval_request(request)
+            self._tool_approval_waiters[request.id] = future
+            await state.log.append(
+                event_models.TurnEvent(
+                    type=event_models.Type.tool_approval_requested,
+                    turn_id=turn_id,
+                    participant_id=participant_id,
+                    approval_request=tool_approval_request_to_json(request),
+                )
+            )
+            state.event_count += 1
+        try:
+            resolved = await future
+        except asyncio.CancelledError:
+            await store.close_tool_approval_requests(
+                turn_id,
+                ToolApprovalRequestStatus.cancelled,
+                self._clock.now().isoformat(),
+            )
+            raise
+        finally:
+            self._tool_approval_waiters.pop(request.id, None)
+        if resolved.decision == "deny":
+            raise ToolApprovalDenied("The user declined this tool call.")
+        return resolved.approval_id
+
+    async def answer_tool_approval(
+        self, session_id: str, request_id: str, decision: str
+    ) -> ToolApprovalResolution | None:
+        """Resolve a request once and wake only the in-process call admission."""
+        store = self._tool_approval_store()
+        if store is None:
+            return None
+        request = await store.get_tool_approval_request(session_id, request_id)
+        if request is None:
+            return None
+        state = self._turns.get(request.turn_id)
+        if request.status is ToolApprovalRequestStatus.pending and (
+            state is None or state.terminal
+        ):
+            return None
+        approval = None
+        if decision == "allow_in_session":
+            if not request.eligible_for_reuse:
+                raise ToolApprovalDecisionConflict("tool is not eligible for reusable approval")
+            approval = ToolApproval(
+                id=self._ids.new_id(),
+                session_id=session_id,
+                participant_id=request.participant_id,
+                tool_id=request.tool_id,
+                tool_name=request.tool_name,
+                created_at=self._clock.now().isoformat(),
+            )
+        async with self._input_lock(request.turn_id):
+            state = self._turns.get(request.turn_id)
+            if request.status is ToolApprovalRequestStatus.pending and (
+                state is None or state.terminal
+            ):
+                return None
+            resolved = await store.resolve_tool_approval_request(
+                session_id,
+                request_id,
+                decision,
+                self._clock.now().isoformat(),
+                approval,
+            )
+            if resolved is None:
+                return None
+            saved, changed = resolved
+            if changed:
+                outcome = "denied" if decision == "deny" else decision
+                await state.log.append(
+                    event_models.TurnEvent(
+                        type=event_models.Type.tool_approval_resolved,
+                        turn_id=request.turn_id,
+                        participant_id=request.participant_id,
+                        approval_request=tool_approval_request_to_json(saved),
+                        approval_outcome=outcome,
+                    )
+                )
+                state.event_count += 1
+                waiter = self._tool_approval_waiters.get(request_id)
+                if waiter is not None and not waiter.done():
+                    waiter.set_result(saved)
+            return ToolApprovalResolution(
+                request_id=saved.id,
+                turn_id=saved.turn_id,
+                outcome="denied" if saved.decision == "deny" else saved.decision or "denied",
+                approval_id=saved.approval_id,
+            )
+
+    async def list_pending_tool_approval_requests(self, session_id: str):
+        store = self._tool_approval_store()
+        if store is None:
+            return ()
+        return await store.list_pending_tool_approval_requests(session_id)
+
+    async def list_tool_approvals(self, session_id: str):
+        store = self._tool_approval_store()
+        if store is None:
+            return ()
+        return await store.list_tool_approvals(session_id)
+
+    async def revoke_tool_approval(self, session_id: str, approval_id: str) -> bool:
+        store = self._tool_approval_store()
+        if store is None:
+            return False
+        approval = next(
+            (
+                item
+                for item in await store.list_tool_approvals(session_id)
+                if item.id == approval_id
+            ),
+            None,
+        )
+        if approval is None:
+            return False
+        async with self._tool_approval_lock(session_id, approval.participant_id, approval.tool_id):
+            return await store.revoke_tool_approval(session_id, approval_id)
+
+    async def record_call_approval(self, session_id: str, call_id: str, approval_id: str) -> bool:
+        store = self._tool_approval_store()
+        return (
+            await store.record_tool_call_approval(session_id, call_id, approval_id)
+            if store is not None
+            else False
+        )
+
+    def _tool_approval_lock(
+        self, session_id: str, participant_id: str, tool_id: str
+    ) -> asyncio.Lock:
+        key = (session_id, participant_id, tool_id)
+        lock = self._tool_approval_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._tool_approval_locks[key] = lock
+        return lock
 
     def _input_lock(self, turn_id: str) -> asyncio.Lock:
         """Serialize request and resolution publication for one live turn."""

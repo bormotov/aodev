@@ -102,6 +102,13 @@ class ToolCall(BaseModel):
         ),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
+    approval_id: str | None = Field(
+        None,
+        description=(
+            "Reusable approval used to admit this call, omitted for one-off or unapproved calls."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class Usage(BaseModel):

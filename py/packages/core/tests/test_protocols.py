@@ -5,6 +5,7 @@ from datetime import UTC, timedelta
 from aodev_core.authors import builtin_tool_author
 from aodev_core.domain import (
     AgentConfig,
+    AssistantMessage,
     Author,
     BackendStatus,
     Capabilities,
@@ -73,6 +74,18 @@ class FakeStore:
         expected_count: int | None = None,
     ) -> Sequence[Message]:
         return list(messages)
+
+    async def append_model_step(
+        self,
+        session_id: str,
+        turn_id: str,
+        step: int,
+        message: AssistantMessage,
+        *,
+        expected_count: int,
+        context_size_bytes: int,
+    ) -> AssistantMessage:
+        return message
 
     async def list(
         self,
