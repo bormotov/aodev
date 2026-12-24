@@ -139,6 +139,10 @@ path = "docs/integrations.md"
 default_audience = "user"
 
 [[documents]]
+path = "docs/integrations-mcp-blender-example.md"
+default_audience = "user"
+
+[[documents]]
 path = "docs/llamacpp-install.md"
 default_audience = "user"
 

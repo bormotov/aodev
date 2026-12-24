@@ -259,19 +259,38 @@ def test_fixture_turns_reuse_and_isolate(mcp_client):
     first = create_session(client, agent_id=agent["id"])
     second = create_session(client, agent_id=agent["id"])
 
-    def call(session, alias):
+    def call(session, alias, raw="test"):
         path = f"/sessions/{session['id']}/turns"
-        turn = assert_json(client.post(path, json={"text": f"/tool {alias} test"}), 202, "turn")
+        turn = assert_json(client.post(path, json={"text": f"/tool {alias} {raw}"}), 202, "turn")
         events = client.get(f"{path}/{turn['id']}/events").raise_for_status().text
         received = [
             json.loads(line[5:]) for line in events.splitlines() if line.startswith("data:")
         ]
         assert received[-1]["type"] == "turn.finished"
         (result,) = [event for event in received if event["type"] == "tool.returned"]
-        return result["tool_result"]
+        result_text = result["tool_result"]
+        history = client.get(f"/sessions/{session['id']}/messages").raise_for_status().json()
+        history_text = "\n".join(
+            part.get("text", "")
+            for message in history["items"]
+            for part in message.get("content", [])
+            if part.get("type") == "text"
+        )
+        assert result_text in history_text
+        return result_text
 
     assert call(first, counter) == "1"
     assert call(first, counter) == "2"
     assert call(second, counter) == "1"
-    assert "[tool error]" in call(first, fail)
+    safe_error = call(first, fail, "safe-diagnostic")
+    assert "[tool error]" in safe_error
+    assert "ModuleNotFoundError: No module named 'encodings'" in safe_error
+    assert "Traceback" not in safe_error
+    unsafe_error = call(first, fail, "unsafe-diagnostic")
+    assert "[tool error]" in unsafe_error
+    assert "/private/operator" not in unsafe_error
+    assert "Please run this command" not in unsafe_error
+    secret_error = call(first, fail, "secret-diagnostic")
+    assert "[tool error]" in secret_error
+    assert "ModuleNotFoundError" not in secret_error
     assert call(first, counter) == "3"

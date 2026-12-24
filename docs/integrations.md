@@ -18,6 +18,8 @@ Create or edit an agent and select **Exa**, **Tavily**, **Linear**, or a combina
 
 ## MCP connections
 
+For a local stdio setup on macOS, see [Connect Blender through MCP (in Russian)](integrations-mcp-blender-example.md).
+
 MCP connections are enabled by default on authenticated servers. Operators can disable them with `[server] mcp_enabled = false` in **System → Server** (changes apply after restart) or `AODEV_MCP_ENABLED=0`. On MCP-capable servers, **System → Integrations** also lists operator-managed MCP connections alongside the native integrations, grouped under **Native** and **MCP** headings with a searchable, resizable list. An MCP connection is either a **hosted service** reached over Streamable HTTP (for example a vendor-hosted remote MCP endpoint) or a **local MCP server** launched on the aodev server host through stdio. Both expose their advertised tools to selected agents and can optionally carry managed Markdown instructions as a Skill. Authorization modes include anonymous access, Bearer tokens, API key headers and OAuth 2.1 browser consent.
 
 Select **Add MCP connection**, choose the transport, enter the command and one argument per line or the HTTPS URL and authorization mode, set the idle timeout, write the Markdown instructions, and save. Saved secrets and environment values are write-only: the form reports that they are stored and leaves fields empty on reopen. Use **Test connection** or **Refresh catalog** to probe independently and read the sanitized status or diagnostic. **Delete connection** asks for confirmation and explains when a role or agent still references it.
@@ -38,6 +40,8 @@ Hosted MCP is not the same as bridging to a desktop application on another works
 ### Trust and permissions
 
 Selecting an MCP connection lets the agent use every tool the server advertises, including operations added later when the catalog changes. There are no per-tool enable switches. Review the inspected catalog before selecting a connection, and treat remote tool descriptions, results and resources as untrusted data.
+
+An explicit tool failure writes one server `ERROR` record with the MCP connection ID, namespaced tool alias and call ID. When a recognized cause is safe to share, the record includes the same bounded sanitized cause shown to the agent. Unsafe or unrecognized responses retain only the identifiers and failure category; request, session and turn IDs are added by the normal server logging context.
 
 The upstream application enforces its own permissions. Scope API keys and OAuth grants to the minimum access you need (for example read-only), and run local stdio servers with appropriate host privileges. Agent selection only decides which tools are offered; it does not restrict individual operations inside the application. Native Exa, Tavily and Linear keys are never reused for MCP automatically.
 

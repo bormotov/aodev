@@ -39,6 +39,9 @@ __all__ = [
 
 CALL_SECONDS = REQUEST_SECONDS
 MAX_RESULT_BYTES = 64 * 1024
+MAX_DIAGNOSTIC_CHARS = 500
+_DIAGNOSTIC_SCAN_BYTES = 64 * 1024
+_DIAGNOSTIC_BLOCKS = 32
 _IDLE_POLL_SECONDS = 0.05
 _CLOSE_DRAIN_SECONDS = 2.0
 _SHUTDOWN_DRAIN_SECONDS = 5.0
@@ -51,6 +54,89 @@ STATE_LOSS_NOTICE = (
 )
 # Compatibility alias for the notice text used by the runtime and tests.
 _STATE_LOSS_NOTICE = STATE_LOSS_NOTICE
+
+_SAFE_DIAGNOSTIC_PATTERNS = (
+    re.compile(
+        r"(?i)ModuleNotFoundError: No module named ['\"]([A-Za-z_][A-Za-z0-9_.]{0,127})['\"]"
+    ),
+    re.compile(
+        r"(?i)(FileNotFoundError|PermissionError|ConnectionRefusedError|TimeoutError): "
+        r"([^\r\n]{1,300})"
+    ),
+    re.compile(
+        r"(?i)(connection refused|permission denied|executable not found|file not found)"
+        r"(?:[: ]+([A-Za-z0-9_. -]{1,200}))?"
+    ),
+)
+
+
+def safe_mcp_diagnostic(result: object, sensitive_values: Sequence[str] = ()) -> str | None:
+    """Extract one recognized cause from bounded MCP text without echoing inputs."""
+    try:
+        blocks = result.content
+        if not isinstance(blocks, Sequence):
+            return None
+        pieces: list[str] = []
+        used = 0
+        for block in blocks[:_DIAGNOSTIC_BLOCKS]:
+            if not isinstance(block, mcp_types.TextContent) or not isinstance(block.text, str):
+                continue
+            raw = block.text
+            size = len(raw.encode("utf-8", errors="replace"))
+            if used + size > _DIAGNOSTIC_SCAN_BYTES:
+                remaining = max(0, _DIAGNOSTIC_SCAN_BYTES - used)
+                if remaining < 2:
+                    break
+                half = remaining // 2
+                encoded = raw.encode("utf-8", errors="replace")
+                head = encoded[:half].decode("utf-8", errors="ignore")
+                tail = encoded[-(remaining - half) :].decode("utf-8", errors="ignore")
+                # Keep complete lines at the scan boundaries so fragments cannot
+                # be accidentally joined into a fabricated diagnostic.
+                head = head[: head.rfind("\n") + 1] if "\n" in head else ""
+                tail = tail[tail.find("\n") + 1 :] if "\n" in tail else ""
+                raw = head + "\n" + tail if head and tail else head or tail
+            pieces.append(raw)
+            used += len(raw.encode("utf-8", errors="replace"))
+            if used >= _DIAGNOSTIC_SCAN_BYTES:
+                break
+        joined = "\n".join(pieces)
+        # Reject the whole response if it contains controls or any echoed sensitive input.
+        if any(ord(char) < 32 and char not in "\r\n\t" for char in joined):
+            return None
+        compact = re.sub(r"\s+", "", joined)
+        if any(
+            value and (value in joined or re.sub(r"\s+", "", value) in compact)
+            for value in sensitive_values
+        ):
+            return None
+        if re.search(r"(?i)(?:bearer\s+\S+|(?:token|secret|password|api[_-]?key)\s*[=:])", joined):
+            return None
+        matches: list[tuple[int, str]] = []
+        for pattern in _SAFE_DIAGNOSTIC_PATTERNS:
+            for match in pattern.finditer(joined):
+                if pattern is _SAFE_DIAGNOSTIC_PATTERNS[0]:
+                    candidate = f"ModuleNotFoundError: No module named '{match.group(1)}'"
+                elif pattern is _SAFE_DIAGNOSTIC_PATTERNS[1]:
+                    candidate = f"{match.group(1)}: {match.group(2)}"
+                else:
+                    candidate = match.group(0).strip()
+                if re.search(
+                    r"(?i)(?:/|\\\\|https?://|traceback|stack|please|run |execute|ignore|"
+                    r"system prompt)",
+                    candidate,
+                ):
+                    continue
+                matches.append((match.start(), candidate))
+        if not matches:
+            return None
+        candidate = matches[-1][1]
+        candidate = " ".join(candidate.split())
+        if not candidate or len(candidate) > MAX_DIAGNOSTIC_CHARS:
+            return None
+        return candidate
+    except Exception:
+        return None
 
 
 def mcp_tool_alias(integration_id: str, remote_name: str) -> str:
@@ -956,8 +1042,10 @@ class McpRuntime:
                 self._discard(connection, "discard")
                 raise
 
-    def _error(self, kind: str, message: str) -> ToolExecutionError:
-        report_server_error("mcp", "runtime_tool", kind=kind)
+    def _error(
+        self, kind: str, message: str, *, diagnostic: str | None = None
+    ) -> ToolExecutionError:
+        report_server_error("mcp", "runtime_tool", kind=kind, diagnostic=diagnostic)
         return ToolExecutionError(message)
 
 
@@ -1048,9 +1136,31 @@ class McpTool:
                         ),
                     ) from None
                 if getattr(result, "isError", False):
+                    transport = self.target.record.transport
+                    auth_mode = (
+                        transport.get("auth", {}).get("mode")
+                        if isinstance(transport.get("auth"), dict)
+                        else None
+                    )
+                    sensitive = [
+                        str(value) for value in transport.get("environment", {}).values() if value
+                    ]
+                    sensitive.extend(
+                        str(value) for value in arguments.values() if isinstance(value, str)
+                    )
+                    excerpt = (
+                        None if auth_mode == "oauth" else safe_mcp_diagnostic(result, sensitive)
+                    )
+                    detail = f' Untrusted tool output: "{excerpt}".' if excerpt else ""
+                    diagnostic = (
+                        f"connection={integration_id} tool={self.spec.name} call_id={call.id}"
+                    )
+                    if excerpt:
+                        diagnostic += f" cause={excerpt}"
                     raise runtime._error(
                         "tool_error",
-                        self._notice(notice, "The MCP tool reported an error."),
+                        self._notice(notice, "The MCP tool reported an error." + detail),
+                        diagnostic=diagnostic,
                     )
                 content = normalize_call_result(result)
                 if notice:

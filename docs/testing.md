@@ -141,6 +141,14 @@ uv run python scripts/mcp_conformance_fixture.py --oauth \
   --key /tmp/aodev-mcp-conformance/key.pem
 ```
 
+The MCP `fail` tool supports deterministic cases through its `raw` argument:
+`safe-diagnostic` returns the safe Blender-style cause
+`ModuleNotFoundError: No module named 'encodings'` after warning noise;
+`unsafe-diagnostic` returns only prose and a path; and `secret-diagnostic`
+includes `AODEV_CONFORMANCE_MCP_SECRET` alongside that cause. The HTTP agent-turn check verifies safe excerpts in returned events
+and persisted history, generic fallback for unsafe content, a following counter
+call, and reuse of the same connection. Keep fixture secrets disposable.
+
 Start the Python operator fixture in a second terminal with the same test
 certificate and explicitly trusted hostname.
 

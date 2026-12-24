@@ -11069,7 +11069,11 @@ components:
           description: |
             Tool result text (tool.returned only). If a client-mode tool call fails,
             the executor's plain-language diagnostic matches the persisted tool
-            message text and is returned before turn.failed.
+            message text and is returned before turn.failed. For explicit MCP tool
+            failures, this may include a short, single-line sanitized excerpt from
+            recognizable returned text, labeled as untrusted tool output. Unknown,
+            unsafe or unavailable details use a generic failure message. Clients
+            must treat all tool result text as untrusted data.
         request:
           $ref: '#/components/schemas/UserInputRequest'
           description: The structured input request (user_input.requested and user_input.resolved only).

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import re
@@ -24,6 +25,11 @@ from aodev_core.domain import (
     ToolCall,
     UserMessage,
 )
+from aodev_core.error_reporting import (
+    disable_server_error_reporting,
+    enable_server_error_reporting,
+    report_server_error,
+)
 from aodev_core.errors import ToolExecutionError
 from aodev_core.runtime import Uuid4IdGenerator
 from aodev_core.tools import ToolRegistry
@@ -37,16 +43,98 @@ from aodev_server.integrations import (
 from aodev_server.mcp import client as mcp_client
 from aodev_server.mcp import runtime as mcp_runtime
 from aodev_server.mcp.runtime import (
+    MAX_DIAGNOSTIC_CHARS,
     MAX_RESULT_BYTES,
     STATE_LOSS_NOTICE,
     McpTool,
     mcp_tool_alias,
     normalize_call_result,
+    safe_mcp_diagnostic,
 )
 from aodev_server.mcp.service import McpIntegrationService
 from aodev_store import SqliteSessionStore
+from loguru import logger
 from mcp import types as mcp_types
 from mcp.shared.exceptions import McpError
+
+
+def test_safe_mcp_diagnostic_is_bounded_and_rejects_unsafe_text():
+    def result(*parts):
+        return mcp_runtime.mcp_types.CallToolResult(
+            isError=True,
+            content=[mcp_runtime.mcp_types.TextContent(type="text", text=part) for part in parts],
+        )
+
+    noisy = result(
+        "WARNING: startup\n" * 80,
+        "ModuleNotFoundError: No module named 'encodings'\nTraceback (fixture omitted)",
+    )
+    assert safe_mcp_diagnostic(noisy) == "ModuleNotFoundError: No module named 'encodings'"
+    multibyte = result(
+        "Предупреждение: проверка сцены завершена",
+        "ModuleNotFoundError: No module named 'encodings'",
+    )
+    assert safe_mcp_diagnostic(multibyte) == "ModuleNotFoundError: No module named 'encodings'"
+    assert (
+        safe_mcp_diagnostic(
+            result("ModuleNotFoundError: No module named 'encodings'", "token=split-secret"),
+            ("split-secret",),
+        )
+        is None
+    )
+    assert (
+        safe_mcp_diagnostic(
+            result("ModuleNotFoundError: No module named 'encodings' secret-", "value follows"),
+            ("secret-value",),
+        )
+        is None
+    )
+    assert safe_mcp_diagnostic(result("FileNotFoundError: /private/scene.blend")) is None
+    assert safe_mcp_diagnostic(result("Please run open /tmp/item.blend")) is None
+    assert (
+        safe_mcp_diagnostic(result("ModuleNotFoundError: No module named 'encodings'\x00")) is None
+    )
+    assert MAX_DIAGNOSTIC_CHARS == 500
+
+
+def test_safe_mcp_diagnostic_ignores_structured_and_malformed_blocks():
+    class Broken:
+        @property
+        def content(self):
+            raise RuntimeError("untrusted extraction failure")
+
+    structured = mcp_runtime.mcp_types.CallToolResult(
+        isError=True,
+        content=[],
+        structuredContent={"message": "ModuleNotFoundError: No module named 'x'"},
+    )
+    assert safe_mcp_diagnostic(Broken()) is None
+    assert safe_mcp_diagnostic(structured) is None
+
+
+def test_mcp_error_report_is_one_sanitized_physical_line():
+    stream = io.StringIO()
+    sink_id = logger.add(stream, level="DEBUG", format="{level} {message}")
+    enable_server_error_reporting()
+    try:
+        assert report_server_error(
+            "mcp",
+            "runtime_tool",
+            kind="tool_error",
+            diagnostic=(
+                "connection=fixture-connection tool=mcp_fixture_fail call_id=fixture-call "
+                "cause=ModuleNotFoundError: No module named 'encodings'"
+            ),
+        )
+    finally:
+        disable_server_error_reporting()
+        logger.remove(sink_id)
+    lines = stream.getvalue().splitlines()
+    assert len(lines) == 1
+    assert "fixture-connection" in lines[0]
+    assert "mcp_fixture_fail" in lines[0]
+    assert "fixture-call" in lines[0]
+    assert "encodings" in lines[0]
 
 
 class FakeClock:
@@ -892,7 +980,7 @@ def test_result_normalization_mixed_media_structured_and_bounded():
     assert invalid_mime == "[image omitted: image/*]"
 
 
-async def test_sanitized_failures_and_lost_reply_without_replay(tmp_path, fake):
+async def test_sanitized_failures_and_lost_reply_without_replay(tmp_path, fake, monkeypatch):
     store, service, _ = await make_service(tmp_path)
     try:
         integration = await create_connection(service)
@@ -911,11 +999,27 @@ async def test_sanitized_failures_and_lost_reply_without_replay(tmp_path, fake):
                     isError=True,
                     content=[mcp_types.TextContent(type="text", text="private tool detail")],
                 )
+            if raw == "safe_error":
+                return mcp_types.CallToolResult(
+                    isError=True,
+                    content=[
+                        mcp_types.TextContent(
+                            type="text",
+                            text="ModuleNotFoundError: No module named 'encodings'",
+                        )
+                    ],
+                )
             if raw == "lost":
                 raise RuntimeError("private transport detail")
             return mcp_types.CallToolResult(content=[mcp_types.TextContent(type="text", text="ok")])
 
         fake.call_handler = handler
+        reports = []
+        monkeypatch.setattr(
+            mcp_runtime,
+            "report_server_error",
+            lambda *args, **kwargs: reports.append((args, kwargs)),
+        )
         with pytest.raises(ToolExecutionError) as exc:
             await tool.invoke(ToolCall("c1", alias, {"raw": "protocol"}))
         assert str(exc.value) == "The MCP server returned a protocol error for the call."
@@ -928,6 +1032,19 @@ async def test_sanitized_failures_and_lost_reply_without_replay(tmp_path, fake):
         assert str(exc.value) == "The MCP tool reported an error."
         assert "private tool detail" not in str(exc.value)
         assert not session.closed
+
+        reports.clear()
+        with pytest.raises(ToolExecutionError) as exc:
+            await tool.invoke(ToolCall("c4", alias, {"raw": "safe_error"}))
+        assert "Untrusted tool output" in str(exc.value)
+        assert "ModuleNotFoundError: No module named 'encodings'" in str(exc.value)
+        assert not session.closed
+        assert len(reports) == 1
+        assert reports[0][1]["kind"] == "tool_error"
+        assert "connection=" + integration in reports[0][1]["diagnostic"]
+        assert "tool=" + alias in reports[0][1]["diagnostic"]
+        assert "call_id=c4" in reports[0][1]["diagnostic"]
+        assert "cause=ModuleNotFoundError" in reports[0][1]["diagnostic"]
 
         submissions = 0
 
